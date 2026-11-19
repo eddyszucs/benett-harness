@@ -26,9 +26,9 @@ TUI.
 
 ## Status
 
-**Pre-implementation.** The repository currently holds the project contract
-and the architecture, not the product. The build order is documented in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — see *Roadmap*.
+**Pre-implementation.** The repository currently holds the project skeleton,
+the CI pipeline and the contribution contract — not the product yet. The
+implementation is under way.
 
 ## What it will do
 
@@ -79,8 +79,9 @@ harness --print "add a test" # one-shot, non-interactive
 harness --resume <id>       # continue a previous session
 ```
 
-Configuration lives in `~/.harness/config.json` (git-ignored). See
-[`AGENTS.md`](AGENTS.md) § *Model configuration* for the schema.
+Configuration lives in `~/.harness/config.json` (git-ignored), outside the
+checkout entirely. The schema is documented in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security
 
@@ -91,19 +92,16 @@ Three layers keep them out:
 
 - `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.harness/config.json` and
   friends.
-- `scripts/secret-scan.sh` fails any commit containing a credential-shaped
-  string. The pre-commit and pre-push hooks run it locally — install them with
-  `sh scripts/install-hooks.sh`.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the entire
-  history on every push and pull request.
+  history on every push and pull request, plus a credential-pattern scan of
+  the working tree. Both must pass before a pull request can merge.
 
 A secret that reaches the history is burned: rotate it, then remove it.
 
 ## Contributing
 
-Read [`AGENTS.md`](AGENTS.md) first — it is the binding contract for how this
-repository is worked on, including the git workflow. Then see
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first — it covers the git workflow,
+the code conventions, the extension file formats and the security rules.
 
 ## License
 

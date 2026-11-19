@@ -2,28 +2,61 @@
 
 Thanks for considering a contribution.
 
-**Read [`AGENTS.md`](AGENTS.md) before you write any code.** It is the binding
-contract for this repository: the architecture principles, the git workflow,
-the permission model, the extension file formats and the code conventions. The
-short version:
+This file is the complete contribution guide. Read it before you write any
+code — it covers the git workflow, the code conventions, the extension file
+formats and the security rules.
 
-- Branch per task: `feat/…`, `fix/…`, `chore/…`, `docs/…`, branched from
-  `origin/main`.
-- One logical change per commit, Conventional Commits format.
-- Every change reaches `main` through a pull request with green CI.
-- Squash merge. A maintainer merges; contributors do not merge their own PRs.
+## The git workflow
 
-## Setting up your clone
-
-```bash
-git clone <repo> && cd <repo>
-sh scripts/install-hooks.sh
+```
+main  ──●───────────────●───────────────●──────── (protected, always green)
+        \             /                 \
+         ●───●───●───●                   ●───●
+       feat/some-feature            fix/another-thing
+              │
+              └─→ PR ─→ CI green ─→ squash merge ─→ main
 ```
 
-The hooks are written into `.git/hooks/`, so they are local to your clone and
-are never committed. They block a commit that contains a credential-shaped
-string, and they call [gitleaks](https://github.com/gitleaks/gitleaks) too when
-it is installed.
+- `main` is the only protected branch. It is always deployable and always
+  green.
+- One branch per task, named by type: `feat/…` for a new capability, `fix/…`
+  for a bug fix, `chore/…` for build, CI, dependencies and refactors with no
+  behaviour change, `docs/…` for documentation only.
+- Branch names are kebab-case and describe the task, not the author:
+  `feat/mcp-stdio-transport`.
+- Branch from an up-to-date `main`, never from another feature branch.
+- One logical change per commit. If the commit message needs the word "and",
+  split it into two commits.
+
+### Commit messages
+
+Conventional Commits, imperative mood, no trailing period:
+
+```
+feat(tools): add apply_patch tool with fuzzy context matching
+
+Replace the line-based edit tool with a context-matching patch
+application. Falls back to fuzzy matching when the exact string is
+not found, and reports the hunk that failed to apply.
+```
+
+Allowed types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`,
+`ci`, `chore`. Reference issues when they exist: `Fixes #42`.
+
+### Pull requests
+
+- Every change reaches `main` through a pull request. No direct pushes to
+  `main`.
+- The PR must describe **what changed and why**, and how it was verified.
+- The PR title follows the same convention as a commit.
+- CI must be green: `go vet`, unit tests, lint, and a build on
+  windows/linux/mac.
+- **Squash merge.** The PR title becomes the commit subject.
+
+### Releases
+
+Semantic versioning: `vMAJOR.MINOR.PATCH`. Tags are cut on `main` after the
+PR lands, and the release binaries are produced by CI from the tag.
 
 ## Before you open a PR
 
@@ -35,49 +68,153 @@ golangci-lint run
 ```
 
 All four must pass. CI runs the same checks plus a build on every supported
-platform.
+platform, a race-detector run on Linux, and a secret scan over the full git
+history.
 
-## Secret hygiene
+## Code conventions
+
+- **Go 1.25.** The standard library plus the existing dependency set is the
+  default. Every new dependency is a maintenance liability and a supply-chain
+  risk, so propose it in an issue before adding it.
+- **Errors are values.** Wrap with context:
+  `fmt.Errorf("read config %s: %w", path, err)`. Never swallow an error
+  silently. Use `errors.Is` and `errors.As` to match.
+- **No package-level mutable state.** Pass dependencies explicitly; the
+  composition root in `internal/app` wires everything together.
+- **Interfaces live in the consuming package**, not the implementing one.
+- **Context is the first parameter** on anything that performs I/O.
+- **Comments explain why, not what.** Exported identifiers get a doc comment
+  that starts with the identifier name.
+- **Table-driven tests** with `t.Run` subtests. No test framework beyond the
+  standard library.
+- **Cross-platform by default.** No hardcoded `cmd /c`, no `findstr`, no
+  PowerShell-only paths, no `\` separators, and no assumption that the shell
+  is POSIX. Every path goes through `filepath`, and the shell tool selects
+  `cmd`/`powershell` on Windows and `sh`/`bash` elsewhere.
+- **Line endings are LF.** Windows checkouts use `core.autocrlf=input`.
+
+## The extension file formats
+
+The harness reads the same on-disk formats as Claude Code, so a skill, agent,
+MCP config or hook written for it works here unchanged. Extra fields are
+permitted and ignored by components that do not understand them.
+
+### Skills — `SKILL.md`
+
+```markdown
+---
+name: review
+description: Review a diff for correctness and style
+user-invocable: true
+model: <optional model override>
+---
+
+Body is injected into the system prompt when invoked.
+```
+
+Discovered in `.harness/skills/<name>/SKILL.md` (project) and
+`~/.harness/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
+Plugin skills are namespaced `plugin/skill`.
+
+### Subagents — markdown with frontmatter
+
+```markdown
+---
+name: reviewer
+description: Reviews code for defects
+model: <optional>
+tools: [read_file, grep, shell]     # optional allowlist
+disallowed-tools: [write_file]      # optional denylist
+skills: [review]                    # optional skill preload
+---
+
+System prompt body.
+```
+
+Discovered in `.harness/agents/<name>.md`. Each subagent runs in-process with
+its own context window and its own tool permission set.
+
+### MCP servers — `.mcp.json`
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "node",
+      "args": ["server.js"],
+      "env": {}
+    },
+    "remote": { "type": "http", "url": "https://example.com/mcp" }
+  }
+}
+```
+
+Discovered in `.harness/.mcp.json` (project) and `~/.harness/.mcp.json`
+(user). Tools are exposed to the model as `server/tool`.
+
+### Hooks — `hooks.json`
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "shell", "command": "$CLAUDE_PROJECT_DIR/scripts/check.sh" }
+    ],
+    "PostToolUse": [],
+    "SessionStart": [],
+    "Stop": []
+  }
+}
+```
+
+Events: `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
+`Stop`. A hook can block a tool by exiting non-zero (`PreToolUse` only).
+
+### Plugins — `plugin.json`
+
+```json
+{
+  "name": "my-plugin",
+  "version": "0.1.0",
+  "description": "…",
+  "author": "…"
+}
+```
+
+A plugin directory may contain `skills/`, `agents/`, `hooks/hooks.json` and
+`.mcp.json`. Everything it contributes is namespaced `plugin/<name>`.
+
+### Project instructions — `AGENTS.md`
+
+Read from the working directory upward, plus `~/.harness/AGENTS.md` globally.
+The nearest file wins; all of them are concatenated in order from the root to
+the current directory.
+
+## Adding a tool
+
+- Implement `tools.Tool`: name, description, JSON Schema, `Run`.
+- Register it in `internal/tools/registry.go`.
+- Declare its permission behaviour. A tool that writes must say which paths
+  it touches, so the filesystem boundary can be enforced.
+- Add tests for the happy path and the failure path.
+- Update the tool list in the documentation.
+
+## Security
 
 Credentials never belong in this repository.
 
 - Keys live in the environment, or in `~/.harness/config.json`, which is
   outside the checkout entirely.
 - `.env` is git-ignored. `.env.example` holds variable **names** only.
-- `scripts/secret-scan.sh` scans the working tree; `--staged` scans the git
-  index. The pre-commit hook runs the staged scan on every commit.
-- CI runs gitleaks over the full history on every push and pull request.
+- CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git
+  history on every push and pull request, plus a credential-pattern scan of
+  the working tree. Both must pass.
 - Never paste a key into an issue, a PR description, a log line or a test
   fixture.
 
 If a credential was ever committed, it is burned — **rotate it first**, then
 remove it from the working tree. Deleting a line does not unpublish it from
 the git history.
-
-## Adding a feature
-
-1. Open an issue describing the problem, not the solution.
-2. Discuss the approach if it touches the provider interface, the tool
-   contract, the config schema, or the on-disk file formats. Those are
-   compatibility surface.
-3. Keep the change focused. Unrelated refactors belong in their own PR.
-4. Write the code, the tests, and the documentation in the same PR.
-
-## Adding a tool
-
-- Implement `tools.Tool`: name, description, JSON Schema, `Run`.
-- Register it in `internal/tools/registry.go`.
-- Decide its permission behaviour. A tool that writes must declare which
-  paths it touches so the filesystem boundary can be enforced.
-- Add tests for the happy path and for the failure path.
-- Update the tool list in `docs/ARCHITECTURE.md`.
-
-## Code style
-
-Follow the conventions in [`AGENTS.md`](AGENTS.md) § *Code conventions*. In
-short: Go 1.25, standard library first, no new dependencies without
-discussion, table-driven tests, cross-platform code, errors wrapped with
-context.
 
 ## Reporting bugs
 

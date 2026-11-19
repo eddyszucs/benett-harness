@@ -13,6 +13,12 @@ coverage.*
 # The public equivalent is CONTRIBUTING.md.
 /AGENTS.md
 
+# --- Planning documents and development scripts ---
+# The architecture plan, the roadmap and the development tooling are private.
+# They stay on this machine and are never published.
+/docs/
+/scripts/
+
 # --- Secrets: never commit ---
 .env
 .env.*
