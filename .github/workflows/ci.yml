@@ -38,10 +38,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15 is the Intel image. The arm64 macOS pool is capacity
-        # constrained and regularly fails to hand out a runner at all.
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest]
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+  test-macos:
+    name: test (macos)
+    # GitHub's hosted macOS pool is capacity constrained, and private
+    # repositories get low priority on it: the job waits 15+ minutes and is
+    # then cancelled without ever running. A starved macOS pool must not block
+    # a pull request, so this job is advisory.
+    #
+    # macOS support is still enforced as a hard gate: the darwin-amd64 and
+    # darwin-arm64 entries in the build matrix below must compile for macOS.
+    # This job adds runtime coverage on top of that.
+    continue-on-error: true
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
