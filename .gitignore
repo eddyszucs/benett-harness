@@ -1,0 +1,44 @@
+# --- Build artifacts ---
+/dist/
+/harness
+/harness.exe
+*.exe
+*.test
+*.out
+coverage.*
+
+# --- Private working contract ---
+# AGENTS.md is the private agreement between Eddy and the agents working on
+# this repository. It is deliberately never committed or published.
+# The public equivalent is CONTRIBUTING.md.
+/AGENTS.md
+
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+.harness/config.json
+.harness/permissions.local.json
+.harness/sessions/
+.harness/state.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+credentials.json
+secrets.json
+secrets.yaml
+secrets.yml
+*.netrc
+.netrc
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

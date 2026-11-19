@@ -1,0 +1,23 @@
+title = "benett-harness gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Paths that never contain real credentials, and names that are documentation rather than credentials"
+paths = [
+  '''(^|/)dist/''',
+  '''(^|/)vendor/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)go\.sum$''',
+  '''(^|/)go\.mod$''',
+  '''\.example$''',
+  '''(^|/)\.gitignore$''',
+  '''(^|/)\.gitattributes$''',
+]
+regexes = [
+  '''ANTHROPIC_API_KEY''',
+  '''MINIMAX_API_KEY''',
+  '''OPENROUTER_API_KEY''',
+  '''api_key_env''',
+]
