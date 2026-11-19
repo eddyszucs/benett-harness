@@ -1,28 +1,58 @@
+# golangci-lint v2 configuration.
+# Schema: https://golangci-lint.run/docs/configuration/file/
+#
+# The v2 schema is mandatory: a v1-format file is rejected outright with
+# "unsupported version of the configuration". Note that `run.timeout` is
+# ignored in v2 — the timeout is disabled by default.
+version: "2"
+
 run:
-  timeout: 5m
   tests: true
 
 linters:
   enable:
     - bodyclose
+    - copyloopvar
     - errorlint
     - gocritic
     - misspell
+    - nilerr
     - unconvert
+    - usestdlibvars
     - wastedassign
+  settings:
+    errcheck:
+      check-type-assertions: true
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+    misspell:
+      locale: US
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      # Tests assert on errors deliberately; checking every one of them is noise.
+      - linters:
+          - errcheck
+          - gocritic
+        path: _test\.go
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 
-linters-settings:
-  errcheck:
-    check-type-assertions: true
-  gocritic:
-    disabled-checks:
-      - ifElseChain
-  misspell:
-    locale: US
-
-issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - errcheck
-        - gocritic
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
