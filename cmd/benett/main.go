@@ -1,15 +1,16 @@
 // Command benett is the terminal-first AI coding agent harness.
 //
-// This file is Phase 1 scaffolding: it establishes the module layout, the
-// version-injection convention used by the release pipeline, and the command
-// line entry point. The interactive TUI and the agent loop are implemented in
-// the phases described in docs/ARCHITECTURE.md.
+// This file is the command line entry point: it parses the flags, hands the
+// session to the composition root and turns a failure into an exit code.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/app"
 )
 
 const appName = "benett"
@@ -21,17 +22,56 @@ const appName = "benett"
 // and falls back to "dev" for a plain `go build`.
 var version = "dev"
 
+// optionalString is a flag value that may be given without one.
+//
+// A bool-like flag makes the flag package leave the next argument alone,
+// so "benett --print --model x" reads --model as a flag and not as the
+// task of --print.
+type optionalString struct {
+	value string
+	set   bool
+}
+
+// String implements flag.Value.
+func (o *optionalString) String() string { return o.value }
+
+// Set implements flag.Value.
+func (o *optionalString) Set(v string) error {
+	o.set = true
+
+	// A bool-like flag is set to "true" when it is given without a
+	// value. That is the switch, not the task.
+	if v == "true" {
+		o.value = ""
+		return nil
+	}
+
+	o.value = v
+	return nil
+}
+
+// IsBoolFlag makes the value optional: the flag package does not consume
+// the next argument for a bool-like flag.
+func (o *optionalString) IsBoolFlag() bool { return true }
+
 func main() {
 	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "%s %s - a terminal-first AI coding agent harness\n\n", appName, version)
-		fmt.Fprintf(fs.Output(), "Usage:\n  %s [flags]\n\nFlags:\n", appName)
+		fmt.Fprintf(fs.Output(), "Usage:\n  %s [flags] [task]\n\nFlags:\n", appName)
 		fs.PrintDefaults()
 	}
 
 	showVersion := fs.Bool("version", false, "print the version and exit")
+	printMode := &optionalString{}
+	fs.Var(printMode, "print", "run one task non-interactively and print the reply")
+	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
+	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
+	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
 
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	flagArgs, positional := splitArgs(fs, os.Args[1:])
+
+	if err := fs.Parse(flagArgs); err != nil {
 		os.Exit(2)
 	}
 
@@ -40,8 +80,74 @@ func main() {
 		return
 	}
 
-	fmt.Fprintln(os.Stderr,
-		"benett: the interactive TUI is not implemented yet.\n"+
-			"       See docs/ARCHITECTURE.md, section 'Roadmap', phase 1.")
-	os.Exit(1)
+	if len(positional) > 1 {
+		fmt.Fprintf(os.Stderr, "%s: only one task can be given\n", appName)
+		os.Exit(2)
+	}
+
+	// The task comes from the positional argument or from --print. The
+	// positional form wins, because it is the more explicit of the two.
+	task := printMode.value
+	if len(positional) == 1 {
+		task = positional[0]
+	}
+	if printMode.set && task == "" {
+		fmt.Fprintf(os.Stderr, "%s: --print needs a task\n", appName)
+		os.Exit(2)
+	}
+
+	opts := app.Options{
+		Version:        version,
+		Model:          *model,
+		WorkDir:        *workDir,
+		Print:          task,
+		PermissionMode: *permissionMode,
+	}
+
+	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+		os.Exit(1)
+	}
+}
+
+// splitArgs separates the flags from the positional arguments.
+//
+// The flags are returned first, so the flag package sees them all: a
+// command like "benett --print \"task\" --model x" has to keep working
+// whatever the order of the arguments is.
+//
+// Whether a flag consumes the next argument is read from the flag
+// definitions, not from a hand-written list: a list would silently rot the
+// first time a flag is added or renamed.
+func splitArgs(fs *flag.FlagSet, args []string) (flagArgs, positional []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positional = append(positional, arg)
+			continue
+		}
+
+		flagArgs = append(flagArgs, arg)
+
+		name := strings.TrimLeft(arg, "-")
+		if strings.Contains(name, "=") {
+			// The value is inline, nothing else to consume.
+			continue
+		}
+
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			// A bool-like flag never consumes the next argument.
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	return flagArgs, positional
 }

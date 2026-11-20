@@ -95,7 +95,7 @@ history.
 
 ## The extension file formats
 
-benett reads the same on-disk formats as Claude Code, so a skill, agent,
+The harness reads the same on-disk formats as Claude Code, so a skill, agent,
 MCP config or hook written for it works here unchanged. Extra fields are
 permitted and ignored by components that do not understand them.
 
@@ -193,11 +193,30 @@ the current directory.
 ## Adding a tool
 
 - Implement `tools.Tool`: name, description, JSON Schema, `Run`.
-- Register it in `internal/tools/registry.go`.
-- Declare its permission behaviour. A tool that writes must say which paths
-  it touches, so the filesystem boundary can be enforced.
+- Register it in the composition root, `internal/app/app.go` — the registry
+  is built explicitly and injected, never through a package-level global.
+- Declare its permission behaviour in `internal/permission/manager.go`: the
+  policy classifies every tool as read-only, an edit or something that asks.
+  A tool that writes must say which paths it touches, so the filesystem
+  boundary can be enforced.
 - Add tests for the happy path and the failure path.
 - Update the tool list in the documentation.
+
+## Permission modes
+
+The mode is selected at startup with `--permission-mode`, or in the
+configuration file:
+
+| Mode | Behaviour |
+|---|---|
+| `default` | Reads auto-approved; writes, shell and MCP tools prompt |
+| `acceptEdits` | File edits auto-approved; shell and MCP still prompt |
+| `plan` | Read-only; the agent may only plan, never mutate |
+| `bypass` | Everything auto-approved. Only for a disposable container |
+
+Git write operations — `commit`, `push`, `merge`, `tag`, `rebase`,
+`reset --hard`, `checkout -b`, `branch -D` — always prompt. No allowlist
+entry and no mode can pre-approve them.
 
 ## Security
 
@@ -218,7 +237,7 @@ the git history.
 
 ## Reporting bugs
 
-Open an issue with the benett version, your OS, the model in use, and the
+Open an issue with the harness version, your OS, the model in use, and the
 smallest reproduction you can find. A failing test case is the best possible
 bug report.
 

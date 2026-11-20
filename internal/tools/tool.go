@@ -1,0 +1,102 @@
+// Package tools defines everything the model can call.
+//
+// The Tool interface is compatibility surface: tool names, their descriptions
+// and their JSON schemas are what the model sees, so changing them changes
+// the behavior of every model that uses them.
+//
+// The registry is built explicitly and injected. There is no package-level
+// registry — the composition root in internal/app wires the tools it wants.
+package tools
+
+import (
+	"context"
+	"fmt"
+)
+
+// Tool is anything the model can call.
+type Tool interface {
+	// Name is the identifier the model uses to call the tool. It is
+	// unique across the registry.
+	Name() string
+
+	// Description tells the model what the tool does and when to use
+	// it. It is part of the prompt, so it states the constraints that
+	// matter: required arguments, platform behavior, side effects.
+	Description() string
+
+	// Schema is the JSON Schema of the arguments, as a map.
+	Schema() map[string]any
+
+	// Run executes the tool and returns the text the model will see.
+	// An error is reported to the model as a precise fact; a failed
+	// tool never returns a fabricated success.
+	Run(ctx context.Context, args map[string]any) (string, error)
+}
+
+// Registry resolves tools by name.
+//
+// The zero value is not usable; build one with NewRegistry or Register.
+type Registry struct {
+	tools map[string]Tool
+	order []string
+}
+
+// NewRegistry returns a registry holding the given tools, in order.
+func NewRegistry(list ...Tool) *Registry {
+	r := &Registry{tools: make(map[string]Tool, len(list))}
+	for _, t := range list {
+		// A duplicate name is a wiring bug in the composition root, and
+		// silently keeping the first one would hide it.
+		if err := r.Register(t); err != nil {
+			panic(err)
+		}
+	}
+	return r
+}
+
+// Register adds a tool to the registry.
+func (r *Registry) Register(t Tool) error {
+	if t == nil {
+		return fmt.Errorf("register tool: nil tool")
+	}
+	name := t.Name()
+	if name == "" {
+		return fmt.Errorf("register tool: empty name")
+	}
+	if r.tools == nil {
+		r.tools = make(map[string]Tool)
+	}
+	if _, exists := r.tools[name]; exists {
+		return fmt.Errorf("register tool: %q is already registered", name)
+	}
+	r.tools[name] = t
+	r.order = append(r.order, name)
+	return nil
+}
+
+// Get returns the tool with the given name.
+func (r *Registry) Get(name string) (Tool, bool) {
+	t, ok := r.tools[name]
+	return t, ok
+}
+
+// List returns the tools in registration order.
+func (r *Registry) List() []Tool {
+	out := make([]Tool, 0, len(r.order))
+	for _, name := range r.order {
+		out = append(out, r.tools[name])
+	}
+	return out
+}
+
+// Names returns the tool names in registration order.
+func (r *Registry) Names() []string {
+	out := make([]string, len(r.order))
+	copy(out, r.order)
+	return out
+}
+
+// Len returns the number of registered tools.
+func (r *Registry) Len() int {
+	return len(r.order)
+}

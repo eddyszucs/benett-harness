@@ -26,9 +26,25 @@ TUI.
 
 ## Status
 
-**Pre-implementation.** The repository currently holds the project skeleton,
-the CI pipeline and the contribution contract — not the product yet. The
-implementation is under way.
+**Phase 1 and Phase 2 are built.** The binary boots, loads its configuration,
+talks to a model over the Anthropic Messages format or the OpenAI-compatible
+format, and runs the agent loop with the built-in tools behind the permission
+model.
+
+What works today:
+
+- `benett` — the interactive session: a streaming conversation, tool calls
+  with live status, and the approval modal.
+- `benett --print "…"` — one task, non-interactive, for scripts and CI.
+- The built-in tools: `read_file`, `write_file`, `edit_file`, `apply_patch`,
+  `ls`, `glob`, `grep`, `shell`.
+- The permission model: four modes, a three-level allowlist, and a guard that
+  always asks before a git write, whatever the allowlist says.
+- Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
+  working directory upwards and injected into the system prompt.
+
+What is next: sessions and resume, compaction, skills, subagents, MCP
+servers, plugins and hooks — the remaining phases of `docs/ARCHITECTURE.md`.
 
 ## What it will do
 
@@ -59,15 +75,38 @@ ending is handled explicitly — no POSIX assumptions leaking into Windows.
 - Fail loudly: a blocked tool returns a precise error, never a fake success.
 - Compatible where it is free, opinionated where it matters.
 
-## Building
+## Installing
 
 ```bash
-go build ./...
-go test ./...
+go install github.com/eddyszucs/benett-harness/cmd/benett@latest
+```
+
+`go install` puts the binary in `$(go env GOPATH)/bin` — `C:\Users\<you>\go\bin`
+on Windows, `~/go/bin` elsewhere — which has to be on your `PATH` for the
+`benett` command to resolve.
+
+From a checkout, the same thing with a version string:
+
+```bash
+go install -ldflags "-X main.version=$(git describe --tags --always)" ./cmd/benett
+```
+
+Or build without installing:
+
+```bash
 go build -o dist/benett ./cmd/benett
 ```
 
 Requires Go 1.25 or newer.
+
+## Building and testing
+
+```bash
+go build ./...
+go test ./...
+go vet ./...
+golangci-lint run
+```
 
 ## Using
 
@@ -75,12 +114,19 @@ Once built:
 
 ```bash
 benett                      # interactive TUI
-benett --print "add a test" # one-shot, non-interactive
-benett --resume <id>       # continue a previous session
+benett "add a test"         # one-shot, non-interactive
+benett --print "add a test" # the same, spelled out
+benett --model minimax/MiniMax-M3.1-Flash
+benett --permission-mode acceptEdits
+benett --workdir /path/to/project
 ```
 
-Configuration lives in `~/.benett/config.json` (git-ignored), outside the
-checkout entirely. The schema is documented in
+The flags may come in any order, before or after the task.
+
+Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
+`OPENROUTER_API_KEY`). The configuration lives in `~/.benett/config.json`
+(git-ignored), outside the checkout entirely, and a project can override it in
+`.benett/config.json`. The schema is documented in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security

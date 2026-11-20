@@ -1,0 +1,476 @@
+package tui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+)
+
+// entryKind tells the renderer what a conversation entry holds.
+type entryKind int
+
+const (
+	// entryUser is a message the human wrote.
+	entryUser entryKind = iota
+	// entryAssistant is a message the model produced.
+	entryAssistant
+	// entryTool is a tool call and its outcome.
+	entryTool
+	// entryError is a run that failed.
+	entryError
+)
+
+// toolState is the state of a tool call in the stream.
+type toolState int
+
+const (
+	// toolRunning means the call was started but has no outcome yet.
+	toolRunning toolState = iota
+	// toolSucceeded means the call worked.
+	toolSucceeded
+	// toolFailed means the call returned an error.
+	toolFailed
+	// toolDenied means the user refused the call.
+	toolDenied
+)
+
+// toolEntry is one tool call of the stream.
+type toolEntry struct {
+	id       string
+	name     string
+	summary  string
+	state    toolState
+	output   string
+	expanded bool
+}
+
+// entry is one item of the conversation.
+type entry struct {
+	kind entryKind
+	text string
+	tool *toolEntry
+}
+
+// conversation is the message stream of the session.
+type conversation struct {
+	entries []entry
+	theme   theme
+}
+
+// newConversation returns an empty stream.
+func newConversation(th theme) *conversation {
+	return &conversation{theme: th}
+}
+
+// addUser appends a message written by the human.
+func (c *conversation) addUser(text string) {
+	c.entries = append(c.entries, entry{kind: entryUser, text: text})
+}
+
+// appendAssistant appends streamed text to the last assistant message.
+//
+// The model delivers its answer in fragments; they belong to one message,
+// so they are rendered as one block.
+func (c *conversation) appendAssistant(text string) {
+	if text == "" {
+		return
+	}
+	if last := len(c.entries) - 1; last >= 0 && c.entries[last].kind == entryAssistant {
+		c.entries[last].text += text
+		return
+	}
+	c.entries = append(c.entries, entry{kind: entryAssistant, text: text})
+}
+
+// startTool records a tool call the model just began.
+func (c *conversation) startTool(id, name string) {
+	c.entries = append(c.entries, entry{
+		kind: entryTool,
+		tool: &toolEntry{id: id, name: name, state: toolRunning},
+	})
+}
+
+// completeTool fills in the arguments of a tool call.
+func (c *conversation) completeTool(id, name string, args map[string]any) {
+	t := c.tool(id)
+	if t == nil {
+		c.startTool(id, name)
+		t = c.tool(id)
+	}
+	if name != "" {
+		t.name = name
+	}
+	t.summary = summarizeArgs(args)
+}
+
+// finishTool records the outcome of a tool call.
+func (c *conversation) finishTool(id, name, output string, isError bool) {
+	t := c.tool(id)
+	if t == nil {
+		c.startTool(id, name)
+		t = c.tool(id)
+	}
+	t.output = output
+
+	switch {
+	case !isError:
+		t.state = toolSucceeded
+	case strings.HasPrefix(strings.TrimSpace(output), "permission denied"):
+		t.state = toolDenied
+	default:
+		t.state = toolFailed
+	}
+}
+
+// addError appends a failed run to the stream.
+func (c *conversation) addError(err error) {
+	if err == nil {
+		return
+	}
+	c.entries = append(c.entries, entry{kind: entryError, text: err.Error()})
+}
+
+// clear empties the stream.
+func (c *conversation) clear() {
+	c.entries = nil
+}
+
+// tool returns the entry of a tool call, matched by its identifier.
+func (c *conversation) tool(id string) *toolEntry {
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entryTool && c.entries[i].tool.id == id {
+			return c.entries[i].tool
+		}
+	}
+	return nil
+}
+
+// lastTool returns the most recent tool call of the stream.
+func (c *conversation) lastTool() *toolEntry {
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entryTool {
+			return c.entries[i].tool
+		}
+	}
+	return nil
+}
+
+// toggleLastOutput expands or collapses the output of the last tool call.
+func (c *conversation) toggleLastOutput() {
+	t := c.lastTool()
+	if t == nil {
+		return
+	}
+	t.expanded = !t.expanded
+}
+
+// render turns the stream into lines of at most width columns.
+//
+// The spinner is the frame of the running indicator, so a tool call that
+// is still working shows movement.
+func (c *conversation) render(width int, spinner string) []string {
+	if width < 1 {
+		width = 1
+	}
+
+	var out []string
+	for _, e := range c.entries {
+		switch e.kind {
+		case entryUser:
+			out = append(out, c.renderUser(e.text, width)...)
+		case entryAssistant:
+			out = append(out, c.renderAssistant(e.text, width)...)
+		case entryTool:
+			out = append(out, c.renderTool(e.tool, width, spinner)...)
+		case entryError:
+			out = append(out, c.renderError(e.text, width)...)
+		}
+	}
+	return out
+}
+
+// renderUser renders a message of the human.
+func (c *conversation) renderUser(text string, width int) []string {
+	indent := strings.Repeat(" ", lipgloss.Width(symUser)+1)
+	body := wrapText(text, width-lipgloss.Width(indent))
+
+	out := make([]string, 0, len(body))
+	for i, line := range body {
+		if i == 0 {
+			out = append(out, c.theme.user.Render(symUser+" "+line))
+			continue
+		}
+		out = append(out, indent+line)
+	}
+	return out
+}
+
+// renderAssistant renders the answer of the model as plain text.
+func (c *conversation) renderAssistant(text string, width int) []string {
+	body := wrapText(text, width)
+
+	out := make([]string, 0, len(body))
+	for _, line := range body {
+		out = append(out, c.theme.assistant.Render(line))
+	}
+	return out
+}
+
+// renderError renders a failed run.
+func (c *conversation) renderError(text string, width int) []string {
+	indent := strings.Repeat(" ", lipgloss.Width(symFailure)+1)
+	body := wrapText(text, width-lipgloss.Width(indent))
+
+	out := make([]string, 0, len(body))
+	for i, line := range body {
+		if i == 0 {
+			out = append(out, c.theme.errText.Render(symFailure+" "+line))
+			continue
+		}
+		out = append(out, indent+line)
+	}
+	return out
+}
+
+// renderTool renders one tool call.
+//
+// The call stays on a single line: the symbol says whether it is running,
+// it worked or it was refused, so the line reads without color. The
+// output is collapsed behind a marker until the user asks for it.
+func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []string {
+	if t == nil {
+		return nil
+	}
+
+	symbol, style := symTool, c.theme.tool
+	switch t.state {
+	case toolSucceeded:
+		symbol, style = symSuccess, c.theme.success
+	case toolFailed, toolDenied:
+		symbol, style = symFailure, c.theme.failure
+	}
+
+	name := t.name
+	if name == "" {
+		name = "tool"
+	}
+
+	status := ""
+	switch t.state {
+	case toolRunning:
+		status = c.theme.dim.Render(spinner + " running")
+	case toolSucceeded:
+		if n := countLines(t.output); n > 0 {
+			status = c.theme.dim.Render(fmt.Sprintf("%s %d lines", symPending, n))
+		}
+	case toolFailed:
+		status = c.theme.failure.Render("failed: " + firstLine(t.output))
+	case toolDenied:
+		status = c.theme.failure.Render("denied")
+	}
+
+	head := symbol + " " + name
+	if t.summary != "" {
+		// The summary gives up room first: the name and the outcome
+		// matter more than the argument.
+		budget := width - lipgloss.Width(head) - lipgloss.Width(status) - 4
+		if budget >= 8 {
+			head += "  " + truncateMiddle(t.summary, budget)
+		}
+	}
+
+	line := style.Render(head)
+	if status != "" {
+		line += "  " + status
+	}
+
+	out := []string{line}
+	if t.expanded && t.output != "" {
+		out = append(out, c.renderOutput(t.output, width)...)
+	}
+	return out
+}
+
+// renderOutput renders the full output of a tool call.
+func (c *conversation) renderOutput(output string, width int) []string {
+	const maxOutputLines = 20
+
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	truncated := false
+	if len(lines) > maxOutputLines {
+		lines = lines[:maxOutputLines]
+		truncated = true
+	}
+
+	out := make([]string, 0, len(lines)+1)
+	for _, line := range lines {
+		out = append(out, "  "+truncateEnd(line, width-2))
+	}
+	if truncated {
+		out = append(out, "  "+c.theme.dim.Render(symPending+" more output"))
+	}
+	return out
+}
+
+// summarizeArgs renders the arguments of a tool call in one short line.
+//
+// A path or a command is what the user has to judge, so it comes first;
+// anything else follows.
+func summarizeArgs(args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+
+	preferred := []string{"path", "file_path", "file", "filename", "command", "cmd"}
+
+	values := make([]string, 0, len(args))
+	used := make(map[string]bool, len(args))
+	for _, key := range preferred {
+		if v, ok := args[key]; ok {
+			values = append(values, fmt.Sprintf("%v", v))
+			used[key] = true
+		}
+	}
+
+	rest := make([]string, 0, len(args))
+	for key := range args {
+		if !used[key] {
+			rest = append(rest, key)
+		}
+	}
+	sort.Strings(rest)
+	for _, key := range rest {
+		values = append(values, fmt.Sprintf("%s=%v", key, args[key]))
+	}
+
+	return strings.Join(values, " ")
+}
+
+// wrapText breaks text into lines of at most width columns.
+//
+// The indentation of a line is kept, because the answer of a model often
+// contains code.
+func wrapText(text string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		out = append(out, wrapLine(line, width)...)
+	}
+	return out
+}
+
+// wrapLine breaks one line into lines of at most width columns.
+func wrapLine(line string, width int) []string {
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	body := strings.TrimLeft(line, " \t")
+	if body == "" {
+		return []string{line}
+	}
+
+	var out []string
+	current := ""
+	currentWidth := 0
+
+	for _, word := range strings.Fields(body) {
+		for _, part := range splitLongWord(word, width) {
+			partWidth := lipgloss.Width(part)
+			switch {
+			case currentWidth == 0:
+				current = indent + part
+				currentWidth = lipgloss.Width(indent) + partWidth
+			case currentWidth+1+partWidth > width:
+				out = append(out, current)
+				current = indent + part
+				currentWidth = lipgloss.Width(indent) + partWidth
+			default:
+				current += " " + part
+				currentWidth += 1 + partWidth
+			}
+		}
+	}
+
+	if current != "" || len(out) == 0 {
+		out = append(out, current)
+	}
+	return out
+}
+
+// splitLongWord breaks a word that is longer than the line into pieces.
+func splitLongWord(word string, width int) []string {
+	if lipgloss.Width(word) <= width {
+		return []string{word}
+	}
+
+	var out []string
+	runes := []rune(word)
+	for len(runes) > width {
+		out = append(out, string(runes[:width]))
+		runes = runes[width:]
+	}
+	if len(runes) > 0 {
+		out = append(out, string(runes))
+	}
+	return out
+}
+
+// truncateMiddle shortens a string to max columns, cutting out the middle.
+//
+// A path keeps its beginning and its end that way: the file name stays
+// readable even when the directory is long.
+func truncateMiddle(s string, max int) string {
+	if max < 1 {
+		return ""
+	}
+
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+
+	keep := max - 1
+	head := keep / 2
+	tail := keep - head
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}
+
+// truncateEnd shortens a string to max columns, cutting off the tail.
+func truncateEnd(s string, max int) string {
+	if max < 1 {
+		return ""
+	}
+
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max == 1 {
+		return "…"
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+// countLines counts the lines of a text.
+func countLines(s string) int {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return 0
+	}
+	return strings.Count(s, "\n") + 1
+}
+
+// firstLine returns the first line of a text.
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.Index(s, "\n"); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return s
+}

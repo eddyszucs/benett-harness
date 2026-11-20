@@ -1,0 +1,237 @@
+// Package config loads and merges the benett configuration.
+//
+// Precedence, highest first:
+//
+//	environment > project config > user config > defaults
+//
+// The user configuration lives in ~/.benett/config.json and the project
+// configuration in <workdir>/.benett/config.json. Both are outside the
+// checkout's tracked files; the user one additionally holds credentials and
+// is git-ignored by convention.
+package config
+
+// Config is the whole configuration of a benett session.
+type Config struct {
+	// Model is the default model, as "provider/model". An empty value
+	// means the built-in default.
+	Model string `json:"model"`
+
+	// Providers maps a routing name to its backend configuration.
+	Providers map[string]ProviderConfig `json:"providers"`
+
+	// Permissions holds the permission settings.
+	Permissions PermissionConfig `json:"permissions"`
+
+	// Agent holds the agent loop settings.
+	Agent AgentConfig `json:"agent"`
+}
+
+// ProviderConfig describes one model backend.
+type ProviderConfig struct {
+	// APIType selects the wire format: "anthropic" or "openai".
+	APIType string `json:"api_type"`
+
+	// BaseURL is the API root, without a trailing slash.
+	BaseURL string `json:"base_url"`
+
+	// APIKeyEnv names the environment variable holding the API key. The
+	// key itself is never stored in the configuration file.
+	APIKeyEnv string `json:"api_key_env"`
+
+	// Models declares per-model settings, keyed by model name.
+	Models map[string]ModelConfig `json:"models"`
+}
+
+// ModelConfig declares the settings of a single model.
+type ModelConfig struct {
+	// ContextWindow is the model's context size in tokens.
+	ContextWindow int `json:"context_window"`
+}
+
+// PermissionConfig holds the permission settings.
+type PermissionConfig struct {
+	// Mode is one of default, acceptEdits, plan, bypass.
+	Mode string `json:"mode"`
+}
+
+// AgentConfig holds the agent loop settings.
+type AgentConfig struct {
+	// MaxTurns caps how many model round-trips a single user request
+	// may take. Zero means the built-in default.
+	MaxTurns int `json:"max_turns"`
+
+	// ShellTimeoutMS is the default timeout of the shell tool, in
+	// milliseconds. Zero means the built-in default.
+	ShellTimeoutMS int `json:"shell_timeout_ms"`
+}
+
+// API type constants.
+const (
+	// APITypeAnthropic selects the Anthropic Messages format.
+	APITypeAnthropic = "anthropic"
+	// APITypeOpenAI selects the OpenAI-compatible format.
+	APITypeOpenAI = "openai"
+)
+
+// DefaultModel is used when neither the environment nor a configuration file
+// names a model.
+const DefaultModel = "minimax/MiniMax-M3.1-Flash"
+
+// Default returns the built-in configuration: the three providers benett
+// ships with, and the default model.
+func Default() Config {
+	return Config{
+		Model: DefaultModel,
+		Providers: map[string]ProviderConfig{
+			"anthropic": {
+				APIType:   APITypeAnthropic,
+				BaseURL:   "https://api.anthropic.com",
+				APIKeyEnv: "ANTHROPIC_API_KEY",
+				Models:    map[string]ModelConfig{},
+			},
+			"minimax": {
+				APIType:   APITypeAnthropic,
+				BaseURL:   "https://api.minimax.io/anthropic",
+				APIKeyEnv: "MINIMAX_API_KEY",
+				Models: map[string]ModelConfig{
+					"MiniMax-M3":         {ContextWindow: 1000000},
+					"MiniMax-M3.1-Flash": {ContextWindow: 1000000},
+				},
+			},
+			"openrouter": {
+				APIType:   APITypeOpenAI,
+				BaseURL:   "https://openrouter.ai/api/v1",
+				APIKeyEnv: "OPENROUTER_API_KEY",
+				Models:    map[string]ModelConfig{},
+			},
+		},
+		Permissions: PermissionConfig{Mode: "default"},
+		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
+	}
+}
+
+// merge overlays other on top of c and returns the result.
+//
+// The merge is field-wise for the top level and additive for the provider
+// map: a project file that declares one provider does not erase the other
+// providers from the user file.
+func (c Config) merge(other Config) Config {
+	out := c
+
+	if other.Model != "" {
+		out.Model = other.Model
+	}
+	if other.Permissions.Mode != "" {
+		out.Permissions.Mode = other.Permissions.Mode
+	}
+	if other.Agent.MaxTurns != 0 {
+		out.Agent.MaxTurns = other.Agent.MaxTurns
+	}
+	if other.Agent.ShellTimeoutMS != 0 {
+		out.Agent.ShellTimeoutMS = other.Agent.ShellTimeoutMS
+	}
+
+	if len(other.Providers) > 0 {
+		if out.Providers == nil {
+			out.Providers = map[string]ProviderConfig{}
+		}
+		for name, pc := range other.Providers {
+			out.Providers[name] = pc
+		}
+	}
+
+	return out
+}
+
+// providerName returns the routing name of a model string.
+//
+// "minimax/MiniMax-M3" yields "minimax". A model without a slash yields the
+// whole string, which is then looked up in the provider map.
+func providerName(model string) string {
+	for i := 0; i < len(model); i++ {
+		if model[i] == '/' {
+			return model[:i]
+		}
+	}
+	return model
+}
+
+// modelName returns the model part of a model string, without the provider
+// prefix.
+func modelName(model string) string {
+	for i := 0; i < len(model); i++ {
+		if model[i] == '/' {
+			return model[i+1:]
+		}
+	}
+	return model
+}
+
+// ResolveProvider returns the provider configuration and the bare model name
+// for a model string.
+//
+// A model without a provider prefix resolves against the default provider,
+// which is the provider of the configured default model.
+func (c Config) ResolveProvider(model string) (ProviderConfig, string, error) {
+	if model == "" {
+		model = c.Model
+	}
+	if model == "" {
+		return ProviderConfig{}, "", ErrNoModel
+	}
+
+	name := providerName(model)
+	pc, ok := c.Providers[name]
+	if !ok {
+		return ProviderConfig{}, "", &UnknownProviderError{Name: name}
+	}
+	return pc, modelName(model), nil
+}
+
+// ContextWindowFor returns the context window declared for a model, in
+// tokens.
+//
+// It returns 0 when the model has no declared window, which means the
+// provider's own default applies.
+func (c Config) ContextWindowFor(model string) int {
+	name := providerName(model)
+
+	// A qualified model names its provider: look there first.
+	if pc, ok := c.Providers[name]; ok {
+		if window := declaredWindow(pc, model, modelName(model)); window > 0 {
+			return window
+		}
+	}
+
+	// A bare model name names no provider, so every provider is a
+	// candidate. A model declared by exactly one of them is that one.
+	for _, pc := range c.Providers {
+		if window := declaredWindow(pc, model, modelName(model)); window > 0 {
+			return window
+		}
+	}
+	return 0
+}
+
+// declaredWindow returns the context window a provider declares for a
+// model, matched by the qualified or the bare name.
+func declaredWindow(pc ProviderConfig, model, bare string) int {
+	for _, candidate := range []string{model, bare} {
+		if mc, ok := pc.Models[candidate]; ok && mc.ContextWindow > 0 {
+			return mc.ContextWindow
+		}
+	}
+	return 0
+}
+
+// UnknownProviderError is returned when a model names a provider that is not
+// configured.
+type UnknownProviderError struct {
+	// Name is the unknown provider name.
+	Name string
+}
+
+// Error implements the error interface.
+func (e *UnknownProviderError) Error() string {
+	return "unknown provider " + e.Name
+}
