@@ -401,16 +401,29 @@ func wrapLine(line string, width int) []string {
 }
 
 // splitLongWord breaks a word that is longer than the line into pieces.
+//
+// The pieces are measured in columns: a CJK character is two columns wide,
+// and splitting by rune count would leave a line the renderer has to cut.
 func splitLongWord(word string, width int) []string {
+	if width < 1 {
+		return []string{word}
+	}
 	if lipgloss.Width(word) <= width {
 		return []string{word}
 	}
 
 	var out []string
 	runes := []rune(word)
-	for len(runes) > width {
-		out = append(out, string(runes[:width]))
-		runes = runes[width:]
+	for lipgloss.Width(string(runes)) > width {
+		head := cutToWidth(runes, width)
+		if head == "" {
+			// A single character that is wider than the budget: keep
+			// it, or the text would be lost.
+			out = append(out, string(runes))
+			return out
+		}
+		out = append(out, head)
+		runes = runes[len([]rune(head)):]
 	}
 	if len(runes) > 0 {
 		out = append(out, string(runes))
@@ -422,13 +435,15 @@ func splitLongWord(word string, width int) []string {
 //
 // A path keeps its beginning and its end that way: the file name stays
 // readable even when the directory is long.
+//
+// The budget is in columns, not in runes: a CJK character is two columns
+// wide, and cutting by rune count would hand the renderer a line that is
+// too wide, which it cuts at the right edge.
 func truncateMiddle(s string, max int) string {
 	if max < 1 {
 		return ""
 	}
-
-	runes := []rune(s)
-	if len(runes) <= max {
+	if lipgloss.Width(s) <= max {
 		return s
 	}
 	if max == 1 {
@@ -438,7 +453,45 @@ func truncateMiddle(s string, max int) string {
 	keep := max - 1
 	head := keep / 2
 	tail := keep - head
-	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+
+	runes := []rune(s)
+	return cutToWidth(runes, head) + "…" + cutToWidthFromEnd(runes, tail)
+}
+
+// cutToWidth returns the beginning of the runes that fits in width columns.
+func cutToWidth(runes []rune, width int) string {
+	if width <= 0 {
+		return ""
+	}
+
+	w := 0
+	for i, r := range runes {
+		rw := lipgloss.Width(string(r))
+		if w+rw > width {
+			return string(runes[:i])
+		}
+		w += rw
+	}
+	return string(runes)
+}
+
+// cutToWidthFromEnd returns the end of the runes that fits in width columns.
+func cutToWidthFromEnd(runes []rune, width int) string {
+	if width <= 0 {
+		return ""
+	}
+
+	w := 0
+	start := len(runes)
+	for i := len(runes) - 1; i >= 0; i-- {
+		rw := lipgloss.Width(string(runes[i]))
+		if w+rw > width {
+			break
+		}
+		w += rw
+		start = i
+	}
+	return string(runes[start:])
 }
 
 // truncateEnd shortens a string to max columns, cutting off the tail.
@@ -446,15 +499,13 @@ func truncateEnd(s string, max int) string {
 	if max < 1 {
 		return ""
 	}
-
-	runes := []rune(s)
-	if len(runes) <= max {
+	if lipgloss.Width(s) <= max {
 		return s
 	}
 	if max == 1 {
 		return "…"
 	}
-	return string(runes[:max-1]) + "…"
+	return cutToWidth([]rune(s), max-1) + "…"
 }
 
 // countLines counts the lines of a text.

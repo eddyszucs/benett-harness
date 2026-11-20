@@ -154,10 +154,13 @@ func argLines(args map[string]any) []string {
 }
 
 // boxLines renders a bordered box around the given content.
+//
+// The box never grows wider than the terminal: the renderer cuts a line
+// that is too wide, and a cut border looks like a broken window.
 func boxLines(style lipgloss.Style, content []string, width int) []string {
 	w := width - 4
-	if w < 20 {
-		w = 20
+	if w < 1 {
+		w = 1
 	}
 
 	rendered := style.Width(w).Padding(0, 1).Render(strings.Join(content, "\n"))

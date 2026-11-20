@@ -530,7 +530,9 @@ func (m *model) View() string {
 
 	lines := m.conv.render(width, m.spin.View())
 	if len(lines) == 0 {
-		lines = []string{m.theme.dim.Render("benett is ready. Type a request and press enter.")}
+		// The greeting has to fit the terminal: a line that is too
+		// wide is cut by the renderer, and the cut text is gone.
+		lines = []string{m.theme.dim.Render(truncateEnd("benett is ready. Type a request and press enter.", width))}
 	}
 	m.lines = len(lines)
 
@@ -621,7 +623,19 @@ func (m *model) statusLine(width int) string {
 		optional = optional[:len(optional)-1]
 	}
 
-	return m.theme.dim.Render(truncateEnd(statusText(head, optional, hint), width))
+	// Then the working directory goes: a truncated path is less useful
+	// than a complete hint, and the model is the one thing that says
+	// which brain is answering.
+	if lipgloss.Width(statusText(head, optional, hint)) > width && len(head) > 1 {
+		head = head[:len(head)-1]
+	}
+
+	line := statusText(head, optional, hint)
+	if lipgloss.Width(line) > width {
+		line = truncateEnd(line, width)
+	}
+
+	return m.theme.dim.Render(line)
 }
 
 // statusText joins the parts of the status bar.
