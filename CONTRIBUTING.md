@@ -95,7 +95,7 @@ history.
 
 ## The extension file formats
 
-The harness reads the same on-disk formats as Claude Code, so a skill, agent,
+benett reads the same on-disk formats as Claude Code, so a skill, agent,
 MCP config or hook written for it works here unchanged. Extra fields are
 permitted and ignored by components that do not understand them.
 
@@ -112,8 +112,8 @@ model: <optional model override>
 Body is injected into the system prompt when invoked.
 ```
 
-Discovered in `.harness/skills/<name>/SKILL.md` (project) and
-`~/.harness/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
+Discovered in `.benett/skills/<name>/SKILL.md` (project) and
+`~/.benett/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
 Plugin skills are namespaced `plugin/skill`.
 
 ### Subagents — markdown with frontmatter
@@ -131,7 +131,7 @@ skills: [review]                    # optional skill preload
 System prompt body.
 ```
 
-Discovered in `.harness/agents/<name>.md`. Each subagent runs in-process with
+Discovered in `.benett/agents/<name>.md`. Each subagent runs in-process with
 its own context window and its own tool permission set.
 
 ### MCP servers — `.mcp.json`
@@ -149,7 +149,7 @@ its own context window and its own tool permission set.
 }
 ```
 
-Discovered in `.harness/.mcp.json` (project) and `~/.harness/.mcp.json`
+Discovered in `.benett/.mcp.json` (project) and `~/.benett/.mcp.json`
 (user). Tools are exposed to the model as `server/tool`.
 
 ### Hooks — `hooks.json`
@@ -186,7 +186,7 @@ A plugin directory may contain `skills/`, `agents/`, `hooks/hooks.json` and
 
 ### Project instructions — `AGENTS.md`
 
-Read from the working directory upward, plus `~/.harness/AGENTS.md` globally.
+Read from the working directory upward, plus `~/.benett/AGENTS.md` globally.
 The nearest file wins; all of them are concatenated in order from the root to
 the current directory.
 
@@ -203,7 +203,7 @@ the current directory.
 
 Credentials never belong in this repository.
 
-- Keys live in the environment, or in `~/.harness/config.json`, which is
+- Keys live in the environment, or in `~/.benett/config.json`, which is
   outside the checkout entirely.
 - `.env` is git-ignored. `.env.example` holds variable **names** only.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git
@@ -218,7 +218,7 @@ the git history.
 
 ## Reporting bugs
 
-Open an issue with the harness version, your OS, the model in use, and the
+Open an issue with the benett version, your OS, the model in use, and the
 smallest reproduction you can find. A failing test case is the best possible
 bug report.
 

@@ -1,7 +1,7 @@
 # --- Build artifacts ---
 /dist/
-/harness
-/harness.exe
+/benett
+/benett.exe
 *.exe
 *.test
 *.out
@@ -23,10 +23,10 @@ coverage.*
 .env
 .env.*
 !.env.example
-.harness/config.json
-.harness/permissions.local.json
-.harness/sessions/
-.harness/state.json
+.benett/config.json
+.benett/permissions.local.json
+.benett/sessions/
+.benett/state.json
 *.pem
 *.key
 *.p12

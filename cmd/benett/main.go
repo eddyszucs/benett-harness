@@ -1,4 +1,4 @@
-// Command harness is the terminal-first AI coding agent harness.
+// Command benett is the terminal-first AI coding agent harness.
 //
 // This file is Phase 1 scaffolding: it establishes the module layout, the
 // version-injection convention used by the release pipeline, and the command
@@ -12,18 +12,20 @@ import (
 	"os"
 )
 
+const appName = "benett"
+
 // version is injected at build time:
 //
-//	go build -ldflags "-X main.version=v0.1.0" -o dist/harness ./cmd/harness
+//	go build -ldflags "-X main.version=v0.1.0" -o dist/benett ./cmd/benett
 //
 // and falls back to "dev" for a plain `go build`.
 var version = "dev"
 
 func main() {
-	fs := flag.NewFlagSet("harness", flag.ContinueOnError)
+	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "harness %s - a terminal-first AI coding agent harness\n\n", version)
-		fmt.Fprintf(fs.Output(), "Usage:\n  harness [flags]\n\nFlags:\n")
+		fmt.Fprintf(fs.Output(), "%s %s - a terminal-first AI coding agent harness\n\n", appName, version)
+		fmt.Fprintf(fs.Output(), "Usage:\n  %s [flags]\n\nFlags:\n", appName)
 		fs.PrintDefaults()
 	}
 
@@ -34,12 +36,12 @@ func main() {
 	}
 
 	if *showVersion {
-		fmt.Printf("harness %s\n", version)
+		fmt.Printf("%s %s\n", appName, version)
 		return
 	}
 
 	fmt.Fprintln(os.Stderr,
-		"harness: the interactive TUI is not implemented yet.\n"+
-			"         See docs/ARCHITECTURE.md, section 'Roadmap', phase 1.")
+		"benett: the interactive TUI is not implemented yet.\n"+
+			"       See docs/ARCHITECTURE.md, section 'Roadmap', phase 1.")
 	os.Exit(1)
 }

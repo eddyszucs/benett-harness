@@ -2,18 +2,18 @@
 
 A terminal-first AI coding agent harness, written in Go.
 
-`harness` is not a chatbot with a terminal bolted on. It is the machinery an
+`benett` is not a chatbot with a terminal bolted on. It is the machinery an
 agentic coding loop needs — providers, tools, permissions, skills, subagents,
 plugins, MCP servers, hooks and resumable sessions — driven from a full-screen
 TUI.
 
 ```
-┌─ harness ─────────────────────────────────────────────────────┐
+┌─ benett ─────────────────────────────────────────────────────┐
 │  ▸ user: refactor the order grid query into the repository     │
 │                                                               │
-│  harness · read_file                                          │
-│  harness · grep  "order_grid"                                  │
-│  harness · apply_patch                                        │
+│  benett · read_file                                          │
+│  benett · grep  "order_grid"                                  │
+│  benett · apply_patch                                        │
 │  ✓ 3 files changed                                            │
 │                                                               │
 │  The query now lives in OrderRepository::applyGridFilter...   │
@@ -64,7 +64,7 @@ ending is handled explicitly — no POSIX assumptions leaking into Windows.
 ```bash
 go build ./...
 go test ./...
-go build -o dist/harness ./cmd/harness
+go build -o dist/benett ./cmd/benett
 ```
 
 Requires Go 1.25 or newer.
@@ -74,23 +74,23 @@ Requires Go 1.25 or newer.
 Once built:
 
 ```bash
-harness                      # interactive TUI
-harness --print "add a test" # one-shot, non-interactive
-harness --resume <id>       # continue a previous session
+benett                      # interactive TUI
+benett --print "add a test" # one-shot, non-interactive
+benett --resume <id>       # continue a previous session
 ```
 
-Configuration lives in `~/.harness/config.json` (git-ignored), outside the
+Configuration lives in `~/.benett/config.json` (git-ignored), outside the
 checkout entirely. The schema is documented in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security
 
-Credentials never belong in this repository. The harness reads them from the
-environment or from `~/.harness/config.json`, which lives outside the checkout.
+Credentials never belong in this repository. benett reads them from the
+environment or from `~/.benett/config.json`, which lives outside the checkout.
 
 Three layers keep them out:
 
-- `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.harness/config.json` and
+- `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.benett/config.json` and
   friends.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the entire
   history on every push and pull request, plus a credential-pattern scan of
