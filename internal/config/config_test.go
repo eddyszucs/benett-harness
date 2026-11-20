@@ -183,6 +183,59 @@ func TestAPIKeyOverrideWins(t *testing.T) {
 	}
 }
 
+func TestAPIKeyFallsBackToTheConfigurationFile(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+
+	userDir := filepath.Join(home, DirName)
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(userDir, "config.json"),
+		`{"providers":{"minimax":{"api_type":"anthropic","api_key":"from-the-file"}}}`)
+
+	// No key in the environment: the one from the user file is used.
+	t.Setenv("MINIMAX_API_KEY", "")
+	t.Setenv("BENNETT_MINIMAX_API_KEY", "")
+
+	cfg, err := Load(Paths{UserDir: userDir, ProjectDir: filepath.Join(work, DirName), WorkDir: work})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.APIKey("minimax"); got != "from-the-file" {
+		t.Errorf("APIKey = %q, want the key from the user configuration", got)
+	}
+
+	// The environment still wins over the file.
+	t.Setenv("MINIMAX_API_KEY", "from-the-environment")
+	if got := cfg.APIKey("minimax"); got != "from-the-environment" {
+		t.Errorf("APIKey = %q, want the environment to win over the file", got)
+	}
+}
+
+func TestAPIKeyInAProjectConfigurationIsIgnored(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+
+	projectDir := filepath.Join(work, DirName)
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(projectDir, "config.json"),
+		`{"providers":{"minimax":{"api_type":"anthropic","api_key":"would-be-committed"}}}`)
+
+	t.Setenv("MINIMAX_API_KEY", "")
+	t.Setenv("BENNETT_MINIMAX_API_KEY", "")
+
+	cfg, err := Load(Paths{UserDir: filepath.Join(home, DirName), ProjectDir: projectDir, WorkDir: work})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.APIKey("minimax"); got != "" {
+		t.Errorf("APIKey = %q, want the key of a project configuration to be ignored: it would be committed", got)
+	}
+}
+
 func TestResolvePaths(t *testing.T) {
 	work := t.TempDir()
 

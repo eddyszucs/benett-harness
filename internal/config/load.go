@@ -38,10 +38,28 @@ func Load(paths Paths) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+
+	// A project configuration lives inside the repository, so a key in
+	// it would be committed. The key is only honored in the user
+	// configuration, outside the checkout.
+	stripKeys(project)
+
 	cfg = cfg.merge(project)
 
 	applyEnv(&cfg)
 	return cfg, nil
+}
+
+// stripKeys removes the credentials from a configuration that lives inside
+// a repository.
+func stripKeys(cfg Config) {
+	for name, pc := range cfg.Providers {
+		if pc.APIKey == "" {
+			continue
+		}
+		pc.APIKey = ""
+		cfg.Providers[name] = pc
+	}
 }
 
 // readConfigFile reads one configuration file. A missing file yields an
@@ -87,9 +105,9 @@ func applyEnv(cfg *Config) {
 
 // APIKey returns the API key of a provider.
 //
-// The key is read from the environment variable the provider configuration
-// names, so the key never has to be written to a file. A per-provider
-// override of the form BENNETT_<PROVIDER>_API_KEY takes precedence.
+// The environment always wins: it is the per-run override. When no
+// environment variable carries the key, the one from the user
+// configuration is used.
 func (c Config) APIKey(provider string) string {
 	pc, ok := c.Providers[provider]
 	if !ok {
@@ -99,10 +117,12 @@ func (c Config) APIKey(provider string) string {
 	if v := os.Getenv(overrideEnvName(provider, "API_KEY")); v != "" {
 		return v
 	}
-	if pc.APIKeyEnv == "" {
-		return ""
+	if pc.APIKeyEnv != "" {
+		if v := os.Getenv(pc.APIKeyEnv); v != "" {
+			return v
+		}
 	}
-	return os.Getenv(pc.APIKeyEnv)
+	return pc.APIKey
 }
 
 // OverrideBaseURL returns a base URL override for a provider, if the

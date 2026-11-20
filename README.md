@@ -124,7 +124,22 @@ benett --workdir /path/to/project
 The flags may come in any order, before or after the task.
 
 Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
-`OPENROUTER_API_KEY`). The configuration lives in `~/.benett/config.json`
+`OPENROUTER_API_KEY`) or from `~/.benett/config.json`:
+
+```json
+{
+  "model": "minimax/MiniMax-M3.1-Flash",
+  "providers": {
+    "minimax": { "api_key": "your-key-here" }
+  }
+}
+```
+
+A key in the *project* configuration (`.benett/config.json`) is ignored: that
+file lives inside the repository, so it would be committed. A project
+configures credentials through the environment instead.
+
+The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely, and a project can override it in
 `.benett/config.json`. The schema is documented in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).

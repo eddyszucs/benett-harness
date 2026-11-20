@@ -38,6 +38,14 @@ type ProviderConfig struct {
 	// key itself is never stored in the configuration file.
 	APIKeyEnv string `json:"api_key_env"`
 
+	// APIKey holds the credential itself.
+	//
+	// It is only honored in the user configuration, which lives in
+	// ~/.benett outside the checkout. A project configuration is
+	// committed to the repository, so a key in one is ignored: the
+	// loader strips it.
+	APIKey string `json:"api_key,omitempty"`
+
 	// Models declares per-model settings, keyed by model name.
 	Models map[string]ModelConfig `json:"models"`
 }
@@ -136,7 +144,47 @@ func (c Config) merge(other Config) Config {
 			out.Providers = map[string]ProviderConfig{}
 		}
 		for name, pc := range other.Providers {
+			if existing, ok := out.Providers[name]; ok {
+				out.Providers[name] = existing.mergeProvider(pc)
+				continue
+			}
 			out.Providers[name] = pc
+		}
+	}
+
+	return out
+}
+
+// mergeProvider overlays other on top of p, field by field.
+//
+// A configuration file that mentions one provider must not wipe out the
+// settings of that provider it does not mention: naming a key must not
+// silently drop the environment variable the key is normally read from.
+func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
+	out := p
+
+	if other.APIType != "" {
+		out.APIType = other.APIType
+	}
+	if other.BaseURL != "" {
+		out.BaseURL = other.BaseURL
+	}
+	if other.APIKeyEnv != "" {
+		out.APIKeyEnv = other.APIKeyEnv
+	}
+	if other.APIKey != "" {
+		out.APIKey = other.APIKey
+	}
+	if len(other.Models) > 0 {
+		if out.Models == nil {
+			out.Models = map[string]ModelConfig{}
+		}
+		for name, mc := range other.Models {
+			existing, ok := out.Models[name]
+			if ok && mc.ContextWindow == 0 {
+				mc.ContextWindow = existing.ContextWindow
+			}
+			out.Models[name] = mc
 		}
 	}
 

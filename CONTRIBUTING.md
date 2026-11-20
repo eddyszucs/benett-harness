@@ -224,7 +224,11 @@ Credentials never belong in this repository.
 
 - Keys live in the environment, or in `~/.benett/config.json`, which is
   outside the checkout entirely.
-- `.env` is git-ignored. `.env.example` holds variable **names** only.
+- A key in a *project* configuration (`.benett/config.json`) is ignored by
+  the loader: that file is committed with the repository, so a key in it
+  would leak. A project configures credentials through the environment.
+- `.env` is git-ignored. `.env.example` holds variable **names** only, and
+  benett does not read `.env` files — it is a convenience for your shell.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git
   history on every push and pull request, plus a credential-pattern scan of
   the working tree. Both must pass.
