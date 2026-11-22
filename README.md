@@ -26,7 +26,7 @@ TUI.
 
 ## Status
 
-**Phase 1 and Phase 2 are built.** The binary boots, loads its configuration,
+**Phase 1 to Phase 3 are built.** The binary boots, loads its configuration,
 talks to a model over the Anthropic Messages format or the OpenAI-compatible
 format, and runs the agent loop with the built-in tools behind the permission
 model.
@@ -42,9 +42,14 @@ What works today:
   always asks before a git write, whatever the allowlist says.
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
   working directory upwards and injected into the system prompt.
+- Sessions: every session is a JSONL transcript, and `benett --resume <id>`
+  continues it. A credential never enters a transcript.
+- Compaction: the context is measured, not guessed, and the oldest messages
+  are summarized when the window fills up. The task, the decisions, the paths
+  and the plan survive the summary.
 
-What is next: sessions and resume, compaction, skills, subagents, MCP
-servers, plugins and hooks — the remaining phases of `docs/ARCHITECTURE.md`.
+What is next: skills, subagents, MCP servers, plugins and hooks — the
+remaining phases of `docs/ARCHITECTURE.md`.
 
 ## What it will do
 
@@ -119,9 +124,15 @@ benett --print "add a test" # the same, spelled out
 benett --model minimax/MiniMax-M3.1-Flash
 benett --permission-mode acceptEdits
 benett --workdir /path/to/project
+benett --resume             # continue the most recent session
+benett --resume <id>        # continue that one
 ```
 
 The flags may come in any order, before or after the task.
+
+A session is a JSONL transcript under `~/.benett/sessions/`. The identifier
+of a session is in the status bar of the interactive session, and the
+non-interactive mode prints it on the standard error output.
 
 Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 `OPENROUTER_API_KEY`) or from `~/.benett/config.json`:
