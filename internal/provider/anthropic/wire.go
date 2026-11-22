@@ -9,11 +9,27 @@ type wireRequest struct {
 	Model         string        `json:"model"`
 	MaxTokens     int           `json:"max_tokens"`
 	Messages      []wireMessage `json:"messages"`
-	System        string        `json:"system,omitempty"`
+	System        any           `json:"system,omitempty"`
 	Tools         []wireTool    `json:"tools,omitempty"`
 	Temperature   *float64      `json:"temperature,omitempty"`
 	StopSequences []string      `json:"stop_sequences,omitempty"`
 	Stream        bool          `json:"stream,omitempty"`
+}
+
+// wireSystemBlock is one block of the system prompt.
+//
+// The API accepts the system prompt as a plain string or as a list of
+// blocks. The list is what makes caching possible: the block that carries
+// the cache control marks the end of the prefix the provider stores.
+type wireSystemBlock struct {
+	Type         string            `json:"type"`
+	Text         string            `json:"text"`
+	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
+}
+
+// wireCacheControl marks a cache breakpoint.
+type wireCacheControl struct {
+	Type string `json:"type"`
 }
 
 // wireMessage carries its content as an array of blocks.

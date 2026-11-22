@@ -481,7 +481,9 @@ func (t *Grep) Name() string { return "grep" }
 func (t *Grep) Description() string {
 	return "Search file contents with a Go regular expression. In \"files\" mode every matching line is reported as " +
 		"\"path:line\", in \"content\" mode as \"path:line:text\". " +
-		"Binary files and the .git directory are skipped, and at most 100 matches are returned."
+		"Use context to add the lines around a match, and patterns to search for several expressions at once. " +
+		"Binary files and the .git directory are skipped, and at most 100 matches are returned; " +
+		"offset and limit page through the rest."
 }
 
 // Schema returns the JSON Schema of the arguments.
@@ -492,6 +494,11 @@ func (t *Grep) Schema() map[string]any {
 			"pattern": map[string]any{
 				"type":        "string",
 				"description": "Go regular expression to search for.",
+			},
+			"patterns": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "More expressions to search for. The result is the union of all of them.",
 			},
 			"path": map[string]any{
 				"type":        "string",
@@ -510,6 +517,18 @@ func (t *Grep) Schema() map[string]any {
 				"description": "\"files\" (default) or \"content\".",
 				"enum":        []string{"files", "content"},
 			},
+			"context": map[string]any{
+				"type":        "integer",
+				"description": "Number of lines to show around each match. Needs output_mode \"content\".",
+			},
+			"offset": map[string]any{
+				"type":        "integer",
+				"description": "Number of matches to skip. Use it to page through the results.",
+			},
+			"limit": map[string]any{
+				"type":        "integer",
+				"description": "Maximum number of matches to return. Defaults to 100.",
+			},
 		},
 		"required": []string{"pattern"},
 	}
@@ -521,6 +540,10 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		return "", err
 	}
 	pattern, err := requireString("grep", args, "pattern")
+	if err != nil {
+		return "", err
+	}
+	more, err := optionalStringSlice("grep", args, "patterns")
 	if err != nil {
 		return "", err
 	}
@@ -543,22 +566,46 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 	if mode != "files" && mode != "content" {
 		return "", fmt.Errorf("grep: invalid output_mode %q, use \"files\" or \"content\"", mode)
 	}
-
-	expression := pattern
-	if ignoreCase {
-		expression = "(?i)" + pattern
-	}
-	re, err := regexp.Compile(expression)
+	contextLines, hasContext, err := optionalInt("grep", args, "context")
 	if err != nil {
-		return "", fmt.Errorf("grep: invalid pattern %q: %w", pattern, err)
+		return "", err
+	}
+	if hasContext && contextLines < 0 {
+		return "", fmt.Errorf("grep: context must not be negative, got %d", contextLines)
+	}
+	if hasContext && contextLines > 0 && mode != "content" {
+		return "", fmt.Errorf("grep: context needs output_mode %q", "content")
+	}
+	offset, hasOffset, err := optionalInt("grep", args, "offset")
+	if err != nil {
+		return "", err
+	}
+	if hasOffset && offset < 0 {
+		return "", fmt.Errorf("grep: offset must not be negative, got %d", offset)
+	}
+	limit, hasLimit, err := optionalInt("grep", args, "limit")
+	if err != nil {
+		return "", err
+	}
+	if hasLimit && limit < 1 {
+		return "", fmt.Errorf("grep: limit must be 1 or greater, got %d", limit)
+	}
+	if !hasLimit {
+		limit = maxGrepMatches
+	}
+
+	re, err := compileGrepPattern(pattern, more, ignoreCase)
+	if err != nil {
+		return "", err
 	}
 
 	var (
 		b         strings.Builder
-		matches   int
+		seen      int
+		shown     int
 		truncated bool
 	)
-	// stopWalk ends the walk once the match cap is reached, without
+	// stopWalk ends the walk once the match window is full, without
 	// reporting it as an error.
 	stopWalk := errors.New("stop walk")
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
@@ -577,14 +624,8 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if filter != "" {
-			rel, relErr := filepath.Rel(root, p)
-			if relErr != nil {
-				return nil
-			}
-			if !matchesFilter(filter, d.Name(), rel) {
-				return nil
-			}
+		if filter != "" && !fileMatchesFilter(root, p, d.Name(), filter) {
+			return nil
 		}
 		binary, binErr := isBinary(p)
 		if binErr != nil {
@@ -594,37 +635,60 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 			return nil
 		}
 
-		file, openErr := os.Open(p)
-		if openErr != nil {
-			return openErr
+		lines, readErr := readLines(p)
+		if readErr != nil {
+			return fmt.Errorf("grep: %s: %w", p, readErr)
 		}
-		defer func() { _ = file.Close() }()
 
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		line := 0
-		for scanner.Scan() {
-			line++
-			text := strings.TrimSuffix(scanner.Text(), "\r")
+		// lastEmitted keeps a line from being written twice, when the
+		// context of two matches overlaps.
+		lastEmitted := 0
+		emit := func(lineNo int, text string, matched bool) {
+			if lineNo <= lastEmitted {
+				return
+			}
+			if mode == "files" {
+				fmt.Fprintf(&b, "%s:%d\n", p, lineNo)
+			} else {
+				sep := "-"
+				if matched {
+					sep = ":"
+				}
+				fmt.Fprintf(&b, "%s%s%d%s%s\n", p, sep, lineNo, sep, text)
+			}
+			lastEmitted = lineNo
+		}
+
+		for i, text := range lines {
 			if !re.MatchString(text) {
 				continue
 			}
-			if matches == maxGrepMatches {
+			if seen < offset {
+				seen++
+				continue
+			}
+			if shown >= limit {
 				truncated = true
 				return stopWalk
 			}
-			matches++
-			b.WriteString(p)
-			b.WriteByte(':')
-			b.WriteString(strconv.Itoa(line))
-			if mode == "content" {
-				b.WriteByte(':')
-				b.WriteString(text)
+			seen++
+			shown++
+
+			if contextLines > 0 {
+				from := i - contextLines
+				if from < 0 {
+					from = 0
+				}
+				for j := from; j < i; j++ {
+					emit(j+1, lines[j], false)
+				}
 			}
-			b.WriteByte('\n')
-		}
-		if scanErr := scanner.Err(); scanErr != nil {
-			return fmt.Errorf("grep: %s: %w", p, scanErr)
+			emit(i+1, text, true)
+			if contextLines > 0 {
+				for j := i + 1; j <= i+contextLines && j < len(lines); j++ {
+					emit(j+1, lines[j], false)
+				}
+			}
 		}
 		return nil
 	})
@@ -632,9 +696,69 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		return "", fmt.Errorf("grep: %s: %w", root, err)
 	}
 	if truncated {
-		fmt.Fprintf(&b, "%s [truncated at %d matches]\n", ellipsis, maxGrepMatches)
+		fmt.Fprintf(&b, "%s [%d matches shown, more follow: use offset=%d to see them]\n",
+			ellipsis, shown, offset+shown)
 	}
 	return b.String(), nil
+}
+
+// fileMatchesFilter reports whether a file passes the name filter.
+//
+// A file whose relative path cannot be computed is skipped: one unreadable
+// path must not fail the whole search.
+func fileMatchesFilter(root, path, name, filter string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return matchesFilter(filter, name, rel)
+}
+
+// compileGrepPattern builds the expression of a search.
+//
+// The extra patterns are alternatives of the first one, so a search for
+// several words is one expression and not a walk per word.
+func compileGrepPattern(pattern string, more []string, ignoreCase bool) (*regexp.Regexp, error) {
+	parts := make([]string, 0, len(more)+1)
+	parts = append(parts, "(?:"+pattern+")")
+	for _, extra := range more {
+		if extra == "" {
+			continue
+		}
+		parts = append(parts, "(?:"+extra+")")
+	}
+
+	expression := strings.Join(parts, "|")
+	if ignoreCase {
+		expression = "(?i)" + expression
+	}
+
+	re, err := regexp.Compile(expression)
+	if err != nil {
+		return nil, fmt.Errorf("grep: invalid pattern %q: %w", pattern, err)
+	}
+	return re, nil
+}
+
+// readLines reads a file into its lines, with the carriage returns removed.
+func readLines(path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, strings.TrimSuffix(scanner.Text(), "\r"))
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return lines, nil
 }
 
 // lsEntry is one line of an ls listing.
@@ -880,6 +1004,32 @@ func optionalString(tool string, args map[string]any, key, def string) (string, 
 		return def, nil
 	}
 	return s, nil
+}
+
+// optionalStringSlice returns an optional list of strings. A missing
+// argument yields an empty list.
+func optionalStringSlice(tool string, args map[string]any, key string) ([]string, error) {
+	value, ok := args[key]
+	if !ok || value == nil {
+		return nil, nil
+	}
+
+	switch list := value.(type) {
+	case []string:
+		return list, nil
+	case []any:
+		out := make([]string, 0, len(list))
+		for i, item := range list {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: %s[%d]: expected a string, got %T", tool, key, i, item)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("%s: %s: expected a list of strings, got %T", tool, key, value)
+	}
 }
 
 // optionalInt returns an optional integer argument.

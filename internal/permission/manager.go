@@ -10,10 +10,12 @@ import (
 // readOnlyTools never mutate anything, so they are auto-approved in every
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
-	"read_file": true,
-	"ls":        true,
-	"glob":      true,
-	"grep":      true,
+	"read_file":    true,
+	"read_files":   true,
+	"ls":           true,
+	"glob":         true,
+	"grep":         true,
+	"shell_output": true,
 }
 
 // editTools mutate the working tree.
@@ -25,12 +27,17 @@ var editTools = map[string]bool{
 
 // Policy is the standard Manager implementation.
 //
-// It combines four sources, in this order:
+// It combines five sources, in this order:
 //
 //  1. deny rules from the allowlists — a deny always wins
 //  2. the git write guard — always prompts, and nothing can pre-approve it
-//  3. session approvals and allow rules
-//  4. the mode default
+//  3. plan mode — read-only, whatever the allowlist says
+//  4. session approvals and allow rules
+//  5. the mode default
+//
+// An allow rule never approves a write outside the working directory: the
+// rule may name the file, but the file still has to be somewhere the
+// session is allowed to write.
 type Policy struct {
 	mode      Mode
 	workDir   string
@@ -81,9 +88,11 @@ func (p *Policy) Mode() Mode {
 
 // Decide reports what to do with a tool call.
 func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
+	scope := p.scopeOf(call)
+
 	// A deny rule beats everything, including the git guard: refusing
 	// is stronger than asking.
-	if p.matches(p.denyRules(), call) {
+	if p.denied(call, scope) {
 		return Deny, nil
 	}
 
@@ -93,13 +102,19 @@ func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 		return Prompt, nil
 	}
 
-	if p.sessionDeny[callKey(call)] {
+	// Plan mode is read-only. An allow rule must not turn a plan into a
+	// write.
+	if p.mode == ModePlan && !readOnlyTools[call.Name] {
 		return Deny, nil
 	}
-	if p.sessionAllow[callKey(call)] {
+
+	if p.sessionDeny[p.callKey(call)] {
+		return Deny, nil
+	}
+	if p.sessionAllow[p.callKey(call)] {
 		return Allow, nil
 	}
-	if p.matches(p.allowRules(), call) {
+	if p.allowed(call, scope) {
 		return Allow, nil
 	}
 
@@ -108,7 +123,7 @@ func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 
 // Remember records the outcome of a user decision.
 func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Scope) error {
-	key := callKey(call)
+	key := p.callKey(call)
 
 	if !allow {
 		// A refusal applies to this session only; it is never written
@@ -128,11 +143,21 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 			p.sessionAllow[key] = true
 			return nil
 		}
+		rules := p.rulesFor(call)
+		if len(rules) == 0 {
+			// The call has no target to scope the rule to, and an
+			// unscoped rule would approve every future call of the
+			// tool. Failing loudly is better than persisting a rule
+			// that means more than the user approved.
+			return fmt.Errorf(
+				"permission: cannot persist the approval for %s: the call has no target to scope the rule to",
+				call.Name)
+		}
 		list, err := LoadAllowlist(p.localPath)
 		if err != nil {
 			return err
 		}
-		list.Allow = append(list.Allow, ruleFor(call))
+		list.Allow = append(list.Allow, rules...)
 		if err := SaveAllowlist(p.localPath, list); err != nil {
 			return err
 		}
@@ -161,12 +186,29 @@ func (p *Policy) denyRules() []Rule {
 	return rules
 }
 
-// matches reports whether any rule matches the call.
-func (p *Policy) matches(rules []Rule, call ToolCall) bool {
-	for _, r := range rules {
-		if r.matches(call) {
+// denied reports whether a deny rule refuses the call.
+func (p *Policy) denied(call ToolCall, scope callScope) bool {
+	for _, rule := range p.denyRules() {
+		if p.denies(rule, call, scope) {
 			return true
 		}
+	}
+	return false
+}
+
+// allowed reports whether an allow rule approves the call.
+//
+// A rule may never approve a write that leaves the working directory:
+// "allow always" on one file must not unlock the rest of the disk.
+func (p *Policy) allowed(call ToolCall, scope callScope) bool {
+	for _, rule := range p.allowRules() {
+		if !p.covers(rule, call, scope) {
+			continue
+		}
+		if editTools[call.Name] && !p.writesInsideAllowedArea(call) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -206,32 +248,35 @@ func (p *Policy) modeDefault(call ToolCall) Decision {
 
 // writesInsideAllowedArea reports whether a write targets the working
 // directory or one of the explicitly approved directories.
+//
+// Every file a write touches has to be inside: a patch that changes one
+// file in the project and one file outside it is a write outside.
 func (p *Policy) writesInsideAllowedArea(call ToolCall) bool {
 	if !editTools[call.Name] {
 		return true
 	}
 
-	path, ok := primaryArg(call.Name, call.Args)
-	if !ok {
+	scope := p.scopeOf(call)
+	if !scope.known || len(scope.targets) == 0 {
 		return false
 	}
 
-	// A relative path is relative to the session's working directory,
-	// not to wherever the process happens to run.
-	abs := path
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(p.workDir, abs)
+	for _, target := range scope.targets {
+		if target.resolved == "" || !p.insideAllowedArea(target.resolved) {
+			return false
+		}
 	}
-	abs, err := filepath.Abs(abs)
-	if err != nil {
-		return false
-	}
+	return true
+}
 
-	if within(p.workDir, abs) {
+// insideAllowedArea reports whether the path is inside the working
+// directory or one of the explicitly approved directories.
+func (p *Policy) insideAllowedArea(path string) bool {
+	if within(p.workDir, path) {
 		return true
 	}
 	for _, dir := range p.extraDirs {
-		if within(dir, abs) {
+		if within(dir, path) {
 			return true
 		}
 	}
@@ -251,19 +296,54 @@ func within(dir, path string) bool {
 }
 
 // callKey identifies a call for the session approval map.
-func callKey(call ToolCall) string {
-	arg, ok := primaryArg(call.Name, call.Args)
-	if !ok {
+//
+// The key names the target of the call, not just the tool, so an approval
+// covers the file that was approved and not every file of that tool.
+func (p *Policy) callKey(call ToolCall) string {
+	scope := p.scopeOf(call)
+	if !scope.known || len(scope.targets) == 0 {
 		return call.Name
 	}
-	return call.Name + "\x00" + arg
+
+	parts := make([]string, 0, len(scope.targets))
+	for _, target := range scope.targets {
+		if target.resolved != "" {
+			parts = append(parts, target.resolved)
+			continue
+		}
+		parts = append(parts, target.raw)
+	}
+	return call.Name + "\x00" + strings.Join(parts, "\x00")
 }
 
-// ruleFor builds the allowlist rule that approves a call.
-func ruleFor(call ToolCall) Rule {
-	arg, ok := primaryArg(call.Name, call.Args)
-	if !ok {
-		return Rule{Tool: call.Name}
+// rulesFor builds the allowlist rules that approve a call.
+//
+// The rules are scoped to what was actually approved. A rule that cannot be
+// scoped would approve every future call of the tool, which for a write
+// tool means every file on the machine.
+func (p *Policy) rulesFor(call ToolCall) []Rule {
+	spec, known := toolScopes[call.Name]
+	if !known {
+		// The tool is not one of ours, so the rule can only name it.
+		return []Rule{{Tool: call.Name}}
 	}
-	return Rule{Tool: call.Name, Pattern: arg}
+
+	scope := p.scopeOf(call)
+	if !scope.known || len(scope.targets) == 0 {
+		return nil
+	}
+
+	if spec.kind == scopeCommand {
+		return []Rule{{Tool: call.Name, Pattern: scope.targets[0].raw}}
+	}
+
+	rules := make([]Rule, 0, len(scope.targets))
+	for _, target := range scope.targets {
+		pattern := target.resolved
+		if pattern == "" {
+			pattern = target.raw
+		}
+		rules = append(rules, Rule{Tool: call.Name, Pattern: pattern})
+	}
+	return rules
 }

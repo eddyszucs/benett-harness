@@ -49,6 +49,9 @@ type Options struct {
 	// PermissionMode overrides the configured permission mode. It is one
 	// of default, acceptEdits, plan or bypass.
 	PermissionMode string
+
+	// Prompt is the file that replaces the built-in system prompt.
+	Prompt string
 }
 
 // Run executes a benett session.
@@ -70,7 +73,26 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		WorkDir:       session.WorkDir,
 		Branch:        session.Branch,
 		ContextWindow: session.ContextWindow,
+		Preview:       toolPreview(session.Tools),
 	})
+}
+
+// toolPreview renders what a tool call would change.
+//
+// The tools that change files implement tools.Previewer; the others have
+// nothing to show, and the modal falls back to the arguments.
+func toolPreview(registry *tools.Registry) func(permission.ToolCall) (string, error) {
+	return func(call permission.ToolCall) (string, error) {
+		tool, ok := registry.Get(call.Name)
+		if !ok {
+			return "", fmt.Errorf("unknown tool: %s", call.Name)
+		}
+		previewer, ok := tool.(tools.Previewer)
+		if !ok {
+			return "", fmt.Errorf("%s has no preview", call.Name)
+		}
+		return previewer.Preview(call.Args)
+	}
 }
 
 // Session holds everything a run needs, already wired.
@@ -105,6 +127,9 @@ type Session struct {
 
 	// WorkDir is the directory the session runs in.
 	WorkDir string
+
+	// Prompt is the file that replaces the built-in system prompt.
+	Prompt string
 
 	// Branch is the git branch of the working directory, if any.
 	Branch string
@@ -150,17 +175,26 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
-	instructions, err := prompt.Instructions(paths.UserDir, paths.WorkDir)
+	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
 	if err != nil {
 		return nil, err
 	}
 
-	systemPrompt := prompt.System(prompt.Options{
-		WorkDir:      paths.WorkDir,
-		Model:        cfg.Model,
-		Instructions: instructions,
-		ToolNames:    registry.Names(),
+	environment := prompt.Detect(paths.WorkDir)
+
+	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
+	if err != nil {
+		return nil, err
+	}
+
+	systemPrompt, err := prompt.System(prompt.Options{
+		Environment: environment,
+		Files:       instructionFiles,
+		Template:    templatePath,
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	// The declared window of the configuration wins over the provider's
 	// own table: the configuration is what the user declared.
@@ -169,11 +203,21 @@ func Build(opts Options) (*Session, error) {
 		contextWindow = prov.ContextWindow(modelName)
 	}
 
+	// The static part of the prompt is the same from session to session,
+	// so it is a cache breakpoint; the environment behind it is not.
+	systemBlocks := []provider.SystemBlock{
+		{Text: systemPrompt.Static, Cacheable: true},
+	}
+	if systemPrompt.Dynamic != "" {
+		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: systemPrompt.Dynamic})
+	}
+
 	loop := agent.New(agent.Options{
 		Provider:     prov,
 		Tools:        registry,
 		Permission:   policy,
-		SystemPrompt: systemPrompt,
+		SystemPrompt: systemPrompt.Text(),
+		SystemBlocks: systemBlocks,
 		Model:        modelName,
 		MaxTurns:     cfg.Agent.MaxTurns,
 	})
@@ -183,13 +227,13 @@ func Build(opts Options) (*Session, error) {
 		Provider:      prov,
 		Tools:         registry,
 		Permission:    policy,
-		SystemPrompt:  systemPrompt,
+		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,
 		ContextWindow: contextWindow,
 		MaxTurns:      cfg.Agent.MaxTurns,
 		Model:         cfg.Model,
 		WorkDir:       paths.WorkDir,
-		Branch:        gitBranch(paths.WorkDir),
+		Branch:        environment.Branch,
 		Config:        cfg,
 		Paths:         paths,
 	}, nil
@@ -249,15 +293,22 @@ func buildTools(cfg config.Config) *tools.Registry {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
 	}
 
+	// The background tools read and stop the jobs of this shell tool, so
+	// they share its job table.
+	shell := tools.NewShell(timeout)
+
 	return tools.NewRegistry(
 		tools.NewReadFile(),
+		tools.NewReadFiles(),
 		tools.NewWriteFile(),
 		tools.NewEditFile(),
 		tools.NewApplyPatch(),
 		tools.NewLs(),
 		tools.NewGlob(),
 		tools.NewGrep(),
-		tools.NewShell(timeout),
+		shell,
+		tools.NewShellOutput(shell),
+		tools.NewShellStop(shell),
 	)
 }
 

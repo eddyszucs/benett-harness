@@ -49,6 +49,8 @@ Allowed types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`,
   `main`.
 - The PR must describe **what changed and why**, and how it was verified.
 - The PR title follows the same convention as a commit.
+- Neither the title nor the body may carry a path into your machine — see
+  [Nothing local in published text](#nothing-local-in-published-text).
 - CI must be green: `go vet`, unit tests, lint, and a build on
   windows/linux/mac.
 - **Squash merge.** The PR title becomes the commit subject.
@@ -238,6 +240,21 @@ Credentials never belong in this repository.
 If a credential was ever committed, it is burned — **rotate it first**, then
 remove it from the working tree. Deleting a line does not unpublish it from
 the git history.
+
+### Nothing local in published text
+
+A path into someone's machine does not belong in a published repository
+either. It is not a secret, but it tells every reader the layout of the
+author's computer.
+
+- No drive-letter path (`<drive>:\`), no user profile (`<drive>:\Users\<name>`),
+  no home directory (`/home/<name>`, `/Users/<name>`) and no UNC path in a
+  pull request title or body, a commit message, an issue, a release note or
+  a tracked file.
+- Write a relative path, or a placeholder: `<repo>`, `<test-project>`,
+  `<you>`.
+- CI runs a local-path scan over the tracked tree on every pull request.
+  It must pass.
 
 ## Reporting bugs
 

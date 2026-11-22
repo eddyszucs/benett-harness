@@ -83,6 +83,14 @@ func TestApplyPatchReportsAFailedHunk(t *testing.T) {
 	if !strings.Contains(err.Error(), "did not apply") {
 		t.Errorf("error = %q, want it to say the hunk did not apply", err)
 	}
+	// The error names the hunk and shows what it was looking for, so the
+	// model can fix the patch instead of guessing.
+	if !strings.Contains(err.Error(), "hunk 1") {
+		t.Errorf("error = %q, want it to name the hunk", err)
+	}
+	if !strings.Contains(err.Error(), "not in the file") {
+		t.Errorf("error = %q, want it to show the context the hunk expected", err)
+	}
 }
 
 func TestApplyPatchAddsAndDeletesFiles(t *testing.T) {

@@ -157,6 +157,30 @@ func TestCompleteRequestBody(t *testing.T) {
 			},
 		},
 		{
+			name: "the system blocks become one system message",
+			request: provider.Request{
+				Model: "anthropic/claude-sonnet-4-5",
+				SystemBlocks: []provider.SystemBlock{
+					{Text: "the rules", Cacheable: true},
+					{Text: "the environment"},
+				},
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "hi"}}}},
+			},
+			check: func(t *testing.T, body map[string]any) {
+				msgs := messages(t, body)
+				if len(msgs) != 2 {
+					t.Fatalf("got %d messages, want 2: %v", len(msgs), msgs)
+				}
+				first := msgs[0].(map[string]any)
+				if first["role"] != "system" {
+					t.Errorf("first role = %v, want system", first["role"])
+				}
+				if first["content"] != "the rulesthe environment" {
+					t.Errorf("first content = %v, want the blocks in order", first["content"])
+				}
+			},
+		},
+		{
 			name: "no system message when the prompt is empty",
 			request: provider.Request{
 				Model:    "anthropic/claude-sonnet-4-5",

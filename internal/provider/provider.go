@@ -11,7 +11,10 @@
 // (Streamer, ContextSizer).
 package provider
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // Role identifies who produced a message.
 type Role string
@@ -88,6 +91,20 @@ type ToolDefinition struct {
 	InputSchema map[string]any
 }
 
+// SystemBlock is one part of the system prompt.
+//
+// A block may be a cache breakpoint: the provider stores the prefix of the
+// request up to that block, and a later request that starts with the same
+// prefix is served from the cache instead of being read again.
+type SystemBlock struct {
+	// Text is the content of the block.
+	Text string
+
+	// Cacheable marks the block as a cache breakpoint. A provider that
+	// does not support caching ignores it.
+	Cacheable bool
+}
+
 // Request is a single model call.
 type Request struct {
 	// Model is the fully qualified model id, "provider/model".
@@ -96,6 +113,12 @@ type Request struct {
 	// System is the system prompt. It is a separate field rather than a
 	// message because the Anthropic format carries it out of band.
 	System string
+
+	// SystemBlocks is the system prompt as blocks. When it is empty, the
+	// System string is sent as one block. The blocks exist so that the
+	// static part of the prompt can be a cache breakpoint and the part
+	// that changes per session can sit behind it.
+	SystemBlocks []SystemBlock
 
 	// Messages is the conversation so far, oldest first.
 	Messages []Message
@@ -111,6 +134,19 @@ type Request struct {
 
 	// StopSequences are optional generation stop sequences.
 	StopSequences []string
+}
+
+// SystemText returns the whole system prompt as one string, whatever shape
+// it was built in.
+func (r Request) SystemText() string {
+	if len(r.SystemBlocks) == 0 {
+		return r.System
+	}
+	var b strings.Builder
+	for _, block := range r.SystemBlocks {
+		b.WriteString(block.Text)
+	}
+	return b.String()
 }
 
 // Usage is the token accounting of one call.

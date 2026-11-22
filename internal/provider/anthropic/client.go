@@ -186,7 +186,7 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		Model:         req.Model,
 		MaxTokens:     maxTokens,
 		Messages:      buildMessages(req.Messages),
-		System:        req.System,
+		System:        buildSystem(req),
 		Tools:         buildTools(req.Tools),
 		Temperature:   req.Temperature,
 		StopSequences: req.StopSequences,
@@ -198,6 +198,30 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		return nil, fmt.Errorf("anthropic: encode request: %w", err)
 	}
 	return payload, nil
+}
+
+// buildSystem encodes the system prompt.
+//
+// A prompt with one block is sent as a plain string, the way it was sent
+// before caching existed. A prompt with several blocks is sent as a list,
+// because that is the shape that carries the cache control.
+func buildSystem(req provider.Request) any {
+	if len(req.SystemBlocks) == 0 {
+		if req.System == "" {
+			return nil
+		}
+		return req.System
+	}
+
+	blocks := make([]wireSystemBlock, 0, len(req.SystemBlocks))
+	for _, block := range req.SystemBlocks {
+		wire := wireSystemBlock{Type: "text", Text: block.Text}
+		if block.Cacheable {
+			wire.CacheControl = &wireCacheControl{Type: "ephemeral"}
+		}
+		blocks = append(blocks, wire)
+	}
+	return blocks
 }
 
 // post performs the request and hands the response body to fn.

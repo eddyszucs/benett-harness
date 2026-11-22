@@ -203,6 +203,46 @@ func TestCompleteRequestBody(t *testing.T) {
 			},
 		},
 		{
+			name: "system blocks carry the cache control",
+			request: provider.Request{
+				Model: "claude-sonnet-4-5",
+				SystemBlocks: []provider.SystemBlock{
+					{Text: "the rules", Cacheable: true},
+					{Text: "the environment"},
+				},
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "hi"}}}},
+			},
+			check: func(t *testing.T, body map[string]any) {
+				list, ok := body["system"].([]any)
+				if !ok {
+					t.Fatalf("system is %T, want a list of blocks", body["system"])
+				}
+				if len(list) != 2 {
+					t.Fatalf("got %d blocks, want 2", len(list))
+				}
+
+				first := list[0].(map[string]any)
+				if first["text"] != "the rules" {
+					t.Errorf("the first block is %v, want the rules", first)
+				}
+				control, ok := first["cache_control"].(map[string]any)
+				if !ok {
+					t.Fatalf("the first block carries no cache control: %v", first)
+				}
+				if control["type"] != "ephemeral" {
+					t.Errorf("cache control = %v, want an ephemeral one", control)
+				}
+
+				second := list[1].(map[string]any)
+				if second["text"] != "the environment" {
+					t.Errorf("the second block is %v, want the environment", second)
+				}
+				if _, ok := second["cache_control"]; ok {
+					t.Errorf("the second block carries a cache control: %v", second)
+				}
+			},
+		},
+		{
 			name: "tool input is an object",
 			request: provider.Request{
 				Model: "claude-sonnet-4-5",

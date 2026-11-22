@@ -68,6 +68,7 @@ func main() {
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
+	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -102,6 +103,7 @@ func main() {
 		WorkDir:        *workDir,
 		Print:          task,
 		PermissionMode: *permissionMode,
+		Prompt:         *promptFile,
 	}
 
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {

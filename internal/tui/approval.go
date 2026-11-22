@@ -97,7 +97,8 @@ func (m *model) answerApproval(allow bool, scope permission.Scope) {
 // approvalBox renders the modal that asks the user about a tool call.
 //
 // The arguments are listed one per line: the decision is about what the
-// tool is going to touch.
+// tool is going to touch. A call that changes files also shows the change
+// itself, so the decision is made on the diff and not on the arguments.
 func (m *model) approvalBox(width int) []string {
 	call := m.approval.call
 
@@ -108,6 +109,14 @@ func (m *model) approvalBox(width int) []string {
 	for _, line := range argLines(call.Args) {
 		content = append(content, m.theme.dim.Render(line))
 	}
+
+	if preview := previewLines(m.approvalPreview, maxPreviewLines); len(preview) > 0 {
+		content = append(content, "")
+		for _, line := range preview {
+			content = append(content, m.theme.dim.Render(line))
+		}
+	}
+
 	content = append(content, "")
 	content = append(content,
 		m.theme.accent.Render("[y] allow once")+"  "+m.theme.accent.Render("[s] allow for this session"))
@@ -115,6 +124,41 @@ func (m *model) approvalBox(width int) []string {
 		m.theme.accent.Render("[a] allow always")+"  "+m.theme.accent.Render("[n] deny"))
 
 	return boxLines(m.theme.box, content, width)
+}
+
+// previewOf renders what the call would change.
+//
+// A call that cannot be previewed shows no diff: the modal still lists the
+// arguments, and the tool reports the problem itself when it runs.
+func (m *model) previewOf(call permission.ToolCall) string {
+	if m.opts.Preview == nil {
+		return ""
+	}
+	preview, err := m.opts.Preview(call)
+	if err != nil {
+		return ""
+	}
+	return preview
+}
+
+// maxPreviewLines is how many lines of the diff the modal shows.
+const maxPreviewLines = 12
+
+// previewLines returns the lines of a preview that fit in the modal.
+//
+// A preview is longer than a modal, so it is cut and the cut is announced:
+// a diff that stops in the middle without saying so reads as the whole
+// change.
+func previewLines(preview string, limit int) []string {
+	if strings.TrimSpace(preview) == "" {
+		return nil
+	}
+
+	lines := strings.Split(strings.TrimRight(preview, "\n"), "\n")
+	if len(lines) > limit {
+		lines = append(lines[:limit:limit], fmt.Sprintf("… [%d more lines]", len(lines)-limit))
+	}
+	return lines
 }
 
 // argLines renders the arguments of a tool call, one per line.

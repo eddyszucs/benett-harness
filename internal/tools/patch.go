@@ -202,6 +202,9 @@ type hunk struct {
 	before []string
 	// after is the content the hunk writes.
 	after []string
+	// raw is the hunk as it was written, with the markers of every line.
+	// The preview renders it as it is.
+	raw []string
 }
 
 // updateFile applies the hunks of an update operation and returns how many
@@ -226,8 +229,8 @@ func updateFile(path string, lines []string) (int, error) {
 	for i, h := range hunks {
 		index, ok := findHunk(fileLines, h, cursor)
 		if !ok {
-			return applied, fmt.Errorf("apply_patch: %s: hunk %d did not apply: the context was not found%s",
-				path, i+1, hunkHint(h))
+			return applied, fmt.Errorf("apply_patch: %s: hunk %d did not apply: the context was not found%s\n%s",
+				path, i+1, hunkHint(h), hunkExpectation(h))
 		}
 
 		rest := append([]string{}, fileLines[index+len(h.before):]...)
@@ -259,6 +262,32 @@ func hunkHint(h hunk) string {
 	return " (hint: " + h.hint + ")"
 }
 
+// hunkExpectation renders the context a hunk was looking for.
+//
+// The model cannot fix a hunk it cannot see, so the error says what the
+// hunk expected to find.
+func hunkExpectation(h hunk) string {
+	if len(h.before) == 0 {
+		return ""
+	}
+
+	const shown = 5
+	lines := h.before
+	suffix := ""
+	if len(lines) > shown {
+		lines = lines[:shown]
+		suffix = fmt.Sprintf("\n… [%d more expected lines]", len(h.before)-shown)
+	}
+
+	var b strings.Builder
+	b.WriteString("the hunk expected:\n")
+	for _, line := range lines {
+		b.WriteString("  " + line + "\n")
+	}
+	b.WriteString(strings.TrimSuffix(suffix, "\n"))
+	return b.String()
+}
+
 // parseHunks splits the body of an update operation into hunks.
 func parseHunks(lines []string) ([]hunk, error) {
 	var hunks []hunk
@@ -276,6 +305,8 @@ func parseHunks(lines []string) ([]hunk, error) {
 			// usually a stray line, not a change.
 			continue
 		}
+
+		current.raw = append(current.raw, line)
 
 		switch {
 		case strings.HasPrefix(line, "-"):

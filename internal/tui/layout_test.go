@@ -70,6 +70,31 @@ func TestViewFitsTheTerminal(t *testing.T) {
 			},
 		},
 		{
+			name: "the approval modal with a diff",
+			setup: func(m *model) {
+				m.approval = &approvalRequestMsg{
+					call: permission.ToolCall{
+						Name: "write_file",
+						Args: map[string]any{
+							"path":    "internal/app/app.go",
+							"content": "package app\n\nfunc Run() {}\n",
+						},
+					},
+					respond: make(chan approvalResponse, 1),
+				}
+				m.approvalPreview = strings.Join([]string{
+					"--- internal/app/app.go",
+					"+++ internal/app/app.go",
+					"@@ -1,3 +1,3 @@",
+					" package app",
+					"-func Run() {}",
+					"+func Run(ctx context.Context) {}",
+					" ",
+					" // end of the diff",
+				}, "\n")
+			},
+		},
+		{
 			name: "a wide character in the answer",
 			setup: func(m *model) {
 				m.conv.appendAssistant("日本語のテキストは1文字が2カラムを使うので、幅の計算を間違えると切れてしまいます。これはテスト用の長い行です。")
@@ -85,7 +110,7 @@ func TestViewFitsTheTerminal(t *testing.T) {
 			for _, height := range heights {
 				m := newTestModel(t)
 				m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-				m.opts.WorkDir = `F:\WorkSpace\benett-harness-test`
+				m.opts.WorkDir = `projects/benett-harness-test`
 				m.opts.Branch = "feat/benett-phase-1"
 				m.opts.ContextWindow = 1000000
 				m.Update(tea.WindowSizeMsg{Width: width, Height: height})
@@ -115,7 +140,7 @@ func TestViewFitsTheTerminal(t *testing.T) {
 func TestStatusBarKeepsTheHint(t *testing.T) {
 	m := newTestModel(t)
 	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-	m.opts.WorkDir = `F:\WorkSpace\benett-harness-test`
+	m.opts.WorkDir = `projects/benett-harness-test`
 	m.opts.Branch = "feat/benett-phase-1"
 	m.opts.ContextWindow = 1000000
 

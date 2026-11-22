@@ -407,7 +407,10 @@ func TestGrepCapsMatches(t *testing.T) {
 	if len(lines) != maxGrepMatches+1 {
 		t.Fatalf("got %d lines, want %d matches and a marker", len(lines), maxGrepMatches)
 	}
-	if want := "… [truncated at 100 matches]"; lines[maxGrepMatches] != want {
+	// The marker tells the model how to reach the matches that were left
+	// out, not only that there are more.
+	want := "… [100 matches shown, more follow: use offset=100 to see them]"
+	if lines[maxGrepMatches] != want {
 		t.Fatalf("marker is %q, want %q", lines[maxGrepMatches], want)
 	}
 }
