@@ -69,6 +69,16 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		return err
 	}
 
+	// The transcripts of the old sessions are removed here, and the
+	// count is reported: deleting the memory of a session is not
+	// something that happens quietly.
+	pruned, err := sess.Store.Prune(sess.Config.Sessions.MaxCount, sess.SessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "benett: %v\n", err)
+	} else if pruned > 0 {
+		fmt.Fprintf(stderr, "benett: removed %d old session transcripts\n", pruned)
+	}
+
 	// The transcript is closed when the session ends, so a transcript
 	// that is read later tells a finished session from one that died.
 	defer func() {

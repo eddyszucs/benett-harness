@@ -200,6 +200,77 @@ func (s *Store) List() ([]string, error) {
 	return ids, nil
 }
 
+// Prune removes the transcripts that are beyond the number that is kept.
+//
+// The oldest transcripts go first, and the session that is open is never
+// one of them: a running session cannot be pruned under its own feet.
+//
+// A count of zero or less keeps every transcript. The memory of a
+// session belongs to the user, and the harness does not delete it
+// unless it was told how much of it to keep.
+func (s *Store) Prune(keep int, protect string) (int, error) {
+	if keep <= 0 {
+		return 0, nil
+	}
+
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("session: list the sessions in %s: %w", s.dir, err)
+	}
+
+	type transcript struct {
+		id      string
+		modTime time.Time
+	}
+
+	var list []transcript
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, transcriptSuffix) {
+			continue
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		list = append(list, transcript{
+			id:      strings.TrimSuffix(name, transcriptSuffix),
+			modTime: info.ModTime(),
+		})
+	}
+
+	if len(list) <= keep {
+		return 0, nil
+	}
+
+	// The oldest first: the session that was written last is the one
+	// that was worked on last.
+	sort.Slice(list, func(i, j int) bool { return list[i].modTime.Before(list[j].modTime) })
+
+	removed := 0
+	for i := 0; i < len(list)-keep; i++ {
+		if list[i].id == protect {
+			continue
+		}
+		if err := os.Remove(s.Path(list[i].id)); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return removed, fmt.Errorf("session: remove the transcript %s: %w", list[i].id, err)
+		}
+		removed++
+	}
+
+	return removed, nil
+}
+
 // Latest returns the identifier of the most recent session.
 //
 // It is what a bare --resume means: continue where the last session

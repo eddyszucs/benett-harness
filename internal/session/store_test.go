@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -313,6 +314,148 @@ func TestReopenContinuesTheTranscript(t *testing.T) {
 		if ev.Seq != i+1 {
 			t.Errorf("event %d has the sequence %d, want %d", i, ev.Seq, i+1)
 		}
+	}
+}
+
+func TestPruneRemovesTheOldestTranscripts(t *testing.T) {
+	store := testStore(t)
+
+	var ids []string
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("20261122-15300%d-a3f1", i)
+		ids = append(ids, id)
+
+		writer := writeEvents(t, store, id, nil)
+		if err := writer.Close("completed"); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		// The transcripts are ordered by the time they were written.
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	removed, err := store.Prune(3, "")
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 2 {
+		t.Errorf("Prune removed %d transcripts, want 2", removed)
+	}
+
+	kept, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(kept) != 3 {
+		t.Fatalf("the store holds %d transcripts, want 3", len(kept))
+	}
+	for _, id := range kept {
+		if id == ids[0] || id == ids[1] {
+			t.Errorf("the transcript %q was not removed", id)
+		}
+	}
+}
+
+func TestPruneNeverRemovesTheOpenSession(t *testing.T) {
+	store := testStore(t)
+
+	writer := writeEvents(t, store, "20261122-153000-a3f1", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	writer = writeEvents(t, store, "20261122-153001-b2c2", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	writer = writeEvents(t, store, "20261122-153002-c3d3", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	writer = writeEvents(t, store, "20261122-153003-d4d4", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The open session is the oldest one. It stays, even though it is
+	// beyond the count: a running session cannot be pruned under its
+	// own feet. The next oldest one goes.
+	removed, err := store.Prune(2, "20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("Prune removed %d transcripts, want 1", removed)
+	}
+
+	kept, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(kept) != 3 {
+		t.Fatalf("the store holds %d transcripts, want 3", len(kept))
+	}
+	if kept[0] != "20261122-153000-a3f1" {
+		t.Errorf("the store holds %q, want the open session to survive", kept[0])
+	}
+	if kept[1] != "20261122-153002-c3d3" {
+		t.Errorf("the store holds %q, want the transcript that was written next to be gone", kept[1])
+	}
+}
+
+func TestPruneKeepsEverythingWhenTheCountIsNotPositive(t *testing.T) {
+	store := testStore(t)
+
+	for i := 0; i < 3; i++ {
+		writer := writeEvents(t, store, fmt.Sprintf("20261122-15300%d-a3f1", i), nil)
+		if err := writer.Close("completed"); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+
+	removed, err := store.Prune(0, "")
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 0 {
+		t.Errorf("Prune removed %d transcripts, want none", removed)
+	}
+
+	removed, err = store.Prune(-1, "")
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 0 {
+		t.Errorf("Prune removed %d transcripts, want none", removed)
+	}
+
+	kept, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(kept) != 3 {
+		t.Errorf("the store holds %d transcripts, want 3", len(kept))
+	}
+}
+
+func TestPruneDoesNothingWhenThereIsNothingToRemove(t *testing.T) {
+	store := testStore(t)
+
+	writer := writeEvents(t, store, "20261122-153000-a3f1", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	removed, err := store.Prune(10, "")
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 0 {
+		t.Errorf("Prune removed %d transcripts, want none", removed)
 	}
 }
 
