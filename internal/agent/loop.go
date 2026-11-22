@@ -12,11 +12,49 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
 // DefaultMaxTurns caps how many model round-trips one request may take.
 const DefaultMaxTurns = 25
+
+// Recorder persists the events of a session.
+//
+// The recorder is the transcript: it is written after every event, so a
+// session that dies keeps the work that came before the crash. It may be
+// nil, and a session without a recorder is a session that is not persisted.
+type Recorder interface {
+	// Record appends an event to the transcript.
+	Record(ev session.Event) error
+}
+
+// CompactionSink is an optional interface an event sink may implement.
+//
+// It is not part of provider.EventSink: a compaction is not model output,
+// it is something the session did, and a sink that does not care about it
+// is not broken.
+type CompactionSink interface {
+	// Compacted reports that the head of the conversation was summarized.
+	Compacted(replaced, kept int)
+}
+
+// History is a conversation restored from a transcript.
+//
+// It carries what a resumed session needs to pick up where the previous
+// one stopped: the messages, what the session cost so far, and the
+// measured size of the context.
+type History struct {
+	// Messages are the messages of the previous session.
+	Messages []provider.Message
+
+	// Usage is the token accounting of the previous session.
+	Usage provider.Usage
+
+	// ContextTokens is the measured size of the context of the previous
+	// session. Zero when the session never called a model.
+	ContextTokens int
+}
 
 // Options configures a Loop.
 type Options struct {
@@ -37,6 +75,9 @@ type Options struct {
 	// Sink receives the events of the run.
 	Sink provider.EventSink
 
+	// Recorder persists the events of the session. It may be nil.
+	Recorder Recorder
+
 	// SystemPrompt is the system prompt sent with every request.
 	SystemPrompt string
 
@@ -51,6 +92,23 @@ type Options struct {
 	// MaxTurns caps the round-trips of one request. Zero means
 	// DefaultMaxTurns.
 	MaxTurns int
+
+	// ContextWindow is the context window of the model in tokens. It
+	// drives the compaction trigger. Zero means the session is never
+	// compacted.
+	ContextWindow int
+
+	// CompactionThreshold is the fraction of the context window that
+	// triggers a compaction. Zero means DefaultCompactionThreshold.
+	CompactionThreshold float64
+
+	// KeepTail is the number of messages kept verbatim after a
+	// compaction. Zero means DefaultKeepTail.
+	KeepTail int
+
+	// CompactionPrompt is the file that replaces the built-in
+	// compaction prompt. Empty means the built-in one.
+	CompactionPrompt string
 }
 
 // Loop runs requests against a model.
@@ -60,13 +118,23 @@ type Loop struct {
 	permission permission.Manager
 	approver   permission.Approver
 	sink       provider.EventSink
+	recorder   Recorder
 
-	systemPrompt string
-	systemBlocks []provider.SystemBlock
-	model        string
-	maxTurns     int
+	systemPrompt     string
+	systemBlocks     []provider.SystemBlock
+	model            string
+	maxTurns         int
+	contextWindow    int
+	threshold        float64
+	keepTail         int
+	minGrowth        int
+	compactionPrompt string
 
 	messages []provider.Message
+
+	usage          provider.Usage
+	contextTokens  int
+	lastCompaction int
 }
 
 // New returns a Loop.
@@ -76,16 +144,32 @@ func New(opts Options) *Loop {
 		maxTurns = DefaultMaxTurns
 	}
 
+	threshold := opts.CompactionThreshold
+	if threshold <= 0 {
+		threshold = DefaultCompactionThreshold
+	}
+
+	keepTail := opts.KeepTail
+	if keepTail <= 0 {
+		keepTail = DefaultKeepTail
+	}
+
 	return &Loop{
-		provider:     opts.Provider,
-		tools:        opts.Tools,
-		permission:   opts.Permission,
-		approver:     opts.Approver,
-		sink:         opts.Sink,
-		systemPrompt: opts.SystemPrompt,
-		systemBlocks: opts.SystemBlocks,
-		model:        opts.Model,
-		maxTurns:     maxTurns,
+		provider:         opts.Provider,
+		tools:            opts.Tools,
+		permission:       opts.Permission,
+		approver:         opts.Approver,
+		sink:             opts.Sink,
+		recorder:         opts.Recorder,
+		systemPrompt:     opts.SystemPrompt,
+		systemBlocks:     opts.SystemBlocks,
+		model:            opts.Model,
+		maxTurns:         maxTurns,
+		contextWindow:    opts.ContextWindow,
+		threshold:        threshold,
+		keepTail:         keepTail,
+		minGrowth:        opts.ContextWindow / 10,
+		compactionPrompt: opts.CompactionPrompt,
 	}
 }
 
@@ -115,6 +199,33 @@ func (l *Loop) Messages() []provider.Message {
 	return out
 }
 
+// Usage returns the token accounting of the session so far.
+//
+// It is the sum of the accounting of every call the session made, and it
+// is what the status bar shows as the spend of the session.
+func (l *Loop) Usage() provider.Usage {
+	return l.usage
+}
+
+// ContextTokens returns the measured size of the context.
+//
+// The number comes from the provider: it is the input size of the last
+// call, which is the size of the context that produced it.
+func (l *Loop) ContextTokens() int {
+	return l.contextTokens
+}
+
+// Restore puts a conversation back into the loop.
+//
+// A resumed session continues the previous one: the messages come back,
+// the token accounting comes back, and so does the measurement of the
+// context, so the compaction trigger knows where the session stands.
+func (l *Loop) Restore(history History) {
+	l.messages = append(l.messages, history.Messages...)
+	l.usage = history.Usage
+	l.contextTokens = history.ContextTokens
+}
+
 // Reset clears the conversation.
 func (l *Loop) Reset() {
 	l.messages = nil
@@ -135,7 +246,20 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		Content: []provider.Content{{Type: provider.BlockText, Text: prompt}},
 	})
 
+	if err := l.record(session.Event{
+		Type:    session.EventUserMessage,
+		Message: &session.MessageInfo{Blocks: []string{prompt}},
+	}); err != nil {
+		return nil, err
+	}
+
 	for turn := 0; turn < l.maxTurns; turn++ {
+		// The context is measured, not guessed, and the compaction
+		// happens before the call that would not fit.
+		if err := l.compactIfNeeded(ctx); err != nil {
+			return nil, err
+		}
+
 		req := provider.Request{
 			Model:        l.model,
 			System:       l.systemPrompt,
@@ -149,10 +273,30 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			return nil, err
 		}
 
+		l.usage.InputTokens += resp.Usage.TotalInputTokens()
+		l.usage.OutputTokens += resp.Usage.OutputTokens
+		l.contextTokens = resp.Usage.TotalInputTokens()
+
+		content := normalizeContent(resp.Content)
 		l.messages = append(l.messages, provider.Message{
 			Role:    provider.RoleAssistant,
-			Content: resp.Content,
+			Content: content,
 		})
+
+		if err := l.record(session.Event{
+			Type: session.EventAssistantMessage,
+			Message: &session.MessageInfo{
+				Blocks: textBlocks(content),
+				Usage: &session.Usage{
+					Input:         resp.Usage.TotalInputTokens(),
+					Output:        resp.Usage.OutputTokens,
+					CacheRead:     resp.Usage.CacheReadTokens,
+					CacheCreation: resp.Usage.CacheCreationTokens,
+				},
+			},
+		}); err != nil {
+			return nil, err
+		}
 
 		calls := resp.ToolCalls()
 		if len(calls) == 0 {
@@ -201,22 +345,49 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 	results := make([]provider.Message, 0, len(calls))
 
 	for _, call := range calls {
+		// The call is recorded before it runs: the transcript says
+		// what the model asked for, even when the session dies in the
+		// middle of the tool.
+		if err := l.record(session.Event{
+			Type: session.EventToolCall,
+			Tool: &session.ToolInfo{
+				ID:    call.ID,
+				Name:  call.Name,
+				Input: call.Input,
+			},
+		}); err != nil {
+			return nil, err
+		}
+
 		decision, err := l.decide(ctx, call)
 		if err != nil {
 			return nil, err
 		}
 
 		if decision == permission.Deny {
-			results = append(results, l.result(call, "permission denied: "+call.Name, true))
+			result := l.result(call, "permission denied: "+call.Name, true)
+			if err := l.recordToolResult(call, result); err != nil {
+				return nil, err
+			}
+			results = append(results, result)
 			continue
 		}
 
 		output, err := l.runTool(ctx, call)
 		if err != nil {
-			results = append(results, l.result(call, err.Error(), true))
+			result := l.result(call, err.Error(), true)
+			if err := l.recordToolResult(call, result); err != nil {
+				return nil, err
+			}
+			results = append(results, result)
 			continue
 		}
-		results = append(results, l.result(call, output, false))
+
+		result := l.result(call, output, false)
+		if err := l.recordToolResult(call, result); err != nil {
+			return nil, err
+		}
+		results = append(results, result)
 	}
 
 	return results, nil
@@ -292,6 +463,37 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 	}
 }
 
+// recordToolResult records the outcome of a tool call.
+//
+// The call itself was recorded before the tool ran, so the transcript says
+// what was attempted even when the session died in the middle of it.
+func (l *Loop) recordToolResult(call provider.Content, result provider.Message) error {
+	if len(result.Content) == 0 {
+		return nil
+	}
+
+	return l.record(session.Event{
+		Type: session.EventToolResult,
+		Tool: &session.ToolInfo{
+			ID:      call.ID,
+			Name:    call.Name,
+			Output:  result.Content[0].Text,
+			IsError: result.Content[0].IsError,
+		},
+	})
+}
+
+// record appends an event to the transcript.
+//
+// A session that cannot be written is a session that is not remembered, and
+// the run fails loudly rather than pretending the work was saved.
+func (l *Loop) record(ev session.Event) error {
+	if l.recorder == nil {
+		return nil
+	}
+	return l.recorder.Record(ev)
+}
+
 // toolDefinitions describes the registered tools to the model.
 func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 	if l.tools == nil {
@@ -308,4 +510,44 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 		})
 	}
 	return defs
+}
+
+// normalizeContent returns the content of an assistant turn in the order
+// the conversation uses: the text first, then the tool calls.
+//
+// The transcript records the text of a turn and its tool calls as separate
+// events, and the rebuild puts the text back before the tool calls. The
+// live conversation has to use the same order, or a resumed session would
+// not be the conversation the live one had.
+func normalizeContent(content []provider.Content) []provider.Content {
+	out := make([]provider.Content, 0, len(content))
+
+	for _, c := range content {
+		if c.Type == provider.BlockText {
+			out = append(out, c)
+		}
+	}
+	for _, c := range content {
+		if c.Type == provider.BlockToolUse {
+			out = append(out, c)
+		}
+	}
+	for _, c := range content {
+		if c.Type != provider.BlockText && c.Type != provider.BlockToolUse {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// textBlocks returns the text blocks of the content of a turn.
+func textBlocks(content []provider.Content) []string {
+	var blocks []string
+	for _, c := range content {
+		if c.Type == provider.BlockText && c.Text != "" {
+			blocks = append(blocks, c.Text)
+		}
+	}
+	return blocks
 }
