@@ -116,6 +116,10 @@ func SaveAllowlist(path string, list Allowlist) error {
 }
 
 // parseRule parses a "tool(pattern)" rule string.
+//
+// The pattern runs from the first "(" to the last ")", so a path that
+// contains a parenthesis — "C:\Program Files (x86)\app.exe" — survives the
+// round trip instead of splitting the rule in two.
 func parseRule(s string) (Rule, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -126,54 +130,17 @@ func parseRule(s string) (Rule, error) {
 	if open < 0 {
 		return Rule{Tool: s}, nil
 	}
-	if !strings.HasSuffix(s, ")") {
+	close := strings.LastIndex(s, ")")
+	if close < open {
 		return Rule{}, fmt.Errorf("parse allowlist: malformed rule %q", s)
 	}
 
 	tool := strings.TrimSpace(s[:open])
-	pattern := s[open+1 : len(s)-1]
+	pattern := s[open+1 : close]
 	if tool == "" {
 		return Rule{}, fmt.Errorf("parse allowlist: malformed rule %q", s)
 	}
 	return Rule{Tool: tool, Pattern: pattern}, nil
-}
-
-// primaryArg returns the argument a rule pattern is matched against.
-func primaryArg(tool string, args map[string]any) (string, bool) {
-	switch tool {
-	case "read_file", "write_file", "edit_file", "apply_patch":
-		v, ok := args["path"].(string)
-		return v, ok
-	case "shell":
-		v, ok := args["command"].(string)
-		return v, ok
-	default:
-		return "", false
-	}
-}
-
-// matches reports whether the rule matches the call.
-//
-// A rule without a pattern matches every call to the tool. A rule with a
-// pattern matches when the tool's primary argument matches it: path
-// semantics for the file tools, wildcard semantics for the shell.
-func (r Rule) matches(call ToolCall) bool {
-	if r.Tool != call.Name {
-		return false
-	}
-	if r.Pattern == "" {
-		return true
-	}
-
-	arg, ok := primaryArg(call.Name, call.Args)
-	if !ok {
-		return false
-	}
-
-	if call.Name == "shell" {
-		return matchWildcard(r.Pattern, arg)
-	}
-	return matchPath(r.Pattern, arg)
 }
 
 // pathPatternRE converts a path glob into a regular expression.
