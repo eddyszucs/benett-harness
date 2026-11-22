@@ -151,8 +151,36 @@ func (r Request) SystemText() string {
 
 // Usage is the token accounting of one call.
 type Usage struct {
-	InputTokens  int
+	// InputTokens is the number of input tokens that were not read from
+	// the cache.
+	InputTokens int
+
+	// OutputTokens is the number of tokens the model produced.
 	OutputTokens int
+
+	// CacheReadTokens is the number of input tokens that were served
+	// from the cache.
+	//
+	// The Anthropic format counts them apart from the input tokens, so
+	// a call whose prefix was cached reports only the new tokens here.
+	// A format that counts the whole prompt reports them in
+	// InputTokens and leaves these at zero.
+	CacheReadTokens int
+
+	// CacheCreationTokens is the number of input tokens that were
+	// written to the cache.
+	CacheCreationTokens int
+}
+
+// TotalInputTokens returns the size of the whole input of the call.
+//
+// It is the size of the context the call carried: the tokens that were
+// read from the cache, the tokens that were written to it and the tokens
+// that were neither. The measurement of the context is this number and
+// not the input tokens alone, or a session whose prefix is cached would
+// look empty.
+func (u Usage) TotalInputTokens() int {
+	return u.InputTokens + u.CacheReadTokens + u.CacheCreationTokens
 }
 
 // Response is what the model returned.

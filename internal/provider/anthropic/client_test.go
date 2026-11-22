@@ -721,6 +721,75 @@ func TestStream(t *testing.T) {
 	}
 }
 
+// TestStreamMeasuresTheContext checks the measurement of the size of the
+// context, which is what drives the compaction.
+//
+// The Anthropic format reports the input size in message_start. Other
+// endpoints of the same shape report it in message_delta and send zeroes
+// in message_start. Both have to end up with the real number: without it
+// the context cannot be measured and the session never compacts.
+func TestStreamMeasuresTheContext(t *testing.T) {
+	tests := []struct {
+		name  string
+		lines []string
+		want  provider.Usage
+	}{
+		{
+			name: "the input size in message_start",
+			lines: []string{
+				`data: {"type":"message_start","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":205,"output_tokens":0}}}`,
+				``,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":13}}`,
+				``,
+			},
+			want: provider.Usage{InputTokens: 205, OutputTokens: 13},
+		},
+		{
+			name: "the input size in message_delta",
+			lines: []string{
+				`data: {"type":"message_start","message":{"model":"MiniMax-M3.1-Flash","usage":{"input_tokens":0,"output_tokens":0}}}`,
+				``,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":205,"output_tokens":13}}`,
+				``,
+			},
+			want: provider.Usage{InputTokens: 205, OutputTokens: 13},
+		},
+		{
+			name: "the input size in both",
+			lines: []string{
+				`data: {"type":"message_start","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":0}}}`,
+				``,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":205,"output_tokens":13}}`,
+				``,
+			},
+			want: provider.Usage{InputTokens: 205, OutputTokens: 13},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("content-type", "text/event-stream")
+				for _, line := range tt.lines {
+					fmt.Fprintln(w, line)
+				}
+			}))
+			defer srv.Close()
+
+			sink := &recordingSink{}
+			client := testClient("secret-key", srv.URL)
+			resp, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+
+			if resp.Usage != tt.want {
+				t.Errorf("usage = %+v, want %+v", resp.Usage, tt.want)
+			}
+		})
+	}
+}
+
 func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 	events := []string{
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"read_file","input":{}}}`,
