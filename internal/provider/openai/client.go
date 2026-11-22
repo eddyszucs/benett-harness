@@ -292,11 +292,14 @@ func truncate(s string, max int) string {
 // The format has no system field: the system prompt is the first
 // message. A tool result is a message of its own, carrying the id of the
 // call it answers.
+//
+// The format has no cache control either, so the blocks of the system
+// prompt are sent as one system message.
 func buildMessages(req provider.Request) ([]wireMessage, error) {
 	out := make([]wireMessage, 0, len(req.Messages)+1)
 
-	if req.System != "" {
-		out = append(out, wireMessage{Role: "system", Content: stringPtr(req.System)})
+	if system := req.SystemText(); system != "" {
+		out = append(out, wireMessage{Role: "system", Content: stringPtr(system)})
 	}
 
 	for _, msg := range req.Messages {

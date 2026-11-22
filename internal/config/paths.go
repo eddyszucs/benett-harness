@@ -83,3 +83,16 @@ func (p Paths) LocalAllowlistFile() string {
 func (p Paths) SessionsDir() string {
 	return filepath.Join(p.UserDir, "sessions")
 }
+
+// PromptsDir returns the directory holding the prompts the user replaced.
+//
+// A file in this directory replaces a built-in prompt: system.md replaces
+// the system prompt.
+func (p Paths) PromptsDir() string {
+	return filepath.Join(p.UserDir, "prompts")
+}
+
+// UserPromptFile returns the path of the user replacement of a prompt.
+func (p Paths) UserPromptFile(name string) string {
+	return filepath.Join(p.PromptsDir(), name+".md")
+}

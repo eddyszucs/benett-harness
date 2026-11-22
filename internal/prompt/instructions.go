@@ -13,37 +13,55 @@ import (
 // projects written for Claude Code usually keep their rules there.
 var InstructionFileNames = []string{"AGENTS.md", "CLAUDE.md"}
 
-// MaxInstructionBytes caps the size of the assembled instruction chain.
+// MaxInstructionBytes caps the size of one instruction file.
 //
 // A project's instruction file can grow without limit; the prompt budget
 // cannot. Truncating is loud on purpose: the model has to know the rules
 // were cut.
 const MaxInstructionBytes = 100 * 1024
 
-// Instructions assembles the instruction chain for a working directory.
+// InstructionFile is one file of the instruction chain.
+type InstructionFile struct {
+	// Path is the path of the file.
+	Path string
+
+	// Content is the content of the file.
+	Content string
+
+	// Global reports whether the file is a user file rather than a
+	// project file. The user files apply to every project; the project
+	// files apply to the one the session runs in.
+	Global bool
+}
+
+// Files assembles the instruction chain of a working directory.
 //
 // The chain is the global file in the user directory, then the files of
 // every directory from the filesystem root down to the working directory.
 // Nearest wins, so the deepest file has the last word.
-func Instructions(userDir, workDir string) (string, error) {
-	var parts []string
+//
+// The files are kept apart instead of being concatenated: each one goes
+// into its own tag in the prompt, so the model can tell which rule came
+// from where.
+func Files(userDir, workDir string) ([]InstructionFile, error) {
+	var files []InstructionFile
 
 	if userDir != "" {
 		for _, name := range InstructionFileNames {
 			global := filepath.Join(userDir, name)
 			content, err := readInstructionFile(global)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			if content != "" {
-				parts = append(parts, section(global, content))
+				files = append(files, InstructionFile{Path: global, Content: content, Global: true})
 			}
 		}
 	}
 
 	dirs, err := ancestorDirs(workDir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	for _, dir := range dirs {
@@ -51,15 +69,36 @@ func Instructions(userDir, workDir string) (string, error) {
 			path := filepath.Join(dir, name)
 			content, err := readInstructionFile(path)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			if content != "" {
-				parts = append(parts, section(path, content))
+				files = append(files, InstructionFile{Path: path, Content: content})
 			}
 		}
 	}
 
-	return join(parts), nil
+	return files, nil
+}
+
+// ProjectFiles returns the instruction files of the project.
+func ProjectFiles(files []InstructionFile) []InstructionFile {
+	return filterFiles(files, false)
+}
+
+// UserFiles returns the instruction files of the user.
+func UserFiles(files []InstructionFile) []InstructionFile {
+	return filterFiles(files, true)
+}
+
+// filterFiles returns the files of one scope.
+func filterFiles(files []InstructionFile, global bool) []InstructionFile {
+	var out []InstructionFile
+	for _, file := range files {
+		if file.Global == global {
+			out = append(out, file)
+		}
+	}
+	return out
 }
 
 // ancestorDirs returns the directory chain from the root down to workDir.
@@ -98,26 +137,23 @@ func readInstructionFile(path string) (string, error) {
 		}
 		return "", fmt.Errorf("read instructions %s: %w", path, err)
 	}
-	return string(data), nil
+
+	content := string(data)
+	if len(content) > MaxInstructionBytes {
+		truncated := content[:MaxInstructionBytes]
+		return truncated + fmt.Sprintf("\n\n… [instructions truncated at %d bytes]", MaxInstructionBytes), nil
+	}
+	return content, nil
 }
 
-// section renders one instruction file as a labeled block.
-func section(path, content string) string {
-	return fmt.Sprintf("### %s\n\n%s", path, strings.TrimRight(content, "\n"))
-}
-
-// join concatenates the sections and truncates the chain when it is too
-// long.
-func join(parts []string) string {
-	if len(parts) == 0 {
-		return ""
+// Instructions renders the instruction chain as one block of text.
+//
+// It is the flat form of the chain, for the callers that do not care where
+// a rule came from.
+func Instructions(files []InstructionFile) string {
+	var parts []string
+	for _, file := range files {
+		parts = append(parts, fmt.Sprintf("### %s\n\n%s", file.Path, strings.TrimRight(file.Content, "\n")))
 	}
-
-	out := strings.Join(parts, "\n\n")
-	if len(out) <= MaxInstructionBytes {
-		return out
-	}
-
-	truncated := out[:MaxInstructionBytes]
-	return truncated + fmt.Sprintf("\n\n… [instructions truncated at %d bytes]", MaxInstructionBytes)
+	return strings.Join(parts, "\n\n")
 }

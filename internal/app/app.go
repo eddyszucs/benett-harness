@@ -49,6 +49,9 @@ type Options struct {
 	// PermissionMode overrides the configured permission mode. It is one
 	// of default, acceptEdits, plan or bypass.
 	PermissionMode string
+
+	// Prompt is the file that replaces the built-in system prompt.
+	Prompt string
 }
 
 // Run executes a benett session.
@@ -172,17 +175,26 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
-	instructions, err := prompt.Instructions(paths.UserDir, paths.WorkDir)
+	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
 	if err != nil {
 		return nil, err
 	}
 
-	systemPrompt := prompt.System(prompt.Options{
-		WorkDir:      paths.WorkDir,
-		Model:        cfg.Model,
-		Instructions: instructions,
-		ToolNames:    registry.Names(),
+	environment := prompt.Detect(paths.WorkDir)
+
+	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
+	if err != nil {
+		return nil, err
+	}
+
+	systemPrompt, err := prompt.System(prompt.Options{
+		Environment: environment,
+		Files:       instructionFiles,
+		Template:    templatePath,
 	})
+	if err != nil {
+		return nil, err
+	}
 
 	// The declared window of the configuration wins over the provider's
 	// own table: the configuration is what the user declared.
@@ -191,11 +203,21 @@ func Build(opts Options) (*Session, error) {
 		contextWindow = prov.ContextWindow(modelName)
 	}
 
+	// The static part of the prompt is the same from session to session,
+	// so it is a cache breakpoint; the environment behind it is not.
+	systemBlocks := []provider.SystemBlock{
+		{Text: systemPrompt.Static, Cacheable: true},
+	}
+	if systemPrompt.Dynamic != "" {
+		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: systemPrompt.Dynamic})
+	}
+
 	loop := agent.New(agent.Options{
 		Provider:     prov,
 		Tools:        registry,
 		Permission:   policy,
-		SystemPrompt: systemPrompt,
+		SystemPrompt: systemPrompt.Text(),
+		SystemBlocks: systemBlocks,
 		Model:        modelName,
 		MaxTurns:     cfg.Agent.MaxTurns,
 	})
@@ -205,13 +227,13 @@ func Build(opts Options) (*Session, error) {
 		Provider:      prov,
 		Tools:         registry,
 		Permission:    policy,
-		SystemPrompt:  systemPrompt,
+		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,
 		ContextWindow: contextWindow,
 		MaxTurns:      cfg.Agent.MaxTurns,
 		Model:         cfg.Model,
 		WorkDir:       paths.WorkDir,
-		Branch:        gitBranch(paths.WorkDir),
+		Branch:        environment.Branch,
 		Config:        cfg,
 		Paths:         paths,
 	}, nil

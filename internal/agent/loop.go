@@ -40,6 +40,11 @@ type Options struct {
 	// SystemPrompt is the system prompt sent with every request.
 	SystemPrompt string
 
+	// SystemBlocks is the system prompt as blocks. When it is not empty
+	// it replaces SystemPrompt, and the blocks may carry a cache
+	// breakpoint for the part of the prompt that does not change.
+	SystemBlocks []provider.SystemBlock
+
 	// Model is the model id sent with every request.
 	Model string
 
@@ -57,6 +62,7 @@ type Loop struct {
 	sink       provider.EventSink
 
 	systemPrompt string
+	systemBlocks []provider.SystemBlock
 	model        string
 	maxTurns     int
 
@@ -77,6 +83,7 @@ func New(opts Options) *Loop {
 		approver:     opts.Approver,
 		sink:         opts.Sink,
 		systemPrompt: opts.SystemPrompt,
+		systemBlocks: opts.SystemBlocks,
 		model:        opts.Model,
 		maxTurns:     maxTurns,
 	}
@@ -130,10 +137,11 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 
 	for turn := 0; turn < l.maxTurns; turn++ {
 		req := provider.Request{
-			Model:    l.model,
-			System:   l.systemPrompt,
-			Messages: l.messages,
-			Tools:    l.toolDefinitions(),
+			Model:        l.model,
+			System:       l.systemPrompt,
+			SystemBlocks: l.systemBlocks,
+			Messages:     l.messages,
+			Tools:        l.toolDefinitions(),
 		}
 
 		resp, err := l.call(ctx, req)
