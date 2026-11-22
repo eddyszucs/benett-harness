@@ -1,0 +1,117 @@
+package session
+
+import "regexp"
+
+// Redacted is what a credential is replaced with.
+//
+// The marker says that something was there, so a reader of the transcript
+// knows the value was removed on purpose and does not read the absence as
+// a fact about the world.
+const Redacted = "[REDACTED]"
+
+// credentialPatterns are the credential shapes the transcript never stores.
+//
+// They mirror the patterns of scripts/secret-scan.sh: the same shapes the
+// repository refuses to publish are the shapes a transcript refuses to keep.
+// The list is deliberately high-signal, so an ordinary sentence that talks
+// about keys is not mangled.
+var credentialPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{16,}`),
+	regexp.MustCompile(`sk-cp-[A-Za-z0-9_-]{20,}`),
+	regexp.MustCompile(`sk-or-v1-[A-Za-z0-9]{16,}`),
+	regexp.MustCompile(`sk-proj-[A-Za-z0-9_-]{16,}`),
+	regexp.MustCompile(`ghp_[A-Za-z0-9]{30,}`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
+	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+	regexp.MustCompile(`AIza[0-9A-Za-z_-]{30,}`),
+	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+	regexp.MustCompile(`Bearer [A-Za-z0-9._~+/=-]{24,}`),
+}
+
+// Redact replaces the credential-shaped strings of a text.
+//
+// The function is applied to everything the transcript stores: the
+// arguments of a tool call, the output of a tool, the text of a message and
+// the summary of a compaction. A secret that reaches the transcript through
+// the output of a tool is as much a secret as one that reaches it through
+// an argument.
+func Redact(text string) string {
+	if text == "" {
+		return text
+	}
+
+	for _, pattern := range credentialPatterns {
+		if !pattern.MatchString(text) {
+			continue
+		}
+		text = pattern.ReplaceAllString(text, Redacted)
+	}
+	return text
+}
+
+// redactValue returns a copy of a value with every string in it redacted.
+//
+// The copy matters: the transcript may not change the value the model gets
+// to see, and the live conversation keeps the real text.
+func redactValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return Redact(v)
+
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = redactValue(item)
+		}
+		return out
+
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = redactValue(item)
+		}
+		return out
+
+	case []string:
+		out := make([]string, len(v))
+		for i, item := range v {
+			out[i] = Redact(item)
+		}
+		return out
+
+	default:
+		return value
+	}
+}
+
+// redactEvent removes the credentials of an event.
+//
+// The event is changed in place: it is about to be written, and nobody
+// else holds it.
+func redactEvent(ev *Event) {
+	if ev.Session != nil {
+		ev.Session.Model = Redact(ev.Session.Model)
+		ev.Session.WorkDir = Redact(ev.Session.WorkDir)
+		ev.Session.Version = Redact(ev.Session.Version)
+		ev.Session.Reason = Redact(ev.Session.Reason)
+	}
+
+	if ev.Message != nil {
+		for i, block := range ev.Message.Blocks {
+			ev.Message.Blocks[i] = Redact(block)
+		}
+	}
+
+	if ev.Tool != nil {
+		ev.Tool.Name = Redact(ev.Tool.Name)
+		ev.Tool.Output = Redact(ev.Tool.Output)
+		if ev.Tool.Input != nil {
+			ev.Tool.Input, _ = redactValue(ev.Tool.Input).(map[string]any)
+		}
+	}
+
+	if ev.Compaction != nil {
+		ev.Compaction.Summary = Redact(ev.Compaction.Summary)
+	}
+}

@@ -1,0 +1,249 @@
+package session
+
+import (
+	"github.com/eddyszucs/benett-harness/internal/provider"
+)
+
+// Transcript is the recorded history of a session.
+type Transcript struct {
+	// ID is the identifier of the session.
+	ID string
+
+	// Events are the events of the session, in the order they were
+	// written.
+	Events []Event
+
+	// Truncated says the transcript was cut short by a crash and that
+	// the last line was lost.
+	Truncated bool
+
+	// Dropped is the number of bytes that were lost with the truncated
+	// line.
+	Dropped int
+}
+
+// Messages rebuilds the conversation of the transcript.
+//
+// The rebuild is exact: the message list of a resumed session is the
+// message list the live session had, message for message and block for
+// block. The tool calls and their results are part of it, because they
+// are part of what the model saw.
+//
+// Two rules shape the rebuild:
+//
+//   - The assistant turn is one message. Its text comes first and its
+//     tool calls follow, which is the order the live conversation uses.
+//   - The tail of a session that died mid-turn is dropped. A tool call
+//     without its result, or a result without its call, is a half
+//     exchange the model never saw, and sending it back would be a
+//     request the API rejects.
+func (t *Transcript) Messages() []provider.Message {
+	var (
+		messages []provider.Message
+		group    []provider.Content
+	)
+
+	flush := func() {
+		if len(group) == 0 {
+			return
+		}
+		messages = append(messages, provider.Message{
+			Role:    provider.RoleAssistant,
+			Content: group,
+		})
+		group = nil
+	}
+
+	for _, ev := range t.Events {
+		switch ev.Type {
+		case EventUserMessage:
+			flush()
+			if ev.Message == nil {
+				continue
+			}
+			messages = append(messages, provider.Message{
+				Role:    provider.RoleUser,
+				Content: textBlocks(ev.Message.Blocks),
+			})
+
+		case EventAssistantMessage:
+			if ev.Message == nil {
+				continue
+			}
+			group = append(group, textBlocks(ev.Message.Blocks)...)
+
+		case EventToolCall:
+			if ev.Tool == nil {
+				continue
+			}
+			input := ev.Tool.Input
+			if input == nil {
+				input = map[string]any{}
+			}
+			group = append(group, provider.Content{
+				Type:  provider.BlockToolUse,
+				ID:    ev.Tool.ID,
+				Name:  ev.Tool.Name,
+				Input: input,
+			})
+
+		case EventToolResult:
+			flush()
+			if ev.Tool == nil {
+				continue
+			}
+			messages = append(messages, provider.Message{
+				Role: provider.RoleTool,
+				Content: []provider.Content{{
+					Type:      provider.BlockToolResult,
+					ToolUseID: ev.Tool.ID,
+					Text:      ev.Tool.Output,
+					IsError:   ev.Tool.IsError,
+				}},
+			})
+
+		case EventCompaction:
+			flush()
+			if ev.Compaction == nil {
+				continue
+			}
+			// The compaction replaced the head of the conversation
+			// with the summary. The tail it kept is still in the
+			// list, because it was written before the compaction.
+			kept := ev.Compaction.Kept
+			if kept < 0 {
+				kept = 0
+			}
+			if kept > len(messages) {
+				kept = len(messages)
+			}
+			tail := messages[len(messages)-kept:]
+			summary := provider.Message{
+				Role:    provider.RoleUser,
+				Content: []provider.Content{{Type: provider.BlockText, Text: ev.Compaction.Summary}},
+			}
+			messages = append([]provider.Message{summary}, tail...)
+		}
+	}
+
+	flush()
+
+	return sanitize(messages)
+}
+
+// Usage returns the token accounting of the session.
+//
+// It is the sum of the accounting of every call the session made, so a
+// resumed session knows what the session cost so far. The summarization
+// call of a compaction is a call and it is paid for.
+func (t *Transcript) Usage() provider.Usage {
+	var total provider.Usage
+
+	for _, ev := range t.Events {
+		var usage *Usage
+		switch ev.Type {
+		case EventAssistantMessage:
+			if ev.Message != nil {
+				usage = ev.Message.Usage
+			}
+		case EventCompaction:
+			if ev.Compaction != nil {
+				usage = ev.Compaction.Usage
+			}
+		}
+
+		if usage == nil {
+			continue
+		}
+		total.InputTokens += usage.Input
+		total.OutputTokens += usage.Output
+	}
+	return total
+}
+
+// ContextTokens returns the measured size of the context of the session.
+//
+// It is the input size of the last call the session made. A session that
+// never called a model has no context.
+func (t *Transcript) ContextTokens() int {
+	for i := len(t.Events) - 1; i >= 0; i-- {
+		ev := t.Events[i]
+		if ev.Type != EventAssistantMessage || ev.Message == nil || ev.Message.Usage == nil {
+			continue
+		}
+		return ev.Message.Usage.Input
+	}
+	return 0
+}
+
+// LastSeq returns the number of the last event of the transcript.
+//
+// A session that is continued numbers its events from there.
+func (t *Transcript) LastSeq() int {
+	if len(t.Events) == 0 {
+		return 0
+	}
+	return t.Events[len(t.Events)-1].Seq
+}
+
+// textBlocks turns the text blocks of a message into content blocks.
+//
+// An empty message has no content block: a block with no text is a block
+// the model would read as an empty turn.
+func textBlocks(blocks []string) []provider.Content {
+	out := make([]provider.Content, 0, len(blocks))
+	for _, text := range blocks {
+		if text == "" {
+			continue
+		}
+		out = append(out, provider.Content{Type: provider.BlockText, Text: text})
+	}
+	return out
+}
+
+// sanitize drops the half exchanges of a session that died mid-turn.
+//
+// A tool call without its result and a result without its call are both
+// dropped: the model never saw them, and a conversation that carries them
+// is a request the API rejects.
+func sanitize(messages []provider.Message) []provider.Message {
+	called := make(map[string]bool)
+	resulted := make(map[string]bool)
+
+	for _, msg := range messages {
+		for _, c := range msg.Content {
+			switch c.Type {
+			case provider.BlockToolUse:
+				called[c.ID] = true
+			case provider.BlockToolResult:
+				resulted[c.ToolUseID] = true
+			}
+		}
+	}
+
+	out := make([]provider.Message, 0, len(messages))
+	for _, msg := range messages {
+		kept := make([]provider.Content, 0, len(msg.Content))
+
+		for _, c := range msg.Content {
+			switch c.Type {
+			case provider.BlockToolUse:
+				if !resulted[c.ID] {
+					continue
+				}
+			case provider.BlockToolResult:
+				if !called[c.ToolUseID] {
+					continue
+				}
+			}
+			kept = append(kept, c)
+		}
+
+		if len(kept) == 0 {
+			continue
+		}
+		out = append(out, provider.Message{Role: msg.Role, Content: kept})
+	}
+
+	return out
+}
