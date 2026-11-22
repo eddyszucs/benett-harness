@@ -118,7 +118,7 @@ func SaveAllowlist(path string, list Allowlist) error {
 // parseRule parses a "tool(pattern)" rule string.
 //
 // The pattern runs from the first "(" to the last ")", so a path that
-// contains a parenthesis — "C:\Program Files (x86)\app.exe" — survives the
+// contains a parenthesis — "Program Files (x86)\app.exe" — survives the
 // round trip instead of splitting the rule in two.
 func parseRule(s string) (Rule, error) {
 	s = strings.TrimSpace(s)

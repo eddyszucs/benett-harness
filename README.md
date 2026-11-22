@@ -81,9 +81,9 @@ ending is handled explicitly — no POSIX assumptions leaking into Windows.
 go install github.com/eddyszucs/benett-harness/cmd/benett@latest
 ```
 
-`go install` puts the binary in `$(go env GOPATH)/bin` — `C:\Users\<you>\go\bin`
-on Windows, `~/go/bin` elsewhere — which has to be on your `PATH` for the
-`benett` command to resolve.
+`go install` puts the binary in `$(go env GOPATH)/bin` — under your user
+profile on Windows, `~/go/bin` elsewhere — which has to be on your `PATH`
+for the `benett` command to resolve.
 
 From a checkout, the same thing with a version string:
 

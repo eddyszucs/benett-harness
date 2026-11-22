@@ -110,7 +110,7 @@ func TestViewFitsTheTerminal(t *testing.T) {
 			for _, height := range heights {
 				m := newTestModel(t)
 				m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-				m.opts.WorkDir = `F:\WorkSpace\benett-harness-test`
+				m.opts.WorkDir = `projects/benett-harness-test`
 				m.opts.Branch = "feat/benett-phase-1"
 				m.opts.ContextWindow = 1000000
 				m.Update(tea.WindowSizeMsg{Width: width, Height: height})
@@ -140,7 +140,7 @@ func TestViewFitsTheTerminal(t *testing.T) {
 func TestStatusBarKeepsTheHint(t *testing.T) {
 	m := newTestModel(t)
 	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-	m.opts.WorkDir = `F:\WorkSpace\benett-harness-test`
+	m.opts.WorkDir = `projects/benett-harness-test`
 	m.opts.Branch = "feat/benett-phase-1"
 	m.opts.ContextWindow = 1000000
 

@@ -117,6 +117,28 @@ jobs:
             exit 1
           fi
 
+  local-path-scan:
+    name: local path scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: no path into a local machine in the published tree
+        run: |
+          # A drive letter or a home directory in a tracked file tells every
+          # reader the layout of the author's machine. It is not a secret,
+          # but it does not belong in a public repository.
+          #
+          # The pattern is the same one the local scanner uses; see
+          # scripts/local-path-scan.sh, which is private to this machine.
+          if git grep -n -I -E \
+            -e '(^|[^A-Za-z0-9_%])[A-Za-z]:[\\/]' \
+            -e '/home/[^/[:space:]"<>]+/' \
+            -e '/Users/[^/[:space:]"<>]+/' \
+            -- . ':!.github/workflows/ci.yml'; then
+            echo "a local path is published in the tree"
+            exit 1
+          fi
+
   build:
     name: build ${{ matrix.target }}
     runs-on: ubuntu-latest
