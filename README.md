@@ -2,18 +2,18 @@
 
 A terminal-first AI coding agent harness, written in Go.
 
-`harness` is not a chatbot with a terminal bolted on. It is the machinery an
+`benett` is not a chatbot with a terminal bolted on. It is the machinery an
 agentic coding loop needs — providers, tools, permissions, skills, subagents,
 plugins, MCP servers, hooks and resumable sessions — driven from a full-screen
 TUI.
 
 ```
-┌─ harness ─────────────────────────────────────────────────────┐
+┌─ benett ─────────────────────────────────────────────────────┐
 │  ▸ user: refactor the order grid query into the repository     │
 │                                                               │
-│  harness · read_file                                          │
-│  harness · grep  "order_grid"                                  │
-│  harness · apply_patch                                        │
+│  benett · read_file                                          │
+│  benett · grep  "order_grid"                                  │
+│  benett · apply_patch                                        │
 │  ✓ 3 files changed                                            │
 │                                                               │
 │  The query now lives in OrderRepository::applyGridFilter...   │
@@ -26,9 +26,25 @@ TUI.
 
 ## Status
 
-**Pre-implementation.** The repository currently holds the project skeleton,
-the CI pipeline and the contribution contract — not the product yet. The
-implementation is under way.
+**Phase 1 and Phase 2 are built.** The binary boots, loads its configuration,
+talks to a model over the Anthropic Messages format or the OpenAI-compatible
+format, and runs the agent loop with the built-in tools behind the permission
+model.
+
+What works today:
+
+- `benett` — the interactive session: a streaming conversation, tool calls
+  with live status, and the approval modal.
+- `benett --print "…"` — one task, non-interactive, for scripts and CI.
+- The built-in tools: `read_file`, `write_file`, `edit_file`, `apply_patch`,
+  `ls`, `glob`, `grep`, `shell`.
+- The permission model: four modes, a three-level allowlist, and a guard that
+  always asks before a git write, whatever the allowlist says.
+- Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
+  working directory upwards and injected into the system prompt.
+
+What is next: sessions and resume, compaction, skills, subagents, MCP
+servers, plugins and hooks — the remaining phases of `docs/ARCHITECTURE.md`.
 
 ## What it will do
 
@@ -59,38 +75,83 @@ ending is handled explicitly — no POSIX assumptions leaking into Windows.
 - Fail loudly: a blocked tool returns a precise error, never a fake success.
 - Compatible where it is free, opinionated where it matters.
 
-## Building
+## Installing
+
+```bash
+go install github.com/eddyszucs/benett-harness/cmd/benett@latest
+```
+
+`go install` puts the binary in `$(go env GOPATH)/bin` — `C:\Users\<you>\go\bin`
+on Windows, `~/go/bin` elsewhere — which has to be on your `PATH` for the
+`benett` command to resolve.
+
+From a checkout, the same thing with a version string:
+
+```bash
+go install -ldflags "-X main.version=$(git describe --tags --always)" ./cmd/benett
+```
+
+Or build without installing:
+
+```bash
+go build -o dist/benett ./cmd/benett
+```
+
+Requires Go 1.25 or newer.
+
+## Building and testing
 
 ```bash
 go build ./...
 go test ./...
-go build -o dist/harness ./cmd/harness
+go vet ./...
+golangci-lint run
 ```
-
-Requires Go 1.25 or newer.
 
 ## Using
 
 Once built:
 
 ```bash
-harness                      # interactive TUI
-harness --print "add a test" # one-shot, non-interactive
-harness --resume <id>       # continue a previous session
+benett                      # interactive TUI
+benett "add a test"         # one-shot, non-interactive
+benett --print "add a test" # the same, spelled out
+benett --model minimax/MiniMax-M3.1-Flash
+benett --permission-mode acceptEdits
+benett --workdir /path/to/project
 ```
 
-Configuration lives in `~/.harness/config.json` (git-ignored), outside the
-checkout entirely. The schema is documented in
+The flags may come in any order, before or after the task.
+
+Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
+`OPENROUTER_API_KEY`) or from `~/.benett/config.json`:
+
+```json
+{
+  "model": "minimax/MiniMax-M3.1-Flash",
+  "providers": {
+    "minimax": { "api_key": "your-key-here" }
+  }
+}
+```
+
+A key in the *project* configuration (`.benett/config.json`) is ignored: that
+file lives inside the repository, so it would be committed. A project
+configures credentials through the environment instead.
+
+The rest of the configuration lives in `~/.benett/config.json`
+(git-ignored), outside the checkout entirely, and a project can override it in
+`.benett/config.json`. The schema is documented in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Security
 
-Credentials never belong in this repository. The harness reads them from the
-environment or from `~/.harness/config.json`, which lives outside the checkout.
+Credentials never belong in this repository. benett reads them from the
+environment or from `~/.benett/config.json`, which lives outside the checkout.
 
 Three layers keep them out:
 
-- `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.harness/config.json` and
+- `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.benett/config.json` and
   friends.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the entire
   history on every push and pull request, plus a credential-pattern scan of

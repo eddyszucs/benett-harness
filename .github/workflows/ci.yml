@@ -153,14 +153,14 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -trimpath \
             -ldflags "-s -w -X main.version=$VERSION" \
-            -o "harness-${{ matrix.target }}${{ matrix.goos == 'windows' && '.exe' || '' }}" \
-            ./cmd/harness
+            -o "benett-${{ matrix.target }}${{ matrix.goos == 'windows' && '.exe' || '' }}" \
+            ./cmd/benett
       - name: Checksum
-        run: sha256sum harness-${{ matrix.target }}* > "harness-${{ matrix.target }}.sha256"
+        run: sha256sum benett-${{ matrix.target }}* > "benett-${{ matrix.target }}.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: harness-${{ matrix.target }}
-          path: harness-${{ matrix.target }}*
+          name: benett-${{ matrix.target }}
+          path: benett-${{ matrix.target }}*
 
   release:
     name: release
@@ -178,7 +178,7 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum harness-* > checksums.txt
+          sha256sum benett-* > checksums.txt
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

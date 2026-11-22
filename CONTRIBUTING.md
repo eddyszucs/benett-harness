@@ -112,8 +112,8 @@ model: <optional model override>
 Body is injected into the system prompt when invoked.
 ```
 
-Discovered in `.harness/skills/<name>/SKILL.md` (project) and
-`~/.harness/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
+Discovered in `.benett/skills/<name>/SKILL.md` (project) and
+`~/.benett/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
 Plugin skills are namespaced `plugin/skill`.
 
 ### Subagents — markdown with frontmatter
@@ -131,7 +131,7 @@ skills: [review]                    # optional skill preload
 System prompt body.
 ```
 
-Discovered in `.harness/agents/<name>.md`. Each subagent runs in-process with
+Discovered in `.benett/agents/<name>.md`. Each subagent runs in-process with
 its own context window and its own tool permission set.
 
 ### MCP servers — `.mcp.json`
@@ -149,7 +149,7 @@ its own context window and its own tool permission set.
 }
 ```
 
-Discovered in `.harness/.mcp.json` (project) and `~/.harness/.mcp.json`
+Discovered in `.benett/.mcp.json` (project) and `~/.benett/.mcp.json`
 (user). Tools are exposed to the model as `server/tool`.
 
 ### Hooks — `hooks.json`
@@ -186,26 +186,49 @@ A plugin directory may contain `skills/`, `agents/`, `hooks/hooks.json` and
 
 ### Project instructions — `AGENTS.md`
 
-Read from the working directory upward, plus `~/.harness/AGENTS.md` globally.
+Read from the working directory upward, plus `~/.benett/AGENTS.md` globally.
 The nearest file wins; all of them are concatenated in order from the root to
 the current directory.
 
 ## Adding a tool
 
 - Implement `tools.Tool`: name, description, JSON Schema, `Run`.
-- Register it in `internal/tools/registry.go`.
-- Declare its permission behaviour. A tool that writes must say which paths
-  it touches, so the filesystem boundary can be enforced.
+- Register it in the composition root, `internal/app/app.go` — the registry
+  is built explicitly and injected, never through a package-level global.
+- Declare its permission behaviour in `internal/permission/manager.go`: the
+  policy classifies every tool as read-only, an edit or something that asks.
+  A tool that writes must say which paths it touches, so the filesystem
+  boundary can be enforced.
 - Add tests for the happy path and the failure path.
 - Update the tool list in the documentation.
+
+## Permission modes
+
+The mode is selected at startup with `--permission-mode`, or in the
+configuration file:
+
+| Mode | Behaviour |
+|---|---|
+| `default` | Reads auto-approved; writes, shell and MCP tools prompt |
+| `acceptEdits` | File edits auto-approved; shell and MCP still prompt |
+| `plan` | Read-only; the agent may only plan, never mutate |
+| `bypass` | Everything auto-approved. Only for a disposable container |
+
+Git write operations — `commit`, `push`, `merge`, `tag`, `rebase`,
+`reset --hard`, `checkout -b`, `branch -D` — always prompt. No allowlist
+entry and no mode can pre-approve them.
 
 ## Security
 
 Credentials never belong in this repository.
 
-- Keys live in the environment, or in `~/.harness/config.json`, which is
+- Keys live in the environment, or in `~/.benett/config.json`, which is
   outside the checkout entirely.
-- `.env` is git-ignored. `.env.example` holds variable **names** only.
+- A key in a *project* configuration (`.benett/config.json`) is ignored by
+  the loader: that file is committed with the repository, so a key in it
+  would leak. A project configures credentials through the environment.
+- `.env` is git-ignored. `.env.example` holds variable **names** only, and
+  benett does not read `.env` files — it is a convenience for your shell.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git
   history on every push and pull request, plus a credential-pattern scan of
   the working tree. Both must pass.

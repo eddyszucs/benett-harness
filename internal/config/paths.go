@@ -1,0 +1,85 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// DirName is the name of benett's directories, in the user's home
+// directory and in a project.
+const DirName = ".benett"
+
+// Paths holds the resolved locations benett reads and writes.
+type Paths struct {
+	// UserDir is ~/.benett: the user configuration, the global
+	// AGENTS.md, the global skills and the global allowlist.
+	UserDir string
+
+	// ProjectDir is <workdir>/.benett: the project configuration, the
+	// project skills, agents, MCP servers and the local allowlist.
+	ProjectDir string
+
+	// WorkDir is the directory the session runs in.
+	WorkDir string
+}
+
+// ResolvePaths returns the paths for a working directory.
+//
+// The user directory is always ~/.benett, on every platform: one location is
+// easier to reason about than a platform-dependent split between AppData,
+// XDG and the home directory, and it is the location the documentation
+// promises.
+func ResolvePaths(workDir string) (Paths, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Paths{}, err
+	}
+
+	if workDir == "" {
+		workDir, err = os.Getwd()
+		if err != nil {
+			return Paths{}, err
+		}
+	}
+	abs, err := filepath.Abs(workDir)
+	if err != nil {
+		return Paths{}, err
+	}
+
+	return Paths{
+		UserDir:    filepath.Join(home, DirName),
+		ProjectDir: filepath.Join(abs, DirName),
+		WorkDir:    abs,
+	}, nil
+}
+
+// UserConfigFile returns the path of the user configuration file.
+func (p Paths) UserConfigFile() string {
+	return filepath.Join(p.UserDir, "config.json")
+}
+
+// ProjectConfigFile returns the path of the project configuration file.
+func (p Paths) ProjectConfigFile() string {
+	return filepath.Join(p.ProjectDir, "config.json")
+}
+
+// UserAllowlistFile returns the path of the global allowlist.
+func (p Paths) UserAllowlistFile() string {
+	return filepath.Join(p.UserDir, "permissions.json")
+}
+
+// ProjectAllowlistFile returns the path of the committed project policy.
+func (p Paths) ProjectAllowlistFile() string {
+	return filepath.Join(p.ProjectDir, "permissions.json")
+}
+
+// LocalAllowlistFile returns the path of the personal, git-ignored project
+// allowlist.
+func (p Paths) LocalAllowlistFile() string {
+	return filepath.Join(p.ProjectDir, "permissions.local.json")
+}
+
+// SessionsDir returns the directory holding the session transcripts.
+func (p Paths) SessionsDir() string {
+	return filepath.Join(p.UserDir, "sessions")
+}

@@ -1,0 +1,727 @@
+// Package tui implements the terminal interface of benett.
+//
+// The TUI owns three things: the conversation, the prompt editor and the
+// approval modal. The agent loop runs on its own goroutine, so the two
+// sides talk through channels: the event sink carries the events of a run
+// into the Bubble Tea event loop, and the approver carries the questions
+// of a run back to the user.
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+)
+
+// eventChannelSize is the depth of the channel that carries the events of
+// a run into the event loop.
+const eventChannelSize = 64
+
+// The size of the terminal is unknown until it reports one, so the layout
+// starts with a safe default.
+const (
+	defaultWidth  = 80
+	defaultHeight = 24
+)
+
+// Options configures the interactive session.
+type Options struct {
+	// Loop is the agent loop the session drives. The TUI installs its
+	// own approval modal on it before the first request.
+	Loop *agent.Loop
+	// Model is the model name shown in the status bar.
+	Model string
+	// WorkDir is the working directory shown in the status bar.
+	WorkDir string
+	// Branch is the git branch, if known. May be empty.
+	Branch string
+	// ContextWindow is the context window of the model in tokens. It is
+	// shown in the status bar, because the budget it represents decides
+	// when the session has to be compacted.
+	ContextWindow int
+}
+
+// Run starts the interactive session and blocks until the user quits.
+func Run(ctx context.Context, opts Options) error {
+	if opts.Loop == nil {
+		return fmt.Errorf("tui: no agent loop configured")
+	}
+
+	m := newModel(ctx, opts)
+
+	// The program has to exist before the approver can reach it.
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
+	m.approver.setSend(p.Send)
+
+	// The loop reports the events of a run to the sink of the TUI and
+	// asks the modal of the TUI when a tool call needs an answer.
+	opts.Loop.SetSink(m.sink)
+	opts.Loop.SetApprover(m.approver)
+
+	if _, err := p.Run(); err != nil {
+		m.stop()
+		return fmt.Errorf("tui: %w", err)
+	}
+
+	m.stop()
+	return nil
+}
+
+// The messages the event sink turns the events of a run into.
+type (
+	// textDeltaMsg carries a fragment of the answer of the model.
+	textDeltaMsg struct{ text string }
+
+	// toolCallStartedMsg reports a tool call the model began.
+	toolCallStartedMsg struct {
+		id   string
+		name string
+	}
+
+	// toolCallDeltaMsg carries a fragment of the arguments of a tool call.
+	toolCallDeltaMsg struct {
+		id       string
+		fragment string
+	}
+
+	// toolCallCompletedMsg reports the finished arguments of a tool call.
+	toolCallCompletedMsg struct {
+		id   string
+		name string
+		args map[string]any
+	}
+
+	// toolResultMsg reports the outcome of a tool call.
+	toolResultMsg struct {
+		id      string
+		name    string
+		output  string
+		isError bool
+	}
+
+	// tokenUsageMsg reports the token accounting of a call.
+	tokenUsageMsg struct{ usage provider.Usage }
+
+	// errorMsg reports a run that failed.
+	errorMsg struct{ err error }
+
+	// runFinishedMsg reports that the run returned.
+	runFinishedMsg struct{ resp *provider.Response }
+)
+
+// eventSink carries the events of a run into the Bubble Tea event loop.
+//
+// The loop calls the sink from its own goroutine, so every event is
+// pushed onto a channel and picked up by the program.
+type eventSink struct {
+	ch   chan tea.Msg
+	done chan struct{}
+}
+
+// newEventSink returns a sink with a buffered channel.
+func newEventSink() *eventSink {
+	return &eventSink{
+		ch:   make(chan tea.Msg, eventChannelSize),
+		done: make(chan struct{}),
+	}
+}
+
+// push hands an event to the program.
+//
+// The push gives up when the session ends, so a late event cannot block
+// the loop that produced it.
+func (s *eventSink) push(msg tea.Msg) {
+	select {
+	case s.ch <- msg:
+	case <-s.done:
+	}
+}
+
+// TextDelta implements provider.EventSink.
+func (s *eventSink) TextDelta(text string) {
+	s.push(textDeltaMsg{text: text})
+}
+
+// ToolCallStarted implements provider.EventSink.
+func (s *eventSink) ToolCallStarted(id, name string) {
+	s.push(toolCallStartedMsg{id: id, name: name})
+}
+
+// ToolCallDelta implements provider.EventSink.
+func (s *eventSink) ToolCallDelta(id, argumentsFragment string) {
+	s.push(toolCallDeltaMsg{id: id, fragment: argumentsFragment})
+}
+
+// ToolCallCompleted implements provider.EventSink.
+func (s *eventSink) ToolCallCompleted(id, name string, arguments map[string]any) {
+	s.push(toolCallCompletedMsg{id: id, name: name, args: arguments})
+}
+
+// ToolResult implements provider.EventSink.
+func (s *eventSink) ToolResult(id, name, output string, isError bool) {
+	s.push(toolResultMsg{id: id, name: name, output: output, isError: isError})
+}
+
+// TokenUsage implements provider.EventSink.
+func (s *eventSink) TokenUsage(usage provider.Usage) {
+	s.push(tokenUsageMsg{usage: usage})
+}
+
+// Error reports a failed run.
+func (s *eventSink) Error(err error) {
+	s.push(errorMsg{err: err})
+}
+
+// finish reports that the run returned.
+func (s *eventSink) finish(resp *provider.Response) {
+	s.push(runFinishedMsg{resp: resp})
+}
+
+// model is the root model of the interactive session.
+type model struct {
+	opts     Options
+	theme    theme
+	conv     *conversation
+	input    inputArea
+	spin     spinner.Model
+	msgs     chan tea.Msg
+	sink     *eventSink
+	approver *approver
+
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stopOnce sync.Once
+
+	running  bool
+	usage    provider.Usage
+	width    int
+	height   int
+	scroll   int
+	lines    int
+	help     bool
+	approval *approvalRequestMsg
+}
+
+// newModel builds the model of a session.
+func newModel(ctx context.Context, opts Options) *model {
+	th := newTheme()
+	sink := newEventSink()
+
+	spin := spinner.New(spinner.WithSpinner(spinner.Dot))
+	spin.Style = th.dim
+
+	m := &model{
+		opts:     opts,
+		theme:    th,
+		conv:     newConversation(th),
+		input:    newInputArea(defaultWidth, th),
+		spin:     spin,
+		msgs:     sink.ch,
+		sink:     sink,
+		approver: &approver{},
+		ctx:      ctx,
+		width:    defaultWidth,
+		height:   defaultHeight,
+	}
+
+	// The prompt holds the keyboard from the start.
+	m.input.ta.Focus()
+
+	return m
+}
+
+// Init starts the event reader and the spinner.
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(m.waitForEvent(), m.spin.Tick, m.input.focus())
+}
+
+// waitForEvent reads the next event of the run.
+//
+// It returns a quit message when the session ends, so the program stops
+// even if the last event never arrives.
+func (m *model) waitForEvent() tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case msg, ok := <-m.msgs:
+			if !ok {
+				return tea.Quit()
+			}
+			return msg
+		case <-m.sink.done:
+			return tea.Quit()
+		}
+	}
+}
+
+// stop ends the session: it cancels the run and releases the goroutines
+// that wait for events.
+func (m *model) stop() {
+	m.stopOnce.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		close(m.sink.done)
+	})
+}
+
+// Update handles one message of the session.
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.input.ta.SetWidth(msg.Width)
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+
+	case textDeltaMsg:
+		m.conv.appendAssistant(msg.text)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case toolCallStartedMsg:
+		m.conv.startTool(msg.id, msg.name)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case toolCallDeltaMsg:
+		// The arguments are rendered once they are complete.
+		return m, m.waitForEvent()
+
+	case toolCallCompletedMsg:
+		m.conv.completeTool(msg.id, msg.name, msg.args)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case toolResultMsg:
+		m.conv.finishTool(msg.id, msg.name, msg.output, msg.isError)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case tokenUsageMsg:
+		m.usage = msg.usage
+		return m, m.waitForEvent()
+
+	case errorMsg:
+		m.running = false
+		m.approval = nil
+		m.conv.addError(msg.err)
+		return m, m.waitForEvent()
+
+	case runFinishedMsg:
+		m.running = false
+		m.approval = nil
+		return m, m.waitForEvent()
+
+	case approvalRequestMsg:
+		if !m.running {
+			// The run is over, so the question is stale: it is
+			// refused instead of opening a modal nobody waits for.
+			msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
+			return m, nil
+		}
+		m.approval = &msg
+		m.input.blur()
+		return m, nil
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.spin, cmd = m.spin.Update(msg)
+		return m, cmd
+	}
+
+	return m, nil
+}
+
+// handleKey handles one key press.
+func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// The modal owns the keyboard while it is open: every key is an
+	// answer, and escape refuses the call instead of quitting.
+	if m.approval != nil {
+		return m.handleApprovalKey(msg)
+	}
+
+	if m.help {
+		switch msg.String() {
+		case "esc", "?":
+			m.help = false
+		}
+		return m, nil
+	}
+
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		// Ctrl+C stops the run and quits the program.
+		m.stop()
+		return m, tea.Quit
+
+	case tea.KeyCtrlD:
+		if m.input.empty() {
+			m.stop()
+			return m, tea.Quit
+		}
+
+	case tea.KeyCtrlL:
+		m.conv.clear()
+		m.scroll = 0
+		return m, nil
+
+	case tea.KeyCtrlO:
+		m.conv.toggleLastOutput()
+		return m, nil
+
+	case tea.KeyPgUp:
+		m.scrollBy(m.scrollStep())
+		return m, nil
+
+	case tea.KeyPgDown:
+		m.scrollBy(-m.scrollStep())
+		return m, nil
+
+	case tea.KeyEnter:
+		if !msg.Alt {
+			return m.send()
+		}
+
+	case tea.KeyUp:
+		if m.input.empty() {
+			m.input.historyPrev()
+			return m, nil
+		}
+
+	case tea.KeyDown:
+		if m.input.empty() {
+			m.input.historyNext()
+			return m, nil
+		}
+
+	case tea.KeyRunes:
+		// The help is opened with a question mark, but only when the
+		// prompt is empty: otherwise the question mark belongs to the
+		// request.
+		if string(msg.Runes) == "?" && m.input.empty() {
+			m.help = true
+			return m, nil
+		}
+	}
+
+	var cmd tea.Cmd
+	m.input, cmd = m.input.update(msg)
+	return m, cmd
+}
+
+// handleApprovalKey answers the approval modal.
+func (m *model) handleApprovalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y":
+		m.answerApproval(true, permission.ScopeOnce)
+	case "s":
+		m.answerApproval(true, permission.ScopeSession)
+	case "a":
+		m.answerApproval(true, permission.ScopeAlways)
+	case "n", "esc":
+		m.answerApproval(false, permission.ScopeOnce)
+	case "ctrl+c":
+		// The run is canceled, so the question is moot.
+		m.stop()
+		return m, tea.Quit
+	default:
+		return m, nil
+	}
+	return m, m.input.focus()
+}
+
+// send starts a run with the content of the prompt.
+func (m *model) send() (tea.Model, tea.Cmd) {
+	text := m.input.value()
+	if text == "" {
+		return m, nil
+	}
+	if m.running {
+		// One request at a time: the loop keeps a single conversation.
+		return m, nil
+	}
+
+	m.input.pushHistory(text)
+	m.input.reset()
+	m.conv.addUser(text)
+	m.running = true
+	m.scroll = 0
+
+	// The previous run is over, so its context is released here.
+	if m.cancel != nil {
+		m.cancel()
+	}
+
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancel = cancel
+
+	prompt := text
+	go func() {
+		resp, err := m.opts.Loop.Run(ctx, prompt)
+		if err != nil {
+			m.sink.Error(err)
+			return
+		}
+		m.sink.finish(resp)
+	}()
+
+	return m, m.waitForEvent()
+}
+
+// scrollStep is how far one page of the conversation scrolls.
+func (m *model) scrollStep() int {
+	step := m.availableHeight() / 2
+	if step < 1 {
+		step = 1
+	}
+	return step
+}
+
+// scrollBy moves the conversation up or down.
+func (m *model) scrollBy(delta int) {
+	m.scroll += delta
+
+	limit := m.lines - m.availableHeight()
+	if limit < 0 {
+		limit = 0
+	}
+	if m.scroll > limit {
+		m.scroll = limit
+	}
+	if m.scroll < 0 {
+		m.scroll = 0
+	}
+}
+
+// availableHeight is the number of rows the conversation may use.
+func (m *model) availableHeight() int {
+	available := m.height - m.input.height() - 1
+	if available < 1 {
+		available = 1
+	}
+	return available
+}
+
+// View renders the session.
+func (m *model) View() string {
+	width, height := m.width, m.height
+	if width < 1 {
+		width = defaultWidth
+	}
+	if height < 1 {
+		height = defaultHeight
+	}
+
+	inputHeight := m.input.height()
+	m.input.ta.SetHeight(inputHeight)
+
+	lines := m.conv.render(width, m.spin.View())
+	if len(lines) == 0 {
+		// The greeting has to fit the terminal: a line that is too
+		// wide is cut by the renderer, and the cut text is gone.
+		lines = []string{m.theme.dim.Render(truncateEnd("benett is ready. Type a request and press enter.", width))}
+	}
+	m.lines = len(lines)
+
+	available := height - inputHeight - 1
+	if available < 1 {
+		available = 1
+	}
+	lines = m.visibleLines(lines, available)
+
+	switch {
+	case m.approval != nil:
+		lines = overlay(lines, m.approvalBox(width))
+	case m.help:
+		lines = overlay(lines, m.helpBox(width))
+	}
+
+	out := make([]string, 0, height)
+	out = append(out, lines...)
+	out = append(out, m.inputLines(inputHeight)...)
+	out = append(out, m.statusLine(width))
+
+	return strings.Join(out, "\n")
+}
+
+// visibleLines returns the rows of the conversation that fit on the
+// screen, honoring the scroll position.
+func (m *model) visibleLines(lines []string, available int) []string {
+	if len(lines) <= available {
+		padded := make([]string, available)
+		copy(padded, lines)
+		return padded
+	}
+
+	end := len(lines) - m.scroll
+	if end < 0 {
+		end = 0
+	}
+	if end > len(lines) {
+		end = len(lines)
+	}
+
+	start := end - available
+	if start < 0 {
+		start = 0
+	}
+	return lines[start:end]
+}
+
+// inputLines renders the prompt in exactly the rows it may use.
+func (m *model) inputLines(height int) []string {
+	lines := strings.Split(m.input.view(), "\n")
+	if len(lines) > height {
+		lines = lines[len(lines)-height:]
+	}
+	for len(lines) < height {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+// statusLine renders the bottom line of the session.
+func (m *model) statusLine(width int) string {
+	head := make([]string, 0, 3)
+	if m.opts.Model != "" {
+		head = append(head, m.opts.Model)
+	}
+	if dir := shortenPath(m.opts.WorkDir); dir != "" {
+		head = append(head, dir)
+	}
+	if m.running {
+		head = append(head, m.spin.View()+" running")
+	}
+
+	optional := make([]string, 0, 2)
+	if m.opts.Branch != "" {
+		optional = append(optional, m.opts.Branch)
+	}
+	if m.opts.ContextWindow > 0 {
+		optional = append(optional, "ctx "+formatContextWindow(m.opts.ContextWindow))
+	}
+	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
+		optional = append(optional, fmt.Sprintf("tokens %d/%d", m.usage.InputTokens, m.usage.OutputTokens))
+	}
+	hint := "ctrl+c quit · ? help"
+
+	// The optional parts go first: the model and the hint stay.
+	for len(optional) > 0 && lipgloss.Width(statusText(head, optional, hint)) > width {
+		optional = optional[:len(optional)-1]
+	}
+
+	// Then the working directory goes: a truncated path is less useful
+	// than a complete hint, and the model is the one thing that says
+	// which brain is answering.
+	if lipgloss.Width(statusText(head, optional, hint)) > width && len(head) > 1 {
+		head = head[:len(head)-1]
+	}
+
+	line := statusText(head, optional, hint)
+	if lipgloss.Width(line) > width {
+		line = truncateEnd(line, width)
+	}
+
+	return m.theme.dim.Render(line)
+}
+
+// statusText joins the parts of the status bar.
+func statusText(head, optional []string, hint string) string {
+	parts := make([]string, 0, len(head)+len(optional)+1)
+	parts = append(parts, head...)
+	parts = append(parts, optional...)
+	parts = append(parts, hint)
+	return strings.Join(parts, " · ")
+}
+
+// formatContextWindow renders a token count the way the status bar shows
+// it: "1M" reads faster than "1000000".
+func formatContextWindow(tokens int) string {
+	switch {
+	case tokens >= 1_000_000:
+		return fmt.Sprintf("%dM", tokens/1_000_000)
+	case tokens >= 1_000:
+		return fmt.Sprintf("%dk", tokens/1_000)
+	default:
+		return fmt.Sprintf("%d", tokens)
+	}
+}
+
+// helpBox renders the overlay that lists the keys.
+func (m *model) helpBox(width int) []string {
+	keys := [][2]string{
+		{"enter", "send the prompt"},
+		{"alt+enter", "insert a newline"},
+		{"ctrl+j", "insert a newline"},
+		{"up / down", "recall the previous prompt"},
+		{"ctrl+o", "show the output of the last tool call"},
+		{"ctrl+l", "clear the conversation"},
+		{"?", "toggle this help"},
+		{"pgup / pgdn", "scroll the conversation"},
+		{"ctrl+c", "stop the run and quit"},
+		{"ctrl+d", "quit when the prompt is empty"},
+	}
+
+	content := []string{m.theme.boxTitle.Render("Keys")}
+	for _, k := range keys {
+		content = append(content, m.theme.accent.Render(k[0])+"  "+m.theme.dim.Render(k[1]))
+	}
+
+	return boxLines(m.theme.box, content, width)
+}
+
+// overlay draws a box over the conversation.
+func overlay(bg, box []string) []string {
+	if len(box) == 0 {
+		return bg
+	}
+
+	out := make([]string, len(bg))
+	copy(out, bg)
+
+	start := (len(out) - len(box)) / 2
+	if start < 0 {
+		start = 0
+	}
+	for i, line := range box {
+		idx := start + i
+		if idx >= len(out) {
+			break
+		}
+		out[idx] = line
+	}
+	return out
+}
+
+// shortenPath replaces the home directory with a tilde, so the status bar
+// stays readable.
+func shortenPath(path string) string {
+	if path == "" {
+		return ""
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	if strings.HasPrefix(path, home+string(filepath.Separator)) {
+		return "~" + path[len(home):]
+	}
+	return path
+}

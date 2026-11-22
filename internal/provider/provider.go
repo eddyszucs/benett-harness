@@ -1,0 +1,210 @@
+// Package provider defines how benett talks to a model.
+//
+// The types here are the wire contract between the agent loop and every
+// model backend. Two providers are supported: the Anthropic Messages format
+// (Claude, MiniMax M3) and the OpenAI-compatible format (OpenRouter,
+// gateways, local runtimes). Neither backend type leaks into this package —
+// a backend translates to and from these types.
+//
+// The Provider interface is compatibility surface. Adding a method to it is a
+// breaking change; split a new capability into its own interface instead
+// (Streamer, ContextSizer).
+package provider
+
+import "context"
+
+// Role identifies who produced a message.
+type Role string
+
+const (
+	// RoleUser is a message written by the human.
+	RoleUser Role = "user"
+	// RoleAssistant is a message produced by the model.
+	RoleAssistant Role = "assistant"
+	// RoleTool is the result of a tool call, fed back to the model.
+	RoleTool Role = "tool"
+)
+
+// Content block types.
+const (
+	// BlockText is plain text.
+	BlockText = "text"
+	// BlockToolUse is a request from the model to call a tool.
+	BlockToolUse = "tool_use"
+	// BlockToolResult is the outcome of a tool call.
+	BlockToolResult = "tool_result"
+)
+
+// Content is one block of a message.
+//
+// A message is a list of blocks rather than a string, because the Anthropic
+// format is built that way and flattening it to a string loses the tool
+// call/result pairing.
+type Content struct {
+	// Type is one of BlockText, BlockToolUse or BlockToolResult.
+	Type string
+
+	// Text holds the payload of a text block.
+	Text string
+
+	// ID, Name and Input describe a tool_use block: the identifier the
+	// model assigned, the tool it wants, and its arguments.
+	ID    string
+	Name  string
+	Input map[string]any
+
+	// ToolUseID links a tool_result block back to its tool_use block.
+	// IsError marks a tool call that failed; the failure is reported to
+	// the model as a fact, never hidden.
+	ToolUseID string
+	IsError   bool
+}
+
+// Message is one turn of the conversation.
+type Message struct {
+	Role    Role
+	Content []Content
+}
+
+// Text concatenates the text blocks of the message.
+func (m Message) Text() string {
+	var out string
+	for _, c := range m.Content {
+		if c.Type == BlockText {
+			out += c.Text
+		}
+	}
+	return out
+}
+
+// ToolDefinition describes a tool to the model.
+//
+// This is the JSON-Schema shaped half of the tool contract: the tool name
+// and its argument schema are what the model sees, so they are part of the
+// product's public surface.
+type ToolDefinition struct {
+	Name        string
+	Description string
+	InputSchema map[string]any
+}
+
+// Request is a single model call.
+type Request struct {
+	// Model is the fully qualified model id, "provider/model".
+	Model string
+
+	// System is the system prompt. It is a separate field rather than a
+	// message because the Anthropic format carries it out of band.
+	System string
+
+	// Messages is the conversation so far, oldest first.
+	Messages []Message
+
+	// Tools are the tools the model may call.
+	Tools []ToolDefinition
+
+	// MaxTokens caps the response length. Zero means provider default.
+	MaxTokens int
+
+	// Temperature is optional; nil means the provider default.
+	Temperature *float64
+
+	// StopSequences are optional generation stop sequences.
+	StopSequences []string
+}
+
+// Usage is the token accounting of one call.
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+}
+
+// Response is what the model returned.
+type Response struct {
+	// Model is the model that produced the response.
+	Model string
+
+	// Content is the response body, as content blocks.
+	Content []Content
+
+	// StopReason is the provider's stop reason: "end_turn",
+	// "tool_use", "max_tokens" and so on.
+	StopReason string
+
+	// Usage is the token accounting.
+	Usage Usage
+}
+
+// Text returns the concatenated text blocks of the response.
+func (r *Response) Text() string {
+	if r == nil {
+		return ""
+	}
+	var out string
+	for _, c := range r.Content {
+		if c.Type == BlockText {
+			out += c.Text
+		}
+	}
+	return out
+}
+
+// ToolCalls returns the tool_use blocks of the response.
+func (r *Response) ToolCalls() []Content {
+	if r == nil {
+		return nil
+	}
+	var calls []Content
+	for _, c := range r.Content {
+		if c.Type == BlockToolUse {
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
+// EventSink receives the events of a streamed response.
+//
+// The sink is implemented by whoever consumes the stream: the TUI renders
+// it, the one-shot mode prints it. Providers call it, they never interpret
+// it.
+type EventSink interface {
+	// TextDelta is called for each fragment of streamed assistant text.
+	TextDelta(text string)
+
+	// ToolCallStarted is called when the model begins a tool call.
+	ToolCallStarted(id, name string)
+
+	// ToolCallDelta is called with a fragment of the tool arguments.
+	ToolCallDelta(id, argumentsFragment string)
+
+	// ToolCallCompleted is called once the tool arguments are complete.
+	ToolCallCompleted(id, name string, arguments map[string]any)
+
+	// ToolResult is called after a tool ran, with its output.
+	ToolResult(id, name, output string, isError bool)
+
+	// TokenUsage is called once, when the response is complete.
+	TokenUsage(usage Usage)
+}
+
+// Provider talks to a model.
+//
+// Adding a method here is a breaking change. Split a new capability into its
+// own interface instead — Streamer for streaming, ContextSizer for context
+// window lookups.
+type Provider interface {
+	// Name is the provider's routing name, e.g. "anthropic".
+	Name() string
+
+	// Complete performs one model call and returns the full response.
+	Complete(ctx context.Context, req Request) (*Response, error)
+
+	// ContextWindow returns the context window of a model in tokens.
+	ContextWindow(model string) int
+}
+
+// Streamer is implemented by providers that can stream a response.
+type Streamer interface {
+	Stream(ctx context.Context, req Request, sink EventSink) (*Response, error)
+}

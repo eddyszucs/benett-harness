@@ -1,11 +1,16 @@
 # --- Build artifacts ---
 /dist/
-/harness
-/harness.exe
+/benett
+/benett.exe
 *.exe
 *.test
 *.out
 coverage.*
+
+# --- Scratch space ---
+# The local tooling drops its intermediate files here. They are never part
+# of the project.
+/.tmp/
 
 # --- Private working contract ---
 # AGENTS.md is the private agreement between Eddy and the agents working on
@@ -23,10 +28,10 @@ coverage.*
 .env
 .env.*
 !.env.example
-.harness/config.json
-.harness/permissions.local.json
-.harness/sessions/
-.harness/state.json
+.benett/config.json
+.benett/permissions.local.json
+.benett/sessions/
+.benett/state.json
 *.pem
 *.key
 *.p12

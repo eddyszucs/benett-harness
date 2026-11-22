@@ -5,7 +5,7 @@ Thumbs.db
 
 # Go build output
 /dist/
-/harness
-/harness.exe
+/benett
+/benett.exe
 *.test
 coverage.*
