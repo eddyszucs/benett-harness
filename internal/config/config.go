@@ -71,6 +71,15 @@ type AgentConfig struct {
 	// ShellTimeoutMS is the default timeout of the shell tool, in
 	// milliseconds. Zero means the built-in default.
 	ShellTimeoutMS int `json:"shell_timeout_ms"`
+
+	// CompactionThreshold is the fraction of the context window that
+	// triggers a compaction. It is a number between 0 and 1, and zero
+	// means the built-in default.
+	CompactionThreshold float64 `json:"compaction_threshold"`
+
+	// CompactionKeepTail is the number of messages that are kept
+	// verbatim after a compaction. Zero means the built-in default.
+	CompactionKeepTail int `json:"compaction_keep_tail"`
 }
 
 // API type constants.
@@ -137,6 +146,12 @@ func (c Config) merge(other Config) Config {
 	}
 	if other.Agent.ShellTimeoutMS != 0 {
 		out.Agent.ShellTimeoutMS = other.Agent.ShellTimeoutMS
+	}
+	if other.Agent.CompactionThreshold != 0 {
+		out.Agent.CompactionThreshold = other.Agent.CompactionThreshold
+	}
+	if other.Agent.CompactionKeepTail != 0 {
+		out.Agent.CompactionKeepTail = other.Agent.CompactionKeepTail
 	}
 
 	if len(other.Providers) > 0 {
