@@ -70,7 +70,26 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		WorkDir:       session.WorkDir,
 		Branch:        session.Branch,
 		ContextWindow: session.ContextWindow,
+		Preview:       toolPreview(session.Tools),
 	})
+}
+
+// toolPreview renders what a tool call would change.
+//
+// The tools that change files implement tools.Previewer; the others have
+// nothing to show, and the modal falls back to the arguments.
+func toolPreview(registry *tools.Registry) func(permission.ToolCall) (string, error) {
+	return func(call permission.ToolCall) (string, error) {
+		tool, ok := registry.Get(call.Name)
+		if !ok {
+			return "", fmt.Errorf("unknown tool: %s", call.Name)
+		}
+		previewer, ok := tool.(tools.Previewer)
+		if !ok {
+			return "", fmt.Errorf("%s has no preview", call.Name)
+		}
+		return previewer.Preview(call.Args)
+	}
 }
 
 // Session holds everything a run needs, already wired.
@@ -105,6 +124,9 @@ type Session struct {
 
 	// WorkDir is the directory the session runs in.
 	WorkDir string
+
+	// Prompt is the file that replaces the built-in system prompt.
+	Prompt string
 
 	// Branch is the git branch of the working directory, if any.
 	Branch string
@@ -249,6 +271,10 @@ func buildTools(cfg config.Config) *tools.Registry {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
 	}
 
+	// The background tools read and stop the jobs of this shell tool, so
+	// they share its job table.
+	shell := tools.NewShell(timeout)
+
 	return tools.NewRegistry(
 		tools.NewReadFile(),
 		tools.NewWriteFile(),
@@ -257,7 +283,9 @@ func buildTools(cfg config.Config) *tools.Registry {
 		tools.NewLs(),
 		tools.NewGlob(),
 		tools.NewGrep(),
-		tools.NewShell(timeout),
+		shell,
+		tools.NewShellOutput(shell),
+		tools.NewShellStop(shell),
 	)
 }
 

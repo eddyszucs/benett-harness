@@ -73,7 +73,11 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		t.Error("the session has no permission policy")
 	}
 
-	wantTools := []string{"read_file", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep", "shell"}
+	wantTools := []string{
+		"read_file", "write_file", "edit_file", "apply_patch",
+		"ls", "glob", "grep", "shell",
+		"shell_output", "shell_stop",
+	}
 	if got := session.Tools.Names(); !slices.Equal(got, wantTools) {
 		t.Errorf("tool names = %v, want %v", got, wantTools)
 	}

@@ -10,10 +10,11 @@ import (
 // readOnlyTools never mutate anything, so they are auto-approved in every
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
-	"read_file": true,
-	"ls":        true,
-	"glob":      true,
-	"grep":      true,
+	"read_file":    true,
+	"ls":           true,
+	"glob":         true,
+	"grep":         true,
+	"shell_output": true,
 }
 
 // editTools mutate the working tree.

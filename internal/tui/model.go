@@ -49,6 +49,11 @@ type Options struct {
 	// shown in the status bar, because the budget it represents decides
 	// when the session has to be compacted.
 	ContextWindow int
+
+	// Preview renders what a tool call would change, so the approval
+	// modal can show the change and not only the arguments. It may be
+	// nil, and a call that cannot be previewed simply shows no diff.
+	Preview func(call permission.ToolCall) (string, error)
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -210,6 +215,8 @@ type model struct {
 	lines    int
 	help     bool
 	approval *approvalRequestMsg
+	// approvalPreview is what the pending call would change.
+	approvalPreview string
 }
 
 // newModel builds the model of a session.
@@ -333,6 +340,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.approval = &msg
+		m.approvalPreview = m.previewOf(msg.call)
 		m.input.blur()
 		return m, nil
 

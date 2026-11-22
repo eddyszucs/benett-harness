@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -33,6 +34,13 @@ const (
 type Shell struct {
 	timeout     time.Duration
 	description string
+
+	// mu guards the background job table.
+	mu sync.Mutex
+	// jobs are the commands running in the background, by handle.
+	jobs map[string]*backgroundJob
+	// seq numbers the background handles.
+	seq int
 }
 
 // NewShell returns a shell tool with the given default timeout. A timeout of
@@ -50,8 +58,11 @@ func NewShell(timeout time.Duration) *Shell {
 		"followed by the exit status. This session runs on %s, so the command is executed by %s: "+
 		"write the command in that shell's syntax, not in POSIX shell syntax. "+
 		"A non-zero exit status is reported as output, not as an error. "+
-		"timeout_ms overrides the %s default timeout.", runtime.GOOS, shell, timeout)
-	return &Shell{timeout: timeout, description: description}
+		"timeout_ms overrides the %s default timeout. "+
+		"With background the command is started and not waited for: the tool returns a handle "+
+		"immediately, and shell_output reads what the command has written since.",
+		runtime.GOOS, shell, timeout)
+	return &Shell{timeout: timeout, description: description, jobs: map[string]*backgroundJob{}}
 }
 
 // Name returns the tool name the model calls.
@@ -71,7 +82,12 @@ func (t *Shell) Schema() map[string]any {
 			},
 			"timeout_ms": map[string]any{
 				"type":        "integer",
-				"description": "Timeout in milliseconds. Overrides the default timeout.",
+				"description": "Timeout in milliseconds. Overrides the default timeout. Ignored in background mode.",
+			},
+			"background": map[string]any{
+				"type": "boolean",
+				"description": "Start the command in the background and return a handle instead of waiting for it. " +
+					"Use it for a server or a watcher that never ends. The output is read with shell_output.",
 			},
 		},
 		"required": []string{"command"},
@@ -87,6 +103,14 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	background, _, err := optionalBool("shell", args, "background")
+	if err != nil {
+		return "", err
+	}
+	if background {
+		return t.runBackground(command)
+	}
+
 	timeout := t.timeout
 	if ms, ok, err := optionalInt("shell", args, "timeout_ms"); err != nil {
 		return "", err
@@ -120,6 +144,16 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 		waitForKill(done)
 		return "", fmt.Errorf("shell: command timed out after %dms", timeout.Milliseconds())
 	}
+}
+
+// runBackground starts the command and returns its handle.
+func (t *Shell) runBackground(command string) (string, error) {
+	job, err := t.startBackground(command)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("started %s in the background (pid %d)\nread its output with shell_output",
+		job.handle, job.cmd.Process.Pid), nil
 }
 
 // shellResult renders the command output and its exit status.
