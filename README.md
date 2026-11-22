@@ -43,7 +43,8 @@ What works today:
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
   working directory upwards and injected into the system prompt.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
-  continues it. A credential never enters a transcript.
+  continues it. A credential never enters a transcript. The hundred most
+  recent transcripts are kept; the count is a setting (`sessions.max_count`).
 - Compaction: the context is measured, not guessed, and the oldest messages
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
