@@ -477,8 +477,10 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 		Model:      w.Model,
 		StopReason: w.StopReason,
 		Usage: provider.Usage{
-			InputTokens:  w.Usage.InputTokens,
-			OutputTokens: w.Usage.OutputTokens,
+			InputTokens:         w.Usage.InputTokens,
+			OutputTokens:        w.Usage.OutputTokens,
+			CacheReadTokens:     w.Usage.CacheReadInputTokens,
+			CacheCreationTokens: w.Usage.CacheCreationInputTokens,
 		},
 	}
 	for _, block := range w.Content {
@@ -552,6 +554,35 @@ func finalizeTool(t *streamTool, sink provider.EventSink) error {
 	return nil
 }
 
+// usageOf converts the accounting of the wire format.
+//
+// The Anthropic format counts the tokens that came from the cache apart
+// from the input tokens: the whole input of a call is the sum of the
+// three counters, and it is the size of the context the call carried.
+func usageOf(w wireUsage) provider.Usage {
+	return provider.Usage{
+		InputTokens:         w.InputTokens,
+		OutputTokens:        w.OutputTokens,
+		CacheReadTokens:     w.CacheReadInputTokens,
+		CacheCreationTokens: w.CacheCreationInputTokens,
+	}
+}
+
+// mergeUsage keeps the counters of two events of the same stream.
+//
+// Every counter of the accounting is the total of the call, so the
+// larger of the two is the one that is right: one event may know the
+// counters and the other may report zeroes. A count that is there wins
+// over a count that is missing, so the measurement of the context is the
+// same whatever the shape of the stream is.
+func mergeUsage(into, from provider.Usage) provider.Usage {
+	into.InputTokens = max(into.InputTokens, from.InputTokens)
+	into.OutputTokens = max(into.OutputTokens, from.OutputTokens)
+	into.CacheReadTokens = max(into.CacheReadTokens, from.CacheReadTokens)
+	into.CacheCreationTokens = max(into.CacheCreationTokens, from.CacheCreationTokens)
+	return into
+}
+
 // readStream consumes the SSE body and reports the events to the sink.
 func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.EventSink) (*provider.Response, error) {
 	scanner := bufio.NewScanner(body)
@@ -598,8 +629,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		case "message_start":
 			if ev.Message != nil {
 				resp.Model = ev.Message.Model
-				usage.InputTokens = ev.Message.Usage.InputTokens
-				usage.OutputTokens = ev.Message.Usage.OutputTokens
+				usage = usageOf(ev.Message.Usage)
 			}
 		case "content_block_start":
 			if ev.ContentBlock == nil {
@@ -642,7 +672,14 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				stopReason = ev.Delta.StopReason
 			}
 			if ev.Usage != nil {
-				usage.OutputTokens = ev.Usage.OutputTokens
+				// The Anthropic format reports the input size of
+				// the message in message_start and the output size
+				// in message_delta. Other endpoints of the same
+				// shape report both in message_delta, and some report
+				// zeroes in message_start. A count that is there
+				// wins over a count that is missing, so the
+				// measurement of the context survives either way.
+				usage = mergeUsage(usage, usageOf(*ev.Usage))
 			}
 		}
 	}

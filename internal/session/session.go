@@ -1,0 +1,201 @@
+// Package session persists the conversations of benett.
+//
+// A session is a JSONL transcript: one file per session, one JSON object
+// per line. The transcript is appended and flushed after every event, so a
+// session that dies keeps the work that came before the crash.
+//
+// The transcript is the memory of the harness. A session that is resumed is
+// rebuilt from it, message for message, so the model sees the conversation
+// it left — including the tool calls and their results, which are part of
+// the context and not decoration.
+//
+// Two rules hold for everything written here:
+//
+//   - The transcript never stores a credential. Tool arguments are recorded,
+//     and an argument can carry a key, so every string is redacted before it
+//     reaches the file.
+//   - The transcript is append-only. A session that is resumed continues its
+//     own file instead of starting a new one, so the history of a
+//     conversation stays in one place.
+package session
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"time"
+)
+
+// EventType is the kind of an event.
+type EventType string
+
+const (
+	// EventSessionStart opens a session. A resumed session writes one
+	// too: it says that the session continues.
+	EventSessionStart EventType = "session_start"
+
+	// EventUserMessage is a message written by the human.
+	EventUserMessage EventType = "user_message"
+
+	// EventAssistantMessage is one assistant turn. It carries the text of
+	// the turn and the token accounting of the call that produced it.
+	EventAssistantMessage EventType = "assistant_message"
+
+	// EventToolCall is a tool the model asked for.
+	EventToolCall EventType = "tool_call"
+
+	// EventToolResult is the outcome of a tool call.
+	EventToolResult EventType = "tool_result"
+
+	// EventCompaction records a compaction: the messages that were
+	// summarized and the summary that replaced them.
+	EventCompaction EventType = "compaction"
+
+	// EventSessionEnd closes a session.
+	EventSessionEnd EventType = "session_end"
+)
+
+// Event is one line of a transcript.
+//
+// The payload is split by kind instead of being one flat struct: an event
+// that carries fields of another kind is a sign that the writer and the
+// reader disagree about the format.
+type Event struct {
+	// Type is the kind of the event.
+	Type EventType `json:"type"`
+
+	// Time is when the event was written.
+	Time time.Time `json:"time"`
+
+	// Seq is the position of the event in the transcript, starting at 1.
+	Seq int `json:"seq"`
+
+	// Session carries the metadata of a session_start or a session_end
+	// event.
+	Session *SessionInfo `json:"session,omitempty"`
+
+	// Message carries the text of a user or an assistant message.
+	Message *MessageInfo `json:"message,omitempty"`
+
+	// Tool carries the details of a tool call or of a tool result.
+	Tool *ToolInfo `json:"tool,omitempty"`
+
+	// Compaction carries the summary of a compaction.
+	Compaction *CompactionInfo `json:"compaction,omitempty"`
+}
+
+// SessionInfo is the metadata of a session.
+//
+// It is written at the start and at the end of a session. A session that is
+// resumed writes a second session_start event with Resumed set: the session
+// continues, it does not begin again.
+type SessionInfo struct {
+	// ID is the identifier of the session.
+	ID string `json:"id"`
+
+	// Model is the model the session talks to.
+	Model string `json:"model,omitempty"`
+
+	// WorkDir is the directory the session runs in.
+	WorkDir string `json:"workdir,omitempty"`
+
+	// Version is the version of the harness that wrote the event.
+	Version string `json:"version,omitempty"`
+
+	// Resumed marks a session_start event that continues an earlier
+	// session rather than opening one.
+	Resumed bool `json:"resumed,omitempty"`
+
+	// Reason says how a session ended. It is only written on
+	// session_end.
+	Reason string `json:"reason,omitempty"`
+}
+
+// MessageInfo is a message of the conversation.
+//
+// A message is a list of text blocks rather than one string, because an
+// assistant turn can produce more than one and the order of the blocks is
+// part of the conversation. A user message always has exactly one.
+type MessageInfo struct {
+	// Blocks are the text blocks of the message, in order.
+	Blocks []string `json:"blocks"`
+
+	// Usage is the token accounting of the call that produced the
+	// message. It is only set on an assistant message.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// ToolInfo is a tool call or a tool result.
+type ToolInfo struct {
+	// ID is the identifier the model gave the call.
+	ID string `json:"id"`
+
+	// Name is the tool that was called.
+	Name string `json:"name"`
+
+	// Input is the arguments of the call. It is empty for a result.
+	Input map[string]any `json:"input,omitempty"`
+
+	// Output is what the tool returned. It is empty for a call.
+	Output string `json:"output,omitempty"`
+
+	// IsError marks a call that failed.
+	IsError bool `json:"is_error,omitempty"`
+}
+
+// Usage is the token accounting of one call.
+type Usage struct {
+	// Input is the size of the whole input of the call: the tokens
+	// that were not cached, the ones that were read from the cache and
+	// the ones that were written to it.
+	Input int `json:"input"`
+
+	// Output is the number of tokens the model produced.
+	Output int `json:"output"`
+
+	// CacheRead is the number of input tokens that were served from
+	// the cache.
+	CacheRead int `json:"cache_read,omitempty"`
+
+	// CacheCreation is the number of input tokens that were written to
+	// the cache.
+	CacheCreation int `json:"cache_creation,omitempty"`
+}
+
+// CompactionInfo records a compaction.
+type CompactionInfo struct {
+	// Summary is the text that replaced the summarized messages.
+	Summary string `json:"summary"`
+
+	// Replaced is the number of messages the summary replaced.
+	Replaced int `json:"replaced"`
+
+	// Kept is the number of messages that were kept verbatim.
+	Kept int `json:"kept"`
+
+	// Usage is the token accounting of the summarization call. The
+	// summary is a call of its own, and it is paid for.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// NewID returns the identifier of a new session.
+//
+// The id is sortable and readable: the timestamp of the session, then a
+// short random suffix so two sessions started in the same second do not
+// collide. The suffix is hex, so the id is safe in a file name and in a
+// command line.
+func NewID(now time.Time) string {
+	return fmt.Sprintf("%s-%s", now.Format("20060102-150405"), randomSuffix())
+}
+
+// randomSuffix returns four hex characters.
+func randomSuffix() string {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail in practice. A counter keeps the id
+		// unique enough to be found again rather than panicking in the
+		// middle of a session.
+		return fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff)
+	}
+	return fmt.Sprintf("%04x", binary.BigEndian.Uint16(b[:]))
+}

@@ -24,6 +24,9 @@ type Config struct {
 
 	// Agent holds the agent loop settings.
 	Agent AgentConfig `json:"agent"`
+
+	// Sessions holds the settings of the session transcripts.
+	Sessions SessionsConfig `json:"sessions"`
 }
 
 // ProviderConfig describes one model backend.
@@ -71,6 +74,27 @@ type AgentConfig struct {
 	// ShellTimeoutMS is the default timeout of the shell tool, in
 	// milliseconds. Zero means the built-in default.
 	ShellTimeoutMS int `json:"shell_timeout_ms"`
+
+	// CompactionThreshold is the fraction of the context window that
+	// triggers a compaction. It is a number between 0 and 1, and zero
+	// means the built-in default.
+	CompactionThreshold float64 `json:"compaction_threshold"`
+
+	// CompactionKeepTail is the number of messages that are kept
+	// verbatim after a compaction. Zero means the built-in default.
+	CompactionKeepTail int `json:"compaction_keep_tail"`
+}
+
+// SessionsConfig holds the settings of the session transcripts.
+type SessionsConfig struct {
+	// MaxCount is the number of transcripts that are kept. The oldest
+	// ones are removed when there are more.
+	//
+	// Zero means the built-in default and a negative number keeps every
+	// transcript: the memory of a session is the user's, and the
+	// harness does not delete it unless it was told how much of it to
+	// keep.
+	MaxCount int `json:"max_count"`
 }
 
 // API type constants.
@@ -115,8 +139,16 @@ func Default() Config {
 		},
 		Permissions: PermissionConfig{Mode: "default"},
 		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
+		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
 	}
 }
+
+// DefaultMaxSessions is the number of session transcripts that are kept.
+//
+// The memory of a session is the user's, so the number is generous: a
+// hundred sessions is more than a working day, and the oldest ones are
+// the ones nobody looks at again.
+const DefaultMaxSessions = 100
 
 // merge overlays other on top of c and returns the result.
 //
@@ -137,6 +169,15 @@ func (c Config) merge(other Config) Config {
 	}
 	if other.Agent.ShellTimeoutMS != 0 {
 		out.Agent.ShellTimeoutMS = other.Agent.ShellTimeoutMS
+	}
+	if other.Agent.CompactionThreshold != 0 {
+		out.Agent.CompactionThreshold = other.Agent.CompactionThreshold
+	}
+	if other.Agent.CompactionKeepTail != 0 {
+		out.Agent.CompactionKeepTail = other.Agent.CompactionKeepTail
+	}
+	if other.Sessions.MaxCount != 0 {
+		out.Sessions.MaxCount = other.Sessions.MaxCount
 	}
 
 	if len(other.Providers) > 0 {

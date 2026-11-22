@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -77,10 +78,19 @@ func readConfigFile(path string) (Config, error) {
 	}
 
 	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
+	if err := json.Unmarshal(trimByteOrderMark(data), &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// trimByteOrderMark removes the byte order mark of a file.
+//
+// An editor on Windows writes one without asking, and the JSON parser
+// refuses a file that starts with it. The mark says how the file is
+// encoded, not what it holds, so it is skipped.
+func trimByteOrderMark(data []byte) []byte {
+	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }
 
 // applyEnv applies the environment overrides on top of the file configuration.

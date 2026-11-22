@@ -20,6 +20,9 @@ const (
 	entryTool
 	// entryError is a run that failed.
 	entryError
+	// entryNote is a remark of the session itself: something the harness
+	// did, not something the model said.
+	entryNote
 )
 
 // toolState is the state of a tool call in the stream.
@@ -132,6 +135,17 @@ func (c *conversation) addError(err error) {
 	c.entries = append(c.entries, entry{kind: entryError, text: err.Error()})
 }
 
+// addNote appends a remark of the session to the stream.
+//
+// A remark is not an answer: it says what the harness did, so the user
+// knows why the conversation looks the way it does.
+func (c *conversation) addNote(text string) {
+	if text == "" {
+		return
+	}
+	c.entries = append(c.entries, entry{kind: entryNote, text: text})
+}
+
 // clear empties the stream.
 func (c *conversation) clear() {
 	c.entries = nil
@@ -186,6 +200,8 @@ func (c *conversation) render(width int, spinner string) []string {
 			out = append(out, c.renderTool(e.tool, width, spinner)...)
 		case entryError:
 			out = append(out, c.renderError(e.text, width)...)
+		case entryNote:
+			out = append(out, c.renderNote(e.text, width)...)
 		}
 	}
 	return out
@@ -227,6 +243,24 @@ func (c *conversation) renderError(text string, width int) []string {
 	for i, line := range body {
 		if i == 0 {
 			out = append(out, c.theme.errText.Render(symFailure+" "+line))
+			continue
+		}
+		out = append(out, indent+line)
+	}
+	return out
+}
+
+// renderNote renders a remark of the session.
+//
+// The remark is dim: it is a remark, not part of the conversation.
+func (c *conversation) renderNote(text string, width int) []string {
+	indent := strings.Repeat(" ", lipgloss.Width(symPending)+1)
+	body := wrapText(text, width-lipgloss.Width(indent))
+
+	out := make([]string, 0, len(body))
+	for i, line := range body {
+		if i == 0 {
+			out = append(out, c.theme.dim.Render(symPending+" "+line))
 			continue
 		}
 		out = append(out, indent+line)

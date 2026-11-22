@@ -62,6 +62,7 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
+	defer session.Close("test")
 
 	if session.Loop == nil {
 		t.Error("the session has no agent loop")
@@ -117,6 +118,7 @@ func TestBuildHonorsThePermissionModeOption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
+	defer session.Close("test")
 
 	policy, ok := session.Permission.(*permission.Policy)
 	if !ok {

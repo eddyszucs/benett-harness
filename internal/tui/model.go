@@ -50,6 +50,14 @@ type Options struct {
 	// when the session has to be compacted.
 	ContextWindow int
 
+	// SessionID is the identifier of the session. It is what --resume
+	// takes, so the status bar shows it.
+	SessionID string
+
+	// Usage is the token accounting of the session so far. A resumed
+	// session starts with what the previous part of it cost.
+	Usage provider.Usage
+
 	// Preview renders what a tool call would change, so the approval
 	// modal can show the change and not only the arguments. It may be
 	// nil, and a call that cannot be previewed simply shows no diff.
@@ -120,6 +128,13 @@ type (
 	// errorMsg reports a run that failed.
 	errorMsg struct{ err error }
 
+	// compactedMsg reports that the head of the conversation was
+	// summarized to make room in the context window.
+	compactedMsg struct {
+		replaced int
+		kept     int
+	}
+
 	// runFinishedMsg reports that the run returned.
 	runFinishedMsg struct{ resp *provider.Response }
 )
@@ -182,6 +197,14 @@ func (s *eventSink) TokenUsage(usage provider.Usage) {
 	s.push(tokenUsageMsg{usage: usage})
 }
 
+// Compacted implements agent.CompactionSink.
+//
+// The compaction is not model output, it is something the session did, so
+// it reaches the conversation as a note and not as an answer.
+func (s *eventSink) Compacted(replaced, kept int) {
+	s.push(compactedMsg{replaced: replaced, kept: kept})
+}
+
 // Error reports a failed run.
 func (s *eventSink) Error(err error) {
 	s.push(errorMsg{err: err})
@@ -207,14 +230,17 @@ type model struct {
 	cancel   context.CancelFunc
 	stopOnce sync.Once
 
-	running  bool
-	usage    provider.Usage
-	width    int
-	height   int
-	scroll   int
-	lines    int
-	help     bool
-	approval *approvalRequestMsg
+	running bool
+	usage   provider.Usage
+	// contextTokens is the measured size of the context: the input size
+	// the provider reported for the last call.
+	contextTokens int
+	width         int
+	height        int
+	scroll        int
+	lines         int
+	help          bool
+	approval      *approvalRequestMsg
 	// approvalPreview is what the pending call would change.
 	approvalPreview string
 }
@@ -237,6 +263,7 @@ func newModel(ctx context.Context, opts Options) *model {
 		sink:     sink,
 		approver: &approver{},
 		ctx:      ctx,
+		usage:    opts.Usage,
 		width:    defaultWidth,
 		height:   defaultHeight,
 	}
@@ -318,13 +345,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitForEvent()
 
 	case tokenUsageMsg:
-		m.usage = msg.usage
+		// The whole input of the call is the size of the context it
+		// carried, so the status bar shows a measurement and not a
+		// guess.
+		m.contextTokens = msg.usage.TotalInputTokens()
+		m.usage.InputTokens += msg.usage.TotalInputTokens()
+		m.usage.OutputTokens += msg.usage.OutputTokens
 		return m, m.waitForEvent()
 
 	case errorMsg:
 		m.running = false
 		m.approval = nil
 		m.conv.addError(msg.err)
+		return m, m.waitForEvent()
+
+	case compactedMsg:
+		m.conv.addNote(fmt.Sprintf("context compacted: %d messages summarized, %d kept", msg.replaced, msg.kept))
+		m.scroll = 0
 		return m, m.waitForEvent()
 
 	case runFinishedMsg:
@@ -614,15 +651,24 @@ func (m *model) statusLine(width int) string {
 		head = append(head, m.spin.View()+" running")
 	}
 
-	optional := make([]string, 0, 2)
+	// The optional parts go from the least important to the most
+	// important, because they are dropped from the end when the
+	// terminal is too narrow: the measurement of the context and the
+	// spend of the session survive longer than the branch does.
+	optional := make([]string, 0, 4)
+	if m.opts.SessionID != "" {
+		optional = append(optional, "session "+m.opts.SessionID)
+	}
 	if m.opts.Branch != "" {
 		optional = append(optional, m.opts.Branch)
 	}
 	if m.opts.ContextWindow > 0 {
-		optional = append(optional, "ctx "+formatContextWindow(m.opts.ContextWindow))
+		optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.opts.ContextWindow))
 	}
 	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
-		optional = append(optional, fmt.Sprintf("tokens %d/%d", m.usage.InputTokens, m.usage.OutputTokens))
+		optional = append(optional, fmt.Sprintf("tokens %s/%s",
+			formatContextWindow(m.usage.InputTokens),
+			formatContextWindow(m.usage.OutputTokens)))
 	}
 	hint := "ctrl+c quit · ? help"
 

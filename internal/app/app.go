@@ -22,6 +22,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/provider/anthropic"
 	"github.com/eddyszucs/benett-harness/internal/provider/openai"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
@@ -52,28 +53,54 @@ type Options struct {
 
 	// Prompt is the file that replaces the built-in system prompt.
 	Prompt string
+
+	// Resume names the session to resume. A nil value starts a new
+	// session; an empty string resumes the most recent one.
+	Resume *string
 }
 
 // Run executes a benett session.
-func Run(stdout, stderr io.Writer, opts Options) error {
+func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	session, err := Build(opts)
+	sess, err := Build(opts)
 	if err != nil {
 		return err
 	}
 
+	// The transcripts of the old sessions are removed here, and the
+	// count is reported: deleting the memory of a session is not
+	// something that happens quietly.
+	pruned, err := sess.Store.Prune(sess.Config.Sessions.MaxCount, sess.SessionID)
+	if err != nil {
+		fmt.Fprintf(stderr, "benett: %v\n", err)
+	} else if pruned > 0 {
+		fmt.Fprintf(stderr, "benett: removed %d old session transcripts\n", pruned)
+	}
+
+	// The transcript is closed when the session ends, so a transcript
+	// that is read later tells a finished session from one that died.
+	defer func() {
+		reason := "completed"
+		if err != nil {
+			reason = "failed"
+		}
+		sess.Close(reason)
+	}()
+
 	if opts.Print != "" {
-		return runPrint(ctx, stdout, session, opts.Print)
+		return runPrint(ctx, stdout, stderr, sess, opts.Print)
 	}
 	return tui.Run(ctx, tui.Options{
-		Loop:          session.Loop,
-		Model:         session.Model,
-		WorkDir:       session.WorkDir,
-		Branch:        session.Branch,
-		ContextWindow: session.ContextWindow,
-		Preview:       toolPreview(session.Tools),
+		Loop:          sess.Loop,
+		Model:         sess.Model,
+		WorkDir:       sess.WorkDir,
+		Branch:        sess.Branch,
+		ContextWindow: sess.ContextWindow,
+		SessionID:     sess.SessionID,
+		Usage:         sess.Loop.Usage(),
+		Preview:       toolPreview(sess.Tools),
 	})
 }
 
@@ -139,9 +166,34 @@ type Session struct {
 
 	// Paths are the resolved locations.
 	Paths config.Paths
+
+	// SessionID is the identifier of the session. It is what --resume
+	// takes.
+	SessionID string
+
+	// Store holds the transcripts.
+	Store *session.Store
+
+	// Transcript is the history of a resumed session. It is nil for a
+	// new one.
+	Transcript *session.Transcript
+
+	writer *session.Writer
+}
+
+// Close ends the session and writes the session_end event.
+func (s *Session) Close(reason string) {
+	if s.writer == nil {
+		return
+	}
+	s.writer.Close(reason)
 }
 
 // Build wires a session from the configuration on disk.
+//
+// The session owns the transcript of the run, and the transcript is open
+// while the session lives: the caller closes the session, which writes the
+// session_end event and releases the file.
 func Build(opts Options) (*Session, error) {
 	paths, err := config.ResolvePaths(opts.WorkDir)
 	if err != nil {
@@ -187,6 +239,11 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	compactionPath, err := prompt.ResolveTemplate("", paths.UserPromptFile("compaction"))
+	if err != nil {
+		return nil, err
+	}
+
 	systemPrompt, err := prompt.System(prompt.Options{
 		Environment: environment,
 		Files:       instructionFiles,
@@ -212,15 +269,44 @@ func Build(opts Options) (*Session, error) {
 		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: systemPrompt.Dynamic})
 	}
 
-	loop := agent.New(agent.Options{
-		Provider:     prov,
-		Tools:        registry,
-		Permission:   policy,
-		SystemPrompt: systemPrompt.Text(),
-		SystemBlocks: systemBlocks,
-		Model:        modelName,
-		MaxTurns:     cfg.Agent.MaxTurns,
+	// The transcript is opened before the model is asked anything: a
+	// session that cannot be persisted is a session that is not
+	// remembered.
+	store := session.NewStore(paths.SessionsDir())
+	transcript, writer, sessionID, err := openSession(store, opts.Resume, session.SessionInfo{
+		Model:   cfg.Model,
+		WorkDir: paths.WorkDir,
+		Version: opts.Version,
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	loop := agent.New(agent.Options{
+		Provider:            prov,
+		Tools:               registry,
+		Permission:          policy,
+		Recorder:            writer,
+		SystemPrompt:        systemPrompt.Text(),
+		SystemBlocks:        systemBlocks,
+		Model:               modelName,
+		MaxTurns:            cfg.Agent.MaxTurns,
+		ContextWindow:       contextWindow,
+		CompactionThreshold: cfg.Agent.CompactionThreshold,
+		KeepTail:            cfg.Agent.CompactionKeepTail,
+		CompactionPrompt:    compactionPath,
+	})
+
+	if transcript != nil {
+		// A resumed session continues the previous one: the messages,
+		// the token accounting and the measurement of the context all
+		// come back.
+		loop.Restore(agent.History{
+			Messages:      transcript.Messages(),
+			Usage:         transcript.Usage(),
+			ContextTokens: transcript.ContextTokens(),
+		})
+	}
 
 	return &Session{
 		Loop:          loop,
@@ -236,7 +322,47 @@ func Build(opts Options) (*Session, error) {
 		Branch:        environment.Branch,
 		Config:        cfg,
 		Paths:         paths,
+		SessionID:     sessionID,
+		Store:         store,
+		Transcript:    transcript,
+		writer:        writer,
 	}, nil
+}
+
+// openSession starts a new session or continues an existing one.
+//
+// A resumed session keeps its identity and its file: the history of a
+// conversation stays in one transcript, and the events of the resumed part
+// follow the events of the part before.
+func openSession(store *session.Store, resume *string, info session.SessionInfo) (*session.Transcript, *session.Writer, string, error) {
+	if resume == nil {
+		writer, id, err := store.CreateNew(info)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		return nil, writer, id, nil
+	}
+
+	id := *resume
+	if id == "" {
+		latest, err := store.Latest()
+		if err != nil {
+			return nil, nil, "", err
+		}
+		id = latest
+	}
+
+	transcript, err := store.Open(id)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	writer, err := store.Reopen(transcript.ID, info)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	return transcript, writer, transcript.ID, nil
 }
 
 // buildProvider creates the provider that serves the configured model.
@@ -339,20 +465,16 @@ func buildPolicy(paths config.Paths, mode permission.Mode) (*permission.Policy, 
 }
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
-func runPrint(ctx context.Context, stdout io.Writer, session *Session, task string) error {
+func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string) error {
 	sink := &printSink{out: stdout}
+	sess.Loop.SetSink(sink)
 
-	loop := agent.New(agent.Options{
-		Provider:     session.Provider,
-		Tools:        session.Tools,
-		Permission:   session.Permission,
-		Sink:         sink,
-		SystemPrompt: session.SystemPrompt,
-		Model:        session.ModelName,
-		MaxTurns:     session.MaxTurns,
-	})
+	// The id of the session goes to stderr: stdout carries the answer of
+	// the model, and a script that reads it should not have to strip a
+	// header off it.
+	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
 
-	resp, err := loop.Run(ctx, task)
+	resp, err := sess.Loop.Run(ctx, task)
 	if err != nil {
 		return err
 	}
