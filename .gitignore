@@ -7,6 +7,11 @@
 *.out
 coverage.*
 
+# --- Scratch space ---
+# The local tooling drops its intermediate files here. They are never part
+# of the project.
+/.tmp/
+
 # --- Private working contract ---
 # AGENTS.md is the private agreement between Eddy and the agents working on
 # this repository. It is deliberately never committed or published.
