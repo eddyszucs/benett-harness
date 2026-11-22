@@ -278,10 +278,12 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		l.contextTokens = resp.Usage.TotalInputTokens()
 
 		content := normalizeContent(resp.Content)
-		l.messages = append(l.messages, provider.Message{
-			Role:    provider.RoleAssistant,
-			Content: content,
-		})
+		if len(content) > 0 {
+			l.messages = append(l.messages, provider.Message{
+				Role:    provider.RoleAssistant,
+				Content: content,
+			})
+		}
 
 		if err := l.record(session.Event{
 			Type: session.EventAssistantMessage,
