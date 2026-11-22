@@ -31,6 +31,40 @@ func TestMergePrefersLaterConfig(t *testing.T) {
 	}
 }
 
+// TestMergeKeepsTheSessionRetention checks the retention of the
+// transcripts: the default survives a file that does not mention it, and
+// a file that mentions it wins.
+func TestMergeKeepsTheSessionRetention(t *testing.T) {
+	base := Default()
+	if base.Sessions.MaxCount != DefaultMaxSessions {
+		t.Fatalf("the default retention = %d, want %d", base.Sessions.MaxCount, DefaultMaxSessions)
+	}
+
+	t.Run("a file that does not mention it", func(t *testing.T) {
+		got := base.merge(Config{Model: "minimax/MiniMax-M3"})
+
+		if got.Sessions.MaxCount != DefaultMaxSessions {
+			t.Errorf("the retention = %d, want the default %d", got.Sessions.MaxCount, DefaultMaxSessions)
+		}
+	})
+
+	t.Run("a file that sets it", func(t *testing.T) {
+		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: 5}})
+
+		if got.Sessions.MaxCount != 5 {
+			t.Errorf("the retention = %d, want 5", got.Sessions.MaxCount)
+		}
+	})
+
+	t.Run("a file that keeps every transcript", func(t *testing.T) {
+		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: -1}})
+
+		if got.Sessions.MaxCount != -1 {
+			t.Errorf("the retention = %d, want -1", got.Sessions.MaxCount)
+		}
+	})
+}
+
 func TestMergeKeepsOtherProviders(t *testing.T) {
 	base := Config{Providers: map[string]ProviderConfig{
 		"anthropic":  {APIType: APITypeAnthropic},
@@ -284,6 +318,38 @@ func TestDefaultModelIsTheFlashModel(t *testing.T) {
 	}
 	if got := Default().ContextWindowFor(DefaultModel); got != 1000000 {
 		t.Errorf("the default model has a context window of %d, want 1000000", got)
+	}
+}
+
+// TestLoadAcceptsAByteOrderMark checks that a configuration file written
+// by an editor that adds a byte order mark is read.
+//
+// The mark is how the file is encoded, not what it holds, and a Windows
+// editor adds one without being asked. Refusing the file would leave the
+// user with a parse error that names a character and not the cause.
+func TestLoadAcceptsAByteOrderMark(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	paths, err := ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if err := os.MkdirAll(paths.UserDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, paths.UserConfigFile(), "\xef\xbb\xbf{\"model\": \"minimax/MiniMax-M3\"}")
+
+	cfg, err := Load(paths)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Model != "minimax/MiniMax-M3" {
+		t.Errorf("model = %q, want the model of the file", cfg.Model)
 	}
 }
 

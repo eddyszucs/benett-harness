@@ -24,6 +24,9 @@ type Config struct {
 
 	// Agent holds the agent loop settings.
 	Agent AgentConfig `json:"agent"`
+
+	// Sessions holds the settings of the session transcripts.
+	Sessions SessionsConfig `json:"sessions"`
 }
 
 // ProviderConfig describes one model backend.
@@ -82,6 +85,18 @@ type AgentConfig struct {
 	CompactionKeepTail int `json:"compaction_keep_tail"`
 }
 
+// SessionsConfig holds the settings of the session transcripts.
+type SessionsConfig struct {
+	// MaxCount is the number of transcripts that are kept. The oldest
+	// ones are removed when there are more.
+	//
+	// Zero means the built-in default and a negative number keeps every
+	// transcript: the memory of a session is the user's, and the
+	// harness does not delete it unless it was told how much of it to
+	// keep.
+	MaxCount int `json:"max_count"`
+}
+
 // API type constants.
 const (
 	// APITypeAnthropic selects the Anthropic Messages format.
@@ -124,8 +139,16 @@ func Default() Config {
 		},
 		Permissions: PermissionConfig{Mode: "default"},
 		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
+		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
 	}
 }
+
+// DefaultMaxSessions is the number of session transcripts that are kept.
+//
+// The memory of a session is the user's, so the number is generous: a
+// hundred sessions is more than a working day, and the oldest ones are
+// the ones nobody looks at again.
+const DefaultMaxSessions = 100
 
 // merge overlays other on top of c and returns the result.
 //
@@ -152,6 +175,9 @@ func (c Config) merge(other Config) Config {
 	}
 	if other.Agent.CompactionKeepTail != 0 {
 		out.Agent.CompactionKeepTail = other.Agent.CompactionKeepTail
+	}
+	if other.Sessions.MaxCount != 0 {
+		out.Sessions.MaxCount = other.Sessions.MaxCount
 	}
 
 	if len(other.Providers) > 0 {
