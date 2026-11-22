@@ -238,12 +238,11 @@ func TestStoreListAndLatest(t *testing.T) {
 	}
 }
 
-func TestLatestIsTheSessionThatWasWrittenLast(t *testing.T) {
+func TestLatestIsTheSessionThatWasOpenedLast(t *testing.T) {
 	store := testStore(t)
 
-	// Two sessions started in the same second share the timestamp of
-	// their identifier, so the name does not say which one is the
-	// newer one: the file that was written last does.
+	// Two sessions written in the same moment: the file system cannot
+	// tell them apart, but the store knows which one it opened last.
 	older := writeEvents(t, store, "20261122-153000-a3f1", nil)
 	if err := older.Close("completed"); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -259,7 +258,65 @@ func TestLatestIsTheSessionThatWasWrittenLast(t *testing.T) {
 		t.Fatalf("Latest: %v", err)
 	}
 	if latest != "20261122-153000-b2c2" {
-		t.Errorf("Latest = %q, want the session that was written last", latest)
+		t.Errorf("Latest = %q, want the session that was opened last", latest)
+	}
+}
+
+func TestLatestFallsBackToTheNewestTranscript(t *testing.T) {
+	store := testStore(t)
+
+	older := writeEvents(t, store, "20261122-153000-a3f1", nil)
+	if err := older.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	newer := writeEvents(t, store, "20261122-153001-b2c2", nil)
+	if err := newer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// A store that remembers nothing falls back to the transcript that
+	// was written last.
+	if err := os.Remove(filepath.Join(store.Dir(), lastSessionFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	latest, err := store.Latest()
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if latest != "20261122-153001-b2c2" {
+		t.Errorf("Latest = %q, want the transcript that was written last", latest)
+	}
+}
+
+func TestLatestIgnoresARememberedSessionThatIsGone(t *testing.T) {
+	store := testStore(t)
+
+	writer := writeEvents(t, store, "20261122-153000-a3f1", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	writer = writeEvents(t, store, "20261122-153001-b2c2", nil)
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The session the store remembers is gone: the answer it holds is
+	// stale, and the newest transcript is the answer.
+	if err := os.Remove(store.Path("20261122-153001-b2c2")); err != nil {
+		t.Fatal(err)
+	}
+
+	latest, err := store.Latest()
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if latest != "20261122-153000-a3f1" {
+		t.Errorf("Latest = %q, want the transcript that is left", latest)
 	}
 }
 

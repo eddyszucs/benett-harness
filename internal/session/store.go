@@ -17,6 +17,15 @@ import (
 // transcriptSuffix is the extension of a transcript file.
 const transcriptSuffix = ".jsonl"
 
+// lastSessionFile names the file that remembers the session that was
+// opened last.
+//
+// The file system cannot always tell two transcripts apart: two sessions
+// started in the same second can carry the same timestamp, and the
+// answer would be a coin flip. The store knows which session it opened,
+// so it writes the answer down.
+const lastSessionFile = "last-session"
+
 // Store is the directory that holds the transcripts.
 //
 // The store is the only writer of a transcript, and it is the only place
@@ -85,7 +94,47 @@ func (s *Store) Create(id string, info SessionInfo) (*Writer, error) {
 		file.Close()
 		return nil, err
 	}
+
+	// A new session is the one that was opened last.
+	if err := s.Remember(id); err != nil {
+		file.Close()
+		return nil, err
+	}
+
 	return w, nil
+}
+
+// Remember writes down the session that was opened last.
+//
+// The file is small and it is written once per session: it is the answer
+// to "which session was I working on", which the timestamps of the
+// transcripts cannot always give.
+func (s *Store) Remember(id string) error {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("session: create the sessions directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, lastSessionFile), []byte(id+"\n"), 0o600); err != nil {
+		return fmt.Errorf("session: remember the last session: %w", err)
+	}
+	return nil
+}
+
+// remembered returns the session the store opened last.
+func (s *Store) remembered() string {
+	data, err := os.ReadFile(filepath.Join(s.dir, lastSessionFile))
+	if err != nil {
+		return ""
+	}
+
+	id := strings.TrimSpace(string(data))
+	if id == "" {
+		return ""
+	}
+	if _, err := os.Stat(s.Path(id)); err != nil {
+		// The session it names is gone: the answer is stale.
+		return ""
+	}
+	return id
 }
 
 // CreateNew starts a session with a fresh identifier.
@@ -134,6 +183,13 @@ func (s *Store) Reopen(id string, info SessionInfo) (*Writer, error) {
 		file.Close()
 		return nil, err
 	}
+
+	// The session that continues is the one that was opened last.
+	if err := s.Remember(id); err != nil {
+		file.Close()
+		return nil, err
+	}
+
 	return w, nil
 }
 
@@ -251,8 +307,15 @@ func (s *Store) Prune(keep int, protect string) (int, error) {
 	}
 
 	// The oldest first: the session that was written last is the one
-	// that was worked on last.
-	sort.Slice(list, func(i, j int) bool { return list[i].modTime.Before(list[j].modTime) })
+	// that was worked on last. The identifier breaks the tie, because
+	// two transcripts can carry the same timestamp and the order has to
+	// be the same every time.
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].modTime.Equal(list[j].modTime) {
+			return list[i].id < list[j].id
+		}
+		return list[i].modTime.Before(list[j].modTime)
+	})
 
 	removed := 0
 	for i := 0; i < len(list)-keep; i++ {
@@ -274,11 +337,15 @@ func (s *Store) Prune(keep int, protect string) (int, error) {
 // Latest returns the identifier of the most recent session.
 //
 // It is what a bare --resume means: continue where the last session
-// stopped. The newest session is the one that was written last, not the
-// one whose name sorts last: two sessions started in the same second
-// share the timestamp of their identifier, and a session that was
-// resumed is written again.
+// stopped. The store remembers the session it opened last, so the answer
+// is exact even when two sessions were started in the same second and
+// their transcripts carry the same timestamp. The newest transcript is
+// the fallback for a store that remembers nothing.
 func (s *Store) Latest() (string, error) {
+	if id := s.remembered(); id != "" {
+		return id, nil
+	}
+
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
