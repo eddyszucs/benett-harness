@@ -40,7 +40,7 @@ func (o *optionalString) Set(v string) error {
 	o.set = true
 
 	// A bool-like flag is set to "true" when it is given without a
-	// value. That is the switch, not the task.
+	// value. That is the switch, not the value.
 	if v == "true" {
 		o.value = ""
 		return nil
@@ -54,6 +54,16 @@ func (o *optionalString) Set(v string) error {
 // the next argument for a bool-like flag.
 func (o *optionalString) IsBoolFlag() bool { return true }
 
+// TakesOptionalValue marks the flag as one that takes the next argument
+// when there is one.
+//
+// The flag package leaves the next argument alone, because the flag may be
+// given alone. The argument splitter hands it over when it is there and
+// when it is not a flag: "benett --resume 20261122-153000-a3f1" resumes
+// that session, and "benett --resume --print task" resumes the most
+// recent one.
+func (o *optionalString) TakesOptionalValue() bool { return true }
+
 func main() {
 	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	fs.Usage = func() {
@@ -65,6 +75,8 @@ func main() {
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	printMode := &optionalString{}
 	fs.Var(printMode, "print", "run one task non-interactively and print the reply")
+	resumeMode := &optionalString{}
+	fs.Var(resumeMode, "resume", "resume a session by id; without an id, the most recent one")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
@@ -106,6 +118,14 @@ func main() {
 		Prompt:         *promptFile,
 	}
 
+	// The resume is optional: without the flag a new session is started,
+	// with an id the named session continues, and without an id the most
+	// recent one continues.
+	if resumeMode.set {
+		id := resumeMode.value
+		opts.Resume = &id
+	}
+
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 		os.Exit(1)
@@ -130,22 +150,39 @@ func splitArgs(fs *flag.FlagSet, args []string) (flagArgs, positional []string) 
 			continue
 		}
 
-		flagArgs = append(flagArgs, arg)
-
 		name := strings.TrimLeft(arg, "-")
 		if strings.Contains(name, "=") {
 			// The value is inline, nothing else to consume.
+			flagArgs = append(flagArgs, arg)
 			continue
 		}
 
 		f := fs.Lookup(name)
 		if f == nil {
+			flagArgs = append(flagArgs, arg)
 			continue
 		}
+
 		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
-			// A bool-like flag never consumes the next argument.
+			// A bool-like flag never consumes the next argument for
+			// the flag package, but it may take it: the value of
+			// "--resume 20261122-153000-a3f1" is the session, and the
+			// value of "--print do it" is the task.
+			ov, optional := f.Value.(interface{ TakesOptionalValue() bool })
+			if optional && ov.TakesOptionalValue() && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				// The value is handed over inline, so the flag
+				// package reads it as the value of the flag and
+				// not as the positional argument that follows it.
+				flagArgs = append(flagArgs, arg+"="+args[i+1])
+				i++
+				continue
+			}
+			flagArgs = append(flagArgs, arg)
 			continue
 		}
+
+		flagArgs = append(flagArgs, arg)
+
 		if i+1 < len(args) {
 			i++
 			flagArgs = append(flagArgs, args[i])
