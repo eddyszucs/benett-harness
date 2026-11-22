@@ -70,7 +70,7 @@ func (p Prompt) Text() string {
 // The user may replace it: the file named on the command line wins over
 // the file in the prompts directory of the user.
 func System(opts Options) (Prompt, error) {
-	text, err := templateText(opts.Template)
+	text, err := templateText(opts.Template, "system.md.tpl")
 	if err != nil {
 		return Prompt{}, err
 	}
@@ -119,19 +119,23 @@ func ResolveTemplate(explicit, userPath string) (string, error) {
 	return userPath, nil
 }
 
-// templateText returns the text of the template of the system prompt.
-func templateText(path string) (string, error) {
+// templateText returns the text of a template.
+//
+// An empty path means the built-in template with the given name. The name
+// is the file name of a template in the templates directory, so a template
+// that is added later is reachable without touching this function.
+func templateText(path, builtin string) (string, error) {
 	if path == "" {
-		data, err := builtinTemplates.ReadFile("templates/system.md.tpl")
+		data, err := builtinTemplates.ReadFile("templates/" + builtin)
 		if err != nil {
-			return "", fmt.Errorf("read the built-in system prompt: %w", err)
+			return "", fmt.Errorf("read the built-in %s template: %w", builtin, err)
 		}
 		return string(data), nil
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read the system prompt %s: %w", path, err)
+		return "", fmt.Errorf("read the template %s: %w", path, err)
 	}
 	return string(data), nil
 }
