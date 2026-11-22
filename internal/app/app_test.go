@@ -74,7 +74,7 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 	}
 
 	wantTools := []string{
-		"read_file", "write_file", "edit_file", "apply_patch",
+		"read_file", "read_files", "write_file", "edit_file", "apply_patch",
 		"ls", "glob", "grep", "shell",
 		"shell_output", "shell_stop",
 	}

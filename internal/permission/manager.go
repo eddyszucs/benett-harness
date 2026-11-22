@@ -11,6 +11,7 @@ import (
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
 	"read_file":    true,
+	"read_files":   true,
 	"ls":           true,
 	"glob":         true,
 	"grep":         true,

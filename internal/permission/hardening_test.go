@@ -323,6 +323,85 @@ func TestAllowAlwaysOnAWriteIsScopedToThatFile(t *testing.T) {
 	}
 }
 
+// TestReadFilesScopeCoversEveryPath checks the scope of a tool that reads
+// several files: a deny rule fires when one of the paths matches, and an
+// allow rule approves only when all of them match.
+func TestReadFilesScopeCoversEveryPath(t *testing.T) {
+	work := t.TempDir()
+	inside := filepath.Join(work, "inside.txt")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+
+	tests := []struct {
+		name  string
+		list  Allowlist
+		paths []string
+		want  Decision
+	}{
+		{
+			name:  "a deny rule fires when one path matches",
+			list:  Allowlist{Deny: []Rule{{Tool: "read_files", Pattern: "**/outside.txt"}}},
+			paths: []string{inside, outside},
+			want:  Deny,
+		},
+		{
+			name:  "a deny rule does not fire when no path matches",
+			list:  Allowlist{Deny: []Rule{{Tool: "read_files", Pattern: "**/secret.txt"}}},
+			paths: []string{inside},
+			want:  Allow,
+		},
+		{
+			name:  "a deny rule for one file does not deny the others",
+			list:  Allowlist{Deny: []Rule{{Tool: "read_files", Pattern: "**/inside.txt"}}},
+			paths: []string{outside},
+			want:  Allow,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{tt.list}})
+			got, err := p.Decide(context.Background(), ToolCall{
+				Name: "read_files",
+				Args: map[string]any{"paths": tt.paths},
+			})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestReadFilesScopeHasOneTargetPerPath checks that the scope of a call
+// that reads several files holds every file of the list.
+func TestReadFilesScopeHasOneTargetPerPath(t *testing.T) {
+	work := t.TempDir()
+	paths := []string{
+		filepath.Join(work, "a.txt"),
+		filepath.Join(work, "b.txt"),
+	}
+
+	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	scope := p.scopeOf(ToolCall{Name: "read_files", Args: map[string]any{"paths": paths}})
+
+	if !scope.known {
+		t.Fatal("the scope of a read_files call is unknown")
+	}
+	if len(scope.targets) != len(paths) {
+		t.Fatalf("the scope has %d targets, want %d", len(scope.targets), len(paths))
+	}
+	for i, target := range scope.targets {
+		if target.raw != paths[i] {
+			t.Errorf("target %d is %q, want %q", i, target.raw, paths[i])
+		}
+		if target.resolved != paths[i] {
+			t.Errorf("target %d resolves to %q, want %q", i, target.resolved, paths[i])
+		}
+	}
+}
+
 // TestApprovalScopesSurvive checks that the four choices of AGENTS.md §9
 // still behave as they did: once, for the session, always, and deny.
 func TestApprovalScopesSurvive(t *testing.T) {

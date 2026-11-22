@@ -56,6 +56,7 @@ var toolScopes = map[string]toolScope{
 	"write_file":  {kind: scopePath, args: []string{"path"}},
 	"edit_file":   {kind: scopePath, args: []string{"path"}},
 	"apply_patch": {kind: scopePath, patch: true},
+	"read_files":  {kind: scopePath, args: []string{"paths"}},
 	"ls":          {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"glob":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"grep":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
@@ -97,25 +98,61 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 	}
 
 	for _, name := range spec.args {
-		value, ok := call.Args[name].(string)
-		if !ok || value == "" {
+		values, ok := stringValues(call.Args[name])
+		if !ok {
 			if def, has := spec.defaults[name]; has {
-				value = def
+				values = []string{def}
 			} else {
 				continue
 			}
 		}
 
-		target := scopeTarget{raw: value}
-		if spec.kind == scopePath {
-			target.resolved = p.absPath(value)
+		targets := make([]scopeTarget, 0, len(values))
+		for _, value := range values {
+			if value == "" {
+				continue
+			}
+			target := scopeTarget{raw: value}
+			if spec.kind == scopePath {
+				target.resolved = p.absPath(value)
+			}
+			targets = append(targets, target)
 		}
-		return callScope{known: true, kind: spec.kind, targets: []scopeTarget{target}}
+		if len(targets) == 0 {
+			continue
+		}
+		return callScope{known: true, kind: spec.kind, targets: targets}
 	}
 
 	// The argument is missing and the tool has no default for it, so
 	// nothing is known about the target of the call.
 	return callScope{kind: spec.kind}
+}
+
+// stringValues reads an argument that carries one target or a list of
+// them.
+func stringValues(value any) ([]string, bool) {
+	switch v := value.(type) {
+	case string:
+		if v == "" {
+			return nil, false
+		}
+		return []string{v}, true
+	case []string:
+		return v, len(v) > 0
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, len(out) > 0
+	default:
+		return nil, false
+	}
 }
 
 // patchScope returns the files a patch touches.

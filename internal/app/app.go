@@ -299,6 +299,7 @@ func buildTools(cfg config.Config) *tools.Registry {
 
 	return tools.NewRegistry(
 		tools.NewReadFile(),
+		tools.NewReadFiles(),
 		tools.NewWriteFile(),
 		tools.NewEditFile(),
 		tools.NewApplyPatch(),
