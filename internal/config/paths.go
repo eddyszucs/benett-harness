@@ -106,6 +106,21 @@ func (p Paths) ProjectSkillsDir() string {
 	return filepath.Join(p.ProjectDir, "skills")
 }
 
+// UserAgentsDir returns the directory holding the subagents of the user.
+//
+// The subagents of the user are available in every project.
+func (p Paths) UserAgentsDir() string {
+	return filepath.Join(p.UserDir, "agents")
+}
+
+// ProjectAgentsDir returns the directory holding the subagents of the project.
+//
+// A subagent of the project shadows a subagent of the user with the same
+// name.
+func (p Paths) ProjectAgentsDir() string {
+	return filepath.Join(p.ProjectDir, "agents")
+}
+
 // UserPromptFile returns the path of the user replacement of a prompt.
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")
