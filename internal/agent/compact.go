@@ -51,12 +51,12 @@ that were already touched.
 // The summary is a call of its own. It cannot use a tool, and it does not
 // enter the conversation as an assistant message: it is a record, not a
 // turn.
-func (l *Loop) compactIfNeeded(ctx context.Context) error {
-	if l.contextWindow <= 0 || l.contextTokens <= 0 {
+func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) error {
+	if window <= 0 || l.contextTokens <= 0 {
 		return nil
 	}
 
-	threshold := int(float64(l.contextWindow) * l.threshold)
+	threshold := int(float64(window) * l.threshold)
 	if l.contextTokens < threshold {
 		return nil
 	}
@@ -75,7 +75,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context) error {
 		return nil
 	}
 
-	summary, usage, err := l.summarize(ctx, l.messages[:split])
+	summary, usage, err := l.summarize(ctx, l.messages[:split], model)
 	if err != nil {
 		return err
 	}
@@ -144,14 +144,18 @@ func (l *Loop) splitPoint() int {
 // The call carries no tools, so the summarizer cannot do anything but
 // summarize, and its answer is a summary and not a tool call that would
 // have to be answered.
-func (l *Loop) summarize(ctx context.Context, messages []provider.Message) (string, provider.Usage, error) {
+//
+// The call goes to the model of the run: a run that a skill sent to
+// another model is summarized by that model too, so the summary is written
+// in the voice of the conversation it replaces.
+func (l *Loop) summarize(ctx context.Context, messages []provider.Message, model string) (string, provider.Usage, error) {
 	system, err := prompt.Compaction(prompt.CompactionOptions{Template: l.compactionPrompt})
 	if err != nil {
 		return "", provider.Usage{}, err
 	}
 
 	resp, err := l.provider.Complete(ctx, provider.Request{
-		Model:  l.model,
+		Model:  model,
 		System: system,
 		Messages: []provider.Message{{
 			Role:    provider.RoleUser,

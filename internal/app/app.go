@@ -23,6 +23,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider/anthropic"
 	"github.com/eddyszucs/benett-harness/internal/provider/openai"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
@@ -79,6 +80,12 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: removed %d old session transcripts\n", pruned)
 	}
 
+	// A skill that did not load is a skill the user believes in and
+	// cannot use, so it is reported too.
+	for _, warning := range sess.Skills.Warnings() {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+
 	// The transcript is closed when the session ends, so a transcript
 	// that is read later tells a finished session from one that died.
 	defer func() {
@@ -101,6 +108,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		SessionID:     sess.SessionID,
 		Usage:         sess.Loop.Usage(),
 		Preview:       toolPreview(sess.Tools),
+		Skills:        sess.Skills.List(),
 	})
 }
 
@@ -132,6 +140,10 @@ type Session struct {
 
 	// Tools is the registry the model may call.
 	Tools *tools.Registry
+
+	// Skills holds the skills of the session. A message that starts
+	// with a slash invokes one of them.
+	Skills *skills.Registry
 
 	// Permission decides whether a tool call may run.
 	Permission permission.Manager
@@ -221,6 +233,10 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The routing name of the provider of the session. A skill may ask
+	// for another model of this provider, and for no other one.
+	providerName := providerNameOf(cfg.Model)
+
 	registry := buildTools(cfg)
 	policy, err := buildPolicy(paths, mode)
 	if err != nil {
@@ -228,6 +244,13 @@ func Build(opts Options) (*Session, error) {
 	}
 
 	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+
+	// The skills of the session are read before the prompt is built:
+	// the model has to know which skills exist.
+	skillRegistry, err := skills.Load(paths.ProjectSkillsDir(), paths.UserSkillsDir())
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +270,7 @@ func Build(opts Options) (*Session, error) {
 	systemPrompt, err := prompt.System(prompt.Options{
 		Environment: environment,
 		Files:       instructionFiles,
+		Skills:      skillRegistry.List(),
 		Template:    templatePath,
 	})
 	if err != nil {
@@ -295,6 +319,9 @@ func Build(opts Options) (*Session, error) {
 		CompactionThreshold: cfg.Agent.CompactionThreshold,
 		KeepTail:            cfg.Agent.CompactionKeepTail,
 		CompactionPrompt:    compactionPath,
+		Skills:              skillRegistry,
+		ProviderName:        providerName,
+		Windows:             windowFor(cfg, prov),
 	})
 
 	if transcript != nil {
@@ -312,6 +339,7 @@ func Build(opts Options) (*Session, error) {
 		Loop:          loop,
 		Provider:      prov,
 		Tools:         registry,
+		Skills:        skillRegistry,
 		Permission:    policy,
 		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,
@@ -393,6 +421,19 @@ func buildProvider(cfg config.Config) (provider.Provider, string, error) {
 		return openai.New(apiKey, baseURL), modelName, nil
 	default:
 		return nil, "", fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
+	}
+}
+
+// windowFor returns the context window of a model.
+//
+// The declared window of the configuration wins over the table of the
+// provider: the configuration is what the user declared.
+func windowFor(cfg config.Config, prov provider.Provider) func(model string) int {
+	return func(model string) int {
+		if window := cfg.ContextWindowFor(model); window > 0 {
+			return window
+		}
+		return prov.ContextWindow(model)
 	}
 }
 

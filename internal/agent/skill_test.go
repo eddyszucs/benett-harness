@@ -1,0 +1,219 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/tools"
+)
+
+// skillRegistry writes a skill into a throwaway directory and returns the
+// registry that holds it.
+func skillRegistry(t *testing.T, name, content string) *skills.Registry {
+	t.Helper()
+
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, name)
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, skills.FileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := skills.Load(dir, filepath.Join(dir, "no-user-skills"))
+	if err != nil {
+		t.Fatalf("skills.Load: %v", err)
+	}
+	return reg
+}
+
+// userMessage returns the text of the first message of a request.
+func userMessage(req provider.Request) string {
+	if len(req.Messages) == 0 {
+		return ""
+	}
+	return req.Messages[0].Text()
+}
+
+// systemText returns the whole system prompt of a request.
+func systemText(req provider.Request) string {
+	return req.SystemText()
+}
+
+func TestLoopInjectsTheBodyOfTheSkill(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "/review focus on the parser"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(prov.requests) != 1 {
+		t.Fatalf("the model was called %d times, want once", len(prov.requests))
+	}
+
+	// The body of the skill and the arguments of the command reach the
+	// model through the system prompt of the turn.
+	system := systemText(prov.requests[0])
+	if !strings.Contains(system, "Look at every hunk.") {
+		t.Errorf("the system prompt = %q, want the body of the skill", system)
+	}
+	if !strings.Contains(system, "<arguments>focus on the parser</arguments>") {
+		t.Errorf("the system prompt = %q, want the arguments of the command", system)
+	}
+
+	// Nothing else of the skill reaches the model: the frontmatter is
+	// not an instruction.
+	if strings.Contains(system, "description:") {
+		t.Errorf("the system prompt = %q, want no frontmatter in it", system)
+	}
+
+	// The message of the user stays what the user typed.
+	if text := userMessage(prov.requests[0]); text != "/review focus on the parser" {
+		t.Errorf("the message = %q, want it untouched", text)
+	}
+}
+
+func TestLoopLeavesTheSystemPromptAloneWithoutASkill(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "review the parser"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if system := systemText(prov.requests[0]); strings.Contains(system, "Look at every hunk.") {
+		t.Errorf("the system prompt = %q, want no skill in it", system)
+	}
+	if text := userMessage(prov.requests[0]); text != "review the parser" {
+		t.Errorf("the message = %q, want it untouched", text)
+	}
+}
+
+func TestLoopRefusesAnUnknownSkill(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	_, err := loop.Run(context.Background(), "/deploy")
+	if err == nil {
+		t.Fatal("Run returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "deploy") {
+		t.Errorf("error = %q, want it to name the skill", err)
+	}
+
+	if len(prov.requests) != 0 {
+		t.Errorf("the model was called %d times, want it not called at all", len(prov.requests))
+	}
+}
+
+func TestLoopRecordsWhatTheModelSaw(t *testing.T) {
+	store, writer := testStore(t)
+
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Recorder:   writer,
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "/review now"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	writer.Close("test")
+
+	transcript, err := store.Open(loopID(t, store))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	var blocks []string
+	for _, ev := range transcript.Events {
+		if ev.Type == session.EventUserMessage && ev.Message != nil {
+			blocks = ev.Message.Blocks
+		}
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("the transcript holds %d user blocks, want one: %v", len(blocks), blocks)
+	}
+	if blocks[0] != "/review now" {
+		t.Errorf("the transcript holds %q, want the words of the user", blocks[0])
+	}
+}
+
+func TestLoopUsesTheModelOfTheSkill(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:     prov,
+		Tools:        tools.NewRegistry(),
+		Permission:   fixedManager{decision: permission.Allow},
+		Model:        "MiniMax-M3.1-Flash",
+		ProviderName: "minimax",
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\nmodel: minimax/MiniMax-M3\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "/review now"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if got := prov.requests[0].Model; got != "MiniMax-M3" {
+		t.Errorf("the model = %q, want %q", got, "MiniMax-M3")
+	}
+}
+
+func TestLoopRefusesTheModelOfAnotherProvider(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	loop := New(Options{
+		Provider:     prov,
+		Tools:        tools.NewRegistry(),
+		Permission:   fixedManager{decision: permission.Allow},
+		Model:        "MiniMax-M3.1-Flash",
+		ProviderName: "minimax",
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\nmodel: anthropic/claude-sonnet-4-5\n---\n\nLook at every hunk.\n"),
+	})
+
+	_, err := loop.Run(context.Background(), "/review now")
+	if err == nil {
+		t.Fatal("Run returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "claude-sonnet-4-5") {
+		t.Errorf("error = %q, want it to name the model", err)
+	}
+}

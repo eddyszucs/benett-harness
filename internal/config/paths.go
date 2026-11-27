@@ -92,6 +92,20 @@ func (p Paths) PromptsDir() string {
 	return filepath.Join(p.UserDir, "prompts")
 }
 
+// UserSkillsDir returns the directory holding the skills of the user.
+//
+// The skills of the user are available in every project.
+func (p Paths) UserSkillsDir() string {
+	return filepath.Join(p.UserDir, "skills")
+}
+
+// ProjectSkillsDir returns the directory holding the skills of the project.
+//
+// A skill of the project shadows a skill of the user with the same name.
+func (p Paths) ProjectSkillsDir() string {
+	return filepath.Join(p.ProjectDir, "skills")
+}
+
 // UserPromptFile returns the path of the user replacement of a prompt.
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")

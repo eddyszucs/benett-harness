@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"text/template"
+
+	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 //go:embed templates/*.tpl
@@ -32,6 +34,13 @@ type Data struct {
 	// UserFiles are the instruction files of the user. They apply to
 	// every project.
 	UserFiles []InstructionFile
+
+	// Skills are the skills of the session. The model sees the name and
+	// the description of every one of them and nothing else: the body of
+	// a skill is injected only when the skill is invoked, and a prompt
+	// that carries every skill of every project does not fit in a
+	// context window.
+	Skills []skills.Skill
 }
 
 // Options describes the session the system prompt is built for.
@@ -42,6 +51,9 @@ type Options struct {
 	// Files are the instruction files of the session: the user files and
 	// the project files.
 	Files []InstructionFile
+
+	// Skills are the skills of the session.
+	Skills []skills.Skill
 
 	// Template is the file that replaces the built-in template. Empty
 	// means the built-in one.
@@ -79,6 +91,7 @@ func System(opts Options) (Prompt, error) {
 		Environment:  opts.Environment,
 		ProjectFiles: ProjectFiles(opts.Files),
 		UserFiles:    UserFiles(opts.Files),
+		Skills:       opts.Skills,
 	}
 
 	rendered, err := renderTemplate(text, data)

@@ -21,6 +21,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // eventChannelSize is the depth of the channel that carries the events of
@@ -62,6 +63,10 @@ type Options struct {
 	// modal can show the change and not only the arguments. It may be
 	// nil, and a call that cannot be previewed simply shows no diff.
 	Preview func(call permission.ToolCall) (string, error)
+
+	// Skills are the skills of the session. They are listed in the help
+	// overlay, and the prompt suggests them when it starts with a slash.
+	Skills []skills.Skill
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -573,6 +578,10 @@ func (m *model) View() string {
 	inputHeight := m.input.height()
 	m.input.ta.SetHeight(inputHeight)
 
+	// The hint sits between the conversation and the prompt, and it is
+	// only there while the prompt names a skill.
+	hint := m.skillHint(width)
+
 	lines := m.conv.render(width, m.spin.View())
 	if len(lines) == 0 {
 		// The greeting has to fit the terminal: a line that is too
@@ -581,7 +590,7 @@ func (m *model) View() string {
 	}
 	m.lines = len(lines)
 
-	available := height - inputHeight - 1
+	available := height - inputHeight - 1 - len(hint)
 	if available < 1 {
 		available = 1
 	}
@@ -596,10 +605,37 @@ func (m *model) View() string {
 
 	out := make([]string, 0, height)
 	out = append(out, lines...)
+	out = append(out, hint...)
 	out = append(out, m.inputLines(inputHeight)...)
 	out = append(out, m.statusLine(width))
 
 	return strings.Join(out, "\n")
+}
+
+// skillHint returns the line that suggests the skills of a command.
+//
+// The prompt is completed while it starts with a slash: the names of the
+// skills that match it are listed above the prompt, so the user does not
+// have to remember them.
+func (m *model) skillHint(width int) []string {
+	text := m.input.value()
+	if !strings.HasPrefix(text, "/") {
+		return nil
+	}
+
+	name, _, _ := skills.ParseCommand(text)
+
+	var names []string
+	for _, skill := range m.opts.Skills {
+		if strings.HasPrefix(skill.Name, name) {
+			names = append(names, "/"+skill.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+
+	return []string{m.theme.dim.Render(truncateEnd(strings.Join(names, "  "), width))}
 }
 
 // visibleLines returns the rows of the conversation that fit on the
@@ -732,6 +768,16 @@ func (m *model) helpBox(width int) []string {
 	content := []string{m.theme.boxTitle.Render("Keys")}
 	for _, k := range keys {
 		content = append(content, m.theme.accent.Render(k[0])+"  "+m.theme.dim.Render(k[1]))
+	}
+
+	// The skills are part of what the user can do, so they belong in the
+	// help: a skill the user does not know about is a skill nobody uses.
+	if len(m.opts.Skills) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.boxTitle.Render("Skills"))
+		for _, skill := range m.opts.Skills {
+			content = append(content, m.theme.accent.Render("/"+skill.Name)+"  "+m.theme.dim.Render(skill.Description))
+		}
 	}
 
 	return boxLines(m.theme.box, content, width)

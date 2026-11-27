@@ -9,10 +9,12 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -109,6 +111,27 @@ type Options struct {
 	// CompactionPrompt is the file that replaces the built-in
 	// compaction prompt. Empty means the built-in one.
 	CompactionPrompt string
+
+	// Skills holds the skills of the session. A message that starts
+	// with a slash invokes one of them, and the body of the skill is
+	// added to the end of the system prompt of the turn. It may be nil,
+	// and a session without skills has no commands.
+	Skills *skills.Registry
+
+	// ProviderName is the routing name of the provider that serves the
+	// session, e.g. "minimax".
+	//
+	// A skill may ask for another model of the same provider. It may not
+	// ask for another one: the session is wired to a single backend, and
+	// a model of another backend cannot be reached from here.
+	ProviderName string
+
+	// Windows returns the context window of a model, in tokens.
+	//
+	// It is asked for the model a skill asks for, because that model may
+	// have a window of its own. It may be nil, and the window of the
+	// session applies then.
+	Windows func(model string) int
 }
 
 // Loop runs requests against a model.
@@ -119,10 +142,13 @@ type Loop struct {
 	approver   permission.Approver
 	sink       provider.EventSink
 	recorder   Recorder
+	skills     *skills.Registry
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
 	model            string
+	providerName     string
+	windows          func(model string) int
 	maxTurns         int
 	contextWindow    int
 	threshold        float64
@@ -161,9 +187,12 @@ func New(opts Options) *Loop {
 		approver:         opts.Approver,
 		sink:             opts.Sink,
 		recorder:         opts.Recorder,
+		skills:           opts.Skills,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
 		model:            opts.Model,
+		providerName:     opts.ProviderName,
+		windows:          opts.Windows,
 		maxTurns:         maxTurns,
 		contextWindow:    opts.ContextWindow,
 		threshold:        threshold,
@@ -236,9 +265,35 @@ func (l *Loop) Reset() {
 //
 // The conversation accumulates across calls: the loop keeps the history so
 // the next request continues where the previous one stopped.
+//
+// A request that starts with a slash invokes a skill: the body of the
+// skill is added to the end of the system prompt of the turn, so its
+// instructions are nearer than the instructions of the project and win over
+// them.
 func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, error) {
 	if l.provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
+	}
+
+	invocation, err := l.skills.Resolve(prompt)
+	if err != nil {
+		return nil, err
+	}
+
+	model, window, err := l.modelFor(invocation)
+	if err != nil {
+		return nil, err
+	}
+
+	// The body of the skill goes to the end of the system prompt of the
+	// turn: the instructions of a skill are nearer than the instructions
+	// of the project, and the nearest instruction has the last word. The
+	// message of the user stays what the user typed.
+	systemBlocks := l.systemBlocks
+	if invocation.Command {
+		systemBlocks = make([]provider.SystemBlock, 0, len(l.systemBlocks)+1)
+		systemBlocks = append(systemBlocks, l.systemBlocks...)
+		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: invocation.SystemBlock()})
 	}
 
 	l.messages = append(l.messages, provider.Message{
@@ -256,14 +311,14 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	for turn := 0; turn < l.maxTurns; turn++ {
 		// The context is measured, not guessed, and the compaction
 		// happens before the call that would not fit.
-		if err := l.compactIfNeeded(ctx); err != nil {
+		if err := l.compactIfNeeded(ctx, model, window); err != nil {
 			return nil, err
 		}
 
 		req := provider.Request{
-			Model:        l.model,
+			Model:        model,
 			System:       l.systemPrompt,
-			SystemBlocks: l.systemBlocks,
+			SystemBlocks: systemBlocks,
 			Messages:     l.messages,
 			Tools:        l.toolDefinitions(),
 		}
@@ -313,6 +368,44 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	}
 
 	return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
+}
+
+// modelFor returns the model and the context window a request carries.
+//
+// A skill may ask for another model of the same provider, and that model
+// has a window of its own. A skill may not ask for another provider: the
+// session is wired to a single backend, and a model of another backend
+// cannot be reached from here.
+func (l *Loop) modelFor(invocation skills.Invocation) (model string, window int, err error) {
+	if !invocation.Command || invocation.Skill.Model == "" {
+		return l.model, l.contextWindow, nil
+	}
+
+	provider, name, qualified := splitModel(invocation.Skill.Model)
+	if qualified && provider != l.providerName {
+		return "", 0, fmt.Errorf(
+			"the skill %q asks for the model %q, which is served by another provider",
+			invocation.Skill.Name, invocation.Skill.Model)
+	}
+
+	window = l.contextWindow
+	if l.windows != nil {
+		if w := l.windows(name); w > 0 {
+			window = w
+		}
+	}
+	return name, window, nil
+}
+
+// splitModel splits a model string into its provider and its name.
+//
+// A model without a provider prefix names a model of the provider of the
+// session.
+func splitModel(model string) (provider, name string, qualified bool) {
+	if idx := strings.Index(model, "/"); idx >= 0 {
+		return model[:idx], model[idx+1:], true
+	}
+	return "", model, false
 }
 
 // call performs one model call, streaming when the provider supports it.

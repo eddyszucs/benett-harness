@@ -118,6 +118,21 @@ Discovered in `.benett/skills/<name>/SKILL.md` (project) and
 `~/.benett/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
 Plugin skills are namespaced `plugin/skill`.
 
+The frontmatter is a flat block of `key: value` lines. `name`,
+`description`, `user-invocable` and `model` are read; every other field is
+ignored, so a file written for Claude Code with fields this build does not
+know is still a skill. A file without a name and without a description is
+not a skill: it is skipped and reported. A skill without a name takes the
+name of its directory, and a project skill shadows a user skill of the same
+name.
+
+The model sees the name and the description of every skill in the system
+prompt and nothing else. The body of a skill is added to the end of the
+system prompt of the turn that invoked it, so its instructions are nearer
+than the instructions of the project and win over them. `model:` is the
+model of that turn, and it has to be a model of the provider of the
+session.
+
 ### Subagents — markdown with frontmatter
 
 ```markdown
