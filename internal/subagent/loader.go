@@ -1,0 +1,168 @@
+package subagent
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/skills"
+)
+
+// FileExtension is the extension of the file that holds a subagent.
+const FileExtension = ".md"
+
+// Registry holds the subagents of a session.
+//
+// The registry is built once, at startup, and never changes: the subagents
+// of a session are the subagents that were on disk when it started.
+type Registry struct {
+	agents   map[string]Agent
+	names    []string
+	warnings []error
+}
+
+// Load discovers the subagents of a session.
+//
+// The roots are the agents directory of the project and the agents
+// directory of the user. A project subagent shadows a user subagent of the
+// same name: the nearest file wins, the same rule the instruction chain
+// follows.
+//
+// A subagent that cannot be read, that is not a valid definition or that
+// asks for a skill which does not exist is skipped and reported in the
+// warnings: one broken file in the directory of the user must not stop
+// every session.
+func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry, error) {
+	reg := &Registry{agents: map[string]Agent{}}
+
+	// The subagents of the user are read first, so a project subagent of
+	// the same name replaces them.
+	if err := reg.load(userDir, true, skillRegistry); err != nil {
+		return nil, err
+	}
+	if err := reg.load(projectDir, false, skillRegistry); err != nil {
+		return nil, err
+	}
+
+	reg.names = make([]string, 0, len(reg.agents))
+	for name := range reg.agents {
+		reg.names = append(reg.names, name)
+	}
+	sort.Strings(reg.names)
+
+	return reg, nil
+}
+
+// load reads the subagents of one root.
+func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// Most sessions have no subagents at all.
+			return nil
+		}
+		return fmt.Errorf("read the subagents %s: %w", dir, err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), FileExtension) {
+			continue
+		}
+
+		path := filepath.Join(dir, entry.Name())
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			r.warn(fmt.Errorf("read the subagent %s: %w", path, err))
+			continue
+		}
+
+		agent, err := Parse(path, data)
+		if err != nil {
+			r.warn(err)
+			continue
+		}
+
+		if err := checkSkills(agent, skillRegistry); err != nil {
+			r.warn(err)
+			continue
+		}
+
+		agent.User = user
+		r.agents[agent.Name] = agent
+	}
+
+	return nil
+}
+
+// checkSkills refuses a subagent that preloads a skill which does not exist.
+//
+// The skill is the body the subagent runs with, and a body that is not
+// there is not a body: the subagent would run without a rule it was written
+// to have. The file is skipped and reported instead.
+func checkSkills(agent Agent, skillRegistry *skills.Registry) error {
+	for _, name := range agent.Skills {
+		if skillRegistry == nil {
+			return fmt.Errorf("agent %s: the skill %q does not exist", agent.Path, name)
+		}
+		if _, ok := skillRegistry.Get(name); !ok {
+			return fmt.Errorf("agent %s: the skill %q does not exist", agent.Path, name)
+		}
+	}
+	return nil
+}
+
+// warn records a problem found while the subagents were read.
+func (r *Registry) warn(err error) {
+	r.warnings = append(r.warnings, err)
+}
+
+// List returns the subagents of the session, sorted by name.
+func (r *Registry) List() []Agent {
+	if r == nil {
+		return nil
+	}
+
+	out := make([]Agent, 0, len(r.names))
+	for _, name := range r.names {
+		out = append(out, r.agents[name])
+	}
+	return out
+}
+
+// Get returns the subagent of a name.
+func (r *Registry) Get(name string) (Agent, bool) {
+	if r == nil {
+		return Agent{}, false
+	}
+
+	agent, ok := r.agents[name]
+	return agent, ok
+}
+
+// Names returns the names of the subagents of the session, sorted.
+func (r *Registry) Names() []string {
+	if r == nil {
+		return nil
+	}
+
+	out := make([]string, len(r.names))
+	copy(out, r.names)
+	return out
+}
+
+// Warnings returns the problems found while the subagents were read.
+//
+// They are reported to the user: a subagent that did not load is a
+// subagent the user believes in and cannot call.
+func (r *Registry) Warnings() []error {
+	if r == nil {
+		return nil
+	}
+	return r.warnings
+}
