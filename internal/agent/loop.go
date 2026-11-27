@@ -15,6 +15,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -88,6 +89,17 @@ type Options struct {
 	// breakpoint for the part of the prompt that does not change.
 	SystemBlocks []provider.SystemBlock
 
+	// HiddenTools are the tools the session can run but the model is not
+	// offered.
+	//
+	// The task tool of a subagent is one: a subagent does not spawn
+	// another subagent, and offering the tool invites the model to try
+	// it — a model that sees a delegating tool delegates, and a child
+	// that believes it is a parent answers as one. The tool stays
+	// runnable, so a model that calls it anyway reads the refusal of
+	// the depth limit and not "unknown tool".
+	HiddenTools []string
+
 	// Model is the model id sent with every request.
 	Model string
 
@@ -118,6 +130,18 @@ type Options struct {
 	// and a session without skills has no commands.
 	Skills *skills.Registry
 
+	// Subagents holds the subagents of the session. The task tool runs
+	// one of them. It may be nil, and a session without subagents has no
+	// task tool.
+	Subagents *subagent.Registry
+
+	// SubagentBlocks is the base of the system prompt of a subagent: the
+	// rules of the session and the instructions of the project, without
+	// the catalogs of the skills and of the subagents. A subagent may
+	// not invoke a skill by name and may not spawn another subagent, so
+	// it has no use for either catalog.
+	SubagentBlocks []provider.SystemBlock
+
 	// ProviderName is the routing name of the provider that serves the
 	// session, e.g. "minimax".
 	//
@@ -143,9 +167,11 @@ type Loop struct {
 	sink       provider.EventSink
 	recorder   Recorder
 	skills     *skills.Registry
+	runner     *SubagentRunner
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
+	hiddenTools      map[string]bool
 	model            string
 	providerName     string
 	windows          func(model string) int
@@ -180,7 +206,7 @@ func New(opts Options) *Loop {
 		keepTail = DefaultKeepTail
 	}
 
-	return &Loop{
+	l := &Loop{
 		provider:         opts.Provider,
 		tools:            opts.Tools,
 		permission:       opts.Permission,
@@ -190,6 +216,7 @@ func New(opts Options) *Loop {
 		skills:           opts.Skills,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
+		hiddenTools:      map[string]bool{},
 		model:            opts.Model,
 		providerName:     opts.ProviderName,
 		windows:          opts.Windows,
@@ -200,6 +227,57 @@ func New(opts Options) *Loop {
 		minGrowth:        opts.ContextWindow / 10,
 		compactionPrompt: opts.CompactionPrompt,
 	}
+
+	for _, name := range opts.HiddenTools {
+		l.hiddenTools[name] = true
+	}
+
+	// The runner of the subagents reads the approver and the sink of the
+	// loop when it runs, because the interactive session installs both
+	// after the loop is built.
+	l.runner = &SubagentRunner{
+		registry:         opts.Subagents,
+		provider:         opts.Provider,
+		tools:            opts.Tools,
+		permission:       opts.Permission,
+		skills:           opts.Skills,
+		approver:         func() permission.Approver { return l.approver },
+		sink:             func() SubagentSink { return l.subagentSink() },
+		usage:            func(u provider.Usage) { l.addUsage(u) },
+		model:            opts.Model,
+		providerName:     opts.ProviderName,
+		windows:          opts.Windows,
+		contextWindow:    opts.ContextWindow,
+		maxTurns:         maxTurns,
+		threshold:        threshold,
+		keepTail:         keepTail,
+		compactionPrompt: opts.CompactionPrompt,
+		systemBlocks:     opts.SubagentBlocks,
+	}
+
+	return l
+}
+
+// subagentSink returns the sink of the session when it reports the life of
+// the subagents.
+//
+// The sink of the session is the one thing that renders the run, and a sink
+// that does not care about the subagents is not broken.
+func (l *Loop) subagentSink() SubagentSink {
+	if sink, ok := l.sink.(SubagentSink); ok {
+		return sink
+	}
+	return nil
+}
+
+// addUsage adds the token accounting of a subagent to the accounting of the
+// session.
+//
+// The spend of a child is part of the spend of the session: the tokens left
+// the machine, even though the conversation of the child stays in the child.
+func (l *Loop) addUsage(u provider.Usage) {
+	l.usage.InputTokens += u.InputTokens
+	l.usage.OutputTokens += u.OutputTokens
 }
 
 // SetApprover installs the approver that asks the user when the permission
@@ -275,9 +353,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
 
-	invocation, err := l.skills.Resolve(prompt)
-	if err != nil {
-		return nil, err
+	// A session without skills has no commands: a message that starts
+	// with a slash is a request like any other. A subagent has no
+	// skills, so the brief of a subagent is never a command.
+	var invocation skills.Invocation
+	if l.skills != nil {
+		resolved, err := l.skills.Resolve(prompt)
+		if err != nil {
+			return nil, err
+		}
+		invocation = resolved
 	}
 
 	model, window, err := l.modelFor(invocation)
@@ -598,6 +683,11 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 	list := l.tools.List()
 	defs := make([]provider.ToolDefinition, 0, len(list))
 	for _, t := range list {
+		// A hidden tool is runnable but not offered: the model does not
+		// know it exists.
+		if l.hiddenTools[t.Name()] {
+			continue
+		}
 		defs = append(defs, provider.ToolDefinition{
 			Name:        t.Name(),
 			Description: t.Description(),
