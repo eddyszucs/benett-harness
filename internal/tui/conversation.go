@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
 // entryKind tells the renderer what a conversation entry holds.
@@ -23,6 +24,8 @@ const (
 	// entryNote is a remark of the session itself: something the harness
 	// did, not something the model said.
 	entryNote
+	// entrySubagent is a subagent and its outcome.
+	entrySubagent
 )
 
 // toolState is the state of a tool call in the stream.
@@ -54,6 +57,20 @@ type entry struct {
 	kind entryKind
 	text string
 	tool *toolEntry
+	sub  *subagentEntry
+}
+
+// subagentEntry is one subagent of the stream.
+//
+// It holds the name of the agent, what it is doing right now and its
+// outcome. The conversation of the subagent is not here: only its result
+// reaches the parent, and that result is the output of the task call.
+type subagentEntry struct {
+	name     string
+	activity string
+	state    toolState
+	usage    provider.Usage
+	err      string
 }
 
 // conversation is the message stream of the session.
@@ -151,6 +168,58 @@ func (c *conversation) clear() {
 	c.entries = nil
 }
 
+// startSubagent records a subagent that began to run.
+func (c *conversation) startSubagent(name string) {
+	c.entries = append(c.entries, entry{
+		kind: entrySubagent,
+		sub:  &subagentEntry{name: name, state: toolRunning},
+	})
+}
+
+// subagentActivity records what a running subagent is doing.
+//
+// The line shows the last thing the subagent did, so the user sees that it
+// works without the conversation of the subagent filling the screen.
+func (c *conversation) subagentActivity(name, activity string) {
+	s := c.subagent(name)
+	if s == nil {
+		return
+	}
+	s.activity = activity
+}
+
+// finishSubagent records that a subagent returned its result.
+func (c *conversation) finishSubagent(name string, usage provider.Usage) {
+	s := c.subagent(name)
+	if s == nil {
+		return
+	}
+	s.state = toolSucceeded
+	s.usage = usage
+}
+
+// failSubagent records that a subagent failed.
+func (c *conversation) failSubagent(name string, err error) {
+	s := c.subagent(name)
+	if s == nil {
+		return
+	}
+	s.state = toolFailed
+	if err != nil {
+		s.err = err.Error()
+	}
+}
+
+// subagent returns the entry of a subagent, matched by its name.
+func (c *conversation) subagent(name string) *subagentEntry {
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entrySubagent && c.entries[i].sub.name == name {
+			return c.entries[i].sub
+		}
+	}
+	return nil
+}
+
 // tool returns the entry of a tool call, matched by its identifier.
 func (c *conversation) tool(id string) *toolEntry {
 	for i := len(c.entries) - 1; i >= 0; i-- {
@@ -202,6 +271,8 @@ func (c *conversation) render(width int, spinner string) []string {
 			out = append(out, c.renderError(e.text, width)...)
 		case entryNote:
 			out = append(out, c.renderNote(e.text, width)...)
+		case entrySubagent:
+			out = append(out, c.renderSubagent(e.sub, width, spinner)...)
 		}
 	}
 	return out
@@ -325,6 +396,54 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		out = append(out, c.renderOutput(t.output, width)...)
 	}
 	return out
+}
+
+// renderSubagent renders one subagent.
+//
+// The line says which agent runs and what it is doing right now. The
+// conversation of the subagent is not here: only its result reaches the
+// parent, and that result is the output of the task call.
+func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner string) []string {
+	if s == nil {
+		return nil
+	}
+
+	symbol, style := symTool, c.theme.tool
+	switch s.state {
+	case toolSucceeded:
+		symbol, style = symSuccess, c.theme.success
+	case toolFailed, toolDenied:
+		symbol, style = symFailure, c.theme.failure
+	}
+
+	status := ""
+	switch s.state {
+	case toolRunning:
+		status = c.theme.dim.Render(spinner + " running")
+	case toolSucceeded:
+		status = c.theme.dim.Render(fmt.Sprintf("%s %s in / %s out",
+			symPending,
+			formatContextWindow(s.usage.InputTokens),
+			formatContextWindow(s.usage.OutputTokens)))
+	case toolFailed:
+		status = c.theme.failure.Render("failed: " + firstLine(s.err))
+	}
+
+	head := symbol + " subagent " + s.name
+	if s.activity != "" {
+		// The activity gives up room first: the name and the outcome
+		// matter more than the last tool call.
+		budget := width - lipgloss.Width(head) - lipgloss.Width(status) - 4
+		if budget >= 8 {
+			head += "  " + truncateMiddle(s.activity, budget)
+		}
+	}
+
+	line := style.Render(head)
+	if status != "" {
+		line += "  " + status
+	}
+	return []string{line}
 }
 
 // renderOutput renders the full output of a tool call.
