@@ -77,6 +77,12 @@ func TestLoopInjectsTheBodyOfTheSkill(t *testing.T) {
 		t.Errorf("the system prompt = %q, want the arguments of the command", system)
 	}
 
+	// Nothing else of the skill reaches the model: the frontmatter is
+	// not an instruction.
+	if strings.Contains(system, "description:") {
+		t.Errorf("the system prompt = %q, want no frontmatter in it", system)
+	}
+
 	// The message of the user stays what the user typed.
 	if text := userMessage(prov.requests[0]); text != "/review focus on the parser" {
 		t.Errorf("the message = %q, want it untouched", text)

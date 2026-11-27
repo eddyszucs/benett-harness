@@ -20,12 +20,87 @@ func writeSkill(t *testing.T, root, name, content string) {
 	}
 }
 
-func TestLoadFindsTheSkillsOfBothRoots(t *testing.T) {
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name string
+		// project is the content of the skills directory of the project:
+		// the name of the skill and the content of its file.
+		project map[string]string
+		user    map[string]string
+		// want is the description of every skill the session holds, in
+		// the order the registry lists them.
+		want []string
+		// wantWarnings is the number of skills that did not load.
+		wantWarnings int
+	}{
+		{
+			name:    "the skills of both roots",
+			project: map[string]string{"review": "---\nname: review\ndescription: The project skill\n---\n\nBody.\n"},
+			user:    map[string]string{"deploy": "---\nname: deploy\ndescription: The user skill\n---\n\nBody.\n"},
+			want:    []string{"The user skill", "The project skill"},
+		},
+		{
+			name:    "the project shadows the user",
+			project: map[string]string{"review": "---\nname: review\ndescription: The project skill\n---\n\nBody.\n"},
+			user:    map[string]string{"review": "---\nname: review\ndescription: The user skill\n---\n\nBody.\n"},
+			want:    []string{"The project skill"},
+		},
+		{
+			name:    "a file that is not a skill is skipped",
+			project: map[string]string{"broken": "no frontmatter here\n"},
+			user:    map[string]string{"review": "---\nname: review\ndescription: The user skill\n---\n\nBody.\n"},
+			want:    []string{"The user skill"},
+
+			wantWarnings: 1,
+		},
+		{
+			name:    "no skills at all",
+			project: map[string]string{},
+			user:    map[string]string{},
+			want:    nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			user := t.TempDir()
+
+			for name, content := range tc.project {
+				writeSkill(t, project, name, content)
+			}
+			for name, content := range tc.user {
+				writeSkill(t, user, name, content)
+			}
+
+			reg, err := Load(project, user)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			list := reg.List()
+			if len(list) != len(tc.want) {
+				t.Fatalf("got %d skills, want %d: %v", len(list), len(tc.want), list)
+			}
+			for i, want := range tc.want {
+				if list[i].Description != want {
+					t.Errorf("the skill %q has the description %q, want %q", list[i].Name, list[i].Description, want)
+				}
+			}
+
+			if got := len(reg.Warnings()); got != tc.wantWarnings {
+				t.Errorf("got %d warnings, want %d: %v", got, tc.wantWarnings, reg.Warnings())
+			}
+		})
+	}
+}
+
+func TestLoadMarksTheSkillOfTheUser(t *testing.T) {
 	project := t.TempDir()
 	user := t.TempDir()
 
-	writeSkill(t, project, "review", "---\nname: review\ndescription: Review a diff\n---\n\nBody.\n")
-	writeSkill(t, user, "deploy", "---\nname: deploy\ndescription: Deploy the app\n---\n\nBody.\n")
+	writeSkill(t, project, "review", "---\nname: review\ndescription: The project skill\n---\n\nBody.\n")
+	writeSkill(t, user, "deploy", "---\nname: deploy\ndescription: The user skill\n---\n\nBody.\n")
 
 	reg, err := Load(project, user)
 	if err != nil {
@@ -47,27 +122,6 @@ func TestLoadFindsTheSkillsOfBothRoots(t *testing.T) {
 	}
 	if list[1].User {
 		t.Error("the skill of the project is marked as a skill of the user, want it not marked")
-	}
-}
-
-func TestLoadLetsTheProjectShadowTheUser(t *testing.T) {
-	project := t.TempDir()
-	user := t.TempDir()
-
-	writeSkill(t, project, "review", "---\nname: review\ndescription: The project rule\n---\n\nBody.\n")
-	writeSkill(t, user, "review", "---\nname: review\ndescription: The user rule\n---\n\nBody.\n")
-
-	reg, err := Load(project, user)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-
-	skill, ok := reg.Get("review")
-	if !ok {
-		t.Fatal("the skill review is missing")
-	}
-	if skill.Description != "The project rule" {
-		t.Errorf("description = %q, want the rule of the project", skill.Description)
 	}
 }
 
