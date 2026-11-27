@@ -124,6 +124,14 @@ The user invokes a skill by typing /name followed by the arguments of the skill.
 {{end}}</skills>
 {{- end}}
 
+{{- if .Agents}}
+<agents>
+A subagent is an agent with its own context window, its own tools and its own result. The task tool runs one: it takes the name of an agent and a brief, and it answers with one string, the final result of the subagent. Nothing else of the subagent reaches your context, so it is the right tool for a scoped investigation whose details you do not need. The agents below are the ones of this session; an agent that is not listed here does not exist. A subagent cannot run another subagent.
+
+{{range .Agents}}<agent name="{{.Name}}">{{.Description}}</agent>
+{{end}}</agents>
+{{- end}}
+
 <!-- benett:split -->
 
 <env>
