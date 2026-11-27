@@ -25,6 +25,16 @@ var editTools = map[string]bool{
 	"apply_patch": true,
 }
 
+// selfApprovedTools need no approval of their own.
+//
+// The task tool spawns a subagent: the call itself changes nothing, and
+// every tool the subagent calls is decided on its own, with the same policy
+// and the same approval as a tool of the session. Approving the spawn
+// would approve a write the user has not seen yet.
+var selfApprovedTools = map[string]bool{
+	"task": true,
+}
+
 // Policy is the standard Manager implementation.
 //
 // It combines five sources, in this order:
@@ -229,6 +239,8 @@ func (p *Policy) modeDefault(call ToolCall) Decision {
 		switch {
 		case readOnlyTools[call.Name]:
 			return Allow
+		case selfApprovedTools[call.Name]:
+			return Allow
 		case editTools[call.Name]:
 			if p.writesInsideAllowedArea(call) {
 				return Allow
@@ -239,10 +251,14 @@ func (p *Policy) modeDefault(call ToolCall) Decision {
 		}
 
 	default: // ModeDefault
-		if readOnlyTools[call.Name] {
+		switch {
+		case readOnlyTools[call.Name]:
 			return Allow
+		case selfApprovedTools[call.Name]:
+			return Allow
+		default:
+			return Prompt
 		}
-		return Prompt
 	}
 }
 
