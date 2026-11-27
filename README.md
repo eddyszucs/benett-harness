@@ -46,6 +46,11 @@ What works today:
   `~/.benett/skills/<name>/`. The model sees the name and the description of
   every skill; the body is injected when the skill is invoked with `/name`.
   The decisions are in `docs/ARCHITECTURE.md` §9.
+- Subagents: a markdown file with a frontmatter in `.benett/agents/<name>/`
+  or in `~/.benett/agents/<name>/`. The model runs one with the `task`
+  tool; the subagent has its own context window, its own tool set and its
+  own result, and only that result reaches the parent. The decisions are in
+  `docs/ARCHITECTURE.md` §9.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A credential never enters a transcript. The hundred most
   recent transcripts are kept; the count is a setting (`sessions.max_count`).
@@ -53,8 +58,8 @@ What works today:
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
 
-What is next: subagents, MCP servers, plugins and hooks — the remaining
-phases of `docs/ARCHITECTURE.md`.
+What is next: MCP servers, plugins and hooks — the remaining phases of
+`docs/ARCHITECTURE.md`.
 
 ## What it will do
 

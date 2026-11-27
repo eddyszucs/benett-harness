@@ -148,8 +148,27 @@ skills: [review]                    # optional skill preload
 System prompt body.
 ```
 
-Discovered in `.benett/agents/<name>.md`. Each subagent runs in-process with
-its own context window and its own tool permission set.
+Discovered in `.benett/agents/<name>.md` (project) and
+`~/.benett/agents/<name>.md` (user). Each subagent runs in-process with
+its own context window, its own tool permission set and its own result; only
+that result reaches the parent. The model runs one with the `task` tool.
+
+The name and the description are required: the model calls the subagent by
+its name and decides by its description, so a file without them is skipped
+and reported. A project subagent shadows a user subagent of the same name.
+`tools` is an allowlist, `disallowed-tools` a denylist, and a deny wins over
+an allow; without either, the subagent gets every tool of the session. The
+`skills` of the definition are preloaded into its system prompt, and a
+definition that preloads a skill which does not exist is skipped and
+reported. `model:` is the model of that turn, and it has to be a model of
+the provider of the session.
+
+The body is the system prompt of the subagent, and it is the nearest
+instruction of its turn: it wins over the instructions of the project files,
+and the block that carries it says so. The subagent does not spawn another
+subagent — the depth limit is one — and it does not get the `task` tool at
+all. Its writes go through the same permission layer and the same approval
+as the writes of the session.
 
 ### MCP servers — `.mcp.json`
 
