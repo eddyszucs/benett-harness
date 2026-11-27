@@ -42,6 +42,10 @@ What works today:
   always asks before a git write, whatever the allowlist says.
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
   working directory upwards and injected into the system prompt.
+- Skills: a `SKILL.md` in `.benett/skills/<name>/` or in
+  `~/.benett/skills/<name>/`. The model sees the name and the description of
+  every skill; the body is injected when the skill is invoked with `/name`.
+  The decisions are in `docs/ARCHITECTURE.md` §9.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A credential never enters a transcript. The hundred most
   recent transcripts are kept; the count is a setting (`sessions.max_count`).
@@ -49,8 +53,8 @@ What works today:
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
 
-What is next: skills, subagents, MCP servers, plugins and hooks — the
-remaining phases of `docs/ARCHITECTURE.md`.
+What is next: subagents, MCP servers, plugins and hooks — the remaining
+phases of `docs/ARCHITECTURE.md`.
 
 ## What it will do
 
