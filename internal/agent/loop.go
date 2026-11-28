@@ -142,6 +142,14 @@ type Options struct {
 	// it has no use for either catalog.
 	SubagentBlocks []provider.SystemBlock
 
+	// PrepareTools is called before the tool definitions of a request
+	// are built, once per session.
+	//
+	// It is where the MCP servers are started: their tools appear in the
+	// list of the tools, and the list is built per request. A session
+	// without MCP servers does not need it, and it may be nil.
+	PrepareTools func(ctx context.Context) error
+
 	// ProviderName is the routing name of the provider that serves the
 	// session, e.g. "minimax".
 	//
@@ -172,6 +180,8 @@ type Loop struct {
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
 	hiddenTools      map[string]bool
+	prepareTools     func(ctx context.Context) error
+	prepared         bool
 	model            string
 	providerName     string
 	windows          func(model string) int
@@ -217,6 +227,7 @@ func New(opts Options) *Loop {
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
 		hiddenTools:      map[string]bool{},
+		prepareTools:     opts.PrepareTools,
 		model:            opts.Model,
 		providerName:     opts.ProviderName,
 		windows:          opts.Windows,
@@ -268,6 +279,23 @@ func (l *Loop) subagentSink() SubagentSink {
 		return sink
 	}
 	return nil
+}
+
+// prepare makes the tools of the session ready, once.
+//
+// The hook is where the MCP servers are started: the model has to see
+// their tools in the request, and the servers are started when the session
+// first needs them.
+func (l *Loop) prepare(ctx context.Context) error {
+	if l.prepared {
+		return nil
+	}
+	l.prepared = true
+
+	if l.prepareTools == nil {
+		return nil
+	}
+	return l.prepareTools(ctx)
 }
 
 // addUsage adds the token accounting of a subagent to the accounting of the
@@ -394,6 +422,13 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	}
 
 	for turn := 0; turn < l.maxTurns; turn++ {
+		// The tools of the session may not all be there yet: the MCP
+		// servers are started when the session first needs them, and
+		// their tools appear in the list below.
+		if err := l.prepare(ctx); err != nil {
+			return nil, err
+		}
+
 		// The context is measured, not guessed, and the compaction
 		// happens before the call that would not fit.
 		if err := l.compactIfNeeded(ctx, model, window); err != nil {
@@ -616,7 +651,7 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 
 	tool, ok := l.tools.Get(call.Name)
 	if !ok {
-		return "", fmt.Errorf("unknown tool: %s", call.Name)
+		return "", fmt.Errorf("unknown tool: %s%s", call.Name, l.suggestion(call.Name))
 	}
 
 	output, err := tool.Run(ctx, call.Input)
@@ -624,6 +659,25 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 		return "", fmt.Errorf("%s: %w", call.Name, err)
 	}
 	return output, nil
+}
+
+// suggestion returns the name of the tool the model may have meant.
+//
+// The tools of an MCP server are called "server/tool", and a model that
+// knows the tool of the server and forgets the server calls it by its bare
+// name. The error says what the name is, so the model calls it again
+// instead of giving the server up.
+func (l *Loop) suggestion(name string) string {
+	if l.tools == nil {
+		return ""
+	}
+
+	for _, tool := range l.tools.List() {
+		if strings.HasSuffix(tool.Name(), "/"+name) {
+			return fmt.Sprintf("; the tool is called %q", tool.Name())
+		}
+	}
+	return ""
 }
 
 // result builds the tool result message for a call.
