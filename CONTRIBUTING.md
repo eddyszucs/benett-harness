@@ -188,6 +188,20 @@ as the writes of the session.
 Discovered in `.benett/.mcp.json` (project) and `~/.benett/.mcp.json`
 (user). Tools are exposed to the model as `server/tool`.
 
+The servers are started when the session first needs their tools, which is
+the first request; `--mcp-eager` starts them at the startup instead. A
+server that does not come up is reported — with the tail of its log — and
+skipped, and the other servers still work.
+
+The client speaks both eras of the protocol: the modern one, which declares
+the version in every request, and the legacy one, which opens with the
+`initialize` handshake. A server is asked whether it knows `server/discover`
+and falls back to the handshake when it does not answer.
+
+A tool of a server is a tool of a third party, and the harness cannot know
+what it does: it asks for the approval of the user like any other unknown
+tool, and an unattended run refuses it.
+
 ### Hooks — `hooks.json`
 
 ```json

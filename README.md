@@ -51,6 +51,10 @@ What works today:
   tool; the subagent has its own context window, its own tool set and its
   own result, and only that result reaches the parent. The decisions are in
   `docs/ARCHITECTURE.md` §9.
+- MCP: the servers of `.benett/.mcp.json` and of `~/.benett/.mcp.json`
+  become the tools of the model, called `server/tool`. The client speaks
+  both eras of the protocol, so it works with a server of today and with a
+  server of last year. The decisions are in `docs/ARCHITECTURE.md` §8.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A credential never enters a transcript. The hundred most
   recent transcripts are kept; the count is a setting (`sessions.max_count`).
@@ -58,7 +62,7 @@ What works today:
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
 
-What is next: MCP servers, plugins and hooks — the remaining phases of
+What is next: plugins and hooks — the remaining phases of
 `docs/ARCHITECTURE.md`.
 
 ## What it will do
