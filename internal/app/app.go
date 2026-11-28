@@ -24,6 +24,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider/openai"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
@@ -86,6 +87,12 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: %v\n", warning)
 	}
 
+	// The same holds for a subagent: one that did not load is one the
+	// model cannot call.
+	for _, warning := range sess.Subagents.Warnings() {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+
 	// The transcript is closed when the session ends, so a transcript
 	// that is read later tells a finished session from one that died.
 	defer func() {
@@ -109,6 +116,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Usage:         sess.Loop.Usage(),
 		Preview:       toolPreview(sess.Tools),
 		Skills:        sess.Skills.List(),
+		Subagents:     sess.Subagents.List(),
 	})
 }
 
@@ -144,6 +152,10 @@ type Session struct {
 	// Skills holds the skills of the session. A message that starts
 	// with a slash invokes one of them.
 	Skills *skills.Registry
+
+	// Subagents holds the subagents of the session. The task tool runs
+	// one of them.
+	Subagents *subagent.Registry
 
 	// Permission decides whether a tool call may run.
 	Permission permission.Manager
@@ -255,6 +267,13 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The subagents of the session are read the same way: the model has
+	// to know which agents exist before it can call one.
+	agentRegistry, err := subagent.Load(paths.ProjectAgentsDir(), paths.UserAgentsDir(), skillRegistry)
+	if err != nil {
+		return nil, err
+	}
+
 	environment := prompt.Detect(paths.WorkDir)
 
 	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
@@ -271,6 +290,19 @@ func Build(opts Options) (*Session, error) {
 		Environment: environment,
 		Files:       instructionFiles,
 		Skills:      skillRegistry.List(),
+		Agents:      agentRegistry.List(),
+		Template:    templatePath,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// The prompt of a subagent is the prompt of the session without the
+	// catalogs: a subagent may not invoke a skill by name and may not
+	// spawn another subagent, so it has no use for either of them.
+	subagentPrompt, err := prompt.System(prompt.Options{
+		Environment: environment,
+		Files:       instructionFiles,
 		Template:    templatePath,
 	})
 	if err != nil {
@@ -291,6 +323,17 @@ func Build(opts Options) (*Session, error) {
 	}
 	if systemPrompt.Dynamic != "" {
 		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: systemPrompt.Dynamic})
+	}
+
+	// The subagents get the same base: the rules of the session and the
+	// instructions of the project. The body of the definition and the
+	// bodies of the preloaded skills go behind it, at the end of the
+	// system prompt of the turn of the subagent.
+	subagentBlocks := []provider.SystemBlock{
+		{Text: subagentPrompt.Static, Cacheable: true},
+	}
+	if subagentPrompt.Dynamic != "" {
+		subagentBlocks = append(subagentBlocks, provider.SystemBlock{Text: subagentPrompt.Dynamic})
 	}
 
 	// The transcript is opened before the model is asked anything: a
@@ -320,9 +363,20 @@ func Build(opts Options) (*Session, error) {
 		KeepTail:            cfg.Agent.CompactionKeepTail,
 		CompactionPrompt:    compactionPath,
 		Skills:              skillRegistry,
+		Subagents:           agentRegistry,
+		SubagentBlocks:      subagentBlocks,
 		ProviderName:        providerName,
 		Windows:             windowFor(cfg, prov),
 	})
+
+	// The task tool is registered after the loop is built, because the
+	// loop is what runs the subagents. The registry is the same one the
+	// loop holds, so the tool is in the list the model sees.
+	if len(agentRegistry.List()) > 0 {
+		if err := registry.Register(tools.NewTask(loop)); err != nil {
+			return nil, fmt.Errorf("register the task tool: %w", err)
+		}
+	}
 
 	if transcript != nil {
 		// A resumed session continues the previous one: the messages,
@@ -340,6 +394,7 @@ func Build(opts Options) (*Session, error) {
 		Provider:      prov,
 		Tools:         registry,
 		Skills:        skillRegistry,
+		Subagents:     agentRegistry,
 		Permission:    policy,
 		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,
@@ -564,3 +619,27 @@ func (s *printSink) ToolResult(id, name, output string, isError bool) {
 
 // TokenUsage implements provider.EventSink.
 func (s *printSink) TokenUsage(provider.Usage) {}
+
+// SubagentStarted implements agent.SubagentSink.
+//
+// A running subagent is reported, so the log of a headless run says that
+// one ran and which one it was.
+func (s *printSink) SubagentStarted(name string) {
+	fmt.Fprintf(s.out, "\n[subagent %s] running\n", name)
+}
+
+// SubagentActivity implements agent.SubagentSink.
+func (s *printSink) SubagentActivity(name, activity string) {
+	fmt.Fprintf(s.out, "[subagent %s] %s\n", name, activity)
+}
+
+// SubagentFinished implements agent.SubagentSink.
+func (s *printSink) SubagentFinished(name string, usage provider.Usage) {
+	fmt.Fprintf(s.out, "[subagent %s] finished: %d tokens in, %d tokens out\n",
+		name, usage.InputTokens, usage.OutputTokens)
+}
+
+// SubagentFailed implements agent.SubagentSink.
+func (s *printSink) SubagentFailed(name string, err error) {
+	fmt.Fprintf(s.out, "[subagent %s] failed: %v\n", name, err)
+}

@@ -8,6 +8,7 @@ import (
 	"text/template"
 
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/subagent"
 )
 
 //go:embed templates/*.tpl
@@ -41,6 +42,12 @@ type Data struct {
 	// that carries every skill of every project does not fit in a
 	// context window.
 	Skills []skills.Skill
+
+	// Agents are the subagents of the session. The model sees the name
+	// and the description of every one of them and nothing else: the
+	// body of a subagent is injected into the system prompt of the
+	// subagent, when it runs.
+	Agents []subagent.Agent
 }
 
 // Options describes the session the system prompt is built for.
@@ -54,6 +61,9 @@ type Options struct {
 
 	// Skills are the skills of the session.
 	Skills []skills.Skill
+
+	// Agents are the subagents of the session.
+	Agents []subagent.Agent
 
 	// Template is the file that replaces the built-in template. Empty
 	// means the built-in one.
@@ -92,6 +102,7 @@ func System(opts Options) (Prompt, error) {
 		ProjectFiles: ProjectFiles(opts.Files),
 		UserFiles:    UserFiles(opts.Files),
 		Skills:       opts.Skills,
+		Agents:       opts.Agents,
 	}
 
 	rendered, err := renderTemplate(text, data)

@@ -26,6 +26,10 @@ func TestModeDefaults(t *testing.T) {
 		{name: "plan denies writes", mode: ModePlan, tool: "write_file", args: map[string]any{"path": "a.go"}, want: Deny},
 		{name: "plan denies shell", mode: ModePlan, tool: "shell", args: map[string]any{"command": "ls"}, want: Deny},
 		{name: "bypass allows everything", mode: ModeBypass, tool: "shell", args: map[string]any{"command": "ls"}, want: Allow},
+		{name: "default allows the task tool", mode: ModeDefault, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
+		{name: "accept edits allows the task tool", mode: ModeAcceptEdits, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
+		{name: "plan denies the task tool", mode: ModePlan, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Deny},
+		{name: "bypass allows the task tool", mode: ModeBypass, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
 	}
 
 	for _, tt := range tests {
@@ -40,6 +44,29 @@ func TestModeDefaults(t *testing.T) {
 				t.Errorf("Decide = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestADenyRuleBeatsTheApprovalOfTheTaskTool(t *testing.T) {
+	work := t.TempDir()
+
+	p := NewPolicy(PolicyOptions{
+		Mode:    ModeDefault,
+		WorkDir: work,
+		Lists: []Allowlist{
+			{Deny: []Rule{{Tool: "task"}}},
+		},
+	})
+
+	got, err := p.Decide(context.Background(), ToolCall{
+		Name: "task",
+		Args: map[string]any{"agent": "reviewer"},
+	})
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if got != Deny {
+		t.Errorf("Decide = %v, want Deny", got)
 	}
 }
 

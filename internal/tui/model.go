@@ -22,6 +22,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/subagent"
 )
 
 // eventChannelSize is the depth of the channel that carries the events of
@@ -67,6 +68,10 @@ type Options struct {
 	// Skills are the skills of the session. They are listed in the help
 	// overlay, and the prompt suggests them when it starts with a slash.
 	Skills []skills.Skill
+
+	// Subagents are the subagents of the session. They are listed in the
+	// help overlay, so the user knows what the model may call.
+	Subagents []subagent.Agent
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -142,6 +147,27 @@ type (
 
 	// runFinishedMsg reports that the run returned.
 	runFinishedMsg struct{ resp *provider.Response }
+
+	// subagentStartedMsg reports that a subagent began to run.
+	subagentStartedMsg struct{ name string }
+
+	// subagentActivityMsg reports what a running subagent is doing.
+	subagentActivityMsg struct {
+		name     string
+		activity string
+	}
+
+	// subagentFinishedMsg reports that a subagent returned its result.
+	subagentFinishedMsg struct {
+		name  string
+		usage provider.Usage
+	}
+
+	// subagentFailedMsg reports that a subagent failed.
+	subagentFailedMsg struct {
+		name string
+		err  error
+	}
 )
 
 // eventSink carries the events of a run into the Bubble Tea event loop.
@@ -208,6 +234,29 @@ func (s *eventSink) TokenUsage(usage provider.Usage) {
 // it reaches the conversation as a note and not as an answer.
 func (s *eventSink) Compacted(replaced, kept int) {
 	s.push(compactedMsg{replaced: replaced, kept: kept})
+}
+
+// SubagentStarted implements agent.SubagentSink.
+//
+// A running subagent has to be visible: the user has to know that something
+// is running and which one it is.
+func (s *eventSink) SubagentStarted(name string) {
+	s.push(subagentStartedMsg{name: name})
+}
+
+// SubagentActivity implements agent.SubagentSink.
+func (s *eventSink) SubagentActivity(name, activity string) {
+	s.push(subagentActivityMsg{name: name, activity: activity})
+}
+
+// SubagentFinished implements agent.SubagentSink.
+func (s *eventSink) SubagentFinished(name string, usage provider.Usage) {
+	s.push(subagentFinishedMsg{name: name, usage: usage})
+}
+
+// SubagentFailed implements agent.SubagentSink.
+func (s *eventSink) SubagentFailed(name string, err error) {
+	s.push(subagentFailedMsg{name: name, err: err})
 }
 
 // Error reports a failed run.
@@ -372,6 +421,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runFinishedMsg:
 		m.running = false
 		m.approval = nil
+		return m, m.waitForEvent()
+
+	case subagentStartedMsg:
+		m.conv.startSubagent(msg.name)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case subagentActivityMsg:
+		m.conv.subagentActivity(msg.name, msg.activity)
+		return m, m.waitForEvent()
+
+	case subagentFinishedMsg:
+		m.conv.finishSubagent(msg.name, msg.usage)
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case subagentFailedMsg:
+		m.conv.failSubagent(msg.name, msg.err)
+		m.scroll = 0
 		return m, m.waitForEvent()
 
 	case approvalRequestMsg:
@@ -777,6 +845,16 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, m.theme.boxTitle.Render("Skills"))
 		for _, skill := range m.opts.Skills {
 			content = append(content, m.theme.accent.Render("/"+skill.Name)+"  "+m.theme.dim.Render(skill.Description))
+		}
+	}
+
+	// The subagents are what the model may call, so the user has to know
+	// what they are.
+	if len(m.opts.Subagents) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.boxTitle.Render("Subagents"))
+		for _, agent := range m.opts.Subagents {
+			content = append(content, m.theme.accent.Render(agent.Name)+"  "+m.theme.dim.Render(agent.Description))
 		}
 	}
 
