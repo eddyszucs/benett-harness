@@ -1,0 +1,174 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+)
+
+// FileName is the name of the file that holds the MCP servers.
+const FileName = ".mcp.json"
+
+// Server is one MCP server of a session.
+//
+// The format is the one of Claude Code, so a file written for either tool
+// works unchanged:
+//
+//	{
+//	  "mcpServers": {
+//	    "filesystem": {"command": "node", "args": ["server.js"], "env": {}},
+//	    "remote": {"type": "http", "url": "https://example.com/mcp"}
+//	  }
+//	}
+type Server struct {
+	// Name is the name of the server. The tools it exposes are called
+	// "name/tool".
+	Name string
+
+	// Type is the transport: "stdio" (the default) or "http".
+	Type string
+
+	// Command is the program of a stdio server.
+	Command string
+
+	// Args are the arguments of the command.
+	Args []string
+
+	// Env are the environment variables of the command. They are added to
+	// the environment of the harness, not a replacement of it: a server
+	// that needs PATH needs the PATH of the user.
+	Env map[string]string
+
+	// URL is the endpoint of an HTTP server.
+	URL string
+
+	// Headers are the headers of the request to an HTTP server.
+	Headers map[string]string
+
+	// Disabled reports whether the server is switched off. A disabled
+	// server is read but never started.
+	Disabled bool
+
+	// Path is the file the server was read from.
+	Path string
+
+	// User reports whether the server comes from the user directory.
+	User bool
+}
+
+// Stdio reports whether the server is a subprocess.
+func (s Server) Stdio() bool {
+	return s.Type == "" || s.Type == "stdio"
+}
+
+// file is the shape of the file on disk.
+type file struct {
+	MCPServers map[string]fileServer `json:"mcpServers"`
+}
+
+// fileServer is one server in the file.
+type fileServer struct {
+	Type     string            `json:"type"`
+	Command  string            `json:"command"`
+	Args     []string          `json:"args"`
+	Env      map[string]string `json:"env"`
+	URL      string            `json:"url"`
+	Headers  map[string]string `json:"headers"`
+	Disabled bool              `json:"disabled"`
+}
+
+// Load reads the MCP servers of a session.
+//
+// The roots are the project directory and the user directory. A project
+// server shadows a user server of the same name: the nearest file wins, the
+// same rule the instruction chain follows.
+//
+// A file that cannot be read or that does not parse is reported and the
+// other servers are still loaded: one broken file must not stop a session.
+func Load(projectDir, userDir string) ([]Server, []error, error) {
+	var warnings []error
+
+	servers := map[string]Server{}
+
+	// The servers of the user are read first, so a project server of the
+	// same name replaces them.
+	for _, dir := range []string{userDir, projectDir} {
+		if dir == "" {
+			continue
+		}
+
+		path := filepath.Join(dir, FileName)
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				// Most sessions have no MCP server at all.
+				continue
+			}
+			warnings = append(warnings, fmt.Errorf("read the MCP servers %s: %w", path, err))
+			continue
+		}
+
+		loaded, err := parse(path, data)
+		if err != nil {
+			warnings = append(warnings, err)
+			continue
+		}
+
+		for _, server := range loaded {
+			servers[server.Name] = server
+		}
+	}
+
+	out := make([]Server, 0, len(servers))
+	for _, server := range servers {
+		out = append(out, server)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+
+	return out, warnings, nil
+}
+
+// parse reads the servers of one file.
+func parse(path string, data []byte) ([]Server, error) {
+	var f file
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("parse the MCP servers %s: %w", path, err)
+	}
+
+	out := make([]Server, 0, len(f.MCPServers))
+	for name, s := range f.MCPServers {
+		if name == "" {
+			return nil, fmt.Errorf("parse the MCP servers %s: a server has no name", path)
+		}
+		if s.Type == "" {
+			s.Type = "stdio"
+		}
+		if s.Type != "stdio" && s.Type != "http" {
+			return nil, fmt.Errorf("parse the MCP servers %s: the server %q has the unknown type %q",
+				path, name, s.Type)
+		}
+		if s.Type == "stdio" && s.Command == "" {
+			return nil, fmt.Errorf("parse the MCP servers %s: the server %q has no command", path, name)
+		}
+		if s.Type == "http" && s.URL == "" {
+			return nil, fmt.Errorf("parse the MCP servers %s: the server %q has no url", path, name)
+		}
+
+		out = append(out, Server{
+			Name:     name,
+			Type:     s.Type,
+			Command:  s.Command,
+			Args:     s.Args,
+			Env:      s.Env,
+			URL:      s.URL,
+			Headers:  s.Headers,
+			Disabled: s.Disabled,
+			Path:     path,
+		})
+	}
+
+	return out, nil
+}
