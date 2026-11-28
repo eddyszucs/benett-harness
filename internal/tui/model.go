@@ -19,6 +19,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
@@ -72,6 +73,15 @@ type Options struct {
 	// Subagents are the subagents of the session. They are listed in the
 	// help overlay, so the user knows what the model may call.
 	Subagents []subagent.Agent
+
+	// MCPSessions returns the MCP servers of the session. Their tools are
+	// the tools of the model, and the help overlay says which servers are
+	// there.
+	//
+	// It is a function and not a list, because the servers are started
+	// when the session needs them: the help is drawn when the user asks
+	// for it, and by then the servers are up.
+	MCPSessions func() []mcp.Session
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -855,6 +865,22 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, m.theme.boxTitle.Render("Subagents"))
 		for _, agent := range m.opts.Subagents {
 			content = append(content, m.theme.accent.Render(agent.Name)+"  "+m.theme.dim.Render(agent.Description))
+		}
+	}
+
+	// The MCP servers are the tools of a third party. The user has to
+	// know which servers are there: a tool of a server the user forgot
+	// about is a tool the model may call.
+	if m.opts.MCPSessions != nil {
+		sessions := m.opts.MCPSessions()
+		if len(sessions) > 0 {
+			content = append(content, "")
+			content = append(content, m.theme.boxTitle.Render("MCP servers"))
+			for _, session := range sessions {
+				content = append(content,
+					m.theme.accent.Render(session.Name)+"  "+
+						m.theme.dim.Render(fmt.Sprintf("%d tools, protocol %s", session.Tools, session.Version)))
+			}
 		}
 	}
 
