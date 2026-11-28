@@ -121,6 +121,20 @@ func (p Paths) ProjectAgentsDir() string {
 	return filepath.Join(p.ProjectDir, "agents")
 }
 
+// UserMCPServersFile returns the path of the MCP servers of the user.
+//
+// The servers of the user are available in every project.
+func (p Paths) UserMCPServersFile() string {
+	return filepath.Join(p.UserDir, ".mcp.json")
+}
+
+// ProjectMCPServersFile returns the path of the MCP servers of the project.
+//
+// A server of the project shadows a server of the user with the same name.
+func (p Paths) ProjectMCPServersFile() string {
+	return filepath.Join(p.ProjectDir, ".mcp.json")
+}
+
 // UserPromptFile returns the path of the user replacement of a prompt.
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")

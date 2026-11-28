@@ -17,6 +17,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/prompt"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -59,6 +60,10 @@ type Options struct {
 	// Resume names the session to resume. A nil value starts a new
 	// session; an empty string resumes the most recent one.
 	Resume *string
+
+	// MCPEager starts the MCP servers at the startup of the session
+	// instead of when the session first needs their tools.
+	MCPEager bool
 }
 
 // Run executes a benett session.
@@ -93,6 +98,27 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: %v\n", warning)
 	}
 
+	// And for an MCP server: one that did not load is one the model
+	// cannot call either.
+	for _, warning := range sess.MCPWarnings {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+
+	// A server that does not come up is reported as it happens, wherever
+	// it happens: the user has to know that a tool the model may ask for
+	// is not there.
+	sess.MCP.SetReport(func(failure error) {
+		fmt.Fprintf(stderr, "benett: %v\n", failure)
+	})
+
+	// An eager session starts the MCP servers before the first request,
+	// so their tools are there from the first one.
+	if opts.MCPEager {
+		if err := sess.MCP.Start(ctx); err != nil {
+			return err
+		}
+	}
+
 	// The transcript is closed when the session ends, so a transcript
 	// that is read later tells a finished session from one that died.
 	defer func() {
@@ -101,6 +127,12 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 			reason = "failed"
 		}
 		sess.Close(reason)
+	}()
+
+	// The MCP servers are stopped with the session: a server that stays
+	// up after the session that asked for it is a process nobody owns.
+	defer func() {
+		_ = sess.MCP.Close()
 	}()
 
 	if opts.Print != "" {
@@ -117,6 +149,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Preview:       toolPreview(sess.Tools),
 		Skills:        sess.Skills.List(),
 		Subagents:     sess.Subagents.List(),
+		MCPSessions:   sess.MCP.Sessions,
 	})
 }
 
@@ -156,6 +189,15 @@ type Session struct {
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them.
 	Subagents *subagent.Registry
+
+	// MCP holds the MCP servers of the session. Their tools are
+	// registered into the registry of the tools when the servers come
+	// up.
+	MCP *mcp.Manager
+
+	// MCPWarnings holds the problems found while the MCP servers were
+	// read.
+	MCPWarnings []error
 
 	// Permission decides whether a tool call may run.
 	Permission permission.Manager
@@ -349,6 +391,16 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The MCP servers of the session are read before the loop is built:
+	// the manager registers their tools into the registry of the tools,
+	// and the loop has to know when to start them.
+	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
+	if err != nil {
+		return nil, err
+	}
+
+	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+
 	loop := agent.New(agent.Options{
 		Provider:            prov,
 		Tools:               registry,
@@ -367,6 +419,7 @@ func Build(opts Options) (*Session, error) {
 		SubagentBlocks:      subagentBlocks,
 		ProviderName:        providerName,
 		Windows:             windowFor(cfg, prov),
+		PrepareTools:        mcpManager.Start,
 	})
 
 	// The task tool is registered after the loop is built, because the
@@ -395,6 +448,8 @@ func Build(opts Options) (*Session, error) {
 		Tools:         registry,
 		Skills:        skillRegistry,
 		Subagents:     agentRegistry,
+		MCP:           mcpManager,
+		MCPWarnings:   mcpWarnings,
 		Permission:    policy,
 		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,

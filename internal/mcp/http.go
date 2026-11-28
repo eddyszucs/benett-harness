@@ -1,0 +1,272 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The limits of the HTTP transport.
+const (
+	// maxHTTPBodyBytes is the size of the largest response the client
+	// reads. A tool result of a server may be large.
+	maxHTTPBodyBytes = 8 * 1024 * 1024
+
+	// httpTimeout is the time a single request may take.
+	httpTimeout = 5 * time.Minute
+)
+
+// httpTransport speaks to a server over the streamable HTTP transport.
+//
+// Every message is its own POST. The server answers with a JSON object or
+// with a stream of server-sent events that ends with the answer.
+type httpTransport struct {
+	url    string
+	header map[string]string
+	client *http.Client
+
+	// session is the session id a legacy server assigned. It is empty for
+	// a modern server, which has no sessions.
+	session string
+
+	mu sync.Mutex
+}
+
+// newHTTPTransport returns the transport to an HTTP server.
+func newHTTPTransport(server Server) *httpTransport {
+	return &httpTransport{
+		url:    server.URL,
+		header: server.Headers,
+		client: &http.Client{Timeout: httpTimeout},
+	}
+}
+
+// request sends a request and waits for its answer.
+func (t *httpTransport) request(ctx context.Context, req *message) (*message, error) {
+	body, err := marshalMessage(req)
+	if err != nil {
+		return nil, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("call the MCP server: %w", err)
+	}
+
+	t.setHeaders(httpReq, req)
+
+	resp, err := t.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("call the MCP server: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// A legacy server assigns a session with the answer of the
+	// handshake and expects it on every later request.
+	if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
+		t.mu.Lock()
+		t.session = id
+		t.mu.Unlock()
+	}
+
+	if resp.StatusCode == http.StatusAccepted {
+		// A notification was accepted. There is no answer.
+		return nil, nil
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("the MCP server answered %s: %s", resp.Status, readSnippet(resp.Body))
+	}
+
+	return readResponse(resp)
+}
+
+// notify sends a notification.
+func (t *httpTransport) notify(ctx context.Context, method string, params map[string]any) error {
+	_, err := t.request(ctx, &message{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  params,
+	})
+	return err
+}
+
+// logs returns the lines the server wrote that were not protocol messages.
+//
+// A server over HTTP has no standard streams: it has no log channel.
+func (t *httpTransport) logs() []string { return nil }
+
+// close releases the transport.
+func (t *httpTransport) close() error {
+	t.client.CloseIdleConnections()
+	return nil
+}
+
+// setHeaders puts the headers of the request on it.
+//
+// The protocol mirrors the method and the name of the tool into the
+// headers, so an intermediary can route the request without reading the
+// body, and the headers of the server are added on top.
+func (t *httpTransport) setHeaders(req *http.Request, msg *message) {
+	for key, value := range t.header {
+		req.Header.Set(key, value)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	t.mu.Lock()
+	session := t.session
+	t.mu.Unlock()
+
+	if session != "" {
+		req.Header.Set("Mcp-Session-Id", session)
+	}
+
+	// The version of a modern request is in its metadata, and the header
+	// that names it is the same version. A legacy request carries no
+	// metadata and no version.
+	if version := requestVersion(msg); version != "" {
+		req.Header.Set("MCP-Protocol-Version", version)
+	}
+
+	if msg.Method != "" {
+		req.Header.Set("Mcp-Method", msg.Method)
+	}
+	if name := paramsName(msg.Params); name != "" {
+		req.Header.Set("Mcp-Name", name)
+	}
+}
+
+// requestVersion returns the protocol version a request declares.
+func requestVersion(msg *message) string {
+	if msg.Params == nil {
+		return ""
+	}
+
+	meta, ok := msg.Params["_meta"].(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	version, _ := meta[metaProtocolVersion].(string)
+	return version
+}
+
+// paramsName returns the name of the tool or of the prompt a request is
+// about.
+func paramsName(params map[string]any) string {
+	if params == nil {
+		return ""
+	}
+	name, _ := params["name"].(string)
+	return name
+}
+
+// readResponse reads the answer of a server.
+//
+// The answer is either a JSON object or a stream of server-sent events that
+// ends with the answer.
+func readResponse(resp *http.Response) (*message, error) {
+	contentType := resp.Header.Get("Content-Type")
+
+	if strings.Contains(contentType, "text/event-stream") {
+		return readEventStream(resp.Body)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+
+	msg, err := parseMessage(data)
+	if err != nil {
+		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
+	}
+	return msg, nil
+}
+
+// readEventStream reads the answer of a server that answered with a stream
+// of server-sent events.
+//
+// The notifications of the stream are dropped: the harness does not use
+// them yet, and the answer is the message that carries the id of the
+// request.
+func readEventStream(body io.Reader) (*message, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxHTTPBodyBytes)
+
+	var data []string
+
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+
+		if line == "" {
+			// The end of an event.
+			if msg := parseEventData(data); msg != nil {
+				return msg, nil
+			}
+			data = data[:0]
+			continue
+		}
+
+		if strings.HasPrefix(line, ":") {
+			// A comment, a keep-alive. It carries nothing.
+			continue
+		}
+
+		if after, ok := strings.CutPrefix(line, "data:"); ok {
+			data = append(data, strings.TrimPrefix(after, " "))
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
+	}
+
+	if msg := parseEventData(data); msg != nil {
+		return msg, nil
+	}
+
+	return nil, nil
+}
+
+// parseEventData reads the message of an event, when it carries one.
+func parseEventData(data []string) *message {
+	if len(data) == 0 {
+		return nil
+	}
+
+	msg, err := parseMessage([]byte(strings.Join(data, "\n")))
+	if err != nil {
+		return nil
+	}
+	if msg.ID == nil {
+		// A notification of the stream, not the answer.
+		return nil
+	}
+	return msg
+}
+
+// readSnippet reads the beginning of a body, for an error message.
+func readSnippet(body io.Reader) string {
+	data, err := io.ReadAll(io.LimitReader(body, 2048))
+	if err != nil {
+		return ""
+	}
+
+	text := strings.TrimSpace(string(data))
+	if len(text) > 500 {
+		text = text[:500] + "…"
+	}
+	return text
+}

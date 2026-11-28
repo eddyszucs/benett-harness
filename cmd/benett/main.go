@@ -81,6 +81,7 @@ func main() {
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
+	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -116,6 +117,7 @@ func main() {
 		Print:          task,
 		PermissionMode: *permissionMode,
 		Prompt:         *promptFile,
+		MCPEager:       *mcpEager,
 	}
 
 	// The resume is optional: without the flag a new session is started,
