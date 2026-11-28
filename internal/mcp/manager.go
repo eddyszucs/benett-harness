@@ -1,0 +1,273 @@
+package mcp
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/tools"
+)
+
+// startupTimeout is the time a server is given to start and to answer.
+//
+// A server that does not come in time is reported and skipped: a session
+// with one broken server is a session, and a session that waits for a
+// server that never comes is not.
+const startupTimeout = 30 * time.Second
+
+// Manager holds the MCP servers of a session.
+//
+// The servers are started when the session needs their tools: the first
+// request, or the startup of the session when it was asked to be eager.
+// A server that fails to start is reported and skipped, and the tools of
+// the other servers are still there.
+type Manager struct {
+	servers  []Server
+	registry *tools.Registry
+
+	// report is called with the server that did not come up. It may be
+	// nil, and a session that does not report the failures keeps them
+	// for the caller to read.
+	report func(error)
+
+	mu       sync.Mutex
+	started  bool
+	sessions []*session
+	failures []error
+}
+
+// session is one server that came up.
+type session struct {
+	server Server
+	client *Client
+	tools  []tools.Tool
+}
+
+// NewManager returns a manager for the servers of a session.
+//
+// The registry is where the tools of the servers are registered, so the
+// model sees them like every other tool. The report function is called
+// with every server that did not come up.
+func NewManager(servers []Server, registry *tools.Registry, report func(error)) *Manager {
+	return &Manager{
+		servers:  servers,
+		registry: registry,
+		report:   report,
+	}
+}
+
+// startOutcome is what the start of one server produced.
+type startOutcome struct {
+	session *session
+	err     error
+}
+
+// SetReport sets the function that is called with every server that does
+// not come up.
+//
+// It is set after the manager is built, because the writer the report goes
+// to belongs to the session and not to the configuration.
+func (m *Manager) SetReport(report func(error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.report = report
+}
+
+// Start starts the servers that are not started yet.
+//
+// It is safe to call it again: the servers are started once. The servers
+// are started in parallel, and a server that fails does not stop the
+// others.
+func (m *Manager) Start(ctx context.Context) error {
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	m.started = true
+	servers := m.servers
+	m.mu.Unlock()
+
+	outcomes := make([]startOutcome, len(servers))
+
+	var wg sync.WaitGroup
+	for i, server := range servers {
+		if server.Disabled {
+			continue
+		}
+
+		wg.Add(1)
+		go func(i int, server Server) {
+			defer wg.Done()
+			outcomes[i] = m.startServer(ctx, server)
+		}(i, server)
+	}
+	wg.Wait()
+
+	// The tools are registered from this goroutine: the registry is not
+	// safe for concurrent use, and the servers run on their own
+	// goroutines.
+	for _, outcome := range outcomes {
+		if outcome.err != nil {
+			m.fail(outcome.err)
+			continue
+		}
+		if outcome.session == nil {
+			continue
+		}
+
+		for _, tool := range outcome.session.tools {
+			if err := m.registry.Register(tool); err != nil {
+				m.fail(fmt.Errorf("the MCP server %q: %w", outcome.session.server.Name, err))
+			}
+		}
+
+		m.mu.Lock()
+		m.sessions = append(m.sessions, outcome.session)
+		m.mu.Unlock()
+	}
+
+	return nil
+}
+
+// fail records a server that did not come up and reports it.
+//
+// The server is reported to the user as it fails: a server that is broken
+// is broken now, and the user is the one who has to know.
+func (m *Manager) fail(err error) {
+	m.mu.Lock()
+	m.failures = append(m.failures, err)
+	report := m.report
+	m.mu.Unlock()
+
+	if report != nil {
+		report(err)
+	}
+}
+
+// startServer starts one server and reads its tools.
+func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+
+	transport, err := m.transport(server)
+	if err != nil {
+		return startOutcome{err: fmt.Errorf("the MCP server %q: %w", server.Name, err)}
+	}
+
+	client, err := NewClient(ctx, transport)
+	if err != nil {
+		return startOutcome{err: m.failure(server, transport, err)}
+	}
+
+	list, err := client.Tools(ctx)
+	if err != nil {
+		return startOutcome{err: m.failure(server, transport, err)}
+	}
+
+	exposed := make([]tools.Tool, 0, len(list))
+	for _, def := range list {
+		exposed = append(exposed, &tool{server: server.Name, def: def, client: client})
+	}
+
+	return startOutcome{session: &session{server: server, client: client, tools: exposed}}
+}
+
+// failure returns the error of a server that did not come up.
+//
+// The log of the server is part of the error: a server that wrote why it
+// stopped is the difference between a report the user can act on and one
+// they cannot.
+func (m *Manager) failure(server Server, transport transport, err error) error {
+	failure := fmt.Errorf("the MCP server %q: %w", server.Name, err)
+
+	logs := transport.logs()
+	if len(logs) == 0 {
+		return failure
+	}
+
+	tail := logs
+	if len(tail) > 10 {
+		tail = tail[len(tail)-10:]
+	}
+	return fmt.Errorf("%w\n%s", failure, strings.Join(tail, "\n"))
+}
+
+// transport returns the transport of a server.
+func (m *Manager) transport(server Server) (transport, error) {
+	if server.Stdio() {
+		return newStdioTransport(server)
+	}
+	return newHTTPTransport(server), nil
+}
+
+// Failures returns the servers that did not come up.
+//
+// A server that did not come up is a server the user believes in and the
+// model cannot call, so it is reported.
+func (m *Manager) Failures() []error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]error, len(m.failures))
+	copy(out, m.failures)
+	return out
+}
+
+// Sessions returns the servers that came up.
+func (m *Manager) Sessions() []Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, Session{
+			Name:          s.server.Name,
+			Version:       s.client.Version(),
+			Server:        s.client.Info().Name,
+			ServerVersion: s.client.Info().Version,
+			Tools:         len(s.tools),
+			Instructions:  s.client.Instructions(),
+		})
+	}
+	return out
+}
+
+// Close stops the servers.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	sessions := m.sessions
+	m.sessions = nil
+	m.mu.Unlock()
+
+	var first error
+	for _, s := range sessions {
+		if err := s.client.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Session is what the user is told about a server that came up.
+type Session struct {
+	// Name is the name of the server in the configuration.
+	Name string
+
+	// Version is the protocol version the session speaks with it.
+	Version string
+
+	// Server is the name the server gave for itself.
+	Server string
+
+	// ServerVersion is the version the server gave for itself.
+	ServerVersion string
+
+	// Tools is the number of tools the server exposes.
+	Tools int
+
+	// Instructions is the guidance the server gave for the model.
+	Instructions string
+}
