@@ -46,7 +46,8 @@ What works today:
 - Skills: a `SKILL.md` in `.benett/skills/<name>/` or in
   `~/.benett/skills/<name>/`. The model sees the name and the description of
   every skill; the body is injected when the skill is invoked with `/name`.
-  The decisions are in `docs/ARCHITECTURE.md` §9.
+  A resumed session keeps the name of the skills that were invoked and says
+  that their bodies are gone. The decisions are in `docs/ARCHITECTURE.md` §9.
 - Subagents: a markdown file with a frontmatter in `.benett/agents/<name>/`
   or in `~/.benett/agents/<name>/`. The model runs one with the `task`
   tool; the subagent has its own context window, its own tool set and its
