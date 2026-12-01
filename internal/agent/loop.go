@@ -947,19 +947,28 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 // live conversation has to use the same order, or a resumed session would
 // not be the conversation the live one had.
 //
-// The blocks of a tool the provider ran on its own servers come between the
-// two: the result of a search follows the call that asked for it, and the
-// API checks the pair.
+// The order of the provider wins when the turn holds a block the harness
+// does not model. The result of a search answers the call of the turn
+// before it, and the provider checks that the two follow each other: a
+// text in front of the result breaks the pair, and the provider refuses
+// the request. The reasoning of a provider that thinks is in the same
+// category — it belongs to the turn, and it is not the harness's to move.
+//
+// A turn with such a block is not the turn of the transcript: the blocks
+// are not recorded, so a resumed session does not have them. That is a
+// known gap, and it is the price of the order of the protocol.
 func normalizeContent(content []provider.Content) []provider.Content {
+	for _, c := range content {
+		switch c.Type {
+		case provider.BlockServerToolUse, provider.BlockServerToolResult, provider.BlockOpaque:
+			return append([]provider.Content(nil), content...)
+		}
+	}
+
 	out := make([]provider.Content, 0, len(content))
 
 	for _, c := range content {
 		if c.Type == provider.BlockText {
-			out = append(out, c)
-		}
-	}
-	for _, c := range content {
-		if c.Type == provider.BlockServerToolUse || c.Type == provider.BlockServerToolResult {
 			out = append(out, c)
 		}
 	}

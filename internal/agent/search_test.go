@@ -246,3 +246,67 @@ func TestTheLoopFailsWhenTheProviderRunsOutOfTurns(t *testing.T) {
 		t.Fatalf("the error is %v, want the error of the loop", err)
 	}
 }
+
+// TestTheOrderOfTheProviderWinsForABlockItDoesNotModel checks that the
+// blocks of a tool the provider ran keep the order the provider gave them.
+//
+// The result of a search answers the call of the turn before it, and the
+// provider checks that the two follow each other. A text in front of the
+// result breaks the pair, and the provider refuses the request: the live
+// run of the first of December 2026 failed with "tool call result does
+// not follow tool call" until the order was left alone.
+func TestTheOrderOfTheProviderWinsForABlockItDoesNotModel(t *testing.T) {
+	content := []provider.Content{
+		{Type: provider.BlockText, Text: "the answer"},
+		{Type: provider.BlockServerToolResult, ToolUseID: "srvtoolu_1"},
+		{Type: provider.BlockServerToolUse, ID: "srvtoolu_2", Name: "web_search"},
+		{Type: provider.BlockToolUse, ID: "toolu_1", Name: "shell"},
+	}
+
+	got := normalizeContent(content)
+	if len(got) != len(content) {
+		t.Fatalf("the content holds %d blocks, want %d", len(got), len(content))
+	}
+	for i, block := range got {
+		if block.Type != content[i].Type {
+			t.Fatalf("block %d is a %q, want a %q: the order of the provider has to win",
+				i, block.Type, content[i].Type)
+		}
+	}
+}
+
+// TestTheReasoningOfTheProviderIsNotDropped checks that a block the
+// harness does not model stays in the conversation: the provider checks
+// the shape of the conversation it gets back.
+func TestTheReasoningOfTheProviderIsNotDropped(t *testing.T) {
+	content := []provider.Content{
+		{Type: provider.BlockOpaque},
+		{Type: provider.BlockText, Text: "the answer"},
+	}
+
+	got := normalizeContent(content)
+	if len(got) != 2 {
+		t.Fatalf("the content holds %d blocks, want 2", len(got))
+	}
+	if got[0].Type != provider.BlockOpaque {
+		t.Fatalf("the first block is a %q, want the block of the provider", got[0].Type)
+	}
+}
+
+// TestTheTextComesFirstInAPlainTurn checks that the order of a turn
+// without a block the provider ran is the one of the transcript: the text
+// first, then the calls.
+func TestTheTextComesFirstInAPlainTurn(t *testing.T) {
+	content := []provider.Content{
+		{Type: provider.BlockToolUse, ID: "toolu_1", Name: "shell"},
+		{Type: provider.BlockText, Text: "the answer"},
+	}
+
+	got := normalizeContent(content)
+	if len(got) != 2 {
+		t.Fatalf("the content holds %d blocks, want 2", len(got))
+	}
+	if got[0].Type != provider.BlockText {
+		t.Fatalf("the first block is a %q, want the text", got[0].Type)
+	}
+}
