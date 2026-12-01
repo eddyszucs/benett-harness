@@ -290,3 +290,33 @@ func TestTodoCallsReturnsTheCallsOfTheTool(t *testing.T) {
 		t.Fatalf("the calls are %v, want the arguments of the calls", calls)
 	}
 }
+
+// TestInvokedSkillsReturnsTheNamesOfTheSkills checks that a resumed
+// session knows which skills it lost the body of.
+func TestInvokedSkillsReturnsTheNamesOfTheSkills(t *testing.T) {
+	transcript := transcriptWith(
+		userEvent("/review the parser"),
+		Event{Type: EventSkillInvocation, Skill: &SkillInfo{Name: "review"}},
+		assistantEvent("the diff is fine"),
+		Event{Type: EventSkillInvocation, Skill: &SkillInfo{Name: "audit"}},
+		Event{Type: EventSkillInvocation, Skill: &SkillInfo{Name: "review"}},
+	)
+
+	names := transcript.InvokedSkills()
+	if len(names) != 2 {
+		t.Fatalf("the transcript holds the skills %v, want two of them", names)
+	}
+	if names[0] != "review" || names[1] != "audit" {
+		t.Fatalf("the transcript holds the skills %v, want [review audit]", names)
+	}
+}
+
+// TestInvokedSkillsOfAFreshSession checks that a session that never
+// invoked a skill lost nothing.
+func TestInvokedSkillsOfAFreshSession(t *testing.T) {
+	transcript := transcriptWith(userEvent("hello"), assistantEvent("hi"))
+
+	if names := transcript.InvokedSkills(); len(names) != 0 {
+		t.Fatalf("the transcript holds the skills %v, want none", names)
+	}
+}

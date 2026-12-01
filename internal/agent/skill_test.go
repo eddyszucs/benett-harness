@@ -217,3 +217,73 @@ func TestLoopRefusesTheModelOfAnotherProvider(t *testing.T) {
 		t.Errorf("error = %q, want it to name the model", err)
 	}
 }
+
+// TestTheLoopRecordsTheSkillThatWasInvoked checks that the transcript keeps
+// the name of the skill that was invoked: the body of a skill is part of
+// the system prompt of the turn and the transcript holds the conversation
+// and not the system prompt.
+func TestTheLoopRecordsTheSkillThatWasInvoked(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	store := &recordingRecorder{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Recorder:   store,
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "/review focus on the parser"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var names []string
+	for _, ev := range store.events {
+		if ev.Type == session.EventSkillInvocation && ev.Skill != nil {
+			names = append(names, ev.Skill.Name)
+		}
+	}
+
+	if len(names) != 1 || names[0] != "review" {
+		t.Fatalf("the transcript holds the skills %v, want [review]", names)
+	}
+}
+
+// TestTheLoopRecordsNoSkillForAPlainMessage checks that a message that is
+// not a command records nothing.
+func TestTheLoopRecordsNoSkillForAPlainMessage(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+
+	store := &recordingRecorder{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Recorder:   store,
+		Skills: skillRegistry(t, "review",
+			"---\nname: review\ndescription: Review a diff\n---\n\nLook at every hunk.\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "just a question"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	for _, ev := range store.events {
+		if ev.Type == session.EventSkillInvocation {
+			t.Fatal("a plain message recorded the invocation of a skill")
+		}
+	}
+}
+
+// recordingRecorder keeps the events of a session in memory.
+type recordingRecorder struct {
+	events []session.Event
+}
+
+// Record implements Recorder.
+func (r *recordingRecorder) Record(ev session.Event) error {
+	r.events = append(r.events, ev)
+	return nil
+}

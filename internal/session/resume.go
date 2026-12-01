@@ -186,8 +186,40 @@ func (t *Transcript) LastSeq() int {
 	return t.Events[len(t.Events)-1].Seq
 }
 
-// TodoCalls returns the arguments of the calls of the task list tool.
+// InvokedSkills returns the names of the skills that were invoked.
 //
+// The transcript holds the conversation and not the system prompt, and the
+// body of a skill is part of the system prompt of the turn it was invoked
+// in. A resumed session knows what the user asked and what the skill
+// answered, but not what the skill said.
+//
+// The names are what a resumed session keeps, and they are enough: the
+// session says which skills it lost the body of, and the model may invoke
+// a skill again.
+//
+// The names are in the order the skills were invoked, and a skill that was
+// invoked twice is named once: the session lost the body, not the number
+// of the times it was used.
+func (t *Transcript) InvokedSkills() []string {
+	var names []string
+	seen := map[string]bool{}
+
+	for _, ev := range t.Events {
+		if ev.Type != EventSkillInvocation || ev.Skill == nil {
+			continue
+		}
+		name := ev.Skill.Name
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+
+	return names
+}
+
+// TodoCalls returns the arguments of the calls of the task list tool.
 // The list of the model lives in the memory of the session, and the calls
 // of the tool are recorded in the transcript. A resumed session therefore
 // knows its list: the arguments are in the order the calls happened, and

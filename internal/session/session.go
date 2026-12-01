@@ -51,6 +51,14 @@ const (
 	// summarized and the summary that replaced them.
 	EventCompaction EventType = "compaction"
 
+	// EventSkillInvocation records the invocation of a skill.
+	//
+	// The transcript holds the conversation and not the system prompt, and
+	// the body of a skill is part of the system prompt of the turn it was
+	// invoked in. The name of the skill is what a resumed session keeps,
+	// so it knows what the session lost.
+	EventSkillInvocation EventType = "skill_invocation"
+
 	// EventSessionEnd closes a session.
 	EventSessionEnd EventType = "session_end"
 )
@@ -82,6 +90,15 @@ type Event struct {
 
 	// Compaction carries the summary of a compaction.
 	Compaction *CompactionInfo `json:"compaction,omitempty"`
+
+	// Skill carries the name of a skill that was invoked.
+	Skill *SkillInfo `json:"skill,omitempty"`
+}
+
+// SkillInfo is the name of a skill that was invoked.
+type SkillInfo struct {
+	// Name is the name of the skill.
+	Name string `json:"name"`
 }
 
 // SessionInfo is the metadata of a session.

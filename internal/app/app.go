@@ -441,6 +441,21 @@ func Build(opts Options) (*Session, error) {
 
 	environment := prompt.Detect(paths.WorkDir)
 
+	// The transcript is opened before the prompt is built: a resumed
+	// session has to know which skills it lost the body of, and that is
+	// in the transcript. The transcript is opened before the model is
+	// asked anything too: a session that cannot be persisted is a session
+	// that is not remembered.
+	store := session.NewStore(paths.SessionsDir())
+	transcript, writer, sessionID, err := openSession(store, opts.Resume, session.SessionInfo{
+		Model:   cfg.Model,
+		WorkDir: paths.WorkDir,
+		Version: opts.Version,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
 	if err != nil {
 		return nil, err
@@ -451,12 +466,22 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The skills that were invoked before the session was resumed are
+	// named in the prompt: the body of a skill is part of the system
+	// prompt of the turn it was invoked in, and the transcript holds the
+	// conversation and not the system prompt.
+	var resumedSkills []string
+	if transcript != nil {
+		resumedSkills = transcript.InvokedSkills()
+	}
+
 	systemPrompt, err := prompt.System(prompt.Options{
-		Environment: environment,
-		Files:       instructionFiles,
-		Skills:      skillRegistry.List(),
-		Agents:      agentRegistry.List(),
-		Template:    templatePath,
+		Environment:   environment,
+		Files:         instructionFiles,
+		Skills:        skillRegistry.List(),
+		Agents:        agentRegistry.List(),
+		ResumedSkills: resumedSkills,
+		Template:      templatePath,
 	})
 	if err != nil {
 		return nil, err
@@ -499,19 +524,6 @@ func Build(opts Options) (*Session, error) {
 	}
 	if subagentPrompt.Dynamic != "" {
 		subagentBlocks = append(subagentBlocks, provider.SystemBlock{Text: subagentPrompt.Dynamic})
-	}
-
-	// The transcript is opened before the model is asked anything: a
-	// session that cannot be persisted is a session that is not
-	// remembered.
-	store := session.NewStore(paths.SessionsDir())
-	transcript, writer, sessionID, err := openSession(store, opts.Resume, session.SessionInfo{
-		Model:   cfg.Model,
-		WorkDir: paths.WorkDir,
-		Version: opts.Version,
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	// The MCP servers of the session are read before the loop is built:

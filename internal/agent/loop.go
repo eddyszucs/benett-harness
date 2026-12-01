@@ -492,6 +492,17 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		systemBlocks = make([]provider.SystemBlock, 0, len(l.systemBlocks)+1)
 		systemBlocks = append(systemBlocks, l.systemBlocks...)
 		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: invocation.SystemBlock()})
+
+		// The transcript records the name of the skill. The body of a
+		// skill is part of the system prompt of the turn and the
+		// transcript does not hold the system prompt, so the name is
+		// what a resumed session keeps.
+		if err := l.record(session.Event{
+			Type:  session.EventSkillInvocation,
+			Skill: &session.SkillInfo{Name: invocation.Skill.Name},
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	l.messages = append(l.messages, provider.Message{

@@ -48,6 +48,11 @@ type Data struct {
 	// body of a subagent is injected into the system prompt of the
 	// subagent, when it runs.
 	Agents []subagent.Agent
+
+	// ResumedSkills are the skills that were invoked before the session
+	// was resumed. Their bodies are not part of the context any more, and
+	// the session says so.
+	ResumedSkills []string
 }
 
 // Options describes the session the system prompt is built for.
@@ -64,6 +69,10 @@ type Options struct {
 
 	// Agents are the subagents of the session.
 	Agents []subagent.Agent
+
+	// ResumedSkills are the skills that were invoked before the session
+	// was resumed.
+	ResumedSkills []string
 
 	// Template is the file that replaces the built-in template. Empty
 	// means the built-in one.
@@ -98,11 +107,12 @@ func System(opts Options) (Prompt, error) {
 	}
 
 	data := Data{
-		Environment:  opts.Environment,
-		ProjectFiles: ProjectFiles(opts.Files),
-		UserFiles:    UserFiles(opts.Files),
-		Skills:       opts.Skills,
-		Agents:       opts.Agents,
+		Environment:   opts.Environment,
+		ProjectFiles:  ProjectFiles(opts.Files),
+		UserFiles:     UserFiles(opts.Files),
+		Skills:        opts.Skills,
+		Agents:        opts.Agents,
+		ResumedSkills: opts.ResumedSkills,
 	}
 
 	rendered, err := renderTemplate(text, data)

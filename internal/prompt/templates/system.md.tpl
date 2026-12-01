@@ -142,6 +142,12 @@ A subagent is an agent with its own context window, its own tools and its own re
 
 <!-- benett:split -->
 
+{{- if .ResumedSkills}}
+<resumed_skills>
+The skills {{range $i, $name := .ResumedSkills}}{{if $i}}, {{end}}{{$name}}{{end}} were invoked in this session before it was resumed. Their bodies are not part of this context: the transcript holds the conversation and not the system prompt. Invoke a skill again if you need what it says.
+</resumed_skills>
+{{- end}}
+
 <env>
 Working directory: {{.Environment.WorkingDir}}
 Workspace root: {{.Environment.WorkspaceRoot}}

@@ -291,3 +291,37 @@ func write(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// TestThePromptNamesTheSkillsTheSessionLost checks that a resumed session
+// says which skills it lost the body of: the transcript holds the
+// conversation and not the system prompt.
+func TestThePromptNamesTheSkillsTheSessionLost(t *testing.T) {
+	prompt, err := System(Options{ResumedSkills: []string{"review", "audit"}})
+	if err != nil {
+		t.Fatalf("System: %v", err)
+	}
+
+	text := prompt.Text()
+	if !strings.Contains(text, "<resumed_skills>") {
+		t.Fatalf("the prompt = %q, want the block of the resumed skills", text)
+	}
+	if !strings.Contains(text, "review, audit") {
+		t.Fatalf("the prompt = %q, want the names of the skills", text)
+	}
+	if !strings.Contains(text, "not part of this context") {
+		t.Fatalf("the prompt = %q, want the session to say what it lost", text)
+	}
+}
+
+// TestThePromptOfAFreshSessionHasNoResumedSkills checks that a session that
+// lost nothing says nothing.
+func TestThePromptOfAFreshSessionHasNoResumedSkills(t *testing.T) {
+	prompt, err := System(Options{})
+	if err != nil {
+		t.Fatalf("System: %v", err)
+	}
+
+	if strings.Contains(prompt.Text(), "resumed_skills") {
+		t.Fatalf("the prompt = %q, want no block of the resumed skills", prompt.Text())
+	}
+}
