@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
@@ -53,6 +54,7 @@ type SubagentRunner struct {
 	tools      *tools.Registry
 	permission permission.Manager
 	skills     *skills.Registry
+	hooks      *hooks.Executor
 
 	// approver asks the user when the permission layer says "prompt". It
 	// is a getter because the interactive session installs the approver
@@ -79,6 +81,11 @@ type SubagentRunner struct {
 	// systemBlocks is the base of the system prompt of the subagents: the
 	// rules of the session and the instructions of the project.
 	systemBlocks []provider.SystemBlock
+
+	// sessionID and workDir are the identity of the session the child runs
+	// in. The hooks of the session find them in their environment.
+	sessionID string
+	workDir   string
 }
 
 // Spawn runs a subagent and returns its final result.
@@ -200,6 +207,12 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		CompactionPrompt:    r.compactionPrompt,
 		ProviderName:        r.providerName,
 		Windows:             r.windows,
+		// The hooks of the session surround the calls of the child as
+		// well: a guard rail that a subagent walks around is not a
+		// guard rail.
+		Hooks:     r.hooks,
+		SessionID: r.sessionID,
+		WorkDir:   r.workDir,
 	})
 
 	resp, err := child.Run(ctx, brief)

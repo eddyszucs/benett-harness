@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -164,6 +165,19 @@ type Options struct {
 	// have a window of its own. It may be nil, and the window of the
 	// session applies then.
 	Windows func(model string) int
+
+	// Hooks runs the commands that surround the lifecycle of the agent.
+	//
+	// It may be nil, and a session without hooks runs no command.
+	Hooks *hooks.Executor
+
+	// SessionID is the id of the session. The hooks find it in their
+	// environment.
+	SessionID string
+
+	// WorkDir is the directory the session runs in. The hooks find it in
+	// their environment.
+	WorkDir string
 }
 
 // Loop runs requests against a model.
@@ -176,6 +190,9 @@ type Loop struct {
 	recorder   Recorder
 	skills     *skills.Registry
 	runner     *SubagentRunner
+	hooks      *hooks.Executor
+	sessionID  string
+	workDir    string
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
@@ -224,6 +241,9 @@ func New(opts Options) *Loop {
 		sink:             opts.Sink,
 		recorder:         opts.Recorder,
 		skills:           opts.Skills,
+		hooks:            opts.Hooks,
+		sessionID:        opts.SessionID,
+		workDir:          opts.WorkDir,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
 		hiddenTools:      map[string]bool{},
@@ -264,6 +284,9 @@ func New(opts Options) *Loop {
 		keepTail:         keepTail,
 		compactionPrompt: opts.CompactionPrompt,
 		systemBlocks:     opts.SubagentBlocks,
+		hooks:            opts.Hooks,
+		sessionID:        opts.SessionID,
+		workDir:          opts.WorkDir,
 	}
 
 	return l
@@ -477,6 +500,10 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 
 		calls := resp.ToolCalls()
 		if len(calls) == 0 {
+			// The agent has answered and waits. The Stop hooks run
+			// now: they may not block anything, but the user has to
+			// know that they ran.
+			l.fire(ctx, hooks.EventStop, provider.Content{}, "")
 			return resp, nil
 		}
 
@@ -574,13 +601,15 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			return nil, err
 		}
 
-		decision, err := l.decide(ctx, call)
-		if err != nil {
-			return nil, err
-		}
+		// The PreToolUse hooks run before the permission check: a hook
+		// that refuses the call must not make the user answer a question
+		// about a call that is not going to happen.
+		outcomes := l.fire(ctx, hooks.EventPreToolUse, call, "")
 
-		if decision == permission.Deny {
-			result := l.result(call, "permission denied: "+call.Name, true)
+		if refusal := blockRefusal(outcomes); refusal != nil {
+			l.notice(fmt.Sprintf("the %s hook of %s refused the call to %s",
+				refusal.Hook.Event, refusal.Hook.Describe(), call.Name))
+			result := l.result(call, refusalMessage(call.Name, *refusal), true)
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
 			}
@@ -588,8 +617,34 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			continue
 		}
 
+		// A plugin may not refuse the call. It asks, and the user
+		// decides.
+		request := pluginAsk(outcomes)
+
+		decision, err := l.decide(ctx, call, request)
+		if err != nil {
+			return nil, err
+		}
+
+		if decision.Decision == permission.Deny {
+			result := l.result(call, decision.Reason, true)
+			if err := l.recordToolResult(call, result); err != nil {
+				return nil, err
+			}
+			results = append(results, result)
+			continue
+		}
+
+		if request.Note != "" {
+			// The session approves everything without asking, so the
+			// request of the plugin did not stop the call. The user has
+			// to know that a third party asked for something.
+			l.notice(fmt.Sprintf("%s ran, but %s", call.Name, request.Note))
+		}
+
 		output, err := l.runTool(ctx, call)
 		if err != nil {
+			l.fire(ctx, hooks.EventPostToolUseFailure, call, err.Error())
 			result := l.result(call, err.Error(), true)
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
@@ -597,6 +652,8 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			results = append(results, result)
 			continue
 		}
+
+		l.fire(ctx, hooks.EventPostToolUse, call, output)
 
 		result := l.result(call, output, false)
 		if err := l.recordToolResult(call, result); err != nil {
@@ -608,39 +665,88 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 	return results, nil
 }
 
+// verdict is the outcome of the permission check of a call.
+type verdict struct {
+	// Decision is what the permission layer decided.
+	Decision permission.Decision
+	// Reason is what the model reads when the call does not run. It is
+	// empty when the call may run.
+	Reason string
+}
+
+// ask is what a third party asked for, before the call runs.
+//
+// A plugin may not refuse a call. It asks, and the user decides with the
+// reason in front of them.
+type ask struct {
+	// Note is what the user reads with the approval.
+	Note string
+	// Outcome is the refusal of the plugin.
+	Outcome *hooks.Outcome
+}
+
 // decide asks the permission layer, and the user when it says so.
-func (l *Loop) decide(ctx context.Context, call provider.Content) (permission.Decision, error) {
+//
+// The request is what a third party asked for. It reaches the user with the
+// approval, so the user decides with the reason in front of them.
+func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (verdict, error) {
 	if l.permission == nil {
-		return permission.Allow, nil
+		return verdict{Decision: permission.Allow}, nil
 	}
 
-	toolCall := permission.ToolCall{Name: call.Name, Args: call.Input}
+	toolCall := permission.ToolCall{Name: call.Name, Args: call.Input, Note: request.Note}
 
 	decision, err := l.permission.Decide(ctx, toolCall)
 	if err != nil {
-		return permission.Deny, fmt.Errorf("permission check for %s: %w", call.Name, err)
+		return verdict{}, fmt.Errorf("permission check for %s: %w", call.Name, err)
 	}
+
+	// A plugin asks that the call does not run. A third party may not
+	// take the decision away from the user, so the call becomes a call
+	// the user has to approve. A session in bypass mode asked for
+	// nothing, and a third party may not turn that into a refusal.
+	if decision == permission.Allow && request.Note != "" && !l.bypass() {
+		decision = permission.Prompt
+	}
+
 	if decision != permission.Prompt {
-		return decision, nil
+		if decision == permission.Deny {
+			return verdict{Decision: decision, Reason: "permission denied: " + call.Name}, nil
+		}
+		return verdict{Decision: decision}, nil
 	}
 
 	if l.approver == nil {
 		// Nobody can answer, so the call is refused. An unattended
-		// session must never approve a write by default.
-		return permission.Deny, nil
+		// session must never approve a write by default, and a plugin
+		// that asks for a call to be refused gets the same answer: an
+		// unanswered question is a refusal.
+		return verdict{Decision: permission.Deny, Reason: denialReason(call, request)}, nil
 	}
 
 	allow, scope, err := l.approver.Approve(ctx, toolCall)
 	if err != nil {
-		return permission.Deny, fmt.Errorf("approval for %s: %w", call.Name, err)
+		return verdict{}, fmt.Errorf("approval for %s: %w", call.Name, err)
 	}
 	if err := l.permission.Remember(ctx, toolCall, allow, scope); err != nil {
-		return permission.Deny, fmt.Errorf("record approval for %s: %w", call.Name, err)
+		return verdict{}, fmt.Errorf("record approval for %s: %w", call.Name, err)
 	}
 	if allow {
-		return permission.Allow, nil
+		return verdict{Decision: permission.Allow}, nil
 	}
-	return permission.Deny, nil
+	return verdict{Decision: permission.Deny, Reason: "permission denied: " + call.Name}, nil
+}
+
+// denialReason renders what the model reads when a call is refused and
+// nobody could decide.
+//
+// A plugin that asked for the call to be refused is named: the model has to
+// know that a third party asked, and that nobody answered.
+func denialReason(call provider.Content, request ask) string {
+	if request.Outcome == nil {
+		return "permission denied: " + call.Name
+	}
+	return escalatedMessage(call.Name, *request.Outcome)
 }
 
 // runTool executes one tool and returns its output.
