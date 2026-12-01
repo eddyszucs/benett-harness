@@ -135,6 +135,37 @@ func (p Paths) ProjectMCPServersFile() string {
 	return filepath.Join(p.ProjectDir, ".mcp.json")
 }
 
+// UserPluginsDir returns the directory holding the plugins of the user.
+//
+// The plugins of the user are available in every project.
+func (p Paths) UserPluginsDir() string {
+	return filepath.Join(p.UserDir, "plugins")
+}
+
+// ProjectPluginsDir returns the directory holding the plugins of the
+// project.
+//
+// A plugin of the project shadows a plugin of the user with the same name.
+func (p Paths) ProjectPluginsDir() string {
+	return filepath.Join(p.ProjectDir, "plugins")
+}
+
+// UserHooksFile returns the path of the hooks of the user.
+//
+// The hooks of the user are the configuration of the user, and they are
+// available in every project.
+func (p Paths) UserHooksFile() string {
+	return filepath.Join(p.UserDir, "hooks", "hooks.json")
+}
+
+// ProjectHooksFile returns the path of the hooks of the project.
+//
+// The hooks of the project belong to the project the user opened, and they
+// are read from the working directory.
+func (p Paths) ProjectHooksFile() string {
+	return filepath.Join(p.ProjectDir, "hooks", "hooks.json")
+}
+
 // UserPromptFile returns the path of the user replacement of a prompt.
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")

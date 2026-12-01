@@ -60,6 +60,14 @@ type Skill struct {
 	// User reports whether the skill comes from the user directory. A
 	// project skill shadows a user skill of the same name.
 	User bool
+
+	// Plugin is the name of the plugin the skill comes from. It is empty
+	// for a skill of the user or of the project.
+	//
+	// A skill of a plugin is a third party: its body is guidance for the
+	// task, and it does not override the rules of the session or the
+	// instructions of the project.
+	Plugin string
 }
 
 // Parse reads a skill from the content of a file.

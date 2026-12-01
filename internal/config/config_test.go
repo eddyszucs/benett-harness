@@ -18,7 +18,7 @@ func TestMergePrefersLaterConfig(t *testing.T) {
 		Permissions: PermissionConfig{Mode: "plan"},
 	}
 
-	got := base.merge(overlay)
+	got := base.merge(overlay, userScope)
 
 	if got.Model != "anthropic/claude-sonnet-4-5" {
 		t.Errorf("model = %q, want the overlay value", got.Model)
@@ -41,7 +41,7 @@ func TestMergeKeepsTheSessionRetention(t *testing.T) {
 	}
 
 	t.Run("a file that does not mention it", func(t *testing.T) {
-		got := base.merge(Config{Model: "minimax/MiniMax-M3"})
+		got := base.merge(Config{Model: "minimax/MiniMax-M3"}, userScope)
 
 		if got.Sessions.MaxCount != DefaultMaxSessions {
 			t.Errorf("the retention = %d, want the default %d", got.Sessions.MaxCount, DefaultMaxSessions)
@@ -49,7 +49,7 @@ func TestMergeKeepsTheSessionRetention(t *testing.T) {
 	})
 
 	t.Run("a file that sets it", func(t *testing.T) {
-		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: 5}})
+		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: 5}}, userScope)
 
 		if got.Sessions.MaxCount != 5 {
 			t.Errorf("the retention = %d, want 5", got.Sessions.MaxCount)
@@ -57,7 +57,7 @@ func TestMergeKeepsTheSessionRetention(t *testing.T) {
 	})
 
 	t.Run("a file that keeps every transcript", func(t *testing.T) {
-		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: -1}})
+		got := base.merge(Config{Sessions: SessionsConfig{MaxCount: -1}}, userScope)
 
 		if got.Sessions.MaxCount != -1 {
 			t.Errorf("the retention = %d, want -1", got.Sessions.MaxCount)
@@ -75,7 +75,7 @@ func TestMergeKeepsOtherProviders(t *testing.T) {
 		"anthropic": {APIType: APITypeAnthropic, BaseURL: "https://proxy.example"},
 	}}
 
-	got := base.merge(overlay)
+	got := base.merge(overlay, userScope)
 
 	if _, ok := got.Providers["openrouter"]; !ok {
 		t.Error("openrouter provider disappeared: a project file that declares one provider must not erase the others")
@@ -181,6 +181,43 @@ func TestLoadPrecedence(t *testing.T) {
 			t.Errorf("model = %q, want the environment value", cfg.Model)
 		}
 	})
+}
+
+// TestTheDisabledPluginsKeepTheirScope checks that the list of the user and
+// the list of the project do not end up in the same list.
+//
+// A merged list would let a repository switch off a plugin the user
+// installed for themselves.
+func TestTheDisabledPluginsKeepTheirScope(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+
+	userDir := filepath.Join(home, DirName)
+	projectDir := filepath.Join(work, DirName)
+
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(userDir, "config.json"), `{"plugins":{"disabled":["mine"]}}`)
+	writeFile(t, filepath.Join(projectDir, "config.json"), `{"plugins":{"disabled":["ours"]}}`)
+
+	paths := Paths{UserDir: userDir, ProjectDir: projectDir, WorkDir: work}
+
+	cfg, err := Load(paths)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if len(cfg.Plugins.Disabled) != 1 || cfg.Plugins.Disabled[0] != "mine" {
+		t.Errorf("the list of the user is %v, want [mine]", cfg.Plugins.Disabled)
+	}
+	if len(cfg.Plugins.ProjectDisabled) != 1 || cfg.Plugins.ProjectDisabled[0] != "ours" {
+		t.Errorf("the list of the project is %v, want [ours]", cfg.Plugins.ProjectDisabled)
+	}
 }
 
 func TestLoadMalformedConfigFailsLoudly(t *testing.T) {

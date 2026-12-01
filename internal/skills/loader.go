@@ -49,6 +49,11 @@ func Load(projectDir, userDir string) (*Registry, error) {
 
 // load reads the skills of one root.
 func (r *Registry) load(dir string, user bool) error {
+	if dir == "" {
+		// The root is optional: a plugin has no skills of the user.
+		return nil
+	}
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -86,6 +91,22 @@ func (r *Registry) load(dir string, user bool) error {
 	}
 
 	return nil
+}
+
+// Add adds a skill to the registry.
+//
+// The name of the skill is the name the model calls it with, and it may
+// carry a namespace: the skill of a plugin is called
+// "plugin/<name>/<skill>".
+func (r *Registry) Add(skill Skill) {
+	if r == nil || skill.Name == "" {
+		return
+	}
+	if _, exists := r.skills[skill.Name]; !exists {
+		r.names = append(r.names, skill.Name)
+		sort.Strings(r.names)
+	}
+	r.skills[skill.Name] = skill
 }
 
 // warn records a problem found while the skills were read.

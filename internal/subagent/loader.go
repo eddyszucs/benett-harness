@@ -57,6 +57,11 @@ func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry
 
 // load reads the subagents of one root.
 func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry) error {
+	if dir == "" {
+		// The root is optional: a plugin has no subagents of the user.
+		return nil
+	}
+
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -115,6 +120,22 @@ func checkSkills(agent Agent, skillRegistry *skills.Registry) error {
 		}
 	}
 	return nil
+}
+
+// Add adds a subagent to the registry.
+//
+// The name of the subagent is the name the model calls it with, and it may
+// carry a namespace: the subagent of a plugin is called
+// "plugin/<name>/<agent>".
+func (r *Registry) Add(agent Agent) {
+	if r == nil || agent.Name == "" {
+		return
+	}
+	if _, exists := r.agents[agent.Name]; !exists {
+		r.names = append(r.names, agent.Name)
+		sort.Strings(r.names)
+	}
+	r.agents[agent.Name] = agent
 }
 
 // warn records a problem found while the subagents were read.

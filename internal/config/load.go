@@ -33,7 +33,7 @@ func Load(paths Paths) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg = cfg.merge(user)
+	cfg = cfg.merge(user, userScope)
 
 	project, err := readConfigFile(paths.ProjectConfigFile())
 	if err != nil {
@@ -45,7 +45,7 @@ func Load(paths Paths) (Config, error) {
 	// configuration, outside the checkout.
 	stripKeys(project)
 
-	cfg = cfg.merge(project)
+	cfg = cfg.merge(project, projectScope)
 
 	applyEnv(&cfg)
 	return cfg, nil
