@@ -78,6 +78,7 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		"read_file", "read_files", "write_file", "edit_file", "apply_patch",
 		"ls", "glob", "grep", "shell",
 		"shell_output", "shell_stop",
+		"web_fetch", "todo", "plan",
 	}
 	if got := session.Tools.Names(); !slices.Equal(got, wantTools) {
 		t.Errorf("tool names = %v, want %v", got, wantTools)
