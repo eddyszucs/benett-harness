@@ -273,3 +273,20 @@ func TestContextTokensOfASessionThatNeverCalled(t *testing.T) {
 		t.Errorf("the context = %d tokens, want 0", got)
 	}
 }
+
+func TestTodoCallsReturnsTheCallsOfTheTool(t *testing.T) {
+	transcript := transcriptWith(
+		userEvent("write the todo list"),
+		toolCallEvent("call-1", "todo", map[string]any{"todos": []any{"first"}}),
+		toolCallEvent("call-2", "write_file", map[string]any{"path": "out.txt"}),
+		toolCallEvent("call-3", "todo", map[string]any{"todos": []any{"second"}}),
+	)
+
+	calls := transcript.TodoCalls("todo")
+	if len(calls) != 2 {
+		t.Fatalf("the transcript holds %d calls of the tool, want 2", len(calls))
+	}
+	if calls[0]["todos"] == nil || calls[1]["todos"] == nil {
+		t.Fatalf("the calls are %v, want the arguments of the calls", calls)
+	}
+}

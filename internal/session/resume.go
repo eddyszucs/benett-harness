@@ -186,6 +186,31 @@ func (t *Transcript) LastSeq() int {
 	return t.Events[len(t.Events)-1].Seq
 }
 
+// TodoCalls returns the arguments of the calls of the task list tool.
+//
+// The list of the model lives in the memory of the session, and the calls
+// of the tool are recorded in the transcript. A resumed session therefore
+// knows its list: the arguments are in the order the calls happened, and
+// the last one wins, because a call carries the whole list.
+//
+// The name of the tool is the argument, because the session package knows
+// nothing about the tools: the caller says which calls it wants.
+func (t *Transcript) TodoCalls(tool string) []map[string]any {
+	var calls []map[string]any
+
+	for _, ev := range t.Events {
+		if ev.Type != EventToolCall || ev.Tool == nil {
+			continue
+		}
+		if ev.Tool.Name != tool || ev.Tool.Input == nil {
+			continue
+		}
+		calls = append(calls, ev.Tool.Input)
+	}
+
+	return calls
+}
+
 // textBlocks turns the text blocks of a message into content blocks.
 //
 // An empty message has no content block: a block with no text is a block
