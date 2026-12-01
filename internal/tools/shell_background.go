@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
 const (
@@ -106,7 +108,7 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	}
 	t.mu.Unlock()
 
-	cmd := shellCommand(command)
+	cmd := shell.Command(command)
 	job := &backgroundJob{cmd: cmd, done: make(chan struct{})}
 
 	writer := &jobWriter{job: job}
@@ -302,7 +304,7 @@ func (t *ShellStop) Run(ctx context.Context, args map[string]any) (string, error
 	default:
 	}
 
-	killProcessTree(job.cmd)
+	shell.Kill(job.cmd)
 	select {
 	case <-job.done:
 	case <-ctx.Done():

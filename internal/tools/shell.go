@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
 var _ Tool = (*Shell)(nil)
@@ -53,7 +55,7 @@ func NewShell(timeout time.Duration) *Shell {
 	if timeout <= 0 {
 		timeout = defaultShellTimeout
 	}
-	shell := shellName()
+	shellName := shell.Name()
 	description := fmt.Sprintf("Run a command in the platform shell and return its combined stdout and stderr "+
 		"followed by the exit status. This session runs on %s, so the command is executed by %s: "+
 		"write the command in that shell's syntax, not in POSIX shell syntax. "+
@@ -61,7 +63,7 @@ func NewShell(timeout time.Duration) *Shell {
 		"timeout_ms overrides the %s default timeout. "+
 		"With background the command is started and not waited for: the tool returns a handle "+
 		"immediately, and shell_output reads what the command has written since.",
-		runtime.GOOS, shell, timeout)
+		runtime.GOOS, shellName, timeout)
 	return &Shell{timeout: timeout, description: description, jobs: map[string]*backgroundJob{}}
 }
 
@@ -118,7 +120,7 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
 
-	cmd := shellCommand(command)
+	cmd := shell.Command(command)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -136,11 +138,11 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	case err := <-done:
 		return shellResult(out.String(), err), nil
 	case <-ctx.Done():
-		killProcessTree(cmd)
+		shell.Kill(cmd)
 		waitForKill(done)
 		return "", fmt.Errorf("shell: command canceled after %dms: %w", timeout.Milliseconds(), ctx.Err())
 	case <-timer.C:
-		killProcessTree(cmd)
+		shell.Kill(cmd)
 		waitForKill(done)
 		return "", fmt.Errorf("shell: command timed out after %dms", timeout.Milliseconds())
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
 // TestShellSuccess checks that the output and the exit status reach the model.
@@ -68,7 +70,7 @@ func TestShellDescriptionNamesTheShell(t *testing.T) {
 	if !strings.Contains(description, runtime.GOOS) {
 		t.Fatalf("description %q does not name the platform", description)
 	}
-	if !strings.Contains(description, shellName()) {
+	if !strings.Contains(description, shell.Name()) {
 		t.Fatalf("description %q does not name the active shell", description)
 	}
 }
