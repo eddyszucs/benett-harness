@@ -116,7 +116,7 @@ Body is injected into the system prompt when invoked.
 
 Discovered in `.benett/skills/<name>/SKILL.md` (project) and
 `~/.benett/skills/<name>/SKILL.md` (user). Invoked as `/review <args>`.
-Plugin skills are namespaced `plugin/skill`.
+Plugin skills are namespaced `plugin/<name>/<skill>`.
 
 The frontmatter is a flat block of `key: value` lines. `name`,
 `description`, `user-invocable` and `model` are read; every other field is
@@ -220,6 +220,23 @@ tool, and an unattended run refuses it.
 Events: `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
 `Stop`. A hook can block a tool by exiting non-zero (`PreToolUse` only).
 
+Discovered in `.benett/hooks/hooks.json` (project),
+`~/.benett/hooks/hooks.json` (user) and `hooks/hooks.json` (plugin). The
+`matcher` is a regular expression matched against the whole name of the
+tool; an empty matcher and `*` match every tool. The command runs in the
+platform shell, with the directory of the session in `CLAUDE_PROJECT_DIR`
+and the id of the session in `BENNETT_SESSION_ID`; the arguments of the
+call reach it on its standard input, as JSON. A hook may run for thirty
+seconds, and the file may ask for another time with `"timeout"` (in
+seconds).
+
+Who may block a call is the point of the feature. A hook of the user and a
+hook of the project are the configuration of the user, and they refuse a
+call outright. **A hook of a plugin may not refuse a call**: it is a third
+party, so it turns the call into a call the user has to approve, with the
+reason of the plugin in front of them. In a session with nobody to approve,
+that call is refused — an unanswered question is a refusal.
+
 ### Plugins — `plugin.json`
 
 ```json
@@ -233,6 +250,23 @@ Events: `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
 
 A plugin directory may contain `skills/`, `agents/`, `hooks/hooks.json` and
 `.mcp.json`. Everything it contributes is namespaced `plugin/<name>`.
+
+Discovered in `.benett/plugins/<name>/` (project) and
+`~/.benett/plugins/<name>/` (user); a plugin of the project shadows a plugin
+of the user with the same name. The harness does not install plugins: a
+plugin is a directory somebody copies into one of the two roots.
+
+A plugin is switched off with `"disabled": true` in its manifest, or by name
+in the `plugins.disabled` list of the configuration. The list of the user
+applies to every plugin; the list of the project applies to the plugins of
+the project only, because a repository may not switch off a plugin the user
+installed for themselves. A plugin that is switched off is reported and
+contributes nothing.
+
+The body of a skill of a plugin and the definition of an agent of a plugin
+do not override the rules of the session and the instructions of the project
+files: a plugin is a third party, and a bundle that comes from anywhere may
+not take the instructions of the user away.
 
 ### Project instructions — `AGENTS.md`
 

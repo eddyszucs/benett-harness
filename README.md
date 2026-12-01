@@ -55,6 +55,17 @@ What works today:
   become the tools of the model, called `server/tool`. The client speaks
   both eras of the protocol, so it works with a server of today and with a
   server of last year. The decisions are in `docs/ARCHITECTURE.md` §8.
+- Plugins: a directory with a `plugin.json` in `.benett/plugins/<name>/` or in
+  `~/.benett/plugins/<name>/`. Its skills, agents, hooks and MCP servers are
+  mounted under the namespace `plugin/<name>`, and the harness installs
+  nothing: a plugin is a directory somebody copies in. The decisions are in
+  `docs/ARCHITECTURE.md` §9.
+- Hooks: shell commands in `.benett/hooks/hooks.json` and
+  `~/.benett/hooks/hooks.json`, around `SessionStart`, `PreToolUse`,
+  `PostToolUse`, `PostToolUseFailure` and `Stop`. A hook of the user or of the
+  project may refuse a call; a hook of a plugin may only ask, because a
+  third party does not take the decision away from the user. The decisions
+  are in `docs/ARCHITECTURE.md` §10.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A credential never enters a transcript. The hundred most
   recent transcripts are kept; the count is a setting (`sessions.max_count`).
@@ -62,8 +73,8 @@ What works today:
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
 
-What is next: plugins and hooks — the remaining phases of
-`docs/ARCHITECTURE.md`.
+What is next: the web tools, the polish and the release — the remaining
+phases of `docs/ARCHITECTURE.md`.
 
 ## What it will do
 
