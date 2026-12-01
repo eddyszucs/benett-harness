@@ -286,6 +286,58 @@ the current directory.
 - Add tests for the happy path and the failure path.
 - Update the tool list in the documentation.
 
+### A tool that brings content in
+
+A tool that reaches out of the machine and brings content back — a fetch, a
+search, anything a third party wrote — is not a read of the filesystem, and
+it does not belong in the read-only set of the permission layer. It asks in
+the default mode, and an unattended run refuses it.
+
+The content itself is data and never an instruction: a page can carry text
+that was written to steer the model. Say so in the description of the tool
+and in the system prompt.
+
+## The web tools
+
+| Tool | What it does |
+|---|---|
+| `web_fetch` | Sends a GET over http or https and returns the readable text of the page: the title, the text and the links |
+| `web_search` | Searches the web: the search of the provider, or the search of the harness |
+
+The fetch follows up to five redirects, reads up to two megabytes of the
+response and cuts the text that reaches the model at a hundred kilobytes.
+The cut is announced, because a text that stops in the middle without saying
+so reads as the whole page. Only http and https are fetched.
+
+The search comes in two shapes:
+
+- **the search of the provider** — the Anthropic API and MiniMax run a web
+  search on their own servers. The model asks for it inside the request, the
+  provider runs it, and the results come back with the answer. It is free and
+  it needs no key, and it exists only for the providers that offer it.
+- **the search of the harness** — the Brave Search API, with a key the user
+  brings. It works with every provider.
+
+Which one a session uses is decided per provider:
+
+```json
+{
+  "providers": {
+    "minimax": { "web_search": "provider" },
+    "openrouter": { "web_search": "harness" }
+  }
+}
+```
+
+An empty value lets the session decide: the search of the provider when the
+provider has one, the search of the harness otherwise. The key of the
+harness comes from the environment — `BRAVE_SEARCH_API_KEY` by default — and
+the configuration only names the variable that holds it.
+
+The search of the provider is a capability and not a call: the harness cannot
+ask about each of the searches, so the session asks once, before the first
+request that can search, and the answer lasts for the session.
+
 ## Permission modes
 
 The mode is selected at startup with `--permission-mode`, or in the
@@ -301,6 +353,14 @@ configuration file:
 Git write operations — `commit`, `push`, `merge`, `tag`, `rebase`,
 `reset --hard`, `checkout -b`, `branch -D` — always prompt. No allowlist
 entry and no mode can pre-approve them.
+
+The web tools are not reads of the filesystem: they ask in the default mode
+and they are refused in the plan mode, like the tools of an MCP server.
+
+The mode changes while the session runs: the `plan` tool presents a plan,
+the user approves it, and the session leaves the plan mode. The change
+survives the session, and the approval of one plan is not the approval of
+the next one — the tool asks every time.
 
 ## Security
 
