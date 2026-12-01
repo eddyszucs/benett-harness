@@ -296,7 +296,7 @@ func TestExecutorPassesTheArgumentsOnStandardInput(t *testing.T) {
 func TestExecutorPassesTheEnvironment(t *testing.T) {
 	executor := NewExecutor([]Hook{{
 		Event:   EventSessionStart,
-		Command: "echo %CLAUDE_PROJECT_DIR% %BENNETT_SESSION_ID%",
+		Command: envEchoCommand(),
 	}}, nil)
 
 	outcomes := executor.Fire(context.Background(), Request{
