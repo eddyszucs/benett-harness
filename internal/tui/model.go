@@ -25,6 +25,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
+	"github.com/eddyszucs/benett-harness/internal/todo"
 )
 
 // eventChannelSize is the depth of the channel that carries the events of
@@ -88,6 +89,31 @@ type Options struct {
 	// overlay: a plugin that is mounted changes what the model may call,
 	// and a plugin that is switched off has to be visible as well.
 	Plugins []plugins.Plugin
+
+	// Todos returns the task list of the model. The panel above the
+	// prompt shows it.
+	//
+	// It is a function and not a list, because the model writes the list
+	// while the session runs, and the panel is drawn on every frame.
+	//
+	// It may be nil, and a session without a task list has no panel.
+	Todos func() []todo.Item
+
+	// Mode returns the permission mode of the session. The status bar
+	// shows it, because the mode decides what the model may do and it
+	// can change while the session runs: an approved plan leaves the plan
+	// mode.
+	//
+	// It may be nil, and a session that does not know its mode shows
+	// nothing.
+	Mode func() string
+
+	// PlanApprover asks the user about a plan.
+	//
+	// It is the same object the plan tool holds: the tool asks with it
+	// and the modal answers with it. It may be nil, and a session without
+	// it cannot approve a plan.
+	PlanApprover *PlanApprover
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -101,6 +127,9 @@ func Run(ctx context.Context, opts Options) error {
 	// The program has to exist before the approver can reach it.
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
 	m.approver.setSend(p.Send)
+	if m.opts.PlanApprover != nil {
+		m.opts.PlanApprover.setSend(p.Send)
+	}
 
 	// The loop reports the events of a run to the sink of the TUI and
 	// asks the modal of the TUI when a tool call needs an answer.
@@ -325,6 +354,12 @@ type model struct {
 	approval      *approvalRequestMsg
 	// approvalPreview is what the pending call would change.
 	approvalPreview string
+
+	// plan is the modal of a plan the model presented.
+	plan *planState
+
+	// planRequest is the question the plan tool is waiting for.
+	planRequest *planRequestMsg
 }
 
 // newModel builds the model of a session.
@@ -487,6 +522,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.blur()
 		return m, nil
 
+	case planRequestMsg:
+		if !m.running {
+			// The run is over, so the question is stale.
+			msg.respond <- false
+			return m, nil
+		}
+		m.planRequest = &msg
+		m.plan = newPlanState(msg.plan, m.planHeight())
+		m.input.blur()
+		return m, nil
+
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spin, cmd = m.spin.Update(msg)
@@ -504,6 +550,12 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleApprovalKey(msg)
 	}
 
+	// The modal of the plan owns the keyboard too: the plan is read
+	// before it is answered.
+	if m.plan != nil {
+		return m.handlePlanKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -512,59 +564,62 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	switch msg.Type {
-	case tea.KeyCtrlC:
-		// Ctrl+C stops the run and quits the program.
-		m.stop()
-		return m, tea.Quit
+	// The table of the keys decides what a key does. A key that is not in
+	// the table belongs to the prompt.
+	action, bound := actionOf(msg.String())
+	if bound {
+		switch action {
+		case ActionSend:
+			return m.send()
 
-	case tea.KeyCtrlD:
-		if m.input.empty() {
+		case ActionHistoryPrevious:
+			if m.input.empty() {
+				m.input.historyPrev()
+				return m, nil
+			}
+
+		case ActionHistoryNext:
+			if m.input.empty() {
+				m.input.historyNext()
+				return m, nil
+			}
+
+		case ActionToggleOutput:
+			m.conv.toggleLastOutput()
+			return m, nil
+
+		case ActionClear:
+			m.conv.clear()
+			m.scroll = 0
+			return m, nil
+
+		case ActionHelp:
+			// The help is opened with a question mark, but only
+			// when the prompt is empty: otherwise the question mark
+			// belongs to the request.
+			if m.input.empty() {
+				m.help = true
+				return m, nil
+			}
+
+		case ActionScrollUp:
+			m.scrollBy(m.scrollStep())
+			return m, nil
+
+		case ActionScrollDown:
+			m.scrollBy(-m.scrollStep())
+			return m, nil
+
+		case ActionQuit:
+			// Ctrl+C stops the run and quits the program.
 			m.stop()
 			return m, tea.Quit
-		}
 
-	case tea.KeyCtrlL:
-		m.conv.clear()
-		m.scroll = 0
-		return m, nil
-
-	case tea.KeyCtrlO:
-		m.conv.toggleLastOutput()
-		return m, nil
-
-	case tea.KeyPgUp:
-		m.scrollBy(m.scrollStep())
-		return m, nil
-
-	case tea.KeyPgDown:
-		m.scrollBy(-m.scrollStep())
-		return m, nil
-
-	case tea.KeyEnter:
-		if !msg.Alt {
-			return m.send()
-		}
-
-	case tea.KeyUp:
-		if m.input.empty() {
-			m.input.historyPrev()
-			return m, nil
-		}
-
-	case tea.KeyDown:
-		if m.input.empty() {
-			m.input.historyNext()
-			return m, nil
-		}
-
-	case tea.KeyRunes:
-		// The help is opened with a question mark, but only when the
-		// prompt is empty: otherwise the question mark belongs to the
-		// request.
-		if string(msg.Runes) == "?" && m.input.empty() {
-			m.help = true
-			return m, nil
+		case ActionQuitEmpty:
+			if m.input.empty() {
+				m.stop()
+				return m, tea.Quit
+			}
 		}
 	}
 
@@ -632,6 +687,27 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	return m, m.waitForEvent()
 }
 
+// todos returns the task list of the model.
+func (m *model) todos() []todo.Item {
+	if m.opts.Todos == nil {
+		return nil
+	}
+	return m.opts.Todos()
+}
+
+// planHeight is how many lines of the plan the modal shows.
+//
+// The modal takes most of the screen: the plan is what the user has to
+// read before they answer, and a plan that is cut into a corner is a plan
+// the user cannot decide about.
+func (m *model) planHeight() int {
+	height := m.height - 10
+	if height < 3 {
+		height = 3
+	}
+	return height
+}
+
 // scrollStep is how far one page of the conversation scrolls.
 func (m *model) scrollStep() int {
 	step := m.availableHeight() / 2
@@ -683,6 +759,10 @@ func (m *model) View() string {
 	// only there while the prompt names a skill.
 	hint := m.skillHint(width)
 
+	// The task list of the model sits above the prompt: the user watches
+	// the steps of the work while it happens.
+	tasks := m.todoPanel(width)
+
 	lines := m.conv.render(width, m.spin.View())
 	if len(lines) == 0 {
 		// The greeting has to fit the terminal: a line that is too
@@ -691,7 +771,7 @@ func (m *model) View() string {
 	}
 	m.lines = len(lines)
 
-	available := height - inputHeight - 1 - len(hint)
+	available := height - inputHeight - 1 - len(hint) - len(tasks)
 	if available < 1 {
 		available = 1
 	}
@@ -700,6 +780,8 @@ func (m *model) View() string {
 	switch {
 	case m.approval != nil:
 		lines = overlay(lines, m.approvalBox(width))
+	case m.plan != nil:
+		lines = overlay(lines, m.planBox(width))
 	case m.help:
 		lines = overlay(lines, m.helpBox(width))
 	}
@@ -707,6 +789,7 @@ func (m *model) View() string {
 	out := make([]string, 0, height)
 	out = append(out, lines...)
 	out = append(out, hint...)
+	out = append(out, tasks...)
 	out = append(out, m.inputLines(inputHeight)...)
 	out = append(out, m.statusLine(width))
 
@@ -777,7 +860,7 @@ func (m *model) inputLines(height int) []string {
 
 // statusLine renders the bottom line of the session.
 func (m *model) statusLine(width int) string {
-	head := make([]string, 0, 3)
+	head := make([]string, 0, 4)
 	if m.opts.Model != "" {
 		head = append(head, m.opts.Model)
 	}
@@ -786,6 +869,14 @@ func (m *model) statusLine(width int) string {
 	}
 	if m.running {
 		head = append(head, m.spin.View()+" running")
+	}
+
+	// The mode decides what the model may do, and it can change while the
+	// session runs: an approved plan leaves the plan mode. The user has
+	// to see it, because a session that writes in the plan mode is a
+	// session that broke its own rule.
+	if mode := m.mode(); mode != "" {
+		head = append(head, "mode "+mode)
 	}
 
 	// The optional parts go from the least important to the most
@@ -801,6 +892,9 @@ func (m *model) statusLine(width int) string {
 	}
 	if m.opts.ContextWindow > 0 {
 		optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.opts.ContextWindow))
+	}
+	if summary := todoSummary(m.todos()); summary != "" {
+		optional = append(optional, "tasks "+summary)
 	}
 	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
 		optional = append(optional, fmt.Sprintf("tokens %s/%s",
@@ -829,6 +923,14 @@ func (m *model) statusLine(width int) string {
 	return m.theme.dim.Render(line)
 }
 
+// mode returns the permission mode of the session.
+func (m *model) mode() string {
+	if m.opts.Mode == nil {
+		return ""
+	}
+	return m.opts.Mode()
+}
+
 // statusText joins the parts of the status bar.
 func statusText(head, optional []string, hint string) string {
 	parts := make([]string, 0, len(head)+len(optional)+1)
@@ -852,23 +954,15 @@ func formatContextWindow(tokens int) string {
 }
 
 // helpBox renders the overlay that lists the keys.
+//
+// The list comes from the table of the keys: a binding that is not in the
+// table does not exist, and a binding in the table is documented.
 func (m *model) helpBox(width int) []string {
-	keys := [][2]string{
-		{"enter", "send the prompt"},
-		{"alt+enter", "insert a newline"},
-		{"ctrl+j", "insert a newline"},
-		{"up / down", "recall the previous prompt"},
-		{"ctrl+o", "show the output of the last tool call"},
-		{"ctrl+l", "clear the conversation"},
-		{"?", "toggle this help"},
-		{"pgup / pgdn", "scroll the conversation"},
-		{"ctrl+c", "stop the run and quit"},
-		{"ctrl+d", "quit when the prompt is empty"},
-	}
-
 	content := []string{m.theme.boxTitle.Render("Keys")}
-	for _, k := range keys {
-		content = append(content, m.theme.accent.Render(k[0])+"  "+m.theme.dim.Render(k[1]))
+	for _, binding := range bindings {
+		content = append(content,
+			m.theme.accent.Render(strings.Join(binding.Keys, " / "))+"  "+
+				m.theme.dim.Render(binding.Help))
 	}
 
 	// The skills are part of what the user can do, so they belong in the

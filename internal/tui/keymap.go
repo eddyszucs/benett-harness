@@ -1,0 +1,101 @@
+// The keys of the session.
+//
+// There is one table, and the help overlay is drawn from it: a binding that
+// is not in the table does not exist, and a binding in the table is
+// documented. The handler asks the table what a key does, so the two never
+// drift apart.
+//
+// The keys of a modal are not in the table: a modal owns the keyboard while
+// it is open, and it shows the keys it answers with.
+
+package tui
+
+// Action is what a key of the session does.
+type Action string
+
+const (
+	// ActionSend sends the prompt.
+	ActionSend Action = "send"
+
+	// ActionHistoryPrevious recalls the previous prompt.
+	ActionHistoryPrevious Action = "history-previous"
+
+	// ActionHistoryNext recalls the next prompt.
+	ActionHistoryNext Action = "history-next"
+
+	// ActionToggleOutput shows or hides the output of the last tool call.
+	ActionToggleOutput Action = "toggle-output"
+
+	// ActionClear clears the conversation.
+	ActionClear Action = "clear"
+
+	// ActionHelp opens the help overlay.
+	ActionHelp Action = "help"
+
+	// ActionScrollUp scrolls the conversation up.
+	ActionScrollUp Action = "scroll-up"
+
+	// ActionScrollDown scrolls the conversation down.
+	ActionScrollDown Action = "scroll-down"
+
+	// ActionQuit stops the run and quits.
+	ActionQuit Action = "quit"
+
+	// ActionQuitEmpty quits when the prompt is empty.
+	ActionQuitEmpty Action = "quit-empty"
+)
+
+// Binding binds the keys of a key press to what they do.
+type Binding struct {
+	// Keys are the keys of the binding, as a key press renders itself.
+	//
+	// A binding may have several keys: the arrows of the history are
+	// one binding with two keys.
+	Keys []string
+
+	// Action is what the keys do in the session.
+	//
+	// It is empty for the keys the prompt handles itself: the newline of
+	// a multi line prompt belongs to the text area, and the session only
+	// documents it.
+	Action Action
+
+	// Help is what the overlay says about the binding.
+	Help string
+}
+
+// bindings is the one table of the keys of the session.
+//
+// The order is the order of the overlay: what the user does most often
+// comes first.
+var bindings = []Binding{
+	{Keys: []string{"enter"}, Action: ActionSend, Help: "send the prompt"},
+	{Keys: []string{"alt+enter", "ctrl+j"}, Help: "insert a newline"},
+	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
+	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
+	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},
+	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the conversation"},
+	{Keys: []string{"?"}, Action: ActionHelp, Help: "toggle this help"},
+	{Keys: []string{"pgup"}, Action: ActionScrollUp, Help: "scroll the conversation up"},
+	{Keys: []string{"pgdown"}, Action: ActionScrollDown, Help: "scroll the conversation down"},
+	{Keys: []string{"ctrl+c"}, Action: ActionQuit, Help: "stop the run and quit"},
+	{Keys: []string{"ctrl+d"}, Action: ActionQuitEmpty, Help: "quit when the prompt is empty"},
+}
+
+// actionOf returns what a key press does.
+//
+// The second value says whether the key is bound at all. A key that is not
+// bound belongs to the prompt.
+func actionOf(key string) (Action, bool) {
+	for _, binding := range bindings {
+		if binding.Action == "" {
+			continue
+		}
+		for _, candidate := range binding.Keys {
+			if candidate == key {
+				return binding.Action, true
+			}
+		}
+	}
+	return "", false
+}
