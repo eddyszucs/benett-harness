@@ -1,6 +1,6 @@
 //go:build !windows
 
-package tools
+package shell
 
 import (
 	"os/exec"
@@ -15,7 +15,7 @@ func shellCommand(command string) *exec.Cmd {
 	return cmd
 }
 
-// shellName describes the active shell for the tool description.
+// shellName describes the active shell.
 func shellName() string { return "/bin/sh (-c)" }
 
 // killProcessTree stops the command and every process it started.

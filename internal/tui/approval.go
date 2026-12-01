@@ -99,6 +99,9 @@ func (m *model) answerApproval(allow bool, scope permission.Scope) {
 // The arguments are listed one per line: the decision is about what the
 // tool is going to touch. A call that changes files also shows the change
 // itself, so the decision is made on the diff and not on the arguments.
+//
+// The note of the call comes first: it is what a third party asked for, and
+// the user decides with the reason in front of them.
 func (m *model) approvalBox(width int) []string {
 	call := m.approval.call
 
@@ -108,6 +111,11 @@ func (m *model) approvalBox(width int) []string {
 	}
 	for _, line := range argLines(call.Args) {
 		content = append(content, m.theme.dim.Render(line))
+	}
+
+	if note := strings.TrimSpace(call.Note); note != "" {
+		content = append(content, "")
+		content = append(content, m.theme.failure.Render(note))
 	}
 
 	if preview := previewLines(m.approvalPreview, maxPreviewLines); len(preview) > 0 {

@@ -21,6 +21,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/plugins"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
@@ -82,6 +83,11 @@ type Options struct {
 	// when the session needs them: the help is drawn when the user asks
 	// for it, and by then the servers are up.
 	MCPSessions func() []mcp.Session
+
+	// Plugins are the plugins of the session. They are listed in the help
+	// overlay: a plugin that is mounted changes what the model may call,
+	// and a plugin that is switched off has to be visible as well.
+	Plugins []plugins.Plugin
 }
 
 // Run starts the interactive session and blocks until the user quits.
@@ -147,6 +153,10 @@ type (
 
 	// errorMsg reports a run that failed.
 	errorMsg struct{ err error }
+
+	// noticeMsg carries a remark of the session itself: something the
+	// harness did, not something the model said.
+	noticeMsg struct{ text string }
 
 	// compactedMsg reports that the head of the conversation was
 	// summarized to make room in the context window.
@@ -236,6 +246,14 @@ func (s *eventSink) ToolResult(id, name, output string, isError bool) {
 // TokenUsage implements provider.EventSink.
 func (s *eventSink) TokenUsage(usage provider.Usage) {
 	s.push(tokenUsageMsg{usage: usage})
+}
+
+// Notice implements agent.NoticeSink.
+//
+// A remark of the session is not model output, so it goes into the stream
+// as a remark: the user sees what the harness did and why.
+func (s *eventSink) Notice(text string) {
+	s.push(noticeMsg{text: text})
 }
 
 // Compacted implements agent.CompactionSink.
@@ -425,6 +443,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case compactedMsg:
 		m.conv.addNote(fmt.Sprintf("context compacted: %d messages summarized, %d kept", msg.replaced, msg.kept))
+		m.scroll = 0
+		return m, m.waitForEvent()
+
+	case noticeMsg:
+		m.conv.addNote(msg.text)
 		m.scroll = 0
 		return m, m.waitForEvent()
 
@@ -884,7 +907,53 @@ func (m *model) helpBox(width int) []string {
 		}
 	}
 
+	// The plugins are bundles of components of a third party. The user has
+	// to know that they are there: a plugin that is mounted adds skills,
+	// agents, hooks and servers to the session.
+	if len(m.opts.Plugins) > 0 {
+		content = append(content, "")
+		content = append(content, m.theme.boxTitle.Render("Plugins"))
+		for _, plugin := range m.opts.Plugins {
+			name := plugin.Name
+			if plugin.Version != "" {
+				name += " " + plugin.Version
+			}
+			if plugin.Disabled {
+				content = append(content, m.theme.dim.Render(name+" (disabled)"))
+				continue
+			}
+			content = append(content,
+				m.theme.accent.Render(name)+"  "+m.theme.dim.Render(pluginDescription(plugin)))
+		}
+	}
+
 	return boxLines(m.theme.box, content, width)
+}
+
+// pluginDescription renders what a plugin contributes to the session.
+func pluginDescription(plugin plugins.Plugin) string {
+	parts := []string{}
+	if len(plugin.Skills) > 0 {
+		parts = append(parts, fmt.Sprintf("%d skills", len(plugin.Skills)))
+	}
+	if len(plugin.Agents) > 0 {
+		parts = append(parts, fmt.Sprintf("%d agents", len(plugin.Agents)))
+	}
+	if len(plugin.Hooks) > 0 {
+		parts = append(parts, fmt.Sprintf("%d hooks", len(plugin.Hooks)))
+	}
+	if len(plugin.Servers) > 0 {
+		parts = append(parts, fmt.Sprintf("%d MCP servers", len(plugin.Servers)))
+	}
+
+	description := plugin.Description
+	if len(parts) == 0 {
+		return description
+	}
+	if description == "" {
+		return strings.Join(parts, ", ")
+	}
+	return description + " (" + strings.Join(parts, ", ") + ")"
 }
 
 // overlay draws a box over the conversation.

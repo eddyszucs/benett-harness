@@ -100,6 +100,13 @@ func (s Scope) String() string {
 type ToolCall struct {
 	Name string
 	Args map[string]any
+
+	// Note is an extra fact the user reads before deciding.
+	//
+	// It is how a third party asks for something without deciding it: a
+	// hook of a plugin puts its reason here, and the user decides with
+	// the reason in front of them. An empty note changes nothing.
+	Note string
 }
 
 // Manager decides tool calls.

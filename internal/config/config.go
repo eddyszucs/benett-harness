@@ -27,6 +27,9 @@ type Config struct {
 
 	// Sessions holds the settings of the session transcripts.
 	Sessions SessionsConfig `json:"sessions"`
+
+	// Plugins holds the settings of the plugins.
+	Plugins PluginsConfig `json:"plugins"`
 }
 
 // ProviderConfig describes one model backend.
@@ -97,6 +100,25 @@ type SessionsConfig struct {
 	MaxCount int `json:"max_count"`
 }
 
+// PluginsConfig holds the settings of the plugins.
+type PluginsConfig struct {
+	// Disabled are the plugins that are switched off.
+	//
+	// The list of the user applies to every plugin: the user may switch
+	// off a plugin of the project and a plugin of their own.
+	Disabled []string `json:"disabled"`
+
+	// ProjectDisabled are the plugins the project switched off.
+	//
+	// The list applies to the plugins of the project only: a repository
+	// may not switch off a plugin the user installed for themselves.
+	//
+	// The list is not read from a file. The merge puts the list of the
+	// project here, so the two lists keep their scope: a merged list
+	// would let a repository switch off a plugin of the user.
+	ProjectDisabled []string `json:"-"`
+}
+
 // API type constants.
 const (
 	// APITypeAnthropic selects the Anthropic Messages format.
@@ -150,12 +172,30 @@ func Default() Config {
 // the ones nobody looks at again.
 const DefaultMaxSessions = 100
 
+// fileScope says which file a configuration comes from.
+//
+// The scope matters for one thing only: the list of the plugins that are
+// switched off. The list of the user applies to every plugin, and the list
+// of the project applies to the plugins of the project only, because a
+// repository may not switch off a plugin the user installed for themselves.
+type fileScope int
+
+const (
+	// userScope is the configuration of the user.
+	userScope fileScope = iota
+	// projectScope is the configuration of the project.
+	projectScope
+)
+
 // merge overlays other on top of c and returns the result.
 //
 // The merge is field-wise for the top level and additive for the provider
 // map: a project file that declares one provider does not erase the other
 // providers from the user file.
-func (c Config) merge(other Config) Config {
+//
+// The scope says where the other configuration comes from, because the list
+// of the plugins that are switched off keeps its scope.
+func (c Config) merge(other Config, from fileScope) Config {
 	out := c
 
 	if other.Model != "" {
@@ -178,6 +218,18 @@ func (c Config) merge(other Config) Config {
 	}
 	if other.Sessions.MaxCount != 0 {
 		out.Sessions.MaxCount = other.Sessions.MaxCount
+	}
+
+	// The two lists of the plugins that are switched off keep their scope.
+	switch from {
+	case projectScope:
+		if len(other.Plugins.Disabled) > 0 {
+			out.Plugins.ProjectDisabled = other.Plugins.Disabled
+		}
+	default:
+		if len(other.Plugins.Disabled) > 0 {
+			out.Plugins.Disabled = other.Plugins.Disabled
+		}
 	}
 
 	if len(other.Providers) > 0 {
