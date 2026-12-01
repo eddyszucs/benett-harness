@@ -17,8 +17,10 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/plugins"
 	"github.com/eddyszucs/benett-harness/internal/prompt"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/provider/anthropic"
@@ -104,6 +106,31 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: %v\n", warning)
 	}
 
+	// A plugin that did not load is a plugin the user believes in and
+	// cannot use, so it is reported too.
+	for _, warning := range sess.Plugins.Warnings() {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+
+	// The same holds for a hook: one that cannot run is a check that does
+	// not happen, and the user has to know that it is missing.
+	for _, warning := range sess.HookWarnings {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+	for _, warning := range sess.Hooks.Warnings() {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
+
+	// A hook that fails while it runs is reported as it happens: the user
+	// has to know that a check of the session did not happen.
+	sess.Hooks.SetReport(func(failure error) {
+		fmt.Fprintf(stderr, "benett: %v\n", failure)
+	})
+
+	// The hooks of the session start with the session: they run before
+	// the first request.
+	sess.Loop.StartSession(ctx)
+
 	// A server that does not come up is reported as it happens, wherever
 	// it happens: the user has to know that a tool the model may ask for
 	// is not there.
@@ -149,6 +176,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Preview:       toolPreview(sess.Tools),
 		Skills:        sess.Skills.List(),
 		Subagents:     sess.Subagents.List(),
+		Plugins:       sess.Plugins.List(),
 		MCPSessions:   sess.MCP.Sessions,
 	})
 }
@@ -189,6 +217,17 @@ type Session struct {
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them.
 	Subagents *subagent.Registry
+
+	// Plugins holds the plugins of the session. Their skills, agents,
+	// hooks and MCP servers are mounted into the session.
+	Plugins *plugins.Set
+
+	// Hooks holds the hooks of the session. They run around the calls of
+	// the model.
+	Hooks *hooks.Executor
+
+	// HookWarnings are the problems found while the hooks were read.
+	HookWarnings []error
 
 	// MCP holds the MCP servers of the session. Their tools are
 	// registered into the registry of the tools when the servers come
@@ -302,6 +341,19 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The plugins of the session are discovered before the skills and the
+	// subagents: the components of a plugin are mounted into the
+	// registries of the session.
+	pluginSet, err := plugins.Load(
+		paths.ProjectPluginsDir(),
+		paths.UserPluginsDir(),
+		cfg.Plugins.Disabled,
+		cfg.Plugins.ProjectDisabled,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	// The skills of the session are read before the prompt is built:
 	// the model has to know which skills exist.
 	skillRegistry, err := skills.Load(paths.ProjectSkillsDir(), paths.UserSkillsDir())
@@ -309,12 +361,19 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The skills of the plugins are mounted into the registry of the
+	// session, under the namespace of their plugin.
+	pluginSet.MountSkills(skillRegistry)
+
 	// The subagents of the session are read the same way: the model has
 	// to know which agents exist before it can call one.
 	agentRegistry, err := subagent.Load(paths.ProjectAgentsDir(), paths.UserAgentsDir(), skillRegistry)
 	if err != nil {
 		return nil, err
 	}
+
+	// The agents of the plugins are mounted the same way.
+	pluginSet.MountAgents(agentRegistry)
 
 	environment := prompt.Detect(paths.WorkDir)
 
@@ -399,7 +458,20 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The servers of the plugins join them, under the namespace of their
+	// plugin.
+	mcpServers = append(mcpServers, pluginSet.Servers()...)
+
 	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+
+	// The hooks of the session surround the calls of the model. The hooks
+	// of the user and of the project may refuse a call, and the hooks of
+	// the plugins may only ask that the user decides.
+	hookList, hookWarnings, err := loadHooks(paths, pluginSet)
+	if err != nil {
+		return nil, err
+	}
+	hookExecutor := hooks.NewExecutor(hookList, nil)
 
 	loop := agent.New(agent.Options{
 		Provider:            prov,
@@ -420,6 +492,9 @@ func Build(opts Options) (*Session, error) {
 		ProviderName:        providerName,
 		Windows:             windowFor(cfg, prov),
 		PrepareTools:        mcpManager.Start,
+		Hooks:               hookExecutor,
+		SessionID:           sessionID,
+		WorkDir:             paths.WorkDir,
 	})
 
 	// The task tool is registered after the loop is built, because the
@@ -448,6 +523,9 @@ func Build(opts Options) (*Session, error) {
 		Tools:         registry,
 		Skills:        skillRegistry,
 		Subagents:     agentRegistry,
+		Plugins:       pluginSet,
+		Hooks:         hookExecutor,
+		HookWarnings:  hookWarnings,
 		MCP:           mcpManager,
 		MCPWarnings:   mcpWarnings,
 		Permission:    policy,
@@ -465,6 +543,39 @@ func Build(opts Options) (*Session, error) {
 		Transcript:    transcript,
 		writer:        writer,
 	}, nil
+}
+
+// loadHooks reads the hooks of the session.
+//
+// The hooks of the user and of the project are the configuration of the
+// user, and they may refuse a call. The hooks of the plugins are a third
+// party, and they may only ask that the user decides.
+//
+// A file that cannot be read is reported and the other hooks still run: a
+// broken hooks.json must not take the session down.
+func loadHooks(paths config.Paths, pluginSet *plugins.Set) ([]hooks.Hook, []error, error) {
+	var warnings []error
+	var list []hooks.Hook
+
+	for _, source := range []struct {
+		path   string
+		origin hooks.Source
+	}{
+		{path: paths.UserHooksFile(), origin: hooks.SourceUser},
+		{path: paths.ProjectHooksFile(), origin: hooks.SourceProject},
+	} {
+		loaded, err := hooks.Load(source.path, source.origin, "")
+		if err != nil {
+			warnings = append(warnings, err)
+			continue
+		}
+		warnings = append(warnings, loaded.Warnings...)
+		list = append(list, loaded.Hooks...)
+	}
+
+	list = append(list, pluginSet.Hooks()...)
+
+	return list, warnings, nil
 }
 
 // openSession starts a new session or continues an existing one.
@@ -674,6 +785,14 @@ func (s *printSink) ToolResult(id, name, output string, isError bool) {
 
 // TokenUsage implements provider.EventSink.
 func (s *printSink) TokenUsage(provider.Usage) {}
+
+// Notice implements agent.NoticeSink.
+//
+// A remark of the session is reported, so the log of a headless run says
+// what the harness did and why.
+func (s *printSink) Notice(text string) {
+	fmt.Fprintf(s.out, "\n[hook] %s\n", text)
+}
 
 // SubagentStarted implements agent.SubagentSink.
 //
