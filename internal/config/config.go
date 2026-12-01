@@ -30,6 +30,60 @@ type Config struct {
 
 	// Plugins holds the settings of the plugins.
 	Plugins PluginsConfig `json:"plugins"`
+
+	// Web holds the settings of the tools that reach the web.
+	Web WebConfig `json:"web"`
+}
+
+// WebConfig holds the settings of the web tools.
+type WebConfig struct {
+	// Fetch holds the settings of the fetch tool.
+	Fetch WebFetchConfig `json:"fetch"`
+
+	// Search holds the settings of the search of the harness.
+	Search WebSearchConfig `json:"search"`
+}
+
+// WebFetchConfig holds the settings of the fetch tool.
+type WebFetchConfig struct {
+	// TimeoutMS is how long a fetch may take, in milliseconds. Zero means
+	// the built-in default.
+	TimeoutMS int `json:"timeout_ms"`
+
+	// MaxBytes is how many bytes of a response are read. Zero means the
+	// built-in default.
+	MaxBytes int `json:"max_bytes"`
+
+	// MaxTextBytes is how many characters of a page reach the model. Zero
+	// means the built-in default.
+	MaxTextBytes int `json:"max_text_bytes"`
+}
+
+// WebSearchConfig holds the settings of the search of the harness.
+//
+// The search of the harness is the one that works with every provider. The
+// Anthropic API and MiniMax offer a search of their own, on their own
+// servers, and the provider configuration decides which one a session uses.
+type WebSearchConfig struct {
+	// Provider names the search engine. "brave" is the only one today.
+	Provider string `json:"provider"`
+
+	// APIKeyEnv names the environment variable holding the key of the
+	// search engine. The key itself is never stored in the configuration
+	// file.
+	APIKeyEnv string `json:"api_key_env"`
+
+	// BaseURL is the address of the API of the search engine. Empty means
+	// the built-in default.
+	BaseURL string `json:"base_url"`
+
+	// MaxResults is how many hits a search returns. Zero means the
+	// built-in default.
+	MaxResults int `json:"max_results"`
+
+	// TimeoutMS is how long a search may take, in milliseconds. Zero means
+	// the built-in default.
+	TimeoutMS int `json:"timeout_ms"`
 }
 
 // ProviderConfig describes one model backend.
@@ -54,6 +108,16 @@ type ProviderConfig struct {
 
 	// Models declares per-model settings, keyed by model name.
 	Models map[string]ModelConfig `json:"models"`
+
+	// WebSearch says which web search a session of this provider uses.
+	//
+	// "provider" is the search the provider runs on its own servers: the
+	// Anthropic API and MiniMax have one, and it is free. "harness" is
+	// the search of this harness, which needs a key and works with every
+	// provider. An empty value lets the session decide: the search of the
+	// provider when the provider has one, the search of the harness
+	// otherwise.
+	WebSearch string `json:"web_search"`
 }
 
 // ModelConfig declares the settings of a single model.
@@ -127,6 +191,18 @@ const (
 	APITypeOpenAI = "openai"
 )
 
+// Web search modes.
+const (
+	// WebSearchProvider is the search a provider runs on its own servers.
+	WebSearchProvider = "provider"
+
+	// WebSearchHarness is the search of this harness.
+	WebSearchHarness = "harness"
+)
+
+// DefaultWebSearchProvider is the search engine of the harness.
+const DefaultWebSearchProvider = "brave"
+
 // DefaultModel is used when neither the environment nor a configuration file
 // names a model.
 const DefaultModel = "minimax/MiniMax-M3.1-Flash"
@@ -162,6 +238,13 @@ func Default() Config {
 		Permissions: PermissionConfig{Mode: "default"},
 		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
 		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
+		Web: WebConfig{
+			Search: WebSearchConfig{
+				Provider:  DefaultWebSearchProvider,
+				APIKeyEnv: "BRAVE_SEARCH_API_KEY",
+				BaseURL:   "https://api.search.brave.com/res/v1/web/search",
+			},
+		},
 	}
 }
 
@@ -219,6 +302,30 @@ func (c Config) merge(other Config, from fileScope) Config {
 	if other.Sessions.MaxCount != 0 {
 		out.Sessions.MaxCount = other.Sessions.MaxCount
 	}
+	if other.Web.Fetch.TimeoutMS != 0 {
+		out.Web.Fetch.TimeoutMS = other.Web.Fetch.TimeoutMS
+	}
+	if other.Web.Fetch.MaxBytes != 0 {
+		out.Web.Fetch.MaxBytes = other.Web.Fetch.MaxBytes
+	}
+	if other.Web.Fetch.MaxTextBytes != 0 {
+		out.Web.Fetch.MaxTextBytes = other.Web.Fetch.MaxTextBytes
+	}
+	if other.Web.Search.Provider != "" {
+		out.Web.Search.Provider = other.Web.Search.Provider
+	}
+	if other.Web.Search.APIKeyEnv != "" {
+		out.Web.Search.APIKeyEnv = other.Web.Search.APIKeyEnv
+	}
+	if other.Web.Search.BaseURL != "" {
+		out.Web.Search.BaseURL = other.Web.Search.BaseURL
+	}
+	if other.Web.Search.MaxResults != 0 {
+		out.Web.Search.MaxResults = other.Web.Search.MaxResults
+	}
+	if other.Web.Search.TimeoutMS != 0 {
+		out.Web.Search.TimeoutMS = other.Web.Search.TimeoutMS
+	}
 
 	// The two lists of the plugins that are switched off keep their scope.
 	switch from {
@@ -268,6 +375,9 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 	if other.APIKey != "" {
 		out.APIKey = other.APIKey
 	}
+	if other.WebSearch != "" {
+		out.WebSearch = other.WebSearch
+	}
 	if len(other.Models) > 0 {
 		if out.Models == nil {
 			out.Models = map[string]ModelConfig{}
@@ -308,9 +418,27 @@ func modelName(model string) string {
 	return model
 }
 
+// WebSearchMode returns which web search a session of the provider uses.
+//
+// The configuration decides: "provider" is the search the provider runs on
+// its own servers, "harness" is the search of this harness. An empty value
+// lets the session decide, and the session takes the search of the provider
+// when the provider has one — the Anthropic API and MiniMax do — and the
+// search of the harness otherwise.
+func WebSearchMode(pc ProviderConfig) string {
+	switch pc.WebSearch {
+	case WebSearchProvider, WebSearchHarness:
+		return pc.WebSearch
+	}
+
+	if pc.APIType == APITypeAnthropic {
+		return WebSearchProvider
+	}
+	return WebSearchHarness
+}
+
 // ResolveProvider returns the provider configuration and the bare model name
 // for a model string.
-//
 // A model without a provider prefix resolves against the default provider,
 // which is the provider of the configured default model.
 func (c Config) ResolveProvider(model string) (ProviderConfig, string, error) {

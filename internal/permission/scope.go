@@ -19,6 +19,11 @@ const (
 
 	// scopeCommand is a shell command line.
 	scopeCommand
+
+	// scopeURL is the address of a page. It is matched as a string and
+	// not as a path: a URL is not a file, and the rules of the machine
+	// do not apply to it.
+	scopeURL
 )
 
 // toolScope describes what a rule may be scoped to for one tool.
@@ -51,6 +56,10 @@ type toolScope struct {
 // The write tools are the ones that matter most: their scope decides both
 // whether a write stays inside the working directory and what an
 // "allow always" approval is allowed to unlock afterwards.
+//
+// The web search is not in the table: a search has no target to scope a
+// rule to, the way the tools of an MCP server have none. An approval of a
+// search is an approval of the search, and the rule names the tool.
 var toolScopes = map[string]toolScope{
 	"read_file":   {kind: scopePath, args: []string{"path"}},
 	"write_file":  {kind: scopePath, args: []string{"path"}},
@@ -61,6 +70,7 @@ var toolScopes = map[string]toolScope{
 	"glob":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"grep":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"shell":       {kind: scopeCommand, args: []string{"command"}},
+	"web_fetch":   {kind: scopeURL, args: []string{"url"}},
 }
 
 // scopeTarget is one thing a call touches.
@@ -278,6 +288,10 @@ func (p *Policy) patternMatches(pattern string, kind scopeKind, target scopeTarg
 		}
 		return false
 	case scopeCommand:
+		return matchWildcard(pattern, target.raw)
+	case scopeURL:
+		// A URL is matched as a string and not as a path: it is not a
+		// file, and the rules of the machine do not apply to it.
 		return matchWildcard(pattern, target.raw)
 	default:
 		return false
