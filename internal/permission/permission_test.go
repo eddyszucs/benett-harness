@@ -30,6 +30,17 @@ func TestModeDefaults(t *testing.T) {
 		{name: "accept edits allows the task tool", mode: ModeAcceptEdits, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
 		{name: "plan denies the task tool", mode: ModePlan, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Deny},
 		{name: "bypass allows the task tool", mode: ModeBypass, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
+		{name: "default asks for a fetch", mode: ModeDefault, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Prompt},
+		{name: "default asks for a search", mode: ModeDefault, tool: "web_search", args: map[string]any{"query": "golang"}, want: Prompt},
+		{name: "accept edits asks for a fetch", mode: ModeAcceptEdits, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Prompt},
+		{name: "plan denies a fetch", mode: ModePlan, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Deny},
+		{name: "plan denies a search", mode: ModePlan, tool: "web_search", args: map[string]any{"query": "golang"}, want: Deny},
+		{name: "bypass allows a fetch", mode: ModeBypass, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Allow},
+		{name: "bypass allows a search", mode: ModeBypass, tool: "web_search", args: map[string]any{"query": "golang"}, want: Allow},
+		{name: "default allows the task list", mode: ModeDefault, tool: "todo", args: map[string]any{}, want: Allow},
+		{name: "plan allows the task list", mode: ModePlan, tool: "todo", args: map[string]any{}, want: Allow},
+		{name: "default allows the plan", mode: ModeDefault, tool: "plan", args: map[string]any{}, want: Allow},
+		{name: "plan allows the plan", mode: ModePlan, tool: "plan", args: map[string]any{}, want: Allow},
 	}
 
 	for _, tt := range tests {
@@ -273,5 +284,62 @@ func TestParseMode(t *testing.T) {
 	}
 	if m, err := ParseMode("plan"); err != nil || m != ModePlan {
 		t.Fatalf("ParseMode(\"plan\") = %v, %v", m, err)
+	}
+}
+
+func TestTheModeChangesWhileTheSessionRuns(t *testing.T) {
+	work := t.TempDir()
+	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work})
+
+	if p.Mode() != ModePlan {
+		t.Fatalf("the mode is %v, want %v", p.Mode(), ModePlan)
+	}
+
+	p.SetMode(ModeAcceptEdits)
+
+	if p.Mode() != ModeAcceptEdits {
+		t.Fatalf("the mode is %v, want %v", p.Mode(), ModeAcceptEdits)
+	}
+
+	got, err := p.Decide(context.Background(), ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}})
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if got != Allow {
+		t.Fatalf("Decide = %v, want Allow after the mode changed", got)
+	}
+}
+
+func TestAFetchIsScopedToItsURL(t *testing.T) {
+	work := t.TempDir()
+
+	p := NewPolicy(PolicyOptions{
+		Mode:    ModeDefault,
+		WorkDir: work,
+		Lists: []Allowlist{
+			{Allow: []Rule{{Tool: "web_fetch", Pattern: "https://example.com/one"}}},
+		},
+	})
+
+	allowed, err := p.Decide(context.Background(), ToolCall{
+		Name: "web_fetch",
+		Args: map[string]any{"url": "https://example.com/one"},
+	})
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if allowed != Allow {
+		t.Fatalf("Decide = %v, want Allow for the URL of the rule", allowed)
+	}
+
+	other, err := p.Decide(context.Background(), ToolCall{
+		Name: "web_fetch",
+		Args: map[string]any{"url": "https://example.com/two"},
+	})
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if other != Prompt {
+		t.Fatalf("Decide = %v, want Prompt for another URL", other)
 	}
 }

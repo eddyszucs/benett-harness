@@ -39,6 +39,7 @@ var editTools = map[string]bool{
 var selfApprovedTools = map[string]bool{
 	"task": true,
 	"todo": true,
+	"plan": true,
 }
 
 // planModeTools are the tools the plan mode allows besides the reads.
@@ -49,6 +50,7 @@ var selfApprovedTools = map[string]bool{
 // is the one thing a session that plans needs to write.
 var planModeTools = map[string]bool{
 	"todo": true,
+	"plan": true,
 }
 
 // Policy is the standard Manager implementation.
