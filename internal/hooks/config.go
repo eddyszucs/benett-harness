@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -90,6 +91,21 @@ func Load(path string, source Source, plugin string) (Config, error) {
 			})
 		}
 	}
+
+	// The events of a file are read from a map, so their order is the
+	// order of the map and it changes from run to run. The hooks are
+	// sorted, because the first hook that refuses a call is the one the
+	// model reads, and a refusal that depends on the order of a map is
+	// not a fact.
+	sort.SliceStable(cfg.Hooks, func(i, j int) bool {
+		if cfg.Hooks[i].Event != cfg.Hooks[j].Event {
+			return cfg.Hooks[i].Event < cfg.Hooks[j].Event
+		}
+		if cfg.Hooks[i].Matcher != cfg.Hooks[j].Matcher {
+			return cfg.Hooks[i].Matcher < cfg.Hooks[j].Matcher
+		}
+		return cfg.Hooks[i].Command < cfg.Hooks[j].Command
+	})
 
 	return cfg, nil
 }

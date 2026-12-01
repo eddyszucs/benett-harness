@@ -56,10 +56,7 @@ func TestLoadReadsTheHooks(t *testing.T) {
 		t.Fatalf("the file has two commands, but %d hooks were read", len(cfg.Hooks))
 	}
 
-	pre := cfg.Hooks[0]
-	if pre.Event != EventPreToolUse {
-		t.Errorf("the event is %q, want %q", pre.Event, EventPreToolUse)
-	}
+	pre := findHook(t, cfg.Hooks, EventPreToolUse)
 	if pre.Matcher != "shell" {
 		t.Errorf("the matcher is %q, want %q", pre.Matcher, "shell")
 	}
@@ -74,6 +71,52 @@ func TestLoadReadsTheHooks(t *testing.T) {
 	}
 	if pre.Path != path {
 		t.Errorf("the path is %q, want %q", pre.Path, path)
+	}
+}
+
+// findHook returns the hook of an event.
+//
+// The hooks of a file are sorted, so the order is stable, but a test that
+// looks the hook up does not depend on it.
+func findHook(t *testing.T, hooks []Hook, event Event) Hook {
+	t.Helper()
+
+	for _, hook := range hooks {
+		if hook.Event == event {
+			return hook
+		}
+	}
+	t.Fatalf("the file has no %s hook: %v", event, hooks)
+	return Hook{}
+}
+
+// TestTheHooksOfAFileAreSorted checks that the hooks of a file come in the
+// same order every time.
+//
+// The events of a file are read from a map, and the order of a map changes
+// from run to run. The first hook that refuses a call is the one the model
+// reads, so the order of the hooks is part of the behavior.
+func TestTheHooksOfAFileAreSorted(t *testing.T) {
+	path := writeHooksFile(t, `{
+	  "hooks": {
+	    "Stop": [ { "command": "b.sh" } ],
+	    "PreToolUse": [ { "command": "a.sh" }, { "command": "c.sh" } ]
+	  }
+	}`)
+
+	cfg, err := Load(path, SourceUser, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := []string{"a.sh", "c.sh", "b.sh"}
+	if len(cfg.Hooks) != len(want) {
+		t.Fatalf("the file has %d hooks, want %d", len(cfg.Hooks), len(want))
+	}
+	for i, command := range want {
+		if cfg.Hooks[i].Command != command {
+			t.Errorf("the hook %d is %q, want %q", i, cfg.Hooks[i].Command, command)
+		}
 	}
 }
 
