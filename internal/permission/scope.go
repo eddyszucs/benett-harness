@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"net/url"
 	"path/filepath"
 	"strings"
 )
@@ -20,10 +21,10 @@ const (
 	// scopeCommand is a shell command line.
 	scopeCommand
 
-	// scopeURL is the address of a page. It is matched as a string and
-	// not as a path: a URL is not a file, and the rules of the machine
-	// do not apply to it.
-	scopeURL
+	// scopeOrigin is the origin of a web address: the scheme, the host
+	// and the port. It is matched as a string and not as a path: a URL
+	// is not a file, and the rules of the machine do not apply to it.
+	scopeOrigin
 )
 
 // toolScope describes what a rule may be scoped to for one tool.
@@ -70,16 +71,17 @@ var toolScopes = map[string]toolScope{
 	"glob":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"grep":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
 	"shell":       {kind: scopeCommand, args: []string{"command"}},
-	"web_fetch":   {kind: scopeURL, args: []string{"url"}},
+	"web_fetch":   {kind: scopeOrigin, args: []string{"url"}},
 }
 
 // scopeTarget is one thing a call touches.
 type scopeTarget struct {
-	// raw is the value as the model spelled it.
+	// raw is the value a rule pattern is matched against: the path as
+	// the model spelled it, the command line, or the origin of a URL.
 	raw string
 
 	// resolved is the absolute path of the target. It is empty for a
-	// command, and for a path that cannot be resolved.
+	// command, for a URL, and for a path that cannot be resolved.
 	resolved string
 }
 
@@ -123,8 +125,23 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 				continue
 			}
 			target := scopeTarget{raw: value}
-			if spec.kind == scopePath {
+			switch spec.kind {
+			case scopePath:
 				target.resolved = p.absPath(value)
+			case scopeOrigin:
+				// The scope of a fetch is the origin of the URL and
+				// not the URL: a rule that named the whole address
+				// would approve every path under it, and a rule
+				// that named one host would have to be read as a
+				// rule about every host.
+				target.raw = originOf(value)
+				if target.raw == "" {
+					// The address has no origin, so the package
+					// does not know what the call touches. The
+					// scope stays unknown and a deny rule
+					// against it fails closed.
+					continue
+				}
 			}
 			targets = append(targets, target)
 		}
@@ -137,6 +154,24 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 	// The argument is missing and the tool has no default for it, so
 	// nothing is known about the target of the call.
 	return callScope{kind: spec.kind}
+}
+
+// originOf returns the origin of a URL: the scheme, the host and the port.
+//
+// The origin is the part of an address that names the server. The path,
+// the query and the fragment are not part of it, so two addresses of the
+// same server have the same origin and a rule about one of them covers
+// both. An address that cannot be parsed has no origin, and the caller
+// treats it as a call whose target is unknown.
+func originOf(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 // stringValues reads an argument that carries one target or a list of
@@ -289,10 +324,11 @@ func (p *Policy) patternMatches(pattern string, kind scopeKind, target scopeTarg
 		return false
 	case scopeCommand:
 		return matchWildcard(pattern, target.raw)
-	case scopeURL:
-		// A URL is matched as a string and not as a path: it is not a
-		// file, and the rules of the machine do not apply to it.
-		return matchWildcard(pattern, target.raw)
+	case scopeOrigin:
+		// The origin of an address is matched as a string and not as a
+		// path: it is not a file, and the rules of the machine do not
+		// apply to it.
+		return matchURL(pattern, target.raw)
 	default:
 		return false
 	}

@@ -97,12 +97,19 @@ func (p *Policy) isGitWrite(call ToolCall) bool {
 //
 // Quoting is not parsed: a ";" inside a quoted string splits the command
 // anyway. That makes the guard slightly more eager, never less.
+//
+// The separators of cmd.exe are covered as well. A single "&" and a line
+// break both end a command there, so "git status & git push" is two
+// commands to the shell and has to be two segments here: a segment that
+// holds both is a segment whose write is not seen.
 func splitCommand(command string) []string {
 	replacer := strings.NewReplacer(
 		"&&", "\n",
 		"||", "\n",
 		";", "\n",
 		"|", "\n",
+		"&", "\n",
+		"\r", "\n",
 	)
 	parts := strings.Split(replacer.Replace(command), "\n")
 
@@ -116,6 +123,10 @@ func splitCommand(command string) []string {
 }
 
 // segmentIsGitWrite reports whether one command segment is a git write.
+//
+// Every git invocation of the segment is examined, not only the first one:
+// a segment can hold more than one, and a write that hides behind a
+// harmless command is still a write.
 func segmentIsGitWrite(segment string) bool {
 	fields := strings.Fields(segment)
 
@@ -124,7 +135,7 @@ func segmentIsGitWrite(segment string) bool {
 			continue
 		}
 
-		sub, flags := gitSubcommand(fields[i+1:])
+		sub, flags := gitSubcommand(gitArgs(fields[i+1:]))
 		if sub == "" {
 			continue
 		}
@@ -140,6 +151,31 @@ func segmentIsGitWrite(segment string) bool {
 		}
 	}
 	return false
+}
+
+// gitArgs returns the arguments of one git invocation: the tokens up to the
+// next command separator.
+//
+// The arguments of the first command of a segment are not the arguments of
+// the second one. The splitter removes the separators it knows, so this
+// only matters for a separator that reached the segment whole.
+func gitArgs(args []string) []string {
+	for i, arg := range args {
+		if commandSeparator(arg) {
+			return args[:i]
+		}
+	}
+	return args
+}
+
+// commandSeparator reports whether the token separates two commands.
+func commandSeparator(token string) bool {
+	switch token {
+	case "&", "&&", "||", ";", "|":
+		return true
+	default:
+		return false
+	}
 }
 
 // isGitBinary reports whether the token names the git executable.
