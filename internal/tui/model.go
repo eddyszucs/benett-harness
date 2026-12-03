@@ -573,13 +573,18 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.send()
 
 		case ActionHistoryPrevious:
-			if m.input.empty() {
+			// The history is walked with the arrow keys. The keys of
+			// the history own the prompt while the prompt is empty
+			// or while the cursor sits at its start: a prompt that is
+			// written in the middle belongs to the text area, and the
+			// arrow key moves the cursor there.
+			if m.input.empty() || m.input.cursorAtStart() {
 				m.input.historyPrev()
 				return m, nil
 			}
 
 		case ActionHistoryNext:
-			if m.input.empty() {
+			if m.input.empty() || m.input.cursorAtStart() {
 				m.input.historyNext()
 				return m, nil
 			}

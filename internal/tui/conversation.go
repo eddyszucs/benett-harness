@@ -376,7 +376,11 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		status = c.theme.failure.Render("denied")
 	}
 
-	head := symbol + " " + name
+	// The name of the tool is cut to the room it has: a name of an MCP
+	// tool is "server/tool" and it is longer than a narrow terminal, and
+	// a line that does not fit takes the argument and the outcome with
+	// it.
+	head := symbol + " " + truncateMiddle(name, max(8, width-4))
 	if t.summary != "" {
 		// The summary gives up room first: the name and the outcome
 		// matter more than the argument.
