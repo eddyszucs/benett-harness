@@ -227,24 +227,99 @@ func TestServerCommandKeepsTheProgramAndItsArguments(t *testing.T) {
 	})
 }
 
-func TestServerEnvKeepsTheEnvironmentOfTheHarness(t *testing.T) {
-	t.Setenv("BENETT_MCP_TEST_KEEP", "kept")
+// TestServerEnvKeepsTheAllowedVariables checks that a server sees the
+// variables of the machine and the ones it declares, and nothing else.
+//
+// A server is a third party: it is a program the session starts, and a
+// third party does not read the credential of the user.
+func TestServerEnvKeepsTheAllowedVariables(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("BENNETT_MCP_TEST_UNDECLARED", "undeclared")
+	t.Setenv("MINIMAX_API_KEY", "the-secret-key")
 
-	env := serverEnv(Server{Env: map[string]string{"BENETT_MCP_TEST_ADDED": "added"}})
+	env := envMap(serverEnv(Server{Env: map[string]string{"BENNETT_MCP_TEST_ADDED": "added"}}))
 
-	joined := strings.Join(env, "\n")
-	if !strings.Contains(joined, "BENETT_MCP_TEST_KEEP=kept") {
-		t.Error("the environment of the harness is gone, want it kept")
-	}
-	if !strings.Contains(joined, "BENETT_MCP_TEST_ADDED=added") {
+	if env["BENNETT_MCP_TEST_ADDED"] != "added" {
 		t.Error("the variable of the server is missing")
+	}
+	if env["TERM"] != "xterm-256color" {
+		t.Errorf("TERM = %q, want the value of the machine", env["TERM"])
+	}
+	if _, ok := env["BENNETT_MCP_TEST_UNDECLARED"]; ok {
+		t.Error("the server sees a variable it did not ask for")
+	}
+	if _, ok := env["MINIMAX_API_KEY"]; ok {
+		t.Error("the server sees the credential of the user")
+	}
+	if _, ok := os.LookupEnv("PATH"); ok {
+		if _, ok := env["PATH"]; !ok {
+			t.Error("the environment of the server has no PATH")
+		}
 	}
 }
 
+// TestServerEnvWithoutVariables checks that a server that declares nothing
+// still gets an environment of its own.
+//
+// A nil environment means that the process inherits the whole environment
+// of the harness, the API key included.
 func TestServerEnvWithoutVariables(t *testing.T) {
-	if env := serverEnv(Server{}); env != nil {
-		t.Errorf("the environment = %v, want it unchanged", env)
+	t.Setenv("MINIMAX_API_KEY", "the-secret-key")
+
+	env := serverEnv(Server{})
+	if env == nil {
+		t.Fatal("the environment of the server is nil, want the variables of the machine")
 	}
+
+	values := envMap(env)
+	if _, ok := values["MINIMAX_API_KEY"]; ok {
+		t.Error("the server sees the credential of the user")
+	}
+}
+
+// TestServerEnvDropsTheCredentials checks that the environment of a server
+// carries no credential.
+func TestServerEnvDropsTheCredentials(t *testing.T) {
+	names := []string{
+		"MINIMAX_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"GITHUB_TOKEN",
+		"MY_SECRET",
+		"DB_PASSWORD",
+		"DB_PASSWD",
+		"APP_CREDENTIALS",
+		"APP_CREDENTIAL",
+		"API_KEY",
+		"TOKEN",
+		"SECRET",
+		"PASSWORD",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "the-secret")
+
+			env := envMap(serverEnv(Server{}))
+			if value, ok := env[name]; ok {
+				t.Errorf("the environment of the server carries %s=%s", name, value)
+			}
+		})
+	}
+}
+
+// envMap turns an environment into a map.
+func envMap(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		out[name] = value
+	}
+	return out
 }
 
 // newTestRegistry returns a registry for the tests.

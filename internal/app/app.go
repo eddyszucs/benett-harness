@@ -74,6 +74,15 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// The session runs in the directory it declares. The tools resolve a
+	// relative path against the working directory of the process and the
+	// permission policy resolves the same path against the working
+	// directory of the session: without the move, a write is approved in
+	// one directory and lands in another.
+	if err := enterWorkDir(opts); err != nil {
+		return err
+	}
+
 	sess, err := Build(opts)
 	if err != nil {
 		return err
@@ -183,6 +192,39 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Mode:          sess.Mode,
 		PlanApprover:  sess.PlanApprover,
 	})
+}
+
+// enterWorkDir moves the process into the working directory of the
+// session.
+//
+// The paths are resolved and the configuration is read before the move, so
+// the configuration of the directory the user pointed at is the one that is
+// used. The move happens before the session is built, so the tools, the
+// shell and the MCP servers all run where the session says it runs.
+//
+// A directory that cannot be entered is an error the user sees: a session
+// that runs somewhere else than it says is worse than a session that does
+// not start.
+//
+// The move is not undone: the session owns the directory for as long as it
+// lives.
+func enterWorkDir(opts Options) error {
+	paths, err := config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+
+	// The configuration is read here and not only in Build, because the
+	// read has to happen while the process still stands in the directory
+	// the user pointed at.
+	if _, err := config.Load(paths); err != nil {
+		return err
+	}
+
+	if err := os.Chdir(paths.WorkDir); err != nil {
+		return fmt.Errorf("enter the working directory %s: %w", paths.WorkDir, err)
+	}
+	return nil
 }
 
 // toolPreview renders what a tool call would change.
@@ -470,9 +512,33 @@ func Build(opts Options) (*Session, error) {
 	// named in the prompt: the body of a skill is part of the system
 	// prompt of the turn it was invoked in, and the transcript holds the
 	// conversation and not the system prompt.
+
+	// The MCP servers of the session are read before the prompt is built:
+	// the prompt tells the model that the text of a server is data, and
+	// the rule only makes sense when there is a server. The manager
+	// registers their tools into the registry of the tools, and the loop
+	// has to know when to start them.
+	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
+	if err != nil {
+		return nil, err
+	}
+
+	// The servers of the plugins join them, under the namespace of their
+	// plugin.
+	mcpServers = append(mcpServers, pluginSet.Servers()...)
+
+	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+
 	var resumedSkills []string
 	if transcript != nil {
 		resumedSkills = transcript.InvokedSkills()
+	}
+
+	// The names of the servers are in the prompt: the model has to know
+	// that the text of a server is data.
+	var mcpNames []string
+	for _, server := range mcpServers {
+		mcpNames = append(mcpNames, server.Name)
 	}
 
 	systemPrompt, err := prompt.System(prompt.Options{
@@ -481,6 +547,7 @@ func Build(opts Options) (*Session, error) {
 		Skills:        skillRegistry.List(),
 		Agents:        agentRegistry.List(),
 		ResumedSkills: resumedSkills,
+		MCPServers:    mcpNames,
 		Template:      templatePath,
 	})
 	if err != nil {
@@ -525,20 +592,6 @@ func Build(opts Options) (*Session, error) {
 	if subagentPrompt.Dynamic != "" {
 		subagentBlocks = append(subagentBlocks, provider.SystemBlock{Text: subagentPrompt.Dynamic})
 	}
-
-	// The MCP servers of the session are read before the loop is built:
-	// the manager registers their tools into the registry of the tools,
-	// and the loop has to know when to start them.
-	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
-	if err != nil {
-		return nil, err
-	}
-
-	// The servers of the plugins join them, under the namespace of their
-	// plugin.
-	mcpServers = append(mcpServers, pluginSet.Servers()...)
-
-	mcpManager := mcp.NewManager(mcpServers, registry, nil)
 
 	// The hooks of the session surround the calls of the model. The hooks
 	// of the user and of the project may refuse a call, and the hooks of
@@ -759,7 +812,9 @@ func keyEnvName(pc config.ProviderConfig, providerName string) string {
 	if pc.APIKeyEnv != "" {
 		return pc.APIKeyEnv
 	}
-	return "BENNETT_" + strings.ToUpper(providerName) + "_API_KEY"
+	// The name is the one the configuration reads, so the message that
+	// tells the user which variable to set names a variable that exists.
+	return config.KeyEnvName(providerName)
 }
 
 // providerNameOf returns the provider part of a model string.
@@ -918,7 +973,7 @@ func buildPolicy(paths config.Paths, mode permission.Mode) (*permission.Policy, 
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
 func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string) error {
-	sink := &printSink{out: stdout}
+	sink := &printSink{out: stdout, notes: stderr}
 	sess.Loop.SetSink(sink)
 
 	// The id of the session goes to stderr: stdout carries the answer of
@@ -942,6 +997,10 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 // printSink writes the assistant text to a writer as it streams.
 type printSink struct {
 	out io.Writer
+
+	// notes is where the remarks of the session go. They are not part of
+	// the answer of the model, so they do not go to the same writer.
+	notes io.Writer
 
 	// wrote records that something was written, so the final response
 	// is not printed a second time.
@@ -981,8 +1040,15 @@ func (s *printSink) TokenUsage(provider.Usage) {}
 // A remark of the session is reported, so the log of a headless run says
 // what the harness did and why. The prefix is the harness and not a hook:
 // a remark is not always about a hook.
+//
+// The remark goes to the error output: stdout carries the answer of the
+// model, and a remark is not part of it.
 func (s *printSink) Notice(text string) {
-	fmt.Fprintf(s.out, "\n[benett] %s\n", text)
+	out := s.notes
+	if out == nil {
+		out = s.out
+	}
+	fmt.Fprintf(out, "\n[benett] %s\n", text)
 }
 
 // SubagentStarted implements agent.SubagentSink.

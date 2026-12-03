@@ -146,3 +146,12 @@ func overrideEnvName(provider, suffix string) string {
 	up := strings.ToUpper(strings.ReplaceAll(provider, "-", "_"))
 	return "BENNETT_" + up + "_" + suffix
 }
+
+// KeyEnvName returns the name of the environment variable that holds the
+// key of a provider, when the provider does not name one itself.
+//
+// The name is the one the configuration reads, so the message that tells
+// the user which variable to set names a variable that exists.
+func KeyEnvName(provider string) string {
+	return overrideEnvName(provider, "API_KEY")
+}
