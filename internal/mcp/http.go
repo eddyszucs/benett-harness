@@ -49,6 +49,29 @@ func newHTTPTransport(server Server) *httpTransport {
 
 // request sends a request and waits for its answer.
 func (t *httpTransport) request(ctx context.Context, req *message) (*message, error) {
+	resp, err := t.send(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusAccepted {
+		// The server accepted the request without answering it. A
+		// notification is answered this way, and a request is not: a
+		// request has to carry an answer, and a server that does not
+		// send one is a server the client cannot talk to.
+		return nil, fmt.Errorf("the MCP server accepted the request without answering it")
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("the MCP server answered %s: %s", resp.Status, readSnippet(resp.Body))
+	}
+
+	return readResponse(resp)
+}
+
+// send puts a message on the wire and returns the answer of the server.
+func (t *httpTransport) send(ctx context.Context, req *message) (*http.Response, error) {
 	body, err := marshalMessage(req)
 	if err != nil {
 		return nil, err
@@ -65,7 +88,6 @@ func (t *httpTransport) request(ctx context.Context, req *message) (*message, er
 	if err != nil {
 		return nil, fmt.Errorf("call the MCP server: %w", err)
 	}
-	defer resp.Body.Close()
 
 	// A legacy server assigns a session with the answer of the
 	// handshake and expects it on every later request.
@@ -75,26 +97,33 @@ func (t *httpTransport) request(ctx context.Context, req *message) (*message, er
 		t.mu.Unlock()
 	}
 
-	if resp.StatusCode == http.StatusAccepted {
-		// A notification was accepted. There is no answer.
-		return nil, nil
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("the MCP server answered %s: %s", resp.Status, readSnippet(resp.Body))
-	}
-
-	return readResponse(resp)
+	return resp, nil
 }
 
 // notify sends a notification.
+//
+// A notification has no answer: the server accepts it and says so with a
+// 202 or a 204, and that is the whole answer.
 func (t *httpTransport) notify(ctx context.Context, method string, params map[string]any) error {
-	_, err := t.request(ctx, &message{
+	resp, err := t.send(ctx, &message{
 		JSONRPC: "2.0",
 		Method:  method,
 		Params:  params,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("the MCP server answered %s: %s", resp.Status, readSnippet(resp.Body))
+	}
+
+	return nil
 }
 
 // logs returns the lines the server wrote that were not protocol messages.
