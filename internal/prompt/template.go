@@ -49,6 +49,11 @@ type Data struct {
 	// subagent, when it runs.
 	Agents []subagent.Agent
 
+	// MCPServers are the names of the servers of the session. The model
+	// does not need the list, but the rule about the text of a server
+	// only makes sense when there is one.
+	MCPServers []string
+
 	// ResumedSkills are the skills that were invoked before the session
 	// was resumed. Their bodies are not part of the context any more, and
 	// the session says so.
@@ -73,6 +78,9 @@ type Options struct {
 	// ResumedSkills are the skills that were invoked before the session
 	// was resumed.
 	ResumedSkills []string
+
+	// MCPServers are the names of the servers of the session.
+	MCPServers []string
 
 	// Template is the file that replaces the built-in template. Empty
 	// means the built-in one.
@@ -113,6 +121,7 @@ func System(opts Options) (Prompt, error) {
 		Skills:        opts.Skills,
 		Agents:        opts.Agents,
 		ResumedSkills: opts.ResumedSkills,
+		MCPServers:    opts.MCPServers,
 	}
 
 	rendered, err := renderTemplate(text, data)
