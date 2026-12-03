@@ -26,4 +26,5 @@ golangci-lint run
 - [ ] Cross-platform: no POSIX-only paths, shell syntax or line endings
 - [ ] Docs updated (`README.md`, `docs/ARCHITECTURE.md`) if behaviour changed
 - [ ] No secrets, API keys or local config in the diff
-- [ ] `sh scripts/secret-scan.sh` is clean
+- [ ] No credential and no path into a local machine in the title, the body or
+      the diff — CI checks all three

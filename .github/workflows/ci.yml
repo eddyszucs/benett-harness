@@ -11,6 +11,15 @@ permissions:
 
 env:
   GO_VERSION: '1.25'
+  # The shape of a path into a local machine: the drive letter of Windows,
+  # the home directory of a POSIX system. The pattern is defined once, here,
+  # and every check that reads published text uses it: the tracked tree, the
+  # pull request and the release. A check that carries a copy of the pattern
+  # is a check that drifts.
+  LOCAL_PATH_PATTERN: '(^|[^A-Za-z0-9_%])[A-Za-z]:[\\/]|/home/[^/[:space:]"<>]+/|/Users/[^/[:space:]"<>]+/'
+  # The shapes of a credential: the keys of the providers, the tokens of the
+  # forges, the access key of a cloud, a private key, a bearer token.
+  SECRET_PATTERN: 'sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{16,}|sk-cp-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer [A-Za-z0-9._~+/=-]{24,}'
 
 jobs:
   lint:
@@ -21,9 +30,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          # No go.sum exists yet (the module has no dependencies), and
-          # setup-go's cache is keyed on go.sum. Re-enable caching once the
-          # first dependency lands.
+          # The cache of setup-go is keyed on go.sum. The module has
+          # dependencies now, so the cache can be re-enabled.
           cache: false
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
@@ -105,13 +113,7 @@ jobs:
       - name: credential pattern scan (working tree)
         run: |
           if git grep -n -I -E \
-            -e 'sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{16,}' \
-            -e 'sk-cp-[A-Za-z0-9_-]{20,}' \
-            -e 'sk-or-v1-[A-Za-z0-9]{16,}' \
-            -e 'ghp_[A-Za-z0-9]{30,}' \
-            -e 'AKIA[0-9A-Z]{16}' \
-            -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-            -e 'Bearer [A-Za-z0-9._~+/=-]{24,}' \
+            -e "$SECRET_PATTERN" \
             -- . ':!*.example' ':!.github/workflows/ci.yml'; then
             echo "credential-shaped strings found in the working tree"
             exit 1
@@ -128,14 +130,38 @@ jobs:
           # reader the layout of the author's machine. It is not a secret,
           # but it does not belong in a public repository.
           #
-          # The pattern is the same one the local scanner uses; see
-          # scripts/local-path-scan.sh, which is private to this machine.
+          # The pattern is the one of the workflow environment; see the
+          # LOCAL_PATH_PATTERN above. The same pattern reads the pull
+          # request and the release.
           if git grep -n -I -E \
-            -e '(^|[^A-Za-z0-9_%])[A-Za-z]:[\\/]' \
-            -e '/home/[^/[:space:]"<>]+/' \
-            -e '/Users/[^/[:space:]"<>]+/' \
+            -e "$LOCAL_PATH_PATTERN" \
             -- . ':!.github/workflows/ci.yml'; then
             echo "a local path is published in the tree"
+            exit 1
+          fi
+
+  pull-request-text:
+    name: pull request text scan
+    # The title of a pull request lands in the notes of a release, and the
+    # body lands in the pull request itself: both are published text, and
+    # both are read by everybody. The job runs on a pull request only, and
+    # it is not a gate of the release: a skipped job must not skip the
+    # release with it.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: no path into a local machine and no credential in the pull request
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pull-request.txt"
+          if grep -n -I -E -e "$LOCAL_PATH_PATTERN" "$RUNNER_TEMP/pull-request.txt"; then
+            echo "::error::a path into a local machine is in the title or the body of the pull request"
+            exit 1
+          fi
+          if grep -n -I -E -e "$SECRET_PATTERN" "$RUNNER_TEMP/pull-request.txt"; then
+            echo "::error::a credential-shaped string is in the title or the body of the pull request"
             exit 1
           fi
 
@@ -191,7 +217,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The notes of a release are generated from the pull requests, so the
+      # job has to be able to read them.
+      pull-requests: read
     steps:
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          # The messages of the commits of the tag are published with the
+          # release, so the whole history has to be here.
+          fetch-depth: 0
       - name: Download artifacts
         uses: actions/download-artifact@v7
         with:
@@ -201,9 +236,43 @@ jobs:
         run: |
           cd dist
           sha256sum benett-* > checksums.txt
+      - name: Release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes of a release are generated from the titles of the pull
+          # requests, so a title is published text. The notes are generated
+          # here, scanned here, and published as they are: the body that is
+          # scanned is the body that goes out.
+          printf '{"tag_name":"%s"}' "${{ github.ref_name }}" > "$RUNNER_TEMP/notes-request.json"
+          gh api -X POST "repos/${{ github.repository }}/releases/generate-notes" \
+            --input "$RUNNER_TEMP/notes-request.json" \
+            --jq '.body // ""' > "$RUNNER_TEMP/release-notes.md"
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "::error::the notes of the release are empty"
+            exit 1
+          fi
+      - name: no path into a local machine and no credential in the release
+        run: |
+          # The messages of the commits of the tag and the body of the
+          # release are published. A path into a local machine and a
+          # credential are refused in both, with the pattern of the tree
+          # scan.
+          git log --format=%B "${{ github.ref_name }}" > "$RUNNER_TEMP/commit-messages.txt"
+          for file in "$RUNNER_TEMP/commit-messages.txt" "$RUNNER_TEMP/release-notes.md"; do
+            if grep -n -I -E -e "$LOCAL_PATH_PATTERN" "$file"; then
+              echo "::error::a path into a local machine is published in $file"
+              exit 1
+            fi
+            if grep -n -I -E -e "$SECRET_PATTERN" "$file"; then
+              echo "::error::a credential-shaped string is published in $file"
+              exit 1
+            fi
+          done
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           draft: false
-          generate_release_notes: true
+          # The body that was scanned is the body that is published.
+          body_path: ${{ runner.temp }}/release-notes.md
