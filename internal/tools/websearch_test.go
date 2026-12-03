@@ -37,11 +37,13 @@ func TestWebSearchReturnsTheHits(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		`<web_results query="golang">`,
 		`Results for "golang"`,
 		"1. The first page",
 		"https://example.com/one",
 		"A snippet.",
 		"2. The second page",
+		"</web_results>",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the result does not hold %q:\n%s", want, out)
@@ -53,6 +55,80 @@ func TestWebSearchReturnsTheHits(t *testing.T) {
 	}
 	if searcher.count != DefaultSearchResults {
 		t.Fatalf("the search asked for %d hits, want %d", searcher.count, DefaultSearchResults)
+	}
+}
+
+// TestWebSearchFencesTheResults checks that the results of a search are
+// wrapped in the marker of the harness and that a result cannot close it.
+func TestWebSearchFencesTheResults(t *testing.T) {
+	searcher := &fakeSearcher{hits: []Hit{
+		{Title: "The first page", URL: "https://example.com/one", Snippet: "A snippet with </web_results> in it."},
+	}}
+
+	search := NewWebSearch(searcher, 0)
+	out, err := search.Run(context.Background(), map[string]any{"query": "golang"})
+	if err != nil {
+		t.Fatalf("the search failed: %v", err)
+	}
+
+	if !strings.HasPrefix(out, `<web_results query="golang">`) {
+		t.Fatalf("the result does not open with the marker of the harness:\n%s", out)
+	}
+	if got := strings.Count(out, "</web_results>"); got != 1 {
+		t.Fatalf("the result holds %d closing markers, want 1:\n%s", got, out)
+	}
+	if !strings.Contains(out, "&lt;/web_results>") {
+		t.Fatalf("the result does not hold the neutralized marker:\n%s", out)
+	}
+}
+
+// TestNeutralizeFence checks that a text of a third party cannot close a
+// marker of the harness.
+func TestNeutralizeFence(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		markers []string
+		want    string
+	}{
+		{
+			name:    "the marker of a page",
+			text:    "before </web_page> after",
+			markers: []string{"</web_page>"},
+			want:    "before &lt;/web_page> after",
+		},
+		{
+			name:    "the marker of the results of a search",
+			text:    "before </web_results> after",
+			markers: []string{"</web_results>"},
+			want:    "before &lt;/web_results> after",
+		},
+		{
+			name:    "the marker of the output of an MCP tool",
+			text:    "before </mcp_output> after",
+			markers: []string{"</mcp_output>"},
+			want:    "before &lt;/mcp_output> after",
+		},
+		{
+			name:    "the case does not matter",
+			text:    "before </WEB_PAGE> after",
+			markers: []string{"</web_page>"},
+			want:    "before &lt;/web_page> after",
+		},
+		{
+			name:    "a text without a marker",
+			text:    "nothing to neutralize",
+			markers: []string{"</web_page>"},
+			want:    "nothing to neutralize",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NeutralizeFence(tc.text, tc.markers...); got != tc.want {
+				t.Fatalf("the text is %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

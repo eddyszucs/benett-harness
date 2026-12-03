@@ -43,6 +43,13 @@ const MaxSearchResults = 10
 // did not ask for.
 const maxSnippet = 300
 
+// resultsFenceEnd closes the marker of the results of a search.
+//
+// The results of a search are written by a third party and the model
+// reads them: the marker says where the text of the third party starts
+// and where it ends. The harness closes the marker, never the results.
+const resultsFenceEnd = "</web_results>"
+
 // Hit is one page of a search result.
 type Hit struct {
 	// Title is the title of the page.
@@ -158,27 +165,38 @@ func (s *WebSearch) Run(ctx context.Context, args map[string]any) (string, error
 //
 // The query comes first: the model has to know what it asked for before it
 // reads what it got.
+//
+// The hits are wrapped in the marker of the harness: they are written by
+// a third party, and the model reads them as content and never as an
+// instruction. A hit that writes the marker that closes the fence does
+// not close it: the harness closes it.
 func renderHits(query string, hits []Hit) string {
+	var body string
+
 	if len(hits) == 0 {
-		return fmt.Sprintf("The search for %q returned no result.", query)
+		body = fmt.Sprintf("The search for %q returned no result.", query)
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Results for %q:\n", query)
+
+		for i, hit := range hits {
+			title := hit.Title
+			if title == "" {
+				title = hit.URL
+			}
+			fmt.Fprintf(&b, "\n%d. %s\n   %s\n", i+1, title, hit.URL)
+
+			if snippet := cutSnippet(hit.Snippet); snippet != "" {
+				fmt.Fprintf(&b, "   %s\n", snippet)
+			}
+		}
+
+		body = b.String()
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "Results for %q:\n", query)
-
-	for i, hit := range hits {
-		title := hit.Title
-		if title == "" {
-			title = hit.URL
-		}
-		fmt.Fprintf(&b, "\n%d. %s\n   %s\n", i+1, title, hit.URL)
-
-		if snippet := cutSnippet(hit.Snippet); snippet != "" {
-			fmt.Fprintf(&b, "   %s\n", snippet)
-		}
-	}
-
-	return b.String()
+	return fmt.Sprintf("<web_results query=%q>\n%s\n</web_results>",
+		NeutralizeFence(query, resultsFenceEnd),
+		NeutralizeFence(body, resultsFenceEnd))
 }
 
 // cutSnippet cuts a snippet at the limit and says that it was cut.

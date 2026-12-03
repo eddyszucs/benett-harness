@@ -13,6 +13,7 @@ package tools
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -234,4 +235,34 @@ func normalizeText(text string) string {
 // normalizeSpace collapses the whitespace of a string into single spaces.
 func normalizeSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+// The markers of the harness.
+//
+// The text of a page and the result of a search are written by a third
+// party, and the model reads them. They arrive inside a marker of the
+// harness, so that the model can tell the content of a third party from
+// the instructions of the session. A third party may write the marker
+// that closes the fence, to write what follows as if the harness had
+// written it.
+
+// NeutralizeFence stops a text of a third party from closing a marker of
+// the harness.
+//
+// The harness closes the marker and never the text inside it, so a text
+// that carries the closing marker is neutralized before it is written:
+// the "<" becomes "&lt;" and the marker stays text. The case does not
+// matter, because the model reads a marker as a marker and not as a tag
+// of a document.
+func NeutralizeFence(text string, markers ...string) string {
+	for _, marker := range markers {
+		if marker == "" {
+			continue
+		}
+
+		pattern := regexp.MustCompile("(?i)" + regexp.QuoteMeta(marker))
+		text = pattern.ReplaceAllLiteralString(text, "&lt;"+strings.TrimPrefix(marker, "<"))
+	}
+
+	return text
 }
