@@ -27,6 +27,16 @@ var credentialPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`AIza[0-9A-Za-z_-]{30,}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
 	regexp.MustCompile(`Bearer [A-Za-z0-9._~+/=-]{24,}`),
+
+	// The key of the harness itself. The configuration of a provider may
+	// hold the key in the file, and a tool that reads the configuration
+	// hands it to the model.
+	regexp.MustCompile(`(?i)("api_key"\s*:\s*")[^"]+(")`),
+	regexp.MustCompile(`(?i)(api[_-]?key\s*[=:]\s*)[^\s"']{12,}`),
+
+	// A token of a session: three parts, separated by dots, each of them
+	// a run of base64url characters.
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
 }
 
 // Redact replaces the credential-shaped strings of a text.

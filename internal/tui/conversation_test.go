@@ -216,3 +216,52 @@ func TestTheConversationCanBeCleared(t *testing.T) {
 		t.Errorf("the view does not greet the user again:\n%s", view)
 	}
 }
+
+// TestTheOutputOfAToolCarriesNoEscapeSequence checks that the escape
+// sequences of a third party do not reach the terminal of the user.
+//
+// The output of a server, the text of a page and the output of a command
+// are the text of somebody else, and an escape sequence can repaint the
+// terminal, hide a line or move the cursor.
+func TestTheOutputOfAToolCarriesNoEscapeSequence(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "a cursor movement",
+			text: "before\x1b[2Jafter",
+			want: "beforeafter",
+		},
+		{
+			name: "a color",
+			text: "\x1b[31mred\x1b[0m",
+			want: "red",
+		},
+		{
+			name: "a title of the terminal",
+			text: "text\x1b]0;a title\x07more",
+			want: "textmore",
+		},
+		{
+			name: "an ordinary text",
+			text: "a line\nand another one",
+			want: "a line\nand another one",
+		},
+		{
+			name: "a tab is kept",
+			text: "a\tb",
+			want: "a\tb",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := stripControlSequences(tt.text)
+			if got != tt.want {
+				t.Errorf("the text is %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

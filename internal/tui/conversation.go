@@ -450,9 +450,21 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 	return []string{line}
 }
 
+// escape is the byte that starts an escape sequence.
+const escape = rune(0x1b)
+
+// bel is the byte that ends an operating system command sequence.
+const bel = rune(0x07)
+
 // renderOutput renders the full output of a tool call.
 func (c *conversation) renderOutput(output string, width int) []string {
 	const maxOutputLines = 20
+
+	// The output of a tool is the text of a third party: a server, a page,
+	// a command. The escape sequences it carries would repaint the
+	// terminal of the user, so they are taken out before the text is
+	// shown.
+	output = stripControlSequences(output)
 
 	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
 	truncated := false
@@ -681,4 +693,60 @@ func firstLine(s string) string {
 		return strings.TrimSpace(s[:idx])
 	}
 	return s
+}
+
+// stripControlSequences takes the escape sequences out of a text.
+//
+// The text of a third party — the output of a server, the text of a page,
+// the output of a command — reaches the terminal of the user, and an
+// escape sequence can repaint it, hide a line or move the cursor. The
+// sequences are removed before the text is shown.
+func stripControlSequences(text string) string {
+	if !strings.ContainsRune(text, escape) {
+		return text
+	}
+
+	var out strings.Builder
+	out.Grow(len(text))
+
+	runes := []rune(text)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r != escape {
+			out.WriteRune(r)
+			continue
+		}
+
+		// The sequence goes from the escape to the final byte of it.
+		// A CSI sequence ends with a byte in 0x40..0x7e, an OSC one
+		// ends with BEL or with ST, and a two-byte sequence is the
+		// escape and the byte after it.
+		i++
+		if i >= len(runes) {
+			break
+		}
+
+		switch runes[i] {
+		case '[':
+			// A CSI sequence ends with a byte in 0x40..0x7e.
+			for i++; i < len(runes); i++ {
+				if runes[i] >= 0x40 && runes[i] <= 0x7e {
+					break
+				}
+			}
+		case ']':
+			// An OSC sequence ends with BEL or with ST.
+			for i++; i < len(runes); i++ {
+				if runes[i] == bel {
+					break
+				}
+				if runes[i] == escape && i+1 < len(runes) && runes[i+1] == '\\' {
+					i++
+					break
+				}
+			}
+		}
+	}
+
+	return out.String()
 }

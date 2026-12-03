@@ -1772,6 +1772,24 @@ a pull request is refused as well. The pattern lives in the workflow
 itself, in one place: a check that carries a copy of it is a check that
 drifts.
 
+### The shell is not confined to the working directory
+
+The write tools are confined: the permission layer resolves the path of a
+call against the working directory of the session and refuses the write
+that leaves it. The shell is not, and the difference is deliberate: the
+scope of a shell call is its command line, and a command that may not name
+a path outside the working directory is not a shell.
+
+What the layer does instead: the shell is not in the read-only set, so
+every command asks in the default mode and in the acceptEdits mode, and
+the user reads the command — with its paths — before it runs. A rule of
+the allowlist may refuse a command, and a rule may approve one.
+
+The gap this leaves: a command that writes outside the working directory
+runs as soon as the user approves it, and the layer does not look inside
+the command for a path. A rule that refuses a path cannot be written for
+the shell; the rule refuses the text of the command.
+
 ### The blocks of a server tool are not in the transcript
 
 The search of the provider runs on the servers of the provider, and the call
