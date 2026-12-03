@@ -1,0 +1,152 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// The plan approver carries the answer of the modal back to the tool:
+// the tool runs on its own goroutine and knows nothing about the
+// keyboard.
+func TestThePlanApproverCarriesTheAnswerToTheTool(t *testing.T) {
+	a := NewPlanApprover()
+	a.setSend(func(msg tea.Msg) {
+		request := msg.(planRequestMsg)
+		request.respond <- true
+	})
+
+	approved, err := a.ApprovePlan(context.Background(), "the plan")
+	if err != nil {
+		t.Fatalf("the plan approver failed: %v", err)
+	}
+	if !approved {
+		t.Fatal("the plan was refused")
+	}
+}
+
+// The plan is refused when there is no program to ask: a question that
+// nobody can answer is a refusal.
+func TestThePlanApproverRefusesWithoutAProgram(t *testing.T) {
+	a := NewPlanApprover()
+
+	approved, err := a.ApprovePlan(context.Background(), "the plan")
+	if err == nil {
+		t.Fatal("the plan approver did not fail")
+	}
+	if approved {
+		t.Fatal("the plan was approved without a program")
+	}
+}
+
+// The plan approver gives up when the run is canceled: a canceled run
+// never approves a plan.
+func TestThePlanApproverGivesUpWhenTheRunIsCanceled(t *testing.T) {
+	a := NewPlanApprover()
+	a.setSend(func(tea.Msg) {})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	approved, err := a.ApprovePlan(ctx, "the plan")
+	if err == nil {
+		t.Fatal("the plan approver did not fail")
+	}
+	if approved {
+		t.Fatal("the plan was approved after the cancel")
+	}
+}
+
+// The modal of the plan opens when the run asks about a plan: the plan
+// mode has to have a way out, and the way out is the modal.
+func TestThePlanRequestOpensTheModal(t *testing.T) {
+	m := newTestModel(t)
+	m.running = true
+	m.height = 40
+
+	respond := make(chan bool, 1)
+	m.Update(planRequestMsg{plan: "1. one\n2. two", respond: respond})
+
+	if m.plan == nil {
+		t.Fatal("the modal did not open")
+	}
+
+	box := strings.Join(m.planBox(80), "\n")
+	if !strings.Contains(box, "1. one") {
+		t.Errorf("the modal does not show the plan:\n%s", box)
+	}
+}
+
+// A question that arrives after the run is over is refused: the modal
+// would wait for an answer that nobody needs any more.
+func TestAStalePlanRequestIsRefused(t *testing.T) {
+	m := newTestModel(t)
+
+	respond := make(chan bool, 1)
+	m.Update(planRequestMsg{plan: "the plan", respond: respond})
+
+	if m.plan != nil {
+		t.Fatal("the modal opened for a question of a run that is over")
+	}
+
+	select {
+	case approved := <-respond:
+		if approved {
+			t.Fatal("the stale question was approved")
+		}
+	default:
+		t.Fatal("the stale question was not answered")
+	}
+}
+
+// The escape key refuses the plan, and it does not quit the session: the
+// user refuses one plan, not the whole session.
+func TestTheEscapeKeyRefusesThePlanWithoutQuitting(t *testing.T) {
+	m := newTestModel(t)
+	respond := make(chan bool, 1)
+	m.planRequest = &planRequestMsg{plan: "the plan", respond: respond}
+	m.plan = newPlanState("the plan", 5)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	if m.plan != nil {
+		t.Fatal("the modal is still open")
+	}
+
+	select {
+	case approved := <-respond:
+		if approved {
+			t.Fatal("the tool was told that the plan was approved")
+		}
+	default:
+		t.Fatal("the tool was not answered")
+	}
+
+	if cmd != nil && isQuit(cmd()) {
+		t.Fatal("the escape key quit the session")
+	}
+}
+
+// The modal of the plan scrolls through the plan, so a long plan can be
+// read before it is answered.
+func TestTheModalOfThePlanScrollsWithTheKeys(t *testing.T) {
+	m := newTestModel(t)
+	m.height = 40
+	m.plan = newPlanState("1. one\n2. two\n3. three\n4. four", 2)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+
+	if m.plan.scroll == 0 {
+		t.Fatal("the plan did not scroll")
+	}
+
+	box := strings.Join(m.planBox(80), "\n")
+	if !strings.Contains(box, "3. three") {
+		t.Errorf("the modal does not show the scrolled plan:\n%s", box)
+	}
+	if strings.Contains(box, "1. one") {
+		t.Errorf("the modal still shows the beginning of the plan:\n%s", box)
+	}
+}

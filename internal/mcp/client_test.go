@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -385,9 +386,34 @@ func TestRenderContent(t *testing.T) {
 			want:   "[image: image/png]",
 		},
 		{
+			name:   "an audio block is described, not dropped",
+			blocks: []contentBlock{{Type: "audio", MimeType: "audio/wav"}},
+			want:   "[audio: audio/wav]",
+		},
+		{
 			name:   "a resource link is described",
 			blocks: []contentBlock{{Type: "resource_link", URI: "file:///tmp/a.txt"}},
 			want:   "[resource: file:///tmp/a.txt]",
+		},
+		{
+			name:   "a resource with text carries the text",
+			blocks: []contentBlock{{Type: "resource", Text: "the contents"}},
+			want:   "the contents",
+		},
+		{
+			name:   "a resource without text is described",
+			blocks: []contentBlock{{Type: "resource", URI: "file:///tmp/a.txt"}},
+			want:   "[resource: file:///tmp/a.txt]",
+		},
+		{
+			name:   "a block without a type is text",
+			blocks: []contentBlock{{Text: "hello"}},
+			want:   "hello",
+		},
+		{
+			name:   "an empty text block is dropped",
+			blocks: []contentBlock{{Type: "text", Text: ""}},
+			want:   "",
 		},
 		{
 			name:   "an unknown kind is described",
@@ -511,5 +537,184 @@ func TestStdioTransportAgainstALegacyServer(t *testing.T) {
 	}
 	if out != "echo: hello" {
 		t.Errorf("the result = %q, want %q", out, "echo: hello")
+	}
+}
+
+func TestClientKeepsTheLogOfTheServer(t *testing.T) {
+	transport := modernServer()
+	transport.logLines = []string{"the server says hello"}
+
+	client, err := NewClient(context.Background(), transport)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	logs := client.Logs()
+	if len(logs) != 1 || logs[0] != "the server says hello" {
+		t.Errorf("the logs = %v, want the line of the server", logs)
+	}
+}
+
+func TestToolsReportsAnErrorOfTheServer(t *testing.T) {
+	transport := modernServer()
+	transport.answers[methodToolsList] = []*message{
+		errorResult(CodeInvalidParams, "the cursor is not known", nil),
+	}
+
+	client, err := NewClient(context.Background(), transport)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	list, err := client.Tools(context.Background())
+	if err == nil {
+		t.Fatalf("Tools returned the list %v, want an error", list)
+	}
+	if !strings.Contains(err.Error(), "the cursor is not known") {
+		t.Errorf("the error = %q, want it to carry the error of the server", err)
+	}
+}
+
+func TestCallReportsAnErrorOfTheServer(t *testing.T) {
+	transport := modernServer()
+	transport.answers[methodToolsCall] = []*message{
+		errorResult(CodeInvalidParams, "the tool is not there", nil),
+	}
+
+	client, err := NewClient(context.Background(), transport)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	out, err := client.Call(context.Background(), "echo", nil)
+	if err == nil {
+		t.Fatalf("Call returned the result %q, want an error", out)
+	}
+	if !strings.Contains(err.Error(), "the tool is not there") {
+		t.Errorf("the error = %q, want it to carry the error of the server", err)
+	}
+}
+
+func TestNewClientFailsWhenTheConnectionBreaks(t *testing.T) {
+	transport := &fakeTransport{fail: errors.New("the pipe is closed")}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "the pipe is closed") {
+		t.Errorf("the error = %q, want it to carry the failure of the connection", err)
+	}
+}
+
+func TestNewClientFailsWhenTheDiscoveryAnswerIsBroken(t *testing.T) {
+	transport := &fakeTransport{answers: map[string][]*message{
+		methodDiscover: {result("not an object")},
+	}}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+}
+
+func TestNewClientFailsWhenTheVersionErrorCarriesNoData(t *testing.T) {
+	transport := &fakeTransport{answers: map[string][]*message{
+		methodDiscover: {errorResult(CodeUnsupportedVersion, "Unsupported protocol version", nil)},
+	}}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "does not support the protocol version") {
+		t.Errorf("the error = %q, want it to name the version", err)
+	}
+}
+
+func TestNewClientFailsWhenTheHandshakeIsRefused(t *testing.T) {
+	transport := &fakeTransport{answers: map[string][]*message{
+		methodInitialize: {errorResult(CodeInvalidParams, "no handshake for you", nil)},
+	}}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "refused the handshake") {
+		t.Errorf("the error = %q, want it to name the handshake", err)
+	}
+}
+
+func TestNewClientFailsWhenTheHandshakeAnswerIsBroken(t *testing.T) {
+	transport := &fakeTransport{answers: map[string][]*message{
+		methodInitialize: {result("not an object")},
+	}}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+}
+
+func TestNewClientFailsWhenTheServerRefusesTheSecondVersion(t *testing.T) {
+	// The server named a version, and it refuses that one as well.
+	transport := &fakeTransport{answers: map[string][]*message{
+		methodDiscover: {
+			errorResult(CodeUnsupportedVersion, "Unsupported protocol version",
+				unsupportedVersionData{Supported: []string{"2027-01-01"}, Requested: VersionModern}),
+			errorResult(CodeUnsupportedVersion, "Unsupported protocol version",
+				unsupportedVersionData{Supported: []string{"2027-01-01"}, Requested: "2027-01-01"}),
+		},
+	}}
+
+	_, err := NewClient(context.Background(), transport)
+	if err == nil {
+		t.Fatal("NewClient returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "refused the protocol version") {
+		t.Errorf("the error = %q, want it to name the version", err)
+	}
+}
+
+func TestToolsReportsABrokenAnswer(t *testing.T) {
+	transport := modernServer()
+	transport.answers[methodToolsList] = []*message{result("not an object")}
+
+	client, err := NewClient(context.Background(), transport)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	list, err := client.Tools(context.Background())
+	if err == nil {
+		t.Fatalf("Tools returned the list %v, want an error", list)
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+}
+
+func TestCallReportsABrokenAnswer(t *testing.T) {
+	transport := modernServer()
+	transport.answers[methodToolsCall] = []*message{result("not an object")}
+
+	client, err := NewClient(context.Background(), transport)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	out, err := client.Call(context.Background(), "echo", nil)
+	if err == nil {
+		t.Fatalf("Call returned the result %q, want an error", out)
+	}
+	if !strings.Contains(err.Error(), "decode") {
+		t.Errorf("the error = %q, want it to name the decoding", err)
 	}
 }

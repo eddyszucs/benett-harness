@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +17,7 @@ type testFlags struct {
 	resume *optionalString
 	print  *optionalString
 	model  *string
+	eager  *bool
 }
 
 // newFlagSet returns the flag set of the command.
@@ -21,6 +28,7 @@ func newFlagSet() *testFlags {
 	f.resume = &optionalString{}
 	f.print = &optionalString{}
 	f.model = fs.String("model", "", "model to use")
+	f.eager = fs.Bool("mcp-eager", false, "start the MCP servers at startup")
 
 	fs.Var(f.resume, "resume", "resume a session by id")
 	fs.Var(f.print, "print", "run one task non-interactively and print the reply")
@@ -75,6 +83,30 @@ func TestSplitArgsKeepsTheFlagsAndThePositionalApart(t *testing.T) {
 			args:         []string{"-"},
 			wantFlags:    nil,
 			wantPosition: []string{"-"},
+		},
+		{
+			name:         "a flag that the command does not know",
+			args:         []string{"--nosuchflag", "write the file"},
+			wantFlags:    []string{"--nosuchflag"},
+			wantPosition: []string{"write the file"},
+		},
+		{
+			name:         "a bool flag takes no value",
+			args:         []string{"--mcp-eager", "write the file"},
+			wantFlags:    []string{"--mcp-eager"},
+			wantPosition: []string{"write the file"},
+		},
+		{
+			name:         "a flag at the end without a value",
+			args:         []string{"write the file", "--model"},
+			wantFlags:    []string{"--model"},
+			wantPosition: []string{"write the file"},
+		},
+		{
+			name:         "an optional value flag before another flag",
+			args:         []string{"--print", "--model", "x"},
+			wantFlags:    []string{"--print", "--model", "x"},
+			wantPosition: nil,
 		},
 	}
 
@@ -140,5 +172,195 @@ func TestTheResumeFlagAloneMeansTheMostRecentSession(t *testing.T) {
 	}
 	if fs.resume.value != "" {
 		t.Errorf("the session = %q, want the most recent one", fs.resume.value)
+	}
+}
+
+func TestTheOptionalStringFlag(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		want      string
+		wantSet   bool
+		wantIsBol bool
+	}{
+		{
+			name:      "a flag given without a value is a switch",
+			value:     "true",
+			want:      "",
+			wantSet:   true,
+			wantIsBol: true,
+		},
+		{
+			name:      "a flag given with a value keeps it",
+			value:     "write the file",
+			want:      "write the file",
+			wantSet:   true,
+			wantIsBol: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flag := &optionalString{}
+
+			if err := flag.Set(tt.value); err != nil {
+				t.Fatalf("Set(%q): %v", tt.value, err)
+			}
+			if flag.set != tt.wantSet {
+				t.Errorf("the flag was set = %v, want %v", flag.set, tt.wantSet)
+			}
+			if flag.value != tt.want {
+				t.Errorf("the value = %q, want %q", flag.value, tt.want)
+			}
+			if got := flag.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
+			}
+
+			// The flag is bool-like, so the flag package leaves the
+			// next argument alone, and it may take it: the value of
+			// "--resume 20261122-153000-a3f1" is the session.
+			if !flag.IsBoolFlag() {
+				t.Error("the flag is not bool-like, want it to be")
+			}
+			if !flag.TakesOptionalValue() {
+				t.Error("the flag does not take an optional value, want it to")
+			}
+		})
+	}
+}
+
+// captureStdout runs fn and returns what it wrote to the standard output.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+
+	old := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = old }()
+
+	fn()
+
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close the pipe: %v", err)
+	}
+
+	out, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read the output: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close the reader: %v", err)
+	}
+
+	return string(out)
+}
+
+func TestTheVersionFlagPrintsTheVersionAndStops(t *testing.T) {
+	out := captureStdout(t, func() {
+		old := os.Args
+		os.Args = []string{"benett", "--version"}
+		defer func() { os.Args = old }()
+
+		main()
+	})
+
+	if !strings.Contains(out, appName) {
+		t.Errorf("the output = %q, want it to name the command", out)
+	}
+	if !strings.Contains(out, version) {
+		t.Errorf("the output = %q, want it to carry the version %q", out, version)
+	}
+}
+
+// The environment variable that turns the test binary into the command.
+const envRunMain = "BENETT_TEST_RUN_MAIN"
+
+// The environment variable that holds the arguments of the command.
+const envRunMainArgs = "BENETT_TEST_RUN_MAIN_ARGS"
+
+// TestMainInAChildProcess runs the command in a child process.
+//
+// The command ends the process with an exit code, and a test process may
+// not end itself: the command is run in a child, and the child reports
+// its exit code.
+func TestMainInAChildProcess(t *testing.T) {
+	if os.Getenv(envRunMain) != "1" {
+		t.Skip("the command is not asked for in this process")
+	}
+
+	os.Args = append([]string{"benett"}, strings.Split(os.Getenv(envRunMainArgs), "\n")...)
+
+	main()
+}
+
+// runMain runs the command in a child process and returns its exit code
+// and what it wrote to the standard error.
+func runMain(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainInAChildProcess$")
+	cmd.Env = append(os.Environ(),
+		envRunMain+"=1",
+		envRunMainArgs+"="+strings.Join(args, "\n"),
+	)
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.Stdout = io.Discard
+
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, stderr.String()
+	case errors.As(err, &exitErr):
+		return exitErr.ExitCode(), stderr.String()
+	default:
+		t.Fatalf("run the command: %v", err)
+		return 0, ""
+	}
+}
+
+func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "a flag that does not exist",
+			args:    []string{"--nosuchflag"},
+			wantErr: "not defined",
+		},
+		{
+			name:    "two tasks",
+			args:    []string{"write the file", "and this one too"},
+			wantErr: "only one task",
+		},
+		{
+			name:    "the print flag without a task",
+			args:    []string{"--print"},
+			wantErr: "--print needs a task",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stderr := runMain(t, tt.args...)
+
+			// The exit code 2 is the code of a command line that is
+			// wrong: the session never starts.
+			if code != 2 {
+				t.Fatalf("the exit code = %d, want 2 (the standard error is %q)", code, stderr)
+			}
+			if !strings.Contains(stderr, tt.wantErr) {
+				t.Errorf("the standard error = %q, want it to contain %q", stderr, tt.wantErr)
+			}
+		})
 	}
 }
