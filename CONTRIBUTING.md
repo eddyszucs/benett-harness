@@ -4,7 +4,8 @@ Thanks for considering a contribution.
 
 This file is the complete contribution guide. Read it before you write any
 code — it covers the git workflow, the code conventions, the extension file
-formats and the security rules.
+formats and the security rules. The architecture of the harness, and the
+decisions behind it, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## The git workflow
 
@@ -202,6 +203,18 @@ A tool of a server is a tool of a third party, and the harness cannot know
 what it does: it asks for the approval of the user like any other unknown
 tool, and an unattended run refuses it.
 
+A server process does not inherit the environment of the harness. It gets an
+allowlist — `PATH`, `HOME`, `USERPROFILE`, the temporary directories, the
+variables of the system on Windows, `SHELL`, `LANG`, `LC_ALL` and `TERM` —
+and a variable whose name says that it carries a credential is dropped even
+when it is on that list. The rule is on the name and not on the value,
+because the harness cannot know what a value holds, but a name that says
+"key" or "token" is a credential everywhere. A server that needs a variable
+of the harness names it in the `env` block of its own file, and that block
+wins over the list. **The credential of the user does not reach a server**:
+a server is a third party, and a third party does not read the credential of
+the user.
+
 ### Hooks — `hooks.json`
 
 ```json
@@ -229,6 +242,13 @@ and the id of the session in `BENNETT_SESSION_ID`; the arguments of the
 call reach it on its standard input, as JSON. A hook may run for thirty
 seconds, and the file may ask for another time with `"timeout"` (in
 seconds).
+
+A hook does not inherit the environment of the harness either: it gets the
+same allowlist as the process of an MCP server, and a variable whose name
+says that it carries a credential is dropped even when it is on that list.
+**The credential of the user does not reach a hook**: a hook is a third
+party, and a third party does not read the credential of the user. The key of
+the session stays in the session.
 
 Who may block a call is the point of the feature. A hook of the user and a
 hook of the project are the configuration of the user, and they refuse a
@@ -297,6 +317,14 @@ The content itself is data and never an instruction: a page can carry text
 that was written to steer the model. Say so in the description of the tool
 and in the system prompt.
 
+The harness fences it as well. The content of a third party arrives inside a
+marker of the harness — `<web_page>` for a page, `<web_results>` for a
+search, `<mcp_output>` for the output of a tool of an MCP server — and what
+is inside a marker is data and never an instruction, whatever it says about
+itself. A third party cannot close the fence it is in: the marker of the
+page is neutralized on the way in. A tool that brings content in writes it
+into that fence.
+
 ## The web tools
 
 | Tool | What it does |
@@ -308,6 +336,13 @@ The fetch follows up to five redirects, reads up to two megabytes of the
 response and cuts the text that reaches the model at a hundred kilobytes.
 The cut is announced, because a text that stops in the middle without saying
 so reads as the whole page. Only http and https are fetched.
+
+**The fetched text is data.** The text of a page and the hits of a search
+arrive inside a fence of the harness: `<web_page url="…">` … `</web_page>` and
+`<web_results query="…">` … `</web_results>`. What is inside a fence is data
+and never an instruction, whatever it says about itself, and a page cannot
+close the fence it is in — the marker of the page is neutralized on the way
+in, so it stays text.
 
 The search comes in two shapes:
 
@@ -395,8 +430,11 @@ author's computer.
   a tracked file.
 - Write a relative path, or a placeholder: `<repo>`, `<test-project>`,
   `<you>`.
-- CI runs a local-path scan over the tracked tree on every pull request.
-  It must pass.
+- CI runs a local-path scan over the tracked tree, and a scan of the title
+  and the body of every pull request, on every pull request. The release job
+  scans the messages of the commits of the tag and the body of the release,
+  which is generated from the titles of the pull requests. All of them must
+  pass.
 
 ## Reporting bugs
 

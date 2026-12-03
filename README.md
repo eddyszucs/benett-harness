@@ -89,19 +89,22 @@ What works today:
 What is next: the hardening pass and the release — the remaining phase of
 `docs/ARCHITECTURE.md`.
 
-## What it will do
+## What it does
 
 | Capability | Detail |
 |---|---|
 | **Providers** | Anthropic Messages format (Claude, MiniMax M3) and OpenAI-compatible format (OpenRouter, gateways, local runtimes) |
-| **Tools** | Filesystem, cross-platform shell, web search/fetch, plus every tool exposed by an MCP server |
-| **Permissions** | Four modes, per-project allowlist, interactive approval, and a hard guard on git write operations |
-| **Skills** | `SKILL.md` files with YAML frontmatter, invoked as `/name` or chosen by the model |
-| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process |
-| **Plugins** | Bundles of skills, agents, hooks and MCP servers under one namespace |
-| **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` |
+| **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
+| **Permissions** | Four modes, a three-level allowlist, an approval modal, and a guard that always asks before a git write |
+| **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
+| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool |
+| **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
+| **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
 | **MCP** | stdio and streamable-HTTP transports, tools exposed as `server/tool` |
-| **Sessions** | JSONL transcripts, resumable, with context compaction |
+| **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
+| **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
+| **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
+| **Plan mode** | The `plan` tool presents a plan, the user reads it in a modal and decides, and the session continues with the writes |
 
 File formats are deliberately compatible with Claude Code, so skills, agents,
 MCP configs and hooks written for it work unchanged.
@@ -216,6 +219,10 @@ Three layers keep them out:
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the entire
   history on every push and pull request, plus a credential-pattern scan of
   the working tree. Both must pass before a pull request can merge.
+- CI scans the title and the body of every pull request, and the body of
+  every release, for a credential and for a path into a local machine. The
+  notes of a release are generated from the titles of the pull requests, so a
+  title is published text too.
 
 A secret that reaches the history is burned: rotate it, then remove it.
 
