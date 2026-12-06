@@ -48,6 +48,7 @@ func (m *model) todoPanel(width int) []string {
 
 // todoLine renders one step of the list.
 func (m *model) todoLine(item todo.Item, width int) string {
+	item.Content = stripControlSequences(item.Content)
 	switch item.Status {
 	case todo.StatusInProgress:
 		// The step that is being worked on is the one the interface

@@ -439,6 +439,10 @@ func (s *Store) Prune(keep int, protect string) (int, error) {
 		if list[i].id == protect {
 			continue
 		}
+		if _, lockErr := os.Stat(s.Path(list[i].id) + ".lock"); lockErr == nil {
+			// Another live session owns this transcript.
+			continue
+		}
 		if err := os.Remove(s.Path(list[i].id)); err != nil {
 			if os.IsNotExist(err) {
 				continue

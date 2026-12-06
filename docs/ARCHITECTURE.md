@@ -51,7 +51,7 @@ benett-harness/
 │   ├── config/
 │   │   ├── config.go           # Config struct, defaults, merge
 │   │   ├── paths.go            # ~/.benett, project .benett, XDG/AppData
-│   │   ├── load.go             # env > project > user > defaults
+│   │   ├── load.go             # env > trusted project > user > defaults
 │   │   └── errors.go
 │   ├── provider/
 │   │   ├── provider.go         # Provider, Request, Response, EventSink
