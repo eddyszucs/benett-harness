@@ -39,8 +39,10 @@ What works today:
 - The built-in tools: `read_file`, `read_files`, `write_file`, `edit_file`,
   `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`,
   `web_fetch`, `todo` and `plan`.
-- The permission model: four modes, a three-level allowlist, and a guard that
-  always asks before a git write, whatever the allowlist says.
+- The permission model: four modes, a three-level allowlist, path confinement
+  that resolves symlinks and Windows junctions, and a git-write guard. The
+  guard detects direct and common wrapped git invocations and asks the user;
+  it is a safety check, not a sandbox.
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
   working directory upwards and injected into the system prompt.
 - Skills: a `SKILL.md` in `.benett/skills/<name>/` or in
@@ -48,15 +50,17 @@ What works today:
   every skill; the body is injected when the skill is invoked with `/name`.
   A resumed session keeps the name of the skills that were invoked and says
   that their bodies are gone. The decisions are in `docs/ARCHITECTURE.md` §9.
-- Subagents: a markdown file with a frontmatter in `.benett/agents/<name>/`
-  or in `~/.benett/agents/<name>/`. The model runs one with the `task`
+- Subagents: a markdown file with a frontmatter at `.benett/agents/<name>.md`
+  or `~/.benett/agents/<name>.md`. The model runs one with the `task`
   tool; the subagent has its own context window, its own tool set and its
   own result, and only that result reaches the parent. The decisions are in
   `docs/ARCHITECTURE.md` §9.
 - MCP: the servers of `.benett/.mcp.json` and of `~/.benett/.mcp.json`
-  become the tools of the model, called `server/tool`. The client speaks
-  both eras of the protocol, so it works with a server of today and with a
-  server of last year. The decisions are in `docs/ARCHITECTURE.md` §8.
+  become the tools of the model. The original name is `server/tool`; the
+  model sees a provider-safe alias because Anthropic and OpenAI-compatible
+  APIs do not accept a slash in a tool name. The client speaks both eras of
+  the protocol, so it works with a server of today and with a server of last
+  year. The decisions are in `docs/ARCHITECTURE.md` §8.
 - Plugins: a directory with a `plugin.json` in `.benett/plugins/<name>/` or in
   `~/.benett/plugins/<name>/`. Its skills, agents, hooks and MCP servers are
   mounted under the namespace `plugin/<name>`, and the harness installs
@@ -80,14 +84,19 @@ What works today:
   reads it in a modal and decides, and the session continues with the
   writes. The decisions are in `docs/ARCHITECTURE.md` §5.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
-  continues it. A credential never enters a transcript. The hundred most
-  recent transcripts are kept; the count is a setting (`sessions.max_count`).
-- Compaction: the context is measured, not guessed, and the oldest messages
-  are summarized when the window fills up. The task, the decisions, the paths
-  and the plan survive the summary.
+  continues it. A resumed interactive session shows its previous
+  conversation. Transcript writes are redacted on a best-effort basis; a
+  credential can still exist in a tool result before it is written, so the
+  harness does not claim that a secret can never enter its context. The
+  hundred most recent transcripts are kept; the count is a setting
+  (`sessions.max_count`).
+- Compaction: the context is measured when the provider reports usage, and
+  the oldest messages are summarized when the window fills up. The task, the
+  decisions, the paths and the plan survive the summary.
 
-What is next: the hardening pass and the release — the remaining phase of
-`docs/ARCHITECTURE.md`.
+The v0.1.0 release is tagged. This branch is the hardening pass: project
+trust, path confinement, bounded tool results, provider/MCP conformance, and
+session/UI correctness.
 
 ## What it does
 
@@ -95,12 +104,12 @@ What is next: the hardening pass and the release — the remaining phase of
 |---|---|
 | **Providers** | Anthropic Messages format (Claude, MiniMax M3) and OpenAI-compatible format (OpenRouter, gateways, local runtimes) |
 | **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
-| **Permissions** | Four modes, a three-level allowlist, an approval modal, and a guard that always asks before a git write |
+| **Permissions** | Four modes, a three-level allowlist, an approval modal, path confinement, and a git-write guard |
 | **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
 | **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
 | **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
-| **MCP** | stdio and streamable-HTTP transports, tools exposed as `server/tool` |
+| **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool` |
 | **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
 | **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
@@ -162,10 +171,12 @@ Once built:
 benett                      # interactive TUI
 benett "add a test"         # one-shot, non-interactive
 benett --print "add a test" # the same, spelled out
+benett --print "add a test" --quiet # the answer only, no tool results
 benett --model minimax/MiniMax-M3.1-Flash
 benett --permission-mode acceptEdits
-benett --workdir /path/to/project
-benett --resume             # continue the most recent session
+benett --workdir <project>
+benett --trust-project      # explicitly enable this project's components
+benett --resume             # continue this project's most recent session
 benett --resume <id>        # continue that one
 ```
 
@@ -188,8 +199,14 @@ Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 ```
 
 A key in the *project* configuration (`.benett/config.json`) is ignored: that
-file lives inside the repository, so it would be committed. A project
-configures credentials through the environment instead.
+file lives inside the repository, so it would be committed.
+
+A project is not trusted by default. Its providers, endpoints, credentials,
+additional write roots, session retention, hooks, MCP servers, plugins,
+skills and agents are disabled until the user runs `benett --trust-project`
+once. The project may still tighten the permission mode to `plan`. The
+trust decision is stored in the user's `~/.benett` directory, keyed by the
+canonical project path.
 
 The web search of the harness needs a key too, and it comes from the
 environment the same way:
@@ -203,16 +220,49 @@ do not need one. Which search a session uses is a setting of the provider:
 `"web_search": "provider"` or `"web_search": "harness"`.
 
 The rest of the configuration lives in `~/.benett/config.json`
-(git-ignored), outside the checkout entirely, and a project can override it in
-`.benett/config.json`. The schema is documented in
-[`CONTRIBUTING.md`](CONTRIBUTING.md).
+(git-ignored), outside the checkout entirely. A trusted project can override
+the non-secret settings in `.benett/config.json`; an untrusted project cannot.
+The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+A few user-only settings worth knowing:
+
+```json
+{
+  "providers": {
+    "local": {
+      "api_type": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "models": { "qwen": { "context_window": 32768 } },
+      "auth": "none"
+    }
+  },
+  "permissions": {
+    "additional_dirs": ["<approved-directory>"],
+    "sensitive_paths_allow": ["<explicit-credential-store>"]
+  },
+  "agent": {
+    "shell_env_allow": ["GOPATH"],
+    "max_tool_result_bytes": 262144
+  }
+}
+```
+
+`auth: "none"` is for a local endpoint that does not require a key. The
+additional directories and sensitive-path exceptions are user decisions; a
+project cannot add them to an untrusted session.
 
 ## Security
 
 Credentials never belong in this repository. benett reads them from the
 environment or from `~/.benett/config.json`, which lives outside the checkout.
 
-Three layers keep them out:
+The shell runs with a filtered environment, and the MCP and hook children do
+not inherit credential-shaped variables. The shell can still read files the
+user can read, and a child process can read the user's home directory; this
+is risk reduction, not a sandbox. A project must be explicitly trusted before
+its hooks, MCP servers, plugins, skills or agents can run.
+
+Three layers keep credentials out of the published tree:
 
 - `.gitignore` excludes `.env`, `*.pem`, `*.key`, `.benett/config.json` and
   friends.

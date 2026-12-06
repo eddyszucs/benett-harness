@@ -101,6 +101,15 @@ func (m *Manager) Start(ctx context.Context) error {
 		wg.Add(1)
 		go func(i int, server Server) {
 			defer wg.Done()
+			// A third-party server must not be able to take the process
+			// down through an unexpected panic. Convert it into the same
+			// reported-and-skipped outcome as any other start failure.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					outcomes[i] = startOutcome{err: fmt.Errorf(
+						"the MCP server %q panicked while starting: %v", server.Name, recovered)}
+				}
+			}()
 			outcomes[i] = m.startServer(ctx, server)
 		}(i, server)
 	}
@@ -159,17 +168,27 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 
 	client, err := NewClient(ctx, transport)
 	if err != nil {
-		return startOutcome{err: m.failure(server, transport, err)}
+		failure := m.failure(server, transport, err)
+		_ = transport.close()
+		return startOutcome{err: failure}
 	}
 
 	list, err := client.Tools(ctx)
 	if err != nil {
-		return startOutcome{err: m.failure(server, transport, err)}
+		failure := m.failure(server, transport, err)
+		_ = transport.close()
+		return startOutcome{err: failure}
 	}
 
 	exposed := make([]tools.Tool, 0, len(list))
 	for _, def := range list {
-		exposed = append(exposed, &tool{server: server.Name, def: def, client: client})
+		exposed = append(exposed, &tool{
+			server:      server.Name,
+			def:         def,
+			client:      client,
+			safeName:    providerToolName(server.Name, def.Name),
+			displayName: server.Name + "/" + def.Name,
+		})
 	}
 
 	return startOutcome{session: &session{server: server, client: client, tools: exposed}}

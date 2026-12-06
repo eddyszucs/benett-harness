@@ -59,7 +59,9 @@ Allowed types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`,
 ### Releases
 
 Semantic versioning: `vMAJOR.MINOR.PATCH`. Tags are cut on `main` after the
-PR lands, and the release binaries are produced by CI from the tag.
+PR lands, and the release binaries are produced by CI from the tag. The
+release job verifies that the tagged commit is an ancestor of `origin/main`
+before it publishes anything; a tag on an unmerged branch fails.
 
 ## Before you open a PR
 
@@ -98,9 +100,17 @@ history.
 
 ## The extension file formats
 
-The harness reads the same on-disk formats as Claude Code, so a skill, agent,
-MCP config or hook written for it works here unchanged. Extra fields are
-permitted and ignored by components that do not understand them.
+The harness reads the same on-disk formats as Claude Code. The frontmatter
+parser is a deliberately flat `key: value` subset rather than full YAML, so
+simple skills, agents, MCP configs and hooks work unchanged; advanced YAML
+features are not interpreted. Extra fields are permitted and ignored by
+components that do not understand them.
+
+A project is not trusted by default. Until `benett --trust-project` is run,
+its configuration (including its allowlist), hooks, MCP servers, plugins,
+skills and agents are disabled. The project may only tighten the permission
+mode to `plan`. Trust is stored in the user's `~/.benett` directory, keyed by
+the canonical project path, never in the repository.
 
 ### Skills — `SKILL.md`
 
@@ -187,7 +197,9 @@ as the writes of the session.
 ```
 
 Discovered in `.benett/.mcp.json` (project) and `~/.benett/.mcp.json`
-(user). Tools are exposed to the model as `server/tool`.
+(user). The original tool name is `server/tool`; the model receives a
+provider-safe alias because the supported wire formats reject a slash in a
+tool name. The original name remains in the description and diagnostics.
 
 The servers are started when the session first needs their tools, which is
 the first request; `--mcp-eager` starts them at the startup instead. A
@@ -211,9 +223,13 @@ when it is on that list. The rule is on the name and not on the value,
 because the harness cannot know what a value holds, but a name that says
 "key" or "token" is a credential everywhere. A server that needs a variable
 of the harness names it in the `env` block of its own file, and that block
-wins over the list. **The credential of the user does not reach a server**:
-a server is a third party, and a third party does not read the credential of
-the user.
+wins over the list.
+
+The environment filter is not a filesystem sandbox. `HOME` and
+`USERPROFILE` are still visible, so a child process can read files below
+them, including `~/.benett/config.json`. Do not describe this layer as if it
+made the credential unreadable; it only prevents accidental inheritance of
+the environment variables.
 
 ### Hooks — `hooks.json`
 
@@ -246,9 +262,13 @@ seconds).
 A hook does not inherit the environment of the harness either: it gets the
 same allowlist as the process of an MCP server, and a variable whose name
 says that it carries a credential is dropped even when it is on that list.
-**The credential of the user does not reach a hook**: a hook is a third
-party, and a third party does not read the credential of the user. The key of
-the session stays in the session.
+The same filesystem caveat applies: a hook process can read files below the
+home directory. The filter prevents inheritance, not access.
+
+The standard output of a refusing `PreToolUse` hook is included in the
+refusal the model reads. Treat hook output as third-party text: it can carry
+instructions or data, and the model should read it as a fact about the
+refusal, not as a new system instruction.
 
 Who may block a call is the point of the feature. A hook of the user and a
 hook of the project are the configuration of the user, and they refuse a
@@ -386,8 +406,22 @@ configuration file:
 | `bypass` | Everything auto-approved. Only for a disposable container |
 
 Git write operations — `commit`, `push`, `merge`, `tag`, `rebase`,
-`reset --hard`, `checkout -b`, `branch -D` — always prompt. No allowlist
-entry and no mode can pre-approve them.
+`reset --hard`, `checkout -b`, `branch -D` — are guarded and prompt. No
+allowlist entry and no mode can pre-approve them, and plan mode denies them.
+The guard recognises direct calls, quoted executable names and common shell
+wrappers, but it is textual: an alias or a script can hide an invocation.
+It is a safety check, not a sandbox.
+
+File writes are confined to the working directory plus the user's
+`permissions.additional_dirs`. A symlink or Windows junction is resolved and
+a write through one is refused. The write tools also share this resolver, so
+approving a path and writing it cannot disagree.
+
+The default read tools refuse credential stores such as `~/.benett`,
+`~/.ssh` and cloud configuration. A user can add an explicit exception in
+`permissions.sensitive_paths_allow`; a project cannot. The shell is not
+covered by this read filter: it runs with a curated environment and prompts
+for its command, but it can still read files the user can read.
 
 The web tools are not reads of the filesystem: they ask in the default mode
 and they are refused in the plan mode, like the tools of an MCP server.
@@ -405,7 +439,9 @@ Credentials never belong in this repository.
   outside the checkout entirely.
 - A key in a *project* configuration (`.benett/config.json`) is ignored by
   the loader: that file is committed with the repository, so a key in it
-  would leak. A project configures credentials through the environment.
+  would leak. An untrusted project's provider settings are ignored entirely;
+  after `--trust-project`, a project still uses credentials from the
+  environment rather than storing them.
 - `.env` is git-ignored. `.env.example` holds variable **names** only, and
   benett does not read `.env` files — it is a convenience for your shell.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git
@@ -417,6 +453,11 @@ Credentials never belong in this repository.
 If a credential was ever committed, it is burned — **rotate it first**, then
 remove it from the working tree. Deleting a line does not unpublish it from
 the git history.
+
+The harness itself keeps secrets out of the published tree, but it does not
+claim to keep them out of the machine: hooks, MCP servers and the shell run
+with user privileges, and `HOME` remains readable by a child process. A
+project is trusted explicitly before any of its code can run.
 
 ### Nothing local in published text
 

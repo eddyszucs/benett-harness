@@ -113,7 +113,7 @@ func (m *model) approvalBox(width int) []string {
 		content = append(content, m.theme.dim.Render(line))
 	}
 
-	if note := strings.TrimSpace(call.Note); note != "" {
+	if note := strings.TrimSpace(stripControlSequences(call.Note)); note != "" {
 		content = append(content, "")
 		content = append(content, m.theme.failure.Render(note))
 	}
@@ -123,6 +123,16 @@ func (m *model) approvalBox(width int) []string {
 		for _, line := range preview {
 			content = append(content, m.theme.dim.Render(line))
 		}
+	}
+
+	// The keys are part of the decision, so they must stay on screen. A
+	// call with a large argument is shortened before the keys are added.
+	limit := m.height - 8
+	if limit < 3 {
+		limit = 3
+	}
+	if len(content) > limit {
+		content = append(content[:limit], m.theme.dim.Render("… [approval shortened]"))
 	}
 
 	content = append(content, "")
@@ -166,6 +176,9 @@ func previewLines(preview string, limit int) []string {
 	if len(lines) > limit {
 		lines = append(lines[:limit:limit], fmt.Sprintf("… [%d more lines]", len(lines)-limit))
 	}
+	for i, line := range lines {
+		lines[i] = stripControlSequences(line)
+	}
 	return lines
 }
 
@@ -200,9 +213,24 @@ func argLines(args map[string]any) []string {
 
 	out := make([]string, 0, len(ordered))
 	for _, key := range ordered {
-		out = append(out, fmt.Sprintf("%s: %v", key, args[key]))
+		out = append(out, fmt.Sprintf("%s: %s", stripControlSequences(key), argValue(key, args[key])))
 	}
 	return out
+}
+
+// argValue renders one approval argument without dumping a whole file or
+// patch into the modal. The preview is the place for the change itself.
+func argValue(key string, value any) string {
+	if key == "content" || key == "patch" {
+		text := fmt.Sprint(value)
+		return fmt.Sprintf("<%d bytes; see the preview>", len(text))
+	}
+	text := stripControlSequences(fmt.Sprint(value))
+	const maxArg = 240
+	if len(text) > maxArg {
+		text = truncateEnd(text, maxArg) + fmt.Sprintf(" [%d bytes]", len(text))
+	}
+	return text
 }
 
 // boxLines renders a bordered box around the given content.

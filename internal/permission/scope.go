@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"net"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -127,7 +128,7 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 			target := scopeTarget{raw: value}
 			switch spec.kind {
 			case scopePath:
-				target.resolved = p.absPath(value)
+				target.resolved = p.absPath(value, editTools[call.Name])
 			case scopeOrigin:
 				// The scope of a fetch is the origin of the URL and
 				// not the URL: a rule that named the whole address
@@ -171,7 +172,19 @@ func originOf(raw string) string {
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return ""
 	}
-	return parsed.Scheme + "://" + parsed.Host
+
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
 }
 
 // stringValues reads an argument that carries one target or a list of
@@ -214,7 +227,7 @@ func (p *Policy) patchScope(spec toolScope, call ToolCall) callScope {
 
 	targets := make([]scopeTarget, 0, len(paths))
 	for _, path := range paths {
-		targets = append(targets, scopeTarget{raw: path, resolved: p.absPath(path)})
+		targets = append(targets, scopeTarget{raw: path, resolved: p.absPath(path, true)})
 	}
 	return callScope{known: true, kind: spec.kind, targets: targets}
 }
@@ -242,10 +255,28 @@ func patchTargets(patch string) []string {
 // absPath resolves a path against the working directory.
 //
 // A relative path is relative to the session's working directory, not to
-// wherever the process happens to run.
-func (p *Policy) absPath(path string) string {
+// wherever the process happens to run. When a workspace resolver is
+// configured, a write target is canonicalized and a final symlink or
+// reparse point is refused. A read target is canonicalized without being
+// confined, because reads are allowed outside the working directory.
+func (p *Policy) absPath(path string, write bool) string {
 	if path == "" {
 		return ""
+	}
+
+	if p.workspace != nil {
+		if write {
+			resolved, _, err := p.workspace.ResolveWriteTarget(path)
+			if err != nil {
+				return ""
+			}
+			return resolved
+		}
+		resolved, err := p.workspace.Resolve(path)
+		if err != nil {
+			return ""
+		}
+		return resolved
 	}
 
 	abs := path
@@ -275,6 +306,12 @@ func (p *Policy) covers(rule Rule, call ToolCall, scope callScope) bool {
 		return false
 	}
 	for _, target := range scope.targets {
+		if scope.kind == scopeCommand {
+			if !matchCommandAll(rule.Pattern, target.raw) {
+				return false
+			}
+			continue
+		}
 		if !p.patternMatches(rule.Pattern, scope.kind, target) {
 			return false
 		}
@@ -299,6 +336,12 @@ func (p *Policy) denies(rule Rule, call ToolCall, scope callScope) bool {
 		return true
 	}
 	for _, target := range scope.targets {
+		if scope.kind == scopeCommand {
+			if matchCommandAny(rule.Pattern, target.raw) {
+				return true
+			}
+			continue
+		}
 		if p.patternMatches(rule.Pattern, scope.kind, target) {
 			return true
 		}

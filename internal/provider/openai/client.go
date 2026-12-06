@@ -40,6 +40,9 @@ const (
 	// arguments can be large and the default scanner limit (64 KiB) is
 	// not enough.
 	maxEventBytes = 1 << 20
+
+	// maxResponseBytes bounds a non-streaming response.
+	maxResponseBytes = 16 << 20
 )
 
 // Client calls an OpenAI-compatible chat completions endpoint.
@@ -117,9 +120,12 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 			}
 			return c.statusError(status, raw)
 		}
-		raw, err := io.ReadAll(body)
+		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 		if err != nil {
 			return fmt.Errorf("openai: read response: %w", err)
+		}
+		if len(raw) > maxResponseBytes {
+			return fmt.Errorf("openai: the response is larger than the %d-byte limit", maxResponseBytes)
 		}
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			return fmt.Errorf("openai: decode response: %w", err)
@@ -137,35 +143,72 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 // The returned response holds the same content blocks Complete would
 // return, so a caller may use either path.
 func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider.EventSink) (*provider.Response, error) {
-	payload, err := c.buildRequest(req, true)
+	payload, err := c.buildRequestWithUsage(req, true, true)
 	if err != nil {
 		return nil, err
 	}
 
-	var streamed *provider.Response
-	err = c.post(ctx, payload, true, func(status int, body io.Reader) error {
-		if status < 200 || status >= 300 {
-			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
-			if err != nil {
-				return fmt.Errorf("openai: read response: %w", err)
+	run := func(payload []byte) (*provider.Response, error) {
+		var streamed *provider.Response
+		err := c.post(ctx, payload, true, func(status int, body io.Reader) error {
+			if status < 200 || status >= 300 {
+				raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
+				if err != nil {
+					return fmt.Errorf("openai: read response: %w", err)
+				}
+				return c.statusError(status, raw)
 			}
-			return c.statusError(status, raw)
+			resp, err := c.readStream(ctx, body, sink)
+			if err != nil {
+				return err
+			}
+			streamed = resp
+			return nil
+		})
+		return streamed, err
+	}
+
+	resp, err := run(payload)
+	if err != nil && looksLikeStreamOptionsRefusal(err) {
+		// Some OpenAI-compatible gateways reject stream_options. Retry
+		// once without it; the response is still valid, but the context
+		// measurement is unavailable and must not be presented as zero.
+		payload, buildErr := c.buildRequestWithUsage(req, true, false)
+		if buildErr != nil {
+			return nil, buildErr
 		}
-		resp, err := c.readStream(ctx, body, sink)
-		if err != nil {
-			return err
+		resp, err = run(payload)
+		if err == nil && resp != nil {
+			resp.Usage.Unmeasured = true
 		}
-		streamed = resp
-		return nil
-	})
+	}
 	if err != nil {
 		return nil, err
 	}
-	return streamed, nil
+	return resp, nil
+}
+
+// looksLikeStreamOptionsRefusal reports whether an error names the optional
+// usage request. It is intentionally narrow: an unrelated 400 must not turn
+// into a retry.
+func looksLikeStreamOptionsRefusal(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "stream_options") || strings.Contains(text, "include_usage")
 }
 
 // buildRequest encodes a provider request in the OpenAI wire format.
 func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error) {
+	return c.buildRequestWithUsage(req, stream, stream)
+}
+
+// buildRequestWithUsage builds a request and optionally asks for streamed
+// usage. The option is separate so a gateway that rejects it can be retried
+// once without it.
+func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsage bool) ([]byte, error) {
+	if err := provider.ValidateTools(req.Tools); err != nil {
+		return nil, fmt.Errorf("openai: %w", err)
+	}
+
 	messages, err := buildMessages(req)
 	if err != nil {
 		return nil, err
@@ -179,6 +222,9 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		Temperature: req.Temperature,
 		Stop:        req.StopSequences,
 		Stream:      stream,
+	}
+	if stream && includeUsage {
+		wire.StreamOptions = &wireStreamOptions{IncludeUsage: true}
 	}
 
 	payload, err := json.Marshal(wire)
@@ -211,7 +257,9 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming bool, fn fu
 			return fmt.Errorf("openai: build request: %w", err)
 		}
 		httpReq.Header.Set("content-type", "application/json")
-		httpReq.Header.Set("authorization", "Bearer "+c.apiKey)
+		if c.apiKey != "" {
+			httpReq.Header.Set("authorization", "Bearer "+c.apiKey)
+		}
 
 		client := c.completeClient
 		if streaming {
@@ -503,6 +551,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	calls := map[int]*streamToolCall{}
 	var order []int
 	stopReason := ""
+	done := false
 	usage := provider.Usage{}
 
 	callAt := func(index int) *streamToolCall {
@@ -531,12 +580,16 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 			continue
 		}
 		if data == "[DONE]" {
+			done = true
 			break
 		}
 
 		var chunk wireChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return nil, fmt.Errorf("openai: decode stream chunk: %w", err)
+		}
+		if chunk.Error != nil {
+			return nil, fmt.Errorf("openai: stream failed: %s", chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
 			usage = provider.Usage{
@@ -581,6 +634,9 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("openai: read stream: %w", err)
+	}
+	if !done && stopReason == "" {
+		return nil, fmt.Errorf("openai: the stream ended without a completion signal")
 	}
 
 	// A stream that ends without a finish reason still carries complete

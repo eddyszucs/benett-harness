@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -22,6 +23,14 @@ import (
 
 // DefaultMaxTurns caps how many model round-trips one request may take.
 const DefaultMaxTurns = 25
+
+// The bounds of a tool result before it reaches the model or the transcript.
+const (
+	// DefaultMaxToolResultBytes is the ordinary cap.
+	DefaultMaxToolResultBytes = 256 * 1024
+	// MaxToolResultBytes is the largest value a configuration may set.
+	MaxToolResultBytes = 4 * 1024 * 1024
+)
 
 // stopReasonPauseTurn is the stop reason of a provider that paused its own
 // loop.
@@ -128,6 +137,10 @@ type Options struct {
 	// compaction. Zero means DefaultKeepTail.
 	KeepTail int
 
+	// MaxToolResultBytes caps one tool result. Zero means the built-in
+	// default; an absurd value is capped at the maximum.
+	MaxToolResultBytes int
+
 	// CompactionPrompt is the file that replaces the built-in
 	// compaction prompt. Empty means the built-in one.
 	CompactionPrompt string
@@ -214,6 +227,7 @@ type Loop struct {
 	threshold        float64
 	keepTail         int
 	minGrowth        int
+	maxResultBytes   int
 	compactionPrompt string
 
 	messages []provider.Message
@@ -227,6 +241,9 @@ type Loop struct {
 	// already asked. The question is asked once per session.
 	serverSearchAllowed bool
 	serverSearchDecided bool
+
+	// usageWarned says the unmeasured-usage remark was already reported.
+	usageWarned bool
 }
 
 // New returns a Loop.
@@ -244,6 +261,14 @@ func New(opts Options) *Loop {
 	keepTail := opts.KeepTail
 	if keepTail <= 0 {
 		keepTail = DefaultKeepTail
+	}
+
+	maxResultBytes := opts.MaxToolResultBytes
+	if maxResultBytes <= 0 {
+		maxResultBytes = DefaultMaxToolResultBytes
+	}
+	if maxResultBytes > MaxToolResultBytes {
+		maxResultBytes = MaxToolResultBytes
 	}
 
 	l := &Loop{
@@ -269,6 +294,7 @@ func New(opts Options) *Loop {
 		threshold:        threshold,
 		keepTail:         keepTail,
 		minGrowth:        opts.ContextWindow / 10,
+		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
 	}
 
@@ -295,6 +321,7 @@ func New(opts Options) *Loop {
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
+		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
 		systemBlocks:     opts.SubagentBlocks,
 		hooks:            opts.Hooks,
@@ -544,10 +571,20 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		if err != nil {
 			return nil, err
 		}
+		if resp == nil {
+			return nil, fmt.Errorf("the provider returned no response")
+		}
 
 		l.usage.InputTokens += resp.Usage.TotalInputTokens()
 		l.usage.OutputTokens += resp.Usage.OutputTokens
-		l.contextTokens = resp.Usage.TotalInputTokens()
+		if resp.Usage.Unmeasured {
+			if !l.usageWarned {
+				l.usageWarned = true
+				l.notice("the provider did not report token usage; context measurement and compaction are unavailable for this session")
+			}
+		} else {
+			l.contextTokens = resp.Usage.TotalInputTokens()
+		}
 
 		content := normalizeContent(resp.Content)
 		if len(content) > 0 {
@@ -573,6 +610,9 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		}
 
 		calls := resp.ToolCalls()
+		if len(content) == 0 && len(calls) == 0 && resp.StopReason != stopReasonPauseTurn {
+			return nil, fmt.Errorf("the provider returned an empty response")
+		}
 		if len(calls) == 0 {
 			if resp.StopReason == stopReasonPauseTurn {
 				// The provider paused its own loop: it used up
@@ -683,10 +723,19 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			return nil, err
 		}
 
+		// The hooks and the permission layer use the documented tool
+		// name. The model may call a provider-safe alias for an MCP tool,
+		// while a project writes its rules and matchers against
+		// "server/tool".
+		hookCall := call
+		if tool, ok := l.tools.Get(call.Name); ok {
+			hookCall.Name = tools.PermissionName(tool)
+		}
+
 		// The PreToolUse hooks run before the permission check: a hook
 		// that refuses the call must not make the user answer a question
 		// about a call that is not going to happen.
-		outcomes := l.fire(ctx, hooks.EventPreToolUse, call, "")
+		outcomes := l.fire(ctx, hooks.EventPreToolUse, hookCall, "")
 
 		if refusal := blockRefusal(outcomes); refusal != nil {
 			l.notice(fmt.Sprintf("the %s hook of %s refused the call to %s",
@@ -726,7 +775,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 
 		output, err := l.runTool(ctx, call)
 		if err != nil {
-			l.fire(ctx, hooks.EventPostToolUseFailure, call, err.Error())
+			l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, err.Error())
 			result := l.result(call, err.Error(), true)
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
@@ -735,7 +784,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			continue
 		}
 
-		l.fire(ctx, hooks.EventPostToolUse, call, output)
+		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
 		result := l.result(call, output, false)
 		if err := l.recordToolResult(call, result); err != nil {
@@ -776,7 +825,11 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		return verdict{Decision: permission.Allow}, nil
 	}
 
-	toolCall := permission.ToolCall{Name: call.Name, Args: call.Input, Note: request.Note}
+	policyName := call.Name
+	if tool, ok := l.tools.Get(call.Name); ok {
+		policyName = tools.PermissionName(tool)
+	}
+	toolCall := permission.ToolCall{Name: policyName, Args: call.Input, Note: request.Note}
 
 	decision, err := l.permission.Decide(ctx, toolCall)
 	if err != nil {
@@ -861,7 +914,7 @@ func (l *Loop) suggestion(name string) string {
 	}
 
 	for _, tool := range l.tools.List() {
-		if strings.HasSuffix(tool.Name(), "/"+name) {
+		if strings.HasSuffix(tools.DisplayName(tool), "/"+name) {
 			return fmt.Sprintf("; the tool is called %q", tool.Name())
 		}
 	}
@@ -870,6 +923,11 @@ func (l *Loop) suggestion(name string) string {
 
 // result builds the tool result message for a call.
 func (l *Loop) result(call provider.Content, output string, isError bool) provider.Message {
+	// A tool result is the most likely path for a credential to reach the
+	// model: a shell command, a fetched page or a file read can carry one.
+	// Redact and bound it before the sink, the conversation and the
+	// transcript see it.
+	output = boundToolResult(session.Redact(output), l.maxResultBytes)
 	if l.sink != nil {
 		l.sink.ToolResult(call.ID, call.Name, output, isError)
 	}
@@ -883,6 +941,20 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 			IsError:   isError,
 		}},
 	}
+}
+
+// boundToolResult caps a tool result and announces the cut. The cut is made
+// on a valid UTF-8 boundary so a provider does not receive a broken rune.
+func boundToolResult(output string, limit int) string {
+	if limit <= 0 || len(output) <= limit {
+		return output
+	}
+	kept := output[:limit]
+	for len(kept) > 0 && !utf8.ValidString(kept) {
+		kept = kept[:len(kept)-1]
+	}
+	dropped := len(output) - len(kept)
+	return kept + fmt.Sprintf("\n… [truncated %d bytes]", dropped)
 }
 
 // recordToolResult records the outcome of a tool call.

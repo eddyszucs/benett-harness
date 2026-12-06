@@ -6,13 +6,19 @@ package openai
 
 // wireRequest is the body of a chat completion request.
 type wireRequest struct {
-	Model       string        `json:"model"`
-	Messages    []wireMessage `json:"messages"`
-	Tools       []wireTool    `json:"tools,omitempty"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Temperature *float64      `json:"temperature,omitempty"`
-	Stop        []string      `json:"stop,omitempty"`
-	Stream      bool          `json:"stream,omitempty"`
+	Model         string             `json:"model"`
+	Messages      []wireMessage      `json:"messages"`
+	Tools         []wireTool         `json:"tools,omitempty"`
+	MaxTokens     int                `json:"max_tokens,omitempty"`
+	Temperature   *float64           `json:"temperature,omitempty"`
+	Stop          []string           `json:"stop,omitempty"`
+	Stream        bool               `json:"stream,omitempty"`
+	StreamOptions *wireStreamOptions `json:"stream_options,omitempty"`
+}
+
+// wireStreamOptions asks the server to include usage in the final chunk.
+type wireStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 // wireMessage is one chat message.
@@ -82,6 +88,13 @@ type wireUsage struct {
 type wireChunk struct {
 	Choices []wireChunkChoice `json:"choices"`
 	Usage   *wireUsage        `json:"usage"`
+	Error   *wireError        `json:"error"`
+}
+
+// wireError is an error payload a gateway may send in a stream chunk.
+type wireError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
 }
 
 // wireChunkChoice is one candidate of a streamed chunk.

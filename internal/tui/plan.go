@@ -167,7 +167,13 @@ func (m *model) planBox(width int) []string {
 	content := []string{m.theme.boxTitle.Render("Plan")}
 
 	for _, line := range state.visible() {
-		content = append(content, m.theme.dim.Render(truncateEnd(line, width-4)))
+		line = stripControlSequences(line)
+		for _, wrapped := range wrapText(line, width-4) {
+			content = append(content, m.theme.dim.Render(wrapped))
+		}
+	}
+	if limit := state.height + 1; len(content) > limit {
+		content = append(content[:limit], m.theme.dim.Render("… [plan shortened]"))
 	}
 
 	if !state.atEnd() {

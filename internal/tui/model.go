@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -55,6 +56,11 @@ type Options struct {
 	// when the session has to be compacted.
 	ContextWindow int
 
+	// ProjectTrust says whether the project configuration and executable
+	// components are trusted. It is shown in the status bar because it
+	// changes what the session can use.
+	ProjectTrust string
+
 	// SessionID is the identifier of the session. It is what --resume
 	// takes, so the status bar shows it.
 	SessionID string
@@ -62,6 +68,18 @@ type Options struct {
 	// Usage is the token accounting of the session so far. A resumed
 	// session starts with what the previous part of it cost.
 	Usage provider.Usage
+
+	// History is the conversation restored from a transcript. It is
+	// rendered before the first new event.
+	History []provider.Message
+
+	// Notices are startup remarks to show in the conversation, such as a
+	// truncated transcript or an untrusted project.
+	Notices []string
+
+	// RuntimeNotices carries hook and MCP failures that happen while the
+	// session runs. It may be nil.
+	RuntimeNotices <-chan string
 
 	// Preview renders what a tool call would change, so the approval
 	// modal can show the change and not only the arguments. It may be
@@ -136,13 +154,31 @@ func Run(ctx context.Context, opts Options) error {
 	opts.Loop.SetSink(m.sink)
 	opts.Loop.SetApprover(m.approver)
 
-	if _, err := p.Run(); err != nil {
-		m.stop()
-		return fmt.Errorf("tui: %w", err)
-	}
-
+	_, runErr := p.Run()
 	m.stop()
+	if !m.waitForRun(5 * time.Second) {
+		return fmt.Errorf("tui: the run did not stop after the session ended")
+	}
+	if runErr != nil {
+		return fmt.Errorf("tui: %w", runErr)
+	}
 	return nil
+}
+
+// waitForRun waits for the agent goroutine to return after cancellation.
+// The session closes its transcript only after this wait.
+func (m *model) waitForRun(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		m.runWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // The messages the event sink turns the events of a run into.
@@ -217,6 +253,12 @@ type (
 		name string
 		err  error
 	}
+
+	// runtimeNoticeMsg is a hook or MCP failure from the running session.
+	runtimeNoticeMsg struct{ text string }
+
+	// runtimeNoticesClosed ends the notice reader.
+	runtimeNoticesClosed struct{}
 )
 
 // eventSink carries the events of a run into the Bubble Tea event loop.
@@ -340,18 +382,27 @@ type model struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	stopOnce sync.Once
+	runWG    sync.WaitGroup
 
 	running bool
 	usage   provider.Usage
 	// contextTokens is the measured size of the context: the input size
 	// the provider reported for the last call.
 	contextTokens int
-	width         int
-	height        int
-	scroll        int
-	lines         int
-	help          bool
-	approval      *approvalRequestMsg
+	// contextUnmeasured says that the provider did not report usage. A
+	// measured zero and an unknown size are different facts.
+	contextUnmeasured bool
+	width             int
+	height            int
+	scroll            int
+	lines             int
+	cache             []string
+	cacheWidth        int
+	cacheRevision     int
+	cacheReady        bool
+	help              bool
+	helpScroll        int
+	approval          *approvalRequestMsg
 	// approvalPreview is what the pending call would change.
 	approvalPreview string
 
@@ -385,6 +436,11 @@ func newModel(ctx context.Context, opts Options) *model {
 		height:   defaultHeight,
 	}
 
+	m.conv.restore(opts.History)
+	for _, notice := range opts.Notices {
+		m.conv.addNote(notice)
+	}
+
 	// The prompt holds the keyboard from the start.
 	m.input.ta.Focus()
 
@@ -393,7 +449,21 @@ func newModel(ctx context.Context, opts Options) *model {
 
 // Init starts the event reader and the spinner.
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(m.waitForEvent(), m.spin.Tick, m.input.focus())
+	return tea.Batch(m.waitForEvent(), m.waitForRuntimeNotice(), m.input.focus())
+}
+
+// waitForRuntimeNotice reads one runtime report from the session.
+func (m *model) waitForRuntimeNotice() tea.Cmd {
+	if m.opts.RuntimeNotices == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		text, ok := <-m.opts.RuntimeNotices
+		if !ok {
+			return runtimeNoticesClosed{}
+		}
+		return runtimeNoticeMsg{text: text}
+	}
 }
 
 // waitForEvent reads the next event of the run.
@@ -464,8 +534,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tokenUsageMsg:
 		// The whole input of the call is the size of the context it
 		// carried, so the status bar shows a measurement and not a
-		// guess.
-		m.contextTokens = msg.usage.TotalInputTokens()
+		// guess. An unmeasured response is not a zero-sized context.
+		if msg.usage.Unmeasured {
+			m.contextUnmeasured = true
+		} else {
+			m.contextUnmeasured = false
+			m.contextTokens = msg.usage.TotalInputTokens()
+		}
 		m.usage.InputTokens += msg.usage.TotalInputTokens()
 		m.usage.OutputTokens += msg.usage.OutputTokens
 		return m, m.waitForEvent()
@@ -510,6 +585,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, m.waitForEvent()
 
+	case runtimeNoticeMsg:
+		m.conv.addNote(msg.text)
+		m.scroll = 0
+		return m, m.waitForRuntimeNotice()
+
+	case runtimeNoticesClosed:
+		return m, nil
+
 	case approvalRequestMsg:
 		if !m.running {
 			// The run is over, so the question is stale: it is
@@ -534,6 +617,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
+		if !m.running {
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
@@ -560,6 +646,20 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "esc", "?":
 			m.help = false
+			m.helpScroll = 0
+		case "up":
+			if m.helpScroll > 0 {
+				m.helpScroll--
+			}
+		case "down":
+			m.helpScroll++
+		case "pgup":
+			m.helpScroll -= max(1, m.availableHeight())
+			if m.helpScroll < 0 {
+				m.helpScroll = 0
+			}
+		case "pgdown":
+			m.helpScroll += max(1, m.availableHeight())
 		}
 		return m, nil
 	}
@@ -598,12 +698,23 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.scroll = 0
 			return m, nil
 
+		case ActionCancel:
+			if m.running {
+				if m.cancel != nil {
+					m.cancel()
+				}
+				m.conv.addNote("the request was canceled")
+				return m, nil
+			}
+			// Not running: escape belongs to the prompt editor.
+
 		case ActionHelp:
 			// The help is opened with a question mark, but only
 			// when the prompt is empty: otherwise the question mark
 			// belongs to the request.
 			if m.input.empty() {
 				m.help = true
+				m.helpScroll = 0
 				return m, nil
 			}
 
@@ -680,7 +791,9 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	m.cancel = cancel
 
 	prompt := text
+	m.runWG.Add(1)
 	go func() {
+		defer m.runWG.Done()
 		resp, err := m.opts.Loop.Run(ctx, prompt)
 		if err != nil {
 			m.sink.Error(err)
@@ -689,7 +802,7 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		m.sink.finish(resp)
 	}()
 
-	return m, m.waitForEvent()
+	return m, tea.Batch(m.waitForEvent(), m.spin.Tick)
 }
 
 // todos returns the task list of the model.
@@ -768,7 +881,18 @@ func (m *model) View() string {
 	// the steps of the work while it happens.
 	tasks := m.todoPanel(width)
 
-	lines := m.conv.render(width, m.spin.View())
+	var lines []string
+	if !m.running && m.cacheReady && m.cacheWidth == width && m.cacheRevision == m.conv.revision {
+		lines = m.cache
+	} else {
+		lines = m.conv.render(width, m.spin.View())
+		if !m.running {
+			m.cache = lines
+			m.cacheWidth = width
+			m.cacheRevision = m.conv.revision
+			m.cacheReady = true
+		}
+	}
 	if len(lines) == 0 {
 		// The greeting has to fit the terminal: a line that is too
 		// wide is cut by the renderer, and the cut text is gone.
@@ -788,7 +912,7 @@ func (m *model) View() string {
 	case m.plan != nil:
 		lines = overlay(lines, m.planBox(width))
 	case m.help:
-		lines = overlay(lines, m.helpBox(width))
+		lines = overlay(lines, m.scrolledHelp(width))
 	}
 
 	out := make([]string, 0, height)
@@ -817,7 +941,7 @@ func (m *model) skillHint(width int) []string {
 	var names []string
 	for _, skill := range m.opts.Skills {
 		if strings.HasPrefix(skill.Name, name) {
-			names = append(names, "/"+skill.Name)
+			names = append(names, "/"+stripControlSequences(skill.Name))
 		}
 	}
 	if len(names) == 0 {
@@ -867,10 +991,10 @@ func (m *model) inputLines(height int) []string {
 func (m *model) statusLine(width int) string {
 	head := make([]string, 0, 4)
 	if m.opts.Model != "" {
-		head = append(head, m.opts.Model)
+		head = append(head, stripControlSequences(m.opts.Model))
 	}
 	if dir := shortenPath(m.opts.WorkDir); dir != "" {
-		head = append(head, dir)
+		head = append(head, stripControlSequences(dir))
 	}
 	if m.running {
 		head = append(head, m.spin.View()+" running")
@@ -888,15 +1012,22 @@ func (m *model) statusLine(width int) string {
 	// important, because they are dropped from the end when the
 	// terminal is too narrow: the measurement of the context and the
 	// spend of the session survive longer than the branch does.
-	optional := make([]string, 0, 4)
+	optional := make([]string, 0, 5)
+	if m.opts.ProjectTrust != "" {
+		optional = append(optional, stripControlSequences(m.opts.ProjectTrust))
+	}
 	if m.opts.SessionID != "" {
-		optional = append(optional, "session "+m.opts.SessionID)
+		optional = append(optional, "session "+stripControlSequences(m.opts.SessionID))
 	}
 	if m.opts.Branch != "" {
-		optional = append(optional, m.opts.Branch)
+		optional = append(optional, stripControlSequences(m.opts.Branch))
 	}
 	if m.opts.ContextWindow > 0 {
-		optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.opts.ContextWindow))
+		if m.contextUnmeasured {
+			optional = append(optional, "ctx ?/"+formatContextWindow(m.opts.ContextWindow))
+		} else {
+			optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.opts.ContextWindow))
+		}
 	}
 	if summary := todoSummary(m.todos()); summary != "" {
 		optional = append(optional, "tasks "+summary)
@@ -976,7 +1107,8 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Skills"))
 		for _, skill := range m.opts.Skills {
-			content = append(content, m.theme.accent.Render("/"+skill.Name)+"  "+m.theme.dim.Render(skill.Description))
+			content = append(content, m.theme.accent.Render("/"+stripControlSequences(skill.Name))+"  "+
+				m.theme.dim.Render(stripControlSequences(skill.Description)))
 		}
 	}
 
@@ -986,7 +1118,8 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Subagents"))
 		for _, agent := range m.opts.Subagents {
-			content = append(content, m.theme.accent.Render(agent.Name)+"  "+m.theme.dim.Render(agent.Description))
+			content = append(content, m.theme.accent.Render(stripControlSequences(agent.Name))+"  "+
+				m.theme.dim.Render(stripControlSequences(agent.Description)))
 		}
 	}
 
@@ -1000,8 +1133,13 @@ func (m *model) helpBox(width int) []string {
 			content = append(content, m.theme.boxTitle.Render("MCP servers"))
 			for _, session := range sessions {
 				content = append(content,
-					m.theme.accent.Render(session.Name)+"  "+
-						m.theme.dim.Render(fmt.Sprintf("%d tools, protocol %s", session.Tools, session.Version)))
+					m.theme.accent.Render(stripControlSequences(session.Name))+"  "+
+						m.theme.dim.Render(stripControlSequences(fmt.Sprintf(
+							"%d tools, protocol %s", session.Tools, session.Version))))
+				if instructions := stripControlSequences(session.Instructions); instructions != "" {
+					content = append(content,
+						m.theme.dim.Render("  instructions: "+truncateEnd(instructions, max(8, width-18))))
+				}
 			}
 		}
 	}
@@ -1013,20 +1151,42 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Plugins"))
 		for _, plugin := range m.opts.Plugins {
-			name := plugin.Name
+			name := stripControlSequences(plugin.Name)
 			if plugin.Version != "" {
-				name += " " + plugin.Version
+				name += " " + stripControlSequences(plugin.Version)
 			}
 			if plugin.Disabled {
 				content = append(content, m.theme.dim.Render(name+" (disabled)"))
 				continue
 			}
 			content = append(content,
-				m.theme.accent.Render(name)+"  "+m.theme.dim.Render(pluginDescription(plugin)))
+				m.theme.accent.Render(name)+"  "+m.theme.dim.Render(stripControlSequences(pluginDescription(plugin))))
 		}
 	}
 
 	return boxLines(m.theme.box, content, width)
+}
+
+// scrolledHelp clips the help box to the terminal and applies the help
+// scroll. The border is allowed to disappear while scrolling; the content
+// remains readable.
+func (m *model) scrolledHelp(width int) []string {
+	box := m.helpBox(width)
+	limit := m.height - 2
+	if limit < 3 {
+		limit = 3
+	}
+	if len(box) <= limit {
+		return box
+	}
+	maxScroll := len(box) - limit
+	if m.helpScroll > maxScroll {
+		m.helpScroll = maxScroll
+	}
+	if m.helpScroll < 0 {
+		m.helpScroll = 0
+	}
+	return box[m.helpScroll : m.helpScroll+limit]
 }
 
 // pluginDescription renders what a plugin contributes to the session.

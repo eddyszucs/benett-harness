@@ -8,10 +8,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -30,7 +33,9 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/eddyszucs/benett-harness/internal/tools"
+	"github.com/eddyszucs/benett-harness/internal/trust"
 	"github.com/eddyszucs/benett-harness/internal/tui"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // DefaultShellTimeout is the timeout of the shell tool when the
@@ -67,12 +72,49 @@ type Options struct {
 	// MCPEager starts the MCP servers at the startup of the session
 	// instead of when the session first needs their tools.
 	MCPEager bool
+
+	// TrustProject is the explicit user decision to trust the project's
+	// configuration, hooks, MCP servers, plugins, skills and agents. It is
+	// set by the command line flag, never by a project file.
+	TrustProject bool
+
+	// TrustedProject reports the effective trust decision to Build. It is
+	// set by Run after consulting the user trust store.
+	TrustedProject bool
+
+	// Quiet suppresses tool results in the headless output, leaving the
+	// model's answer on stdout. It is opt-in; the default text contract is
+	// unchanged.
+	Quiet bool
 }
 
 // Run executes a benett session.
 func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// Trust is a user decision. The project cannot create or alter its own
+	// trust entry, and an explicit flag only ever grants trust for the
+	// directory that was named on the command line.
+	paths, err := config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+	if err := restoreResumeWorkDir(&opts, paths); err != nil {
+		return err
+	}
+	paths, err = config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+	trustStore := trust.NewStore(paths.UserDir)
+	opts.TrustedProject = opts.TrustedProject || trustStore.IsTrusted(paths.WorkDir)
+	if opts.TrustProject {
+		if err := trustStore.Trust(paths.WorkDir); err != nil {
+			return fmt.Errorf("trust the project: %w", err)
+		}
+		opts.TrustedProject = true
+	}
 
 	// The session runs in the directory it declares. The tools resolve a
 	// relative path against the working directory of the process and the
@@ -88,6 +130,29 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		return err
 	}
 
+	// Every session-owned resource is closed on every path, including a
+	// failure after Build. The defers are registered before the first
+	// operation that can fail.
+	defer func() {
+		reason := "completed"
+		if err != nil {
+			reason = "failed"
+		}
+		if closeErr := sess.Close(reason); closeErr != nil {
+			fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
+		}
+	}()
+	defer func() {
+		if closeErr := sess.MCP.Close(); closeErr != nil {
+			fmt.Fprintf(stderr, "benett: close the MCP servers: %v\n", closeErr)
+		}
+	}()
+	defer func() {
+		if closeErr := sess.Shell.Close(); closeErr != nil {
+			fmt.Fprintf(stderr, "benett: close the shell jobs: %v\n", closeErr)
+		}
+	}()
+
 	// The transcripts of the old sessions are removed here, and the
 	// count is reported: deleting the memory of a session is not
 	// something that happens quietly.
@@ -96,6 +161,13 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: %v\n", err)
 	} else if pruned > 0 {
 		fmt.Fprintf(stderr, "benett: removed %d old session transcripts\n", pruned)
+	}
+
+	// The warnings collected by Build include project settings that were
+	// ignored because the project is not trusted. They must be visible:
+	// a project component that is silently absent is a trap.
+	for _, warning := range sess.Warnings {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
 	}
 
 	// A skill that did not load is a skill the user believes in and
@@ -131,11 +203,29 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		fmt.Fprintf(stderr, "benett: %v\n", warning)
 	}
 
+	// Runtime reports of hooks and MCP servers belong in the conversation
+	// in the interactive session; raw stderr would land behind the
+	// alternate screen. Headless mode keeps them on stderr.
+	var runtimeNotices chan string
+	report := func(failure error) {
+		fmt.Fprintf(stderr, "benett: %v\n", failure)
+	}
+	if opts.Print == "" {
+		runtimeNotices = make(chan string, 16)
+		defer close(runtimeNotices)
+		report = func(failure error) {
+			select {
+			case runtimeNotices <- failure.Error():
+			default:
+				// A broken third party must not block on a full notice
+				// buffer; the startup warnings still carry the failure.
+			}
+		}
+	}
+
 	// A hook that fails while it runs is reported as it happens: the user
 	// has to know that a check of the session did not happen.
-	sess.Hooks.SetReport(func(failure error) {
-		fmt.Fprintf(stderr, "benett: %v\n", failure)
-	})
+	sess.Hooks.SetReport(report)
 
 	// The hooks of the session start with the session: they run before
 	// the first request.
@@ -144,9 +234,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	// A server that does not come up is reported as it happens, wherever
 	// it happens: the user has to know that a tool the model may ask for
 	// is not there.
-	sess.MCP.SetReport(func(failure error) {
-		fmt.Fprintf(stderr, "benett: %v\n", failure)
-	})
+	sess.MCP.SetReport(report)
 
 	// An eager session starts the MCP servers before the first request,
 	// so their tools are there from the first one.
@@ -156,41 +244,29 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		}
 	}
 
-	// The transcript is closed when the session ends, so a transcript
-	// that is read later tells a finished session from one that died.
-	defer func() {
-		reason := "completed"
-		if err != nil {
-			reason = "failed"
-		}
-		sess.Close(reason)
-	}()
-
-	// The MCP servers are stopped with the session: a server that stays
-	// up after the session that asked for it is a process nobody owns.
-	defer func() {
-		_ = sess.MCP.Close()
-	}()
-
 	if opts.Print != "" {
-		return runPrint(ctx, stdout, stderr, sess, opts.Print)
+		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
 	return tui.Run(ctx, tui.Options{
-		Loop:          sess.Loop,
-		Model:         sess.Model,
-		WorkDir:       sess.WorkDir,
-		Branch:        sess.Branch,
-		ContextWindow: sess.ContextWindow,
-		SessionID:     sess.SessionID,
-		Usage:         sess.Loop.Usage(),
-		Preview:       toolPreview(sess.Tools),
-		Skills:        sess.Skills.List(),
-		Subagents:     sess.Subagents.List(),
-		Plugins:       sess.Plugins.List(),
-		MCPSessions:   sess.MCP.Sessions,
-		Todos:         sess.Todos.Items,
-		Mode:          sess.Mode,
-		PlanApprover:  sess.PlanApprover,
+		Loop:           sess.Loop,
+		Model:          sess.Model,
+		WorkDir:        sess.WorkDir,
+		Branch:         sess.Branch,
+		ContextWindow:  sess.ContextWindow,
+		SessionID:      sess.SessionID,
+		Usage:          sess.Loop.Usage(),
+		Preview:        toolPreview(sess.Tools),
+		Skills:         sess.Skills.List(),
+		Subagents:      sess.Subagents.List(),
+		Plugins:        sess.Plugins.List(),
+		MCPSessions:    sess.MCP.Sessions,
+		Todos:          sess.Todos.Items,
+		Mode:           sess.Mode,
+		ProjectTrust:   projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
+		PlanApprover:   sess.PlanApprover,
+		History:        resumedHistory(sess.Transcript),
+		Notices:        warningTexts(sess.Warnings),
+		RuntimeNotices: runtimeNotices,
 	})
 }
 
@@ -227,6 +303,116 @@ func enterWorkDir(opts Options) error {
 	return nil
 }
 
+// restoreResumeWorkDir gives an explicitly resumed session its recorded
+// working directory when the user did not name one. An explicit different
+// directory is refused rather than silently mixing two projects.
+func restoreResumeWorkDir(opts *Options, paths config.Paths) error {
+	if opts.Resume == nil || *opts.Resume == "" {
+		return nil
+	}
+	store := session.NewStore(paths.SessionsDir())
+	transcript, err := store.Open(*opts.Resume)
+	if err != nil {
+		return err
+	}
+	recorded := transcript.WorkDir()
+	if recorded == "" {
+		return nil
+	}
+	if opts.WorkDir == "" {
+		opts.WorkDir = recorded
+		return nil
+	}
+	if !sameWorkDir(opts.WorkDir, recorded) {
+		return fmt.Errorf("session %s belongs to %s, not %s; pass the recorded working directory",
+			transcript.ID, recorded, opts.WorkDir)
+	}
+	return nil
+}
+
+// sameWorkDir compares two directories after resolving their links.
+func sameWorkDir(a, b string) bool {
+	canonical := func(path string) string {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return filepath.Clean(path)
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(abs)
+	}
+	return samePath(canonical(a), canonical(b))
+}
+
+// samePath compares two paths, case-insensitively on Windows.
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// resumedHistory returns the conversation to draw in a resumed session.
+func resumedHistory(transcript *session.Transcript) []provider.Message {
+	if transcript == nil {
+		return nil
+	}
+	return transcript.Messages()
+}
+
+// warningTexts renders startup warnings for the TUI notice stream.
+func warningTexts(warnings []error) []string {
+	out := make([]string, 0, len(warnings))
+	for _, warning := range warnings {
+		out = append(out, warning.Error())
+	}
+	return out
+}
+
+// projectTrustLabel renders the project trust state for the status bar.
+func projectTrustLabel(trusted, needsTrust bool) string {
+	switch {
+	case trusted:
+		return "project trusted"
+	case needsTrust:
+		return "project untrusted"
+	default:
+		return ""
+	}
+}
+
+// loadConfig reads the configuration according to the project trust
+// decision.
+func loadConfig(paths config.Paths, trusted bool) (config.Config, error) {
+	if trusted {
+		return config.Load(paths)
+	}
+	return config.LoadSafe(paths)
+}
+
+// projectNeedsTrust reports whether a project contains a component or a
+// setting that trust would enable. The check is used only for the warning:
+// an untrusted project is disabled whether or not the warning is shown.
+func projectNeedsTrust(paths config.Paths, warnings []string) bool {
+	if len(warnings) > 0 {
+		return true
+	}
+	for _, path := range []string{
+		paths.ProjectConfigFile(),
+		paths.ProjectHooksFile(),
+		paths.ProjectMCPServersFile(),
+		paths.ProjectPluginsDir(),
+		paths.ProjectSkillsDir(),
+		paths.ProjectAgentsDir(),
+	} {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // toolPreview renders what a tool call would change.
 //
 // The tools that change files implement tools.Previewer; the others have
@@ -255,6 +441,9 @@ type Session struct {
 
 	// Tools is the registry the model may call.
 	Tools *tools.Registry
+
+	// Shell owns the background jobs of the session.
+	Shell *tools.Shell
 
 	// Skills holds the skills of the session. A message that starts
 	// with a slash invokes one of them.
@@ -335,6 +524,10 @@ type Session struct {
 	// Paths are the resolved locations.
 	Paths config.Paths
 
+	// ProjectTrusted reports whether the project's configuration and
+	// executable components were enabled by an explicit user decision.
+	ProjectTrusted bool
+
 	// SessionID is the identifier of the session. It is what --resume
 	// takes.
 	SessionID string
@@ -349,12 +542,20 @@ type Session struct {
 	writer *session.Writer
 }
 
-// Close ends the session and writes the session_end event.
-func (s *Session) Close(reason string) {
-	if s.writer == nil {
-		return
+// Close ends the session, stops the processes it owns, and writes the
+// session_end event.
+func (s *Session) Close(reason string) error {
+	var errs []error
+	if s.Shell != nil {
+		errs = append(errs, s.Shell.Close())
 	}
-	s.writer.Close(reason)
+	if s.MCP != nil {
+		errs = append(errs, s.MCP.Close())
+	}
+	if s.writer != nil {
+		errs = append(errs, s.writer.Close(reason))
+	}
+	return errors.Join(errs...)
 }
 
 // Build wires a session from the configuration on disk.
@@ -362,13 +563,20 @@ func (s *Session) Close(reason string) {
 // The session owns the transcript of the run, and the transcript is open
 // while the session lives: the caller closes the session, which writes the
 // session_end event and releases the file.
-func Build(opts Options) (*Session, error) {
+func Build(opts Options) (result *Session, err error) {
+	var writer *session.Writer
+	defer func() {
+		if err != nil && writer != nil {
+			_ = writer.Close("failed")
+		}
+	}()
+
 	paths, err := config.ResolvePaths(opts.WorkDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve paths: %w", err)
 	}
 
-	cfg, err := config.Load(paths)
+	cfg, err := loadConfig(paths, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -390,11 +598,20 @@ func Build(opts Options) (*Session, error) {
 	}
 
 	// The routing name of the provider of the session. A skill may ask
-	// for another model of this provider, and for no other one.
-	providerName := providerNameOf(cfg.Model)
+	// for another model of this provider, and for no other one. A bare
+	// model resolves against the configured default provider.
+	providerName, err := cfg.ProviderNameForModel(cfg.Model)
+	if err != nil {
+		return nil, err
+	}
 
-	registry := buildTools(cfg)
-	policy, err := buildPolicy(paths, mode)
+	resolver, err := workspace.New(paths.WorkDir, cfg.Permissions.AdditionalDirs)
+	if err != nil {
+		return nil, err
+	}
+
+	registry, shellTool := buildTools(cfg, resolver)
+	policy, err := buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -407,6 +624,24 @@ func Build(opts Options) (*Session, error) {
 	// tool the model may ask for and that is not there is a tool the user
 	// has to know about.
 	var warnings []error
+	for _, warning := range cfg.ProjectWarnings {
+		warnings = append(warnings, fmt.Errorf("%s", warning))
+	}
+	if !opts.TrustedProject && projectNeedsTrust(paths, cfg.ProjectWarnings) {
+		warnings = append(warnings, fmt.Errorf(
+			"the project is not trusted: its privileged configuration, skills, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
+	}
+
+	projectSkillsDir := paths.ProjectSkillsDir()
+	projectAgentsDir := paths.ProjectAgentsDir()
+	projectPluginsDir := paths.ProjectPluginsDir()
+	projectMCPDir := paths.ProjectDir
+	if !opts.TrustedProject {
+		projectSkillsDir = ""
+		projectAgentsDir = ""
+		projectPluginsDir = ""
+		projectMCPDir = ""
+	}
 
 	// The plan tool asks the user in a modal of its own, and the answer
 	// leaves the plan mode. The decision is recorded by the policy, which
@@ -451,7 +686,7 @@ func Build(opts Options) (*Session, error) {
 	// subagents: the components of a plugin are mounted into the
 	// registries of the session.
 	pluginSet, err := plugins.Load(
-		paths.ProjectPluginsDir(),
+		projectPluginsDir,
 		paths.UserPluginsDir(),
 		cfg.Plugins.Disabled,
 		cfg.Plugins.ProjectDisabled,
@@ -462,7 +697,7 @@ func Build(opts Options) (*Session, error) {
 
 	// The skills of the session are read before the prompt is built:
 	// the model has to know which skills exist.
-	skillRegistry, err := skills.Load(paths.ProjectSkillsDir(), paths.UserSkillsDir())
+	skillRegistry, err := skills.Load(projectSkillsDir, paths.UserSkillsDir())
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +708,7 @@ func Build(opts Options) (*Session, error) {
 
 	// The subagents of the session are read the same way: the model has
 	// to know which agents exist before it can call one.
-	agentRegistry, err := subagent.Load(paths.ProjectAgentsDir(), paths.UserAgentsDir(), skillRegistry)
+	agentRegistry, err := subagent.Load(projectAgentsDir, paths.UserAgentsDir(), skillRegistry)
 	if err != nil {
 		return nil, err
 	}
@@ -497,6 +732,15 @@ func Build(opts Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if transcript != nil {
+		if recorded := transcript.WorkDir(); recorded != "" && !sameWorkDir(recorded, paths.WorkDir) {
+			return nil, fmt.Errorf("session %s belongs to %s, not %s", transcript.ID, recorded, paths.WorkDir)
+		}
+	}
+	if transcript != nil && transcript.Truncated {
+		warnings = append(warnings, fmt.Errorf(
+			"the session transcript was cut short; the last %d bytes were dropped", transcript.Dropped))
+	}
 
 	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
 	if err != nil {
@@ -518,7 +762,7 @@ func Build(opts Options) (*Session, error) {
 	// the rule only makes sense when there is a server. The manager
 	// registers their tools into the registry of the tools, and the loop
 	// has to know when to start them.
-	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
+	mcpServers, mcpWarnings, err := mcp.Load(projectMCPDir, paths.UserDir)
 	if err != nil {
 		return nil, err
 	}
@@ -542,13 +786,14 @@ func Build(opts Options) (*Session, error) {
 	}
 
 	systemPrompt, err := prompt.System(prompt.Options{
-		Environment:   environment,
-		Files:         instructionFiles,
-		Skills:        skillRegistry.List(),
-		Agents:        agentRegistry.List(),
-		ResumedSkills: resumedSkills,
-		MCPServers:    mcpNames,
-		Template:      templatePath,
+		Environment:      environment,
+		Files:            instructionFiles,
+		Skills:           skillRegistry.List(),
+		Agents:           agentRegistry.List(),
+		ResumedSkills:    resumedSkills,
+		MCPServers:       mcpNames,
+		ProjectUntrusted: !opts.TrustedProject,
+		Template:         templatePath,
 	})
 	if err != nil {
 		return nil, err
@@ -558,9 +803,10 @@ func Build(opts Options) (*Session, error) {
 	// catalogs: a subagent may not invoke a skill by name and may not
 	// spawn another subagent, so it has no use for either of them.
 	subagentPrompt, err := prompt.System(prompt.Options{
-		Environment: environment,
-		Files:       instructionFiles,
-		Template:    templatePath,
+		Environment:      environment,
+		Files:            instructionFiles,
+		ProjectUntrusted: !opts.TrustedProject,
+		Template:         templatePath,
 	})
 	if err != nil {
 		return nil, err
@@ -596,7 +842,7 @@ func Build(opts Options) (*Session, error) {
 	// The hooks of the session surround the calls of the model. The hooks
 	// of the user and of the project may refuse a call, and the hooks of
 	// the plugins may only ask that the user decides.
-	hookList, hookWarnings, err := loadHooks(paths, pluginSet)
+	hookList, hookWarnings, err := loadHooks(paths, pluginSet, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +860,7 @@ func Build(opts Options) (*Session, error) {
 		ContextWindow:       contextWindow,
 		CompactionThreshold: cfg.Agent.CompactionThreshold,
 		KeepTail:            cfg.Agent.CompactionKeepTail,
+		MaxToolResultBytes:  cfg.Agent.MaxToolResultBytes,
 		CompactionPrompt:    compactionPath,
 		Skills:              skillRegistry,
 		Subagents:           agentRegistry,
@@ -658,34 +905,36 @@ func Build(opts Options) (*Session, error) {
 	}
 
 	return &Session{
-		Loop:          loop,
-		Provider:      prov,
-		Tools:         registry,
-		Skills:        skillRegistry,
-		Subagents:     agentRegistry,
-		Plugins:       pluginSet,
-		Hooks:         hookExecutor,
-		HookWarnings:  hookWarnings,
-		MCP:           mcpManager,
-		MCPWarnings:   mcpWarnings,
-		Permission:    policy,
-		Todos:         taskList,
-		Mode:          func() string { return string(policy.Mode()) },
-		PlanApprover:  planApprover,
-		Warnings:      warnings,
-		SystemPrompt:  systemPrompt.Text(),
-		ModelName:     modelName,
-		ContextWindow: contextWindow,
-		MaxTurns:      cfg.Agent.MaxTurns,
-		Model:         cfg.Model,
-		WorkDir:       paths.WorkDir,
-		Branch:        environment.Branch,
-		Config:        cfg,
-		Paths:         paths,
-		SessionID:     sessionID,
-		Store:         store,
-		Transcript:    transcript,
-		writer:        writer,
+		Loop:           loop,
+		Provider:       prov,
+		Tools:          registry,
+		Shell:          shellTool,
+		Skills:         skillRegistry,
+		Subagents:      agentRegistry,
+		Plugins:        pluginSet,
+		Hooks:          hookExecutor,
+		HookWarnings:   hookWarnings,
+		MCP:            mcpManager,
+		MCPWarnings:    mcpWarnings,
+		Permission:     policy,
+		Todos:          taskList,
+		Mode:           func() string { return string(policy.Mode()) },
+		PlanApprover:   planApprover,
+		Warnings:       warnings,
+		SystemPrompt:   systemPrompt.Text(),
+		ModelName:      modelName,
+		ContextWindow:  contextWindow,
+		MaxTurns:       cfg.Agent.MaxTurns,
+		Model:          cfg.Model,
+		WorkDir:        paths.WorkDir,
+		Branch:         environment.Branch,
+		Config:         cfg,
+		Paths:          paths,
+		ProjectTrusted: opts.TrustedProject,
+		SessionID:      sessionID,
+		Store:          store,
+		Transcript:     transcript,
+		writer:         writer,
 	}, nil
 }
 
@@ -697,17 +946,24 @@ func Build(opts Options) (*Session, error) {
 //
 // A file that cannot be read is reported and the other hooks still run: a
 // broken hooks.json must not take the session down.
-func loadHooks(paths config.Paths, pluginSet *plugins.Set) ([]hooks.Hook, []error, error) {
+func loadHooks(paths config.Paths, pluginSet *plugins.Set, trustedProject bool) ([]hooks.Hook, []error, error) {
 	var warnings []error
 	var list []hooks.Hook
 
-	for _, source := range []struct {
+	sources := []struct {
 		path   string
 		origin hooks.Source
 	}{
 		{path: paths.UserHooksFile(), origin: hooks.SourceUser},
-		{path: paths.ProjectHooksFile(), origin: hooks.SourceProject},
-	} {
+	}
+	if trustedProject {
+		sources = append(sources, struct {
+			path   string
+			origin hooks.Source
+		}{path: paths.ProjectHooksFile(), origin: hooks.SourceProject})
+	}
+
+	for _, source := range sources {
 		loaded, err := hooks.Load(source.path, source.origin, "")
 		if err != nil {
 			warnings = append(warnings, err)
@@ -738,7 +994,7 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 
 	id := *resume
 	if id == "" {
-		latest, err := store.Latest()
+		latest, err := store.LatestFor(info.WorkDir)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -765,13 +1021,16 @@ func buildProvider(cfg config.Config) (provider.Provider, string, error) {
 		return nil, "", err
 	}
 
-	providerName := providerNameOf(cfg.Model)
+	providerName, err := cfg.ProviderNameForModel(cfg.Model)
+	if err != nil {
+		return nil, "", err
+	}
 
 	apiKey := cfg.APIKey(providerName)
-	if apiKey == "" {
+	if apiKey == "" && pc.RequiresAPIKey() {
 		return nil, "", fmt.Errorf(
-			"no API key for provider %q: set %s in the environment",
-			providerName, keyEnvName(pc, providerName))
+			"no API key for provider %q: set %s in the environment, or set auth to %q for an unauthenticated local provider",
+			providerName, keyEnvName(pc, providerName), config.AuthNone)
 	}
 
 	baseURL := pc.BaseURL
@@ -830,7 +1089,7 @@ func providerNameOf(model string) string {
 // The web tools are registered here as well: the fetch is always there, and
 // the search of the harness is there when a key is configured and the
 // provider of the session does not search on its own servers.
-func buildTools(cfg config.Config) *tools.Registry {
+func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registry, *tools.Shell) {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
@@ -838,14 +1097,14 @@ func buildTools(cfg config.Config) *tools.Registry {
 
 	// The background tools read and stop the jobs of this shell tool, so
 	// they share its job table.
-	shell := tools.NewShell(timeout)
+	shell := tools.NewShell(timeout, tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv))
 
 	registry := tools.NewRegistry(
 		tools.NewReadFile(),
 		tools.NewReadFiles(),
-		tools.NewWriteFile(),
-		tools.NewEditFile(),
-		tools.NewApplyPatch(),
+		tools.NewWriteFile(tools.WithResolver(resolver)),
+		tools.NewEditFile(tools.WithResolver(resolver)),
+		tools.NewApplyPatch(tools.WithResolver(resolver)),
 		tools.NewLs(),
 		tools.NewGlob(),
 		tools.NewGrep(),
@@ -859,7 +1118,7 @@ func buildTools(cfg config.Config) *tools.Registry {
 		),
 	)
 
-	return registry
+	return registry, shell
 }
 
 // fetchTimeout is how long a fetch of the session may take.
@@ -949,14 +1208,17 @@ func (d *planDecider) PlanDecided(approved bool) {
 //
 // The personal project file wins over the committed policy, which wins over
 // the global file.
-func buildPolicy(paths config.Paths, mode permission.Mode) (*permission.Policy, error) {
+func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, permissions config.PermissionConfig, trustedProject bool) (*permission.Policy, error) {
 	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
 	if err != nil {
 		return nil, err
 	}
-	project, err := permission.LoadAllowlist(paths.ProjectAllowlistFile())
-	if err != nil {
-		return nil, err
+	project := permission.Allowlist{}
+	if trustedProject {
+		project, err = permission.LoadAllowlist(paths.ProjectAllowlistFile())
+		if err != nil {
+			return nil, err
+		}
 	}
 	global, err := permission.LoadAllowlist(paths.UserAllowlistFile())
 	if err != nil {
@@ -964,16 +1226,57 @@ func buildPolicy(paths config.Paths, mode permission.Mode) (*permission.Policy, 
 	}
 
 	return permission.NewPolicy(permission.PolicyOptions{
-		Mode:      mode,
-		WorkDir:   paths.WorkDir,
-		Lists:     []permission.Allowlist{local, project, global},
-		LocalPath: paths.LocalAllowlistFile(),
+		Mode:           mode,
+		WorkDir:        paths.WorkDir,
+		Workspace:      resolver,
+		SensitivePaths: defaultSensitivePaths(paths),
+		SensitiveAllow: canonicalPaths(permissions.SensitivePathsAllow),
+		Lists:          []permission.Allowlist{local, project, global},
+		LocalPath:      paths.LocalAllowlistFile(),
 	}), nil
 }
 
+// defaultSensitivePaths are the credential stores model read tools may not
+// read without an explicit user exception.
+func defaultSensitivePaths(paths config.Paths) []string {
+	home := filepath.Dir(paths.UserDir)
+	relative := []string{
+		".ssh", ".aws", ".azure", ".kube", ".docker", ".gnupg",
+		".config/gcloud", ".config/gh", ".config/op", ".local/share/keyrings",
+		".netrc", ".git-credentials", ".npmrc", ".pypirc",
+	}
+	out := []string{paths.UserDir}
+	for _, name := range relative {
+		out = append(out, filepath.Join(home, name))
+	}
+	return canonicalPaths(out)
+}
+
+// canonicalPaths returns the absolute, cleaned form of each path. An
+// existing path is resolved through its links when possible; a missing path
+// is still compared lexically.
+func canonicalPaths(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		out = append(out, filepath.Clean(abs))
+	}
+	return out
+}
+
 // runPrint runs one task non-interactively and writes the answer to stdout.
-func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string) error {
-	sink := &printSink{out: stdout, notes: stderr}
+func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet ...bool) error {
+	quietOutput := len(quiet) > 0 && quiet[0]
+	sink := &printSink{out: stdout, notes: stderr, quiet: quietOutput}
 	sess.Loop.SetSink(sink)
 
 	// The id of the session goes to stderr: stdout carries the answer of
@@ -1005,6 +1308,10 @@ type printSink struct {
 	// wrote records that something was written, so the final response
 	// is not printed a second time.
 	wrote bool
+
+	// quiet keeps tool results out of stdout for scripts that want the
+	// answer alone.
+	quiet bool
 }
 
 // TextDelta implements provider.EventSink.
@@ -1024,6 +1331,9 @@ func (s *printSink) ToolCallCompleted(string, string, map[string]any) {}
 
 // ToolResult implements provider.EventSink.
 func (s *printSink) ToolResult(id, name, output string, isError bool) {
+	if s.quiet {
+		return
+	}
 	s.wrote = true
 	if isError {
 		fmt.Fprintf(s.out, "\n[%s failed] %s\n", name, output)

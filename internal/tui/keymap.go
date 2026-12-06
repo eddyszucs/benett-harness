@@ -26,8 +26,12 @@ const (
 	// ActionToggleOutput shows or hides the output of the last tool call.
 	ActionToggleOutput Action = "toggle-output"
 
-	// ActionClear clears the conversation.
+	// ActionClear clears the screen; it does not reset the model's
+	// context or the transcript.
 	ActionClear Action = "clear"
+
+	// ActionCancel cancels the current run without quitting.
+	ActionCancel Action = "cancel"
 
 	// ActionHelp opens the help overlay.
 	ActionHelp Action = "help"
@@ -74,7 +78,8 @@ var bindings = []Binding{
 	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
 	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},
-	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the conversation"},
+	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the screen (the model keeps its context)"},
+	{Keys: []string{"esc"}, Action: ActionCancel, Help: "cancel the running request"},
 	{Keys: []string{"?"}, Action: ActionHelp, Help: "toggle this help"},
 	{Keys: []string{"pgup"}, Action: ActionScrollUp, Help: "scroll the conversation up"},
 	{Keys: []string{"pgdown"}, Action: ActionScrollDown, Help: "scroll the conversation down"},

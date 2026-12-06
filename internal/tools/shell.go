@@ -7,7 +7,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/env"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -36,6 +37,8 @@ const (
 type Shell struct {
 	timeout     time.Duration
 	description string
+	envAllow    []string
+	envValues   map[string]string
 
 	// mu guards the background job table.
 	mu sync.Mutex
@@ -43,6 +46,8 @@ type Shell struct {
 	jobs map[string]*backgroundJob
 	// seq numbers the background handles.
 	seq int
+	// closed refuses new background work after the session ends.
+	closed bool
 }
 
 // NewShell returns a shell tool with the given default timeout. A timeout of
@@ -51,10 +56,11 @@ type Shell struct {
 // The description names the active shell, because the model writes the command
 // and a POSIX command line is a syntax error in cmd.exe and the other way
 // round.
-func NewShell(timeout time.Duration) *Shell {
+func NewShell(timeout time.Duration, options ...Option) *Shell {
 	if timeout <= 0 {
 		timeout = defaultShellTimeout
 	}
+	opts := applyOptions(options)
 	shellName := shell.Name()
 	description := fmt.Sprintf("Run a command in the platform shell and return its combined stdout and stderr "+
 		"followed by the exit status. This session runs on %s, so the command is executed by %s: "+
@@ -64,7 +70,13 @@ func NewShell(timeout time.Duration) *Shell {
 		"With background the command is started and not waited for: the tool returns a handle "+
 		"immediately, and shell_output reads what the command has written since.",
 		runtime.GOOS, shellName, timeout)
-	return &Shell{timeout: timeout, description: description, jobs: map[string]*backgroundJob{}}
+	return &Shell{
+		timeout:     timeout,
+		description: description,
+		envAllow:    opts.shellEnvAllow,
+		envValues:   opts.shellEnv,
+		jobs:        map[string]*backgroundJob{},
+	}
 }
 
 // Name returns the tool name the model calls.
@@ -101,6 +113,12 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err := checkContext(ctx, "shell"); err != nil {
 		return "", err
 	}
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	if closed {
+		return "", fmt.Errorf("shell: the shell is closed")
+	}
 	command, err := requireString("shell", args, "command")
 	if err != nil {
 		return "", err
@@ -121,9 +139,10 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	}
 
 	cmd := shell.Command(command)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Env = env.Safe(t.envAllow, t.envValues)
+	out := limit.NewWriter(maxShellOutput)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("shell: start %q: %w", command, err)
 	}
@@ -136,7 +155,7 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 
 	select {
 	case err := <-done:
-		return shellResult(out.String(), err), nil
+		return shellResult(out.String(), out.Dropped(), err), nil
 	case <-ctx.Done():
 		shell.Kill(cmd)
 		waitForKill(done)
@@ -159,7 +178,7 @@ func (t *Shell) runBackground(command string) (string, error) {
 }
 
 // shellResult renders the command output and its exit status.
-func shellResult(output string, err error) string {
+func shellResult(output string, dropped int, err error) string {
 	status := 0
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -170,7 +189,10 @@ func shellResult(output string, err error) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(capOutput(output))
+	b.WriteString(output)
+	if dropped > 0 {
+		fmt.Fprintf(&b, "\n%s [truncated %d bytes]\n", ellipsis, dropped)
+	}
 	if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
 		b.WriteByte('\n')
 	}

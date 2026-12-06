@@ -76,6 +76,7 @@ type SubagentRunner struct {
 	maxTurns         int
 	threshold        float64
 	keepTail         int
+	maxResultBytes   int
 	compactionPrompt string
 
 	// systemBlocks is the base of the system prompt of the subagents: the
@@ -204,6 +205,7 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		ContextWindow:       window,
 		CompactionThreshold: r.threshold,
 		KeepTail:            r.keepTail,
+		MaxToolResultBytes:  r.maxResultBytes,
 		CompactionPrompt:    r.compactionPrompt,
 		ProviderName:        r.providerName,
 		Windows:             r.windows,

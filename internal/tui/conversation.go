@@ -75,9 +75,13 @@ type subagentEntry struct {
 
 // conversation is the message stream of the session.
 type conversation struct {
-	entries []entry
-	theme   theme
+	entries  []entry
+	theme    theme
+	revision int
 }
+
+// touch marks the rendered view as stale.
+func (c *conversation) touch() { c.revision++ }
 
 // newConversation returns an empty stream.
 func newConversation(th theme) *conversation {
@@ -87,6 +91,33 @@ func newConversation(th theme) *conversation {
 // addUser appends a message written by the human.
 func (c *conversation) addUser(text string) {
 	c.entries = append(c.entries, entry{kind: entryUser, text: text})
+	c.touch()
+}
+
+// restore rebuilds the visible conversation from a transcript. Tool calls
+// and results are paired by identifier; a half exchange is shown as a note
+// rather than silently dropped.
+func (c *conversation) restore(messages []provider.Message) {
+	for _, message := range messages {
+		switch message.Role {
+		case provider.RoleUser:
+			c.addUser(message.Text())
+		case provider.RoleAssistant:
+			c.appendAssistant(message.Text())
+			for _, block := range message.Content {
+				if block.Type == provider.BlockToolUse {
+					c.startTool(block.ID, block.Name)
+					c.completeTool(block.ID, block.Name, block.Input)
+				}
+			}
+		case provider.RoleTool:
+			for _, block := range message.Content {
+				if block.Type == provider.BlockToolResult {
+					c.finishTool(block.ToolUseID, "", block.Text, block.IsError)
+				}
+			}
+		}
+	}
 }
 
 // appendAssistant appends streamed text to the last assistant message.
@@ -99,9 +130,11 @@ func (c *conversation) appendAssistant(text string) {
 	}
 	if last := len(c.entries) - 1; last >= 0 && c.entries[last].kind == entryAssistant {
 		c.entries[last].text += text
+		c.touch()
 		return
 	}
 	c.entries = append(c.entries, entry{kind: entryAssistant, text: text})
+	c.touch()
 }
 
 // startTool records a tool call the model just began.
@@ -110,6 +143,7 @@ func (c *conversation) startTool(id, name string) {
 		kind: entryTool,
 		tool: &toolEntry{id: id, name: name, state: toolRunning},
 	})
+	c.touch()
 }
 
 // completeTool fills in the arguments of a tool call.
@@ -123,6 +157,7 @@ func (c *conversation) completeTool(id, name string, args map[string]any) {
 		t.name = name
 	}
 	t.summary = summarizeArgs(args)
+	c.touch()
 }
 
 // finishTool records the outcome of a tool call.
@@ -142,6 +177,7 @@ func (c *conversation) finishTool(id, name, output string, isError bool) {
 	default:
 		t.state = toolFailed
 	}
+	c.touch()
 }
 
 // addError appends a failed run to the stream.
@@ -150,6 +186,7 @@ func (c *conversation) addError(err error) {
 		return
 	}
 	c.entries = append(c.entries, entry{kind: entryError, text: err.Error()})
+	c.touch()
 }
 
 // addNote appends a remark of the session to the stream.
@@ -161,11 +198,13 @@ func (c *conversation) addNote(text string) {
 		return
 	}
 	c.entries = append(c.entries, entry{kind: entryNote, text: text})
+	c.touch()
 }
 
 // clear empties the stream.
 func (c *conversation) clear() {
 	c.entries = nil
+	c.touch()
 }
 
 // startSubagent records a subagent that began to run.
@@ -174,6 +213,7 @@ func (c *conversation) startSubagent(name string) {
 		kind: entrySubagent,
 		sub:  &subagentEntry{name: name, state: toolRunning},
 	})
+	c.touch()
 }
 
 // subagentActivity records what a running subagent is doing.
@@ -186,6 +226,7 @@ func (c *conversation) subagentActivity(name, activity string) {
 		return
 	}
 	s.activity = activity
+	c.touch()
 }
 
 // finishSubagent records that a subagent returned its result.
@@ -196,6 +237,7 @@ func (c *conversation) finishSubagent(name string, usage provider.Usage) {
 	}
 	s.state = toolSucceeded
 	s.usage = usage
+	c.touch()
 }
 
 // failSubagent records that a subagent failed.
@@ -208,6 +250,7 @@ func (c *conversation) failSubagent(name string, err error) {
 	if err != nil {
 		s.err = err.Error()
 	}
+	c.touch()
 }
 
 // subagent returns the entry of a subagent, matched by its name.
@@ -247,6 +290,7 @@ func (c *conversation) toggleLastOutput() {
 		return
 	}
 	t.expanded = !t.expanded
+	c.touch()
 }
 
 // render turns the stream into lines of at most width columns.
@@ -280,6 +324,7 @@ func (c *conversation) render(width int, spinner string) []string {
 
 // renderUser renders a message of the human.
 func (c *conversation) renderUser(text string, width int) []string {
+	text = stripControlSequences(text)
 	indent := strings.Repeat(" ", lipgloss.Width(symUser)+1)
 	body := wrapText(text, width-lipgloss.Width(indent))
 
@@ -296,17 +341,32 @@ func (c *conversation) renderUser(text string, width int) []string {
 
 // renderAssistant renders the answer of the model as plain text.
 func (c *conversation) renderAssistant(text string, width int) []string {
-	body := wrapText(text, width)
-
-	out := make([]string, 0, len(body))
-	for _, line := range body {
-		out = append(out, c.theme.assistant.Render(line))
+	text = stripControlSequences(text)
+	var out []string
+	inCode := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inCode = !inCode
+			out = append(out, c.theme.dim.Render(truncateEnd(line, width)))
+			continue
+		}
+		if inCode {
+			// A code line is shown as written: wrapping it through the
+			// prose wrapper would destroy its indentation.
+			out = append(out, c.theme.assistant.Render(truncateEnd(line, width)))
+			continue
+		}
+		for _, wrapped := range wrapText(line, width) {
+			out = append(out, c.theme.assistant.Render(wrapped))
+		}
 	}
 	return out
 }
 
 // renderError renders a failed run.
 func (c *conversation) renderError(text string, width int) []string {
+	text = stripControlSequences(text)
 	indent := strings.Repeat(" ", lipgloss.Width(symFailure)+1)
 	body := wrapText(text, width-lipgloss.Width(indent))
 
@@ -325,6 +385,7 @@ func (c *conversation) renderError(text string, width int) []string {
 //
 // The remark is dim: it is a remark, not part of the conversation.
 func (c *conversation) renderNote(text string, width int) []string {
+	text = stripControlSequences(text)
 	indent := strings.Repeat(" ", lipgloss.Width(symPending)+1)
 	body := wrapText(text, width-lipgloss.Width(indent))
 
@@ -357,10 +418,11 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		symbol, style = symFailure, c.theme.failure
 	}
 
-	name := t.name
+	name := stripControlSequences(t.name)
 	if name == "" {
 		name = "tool"
 	}
+	summary := stripControlSequences(t.summary)
 
 	status := ""
 	switch t.state {
@@ -371,7 +433,7 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 			status = c.theme.dim.Render(fmt.Sprintf("%s %d lines", symPending, n))
 		}
 	case toolFailed:
-		status = c.theme.failure.Render("failed: " + firstLine(t.output))
+		status = c.theme.failure.Render("failed: " + firstLine(stripControlSequences(t.output)))
 	case toolDenied:
 		status = c.theme.failure.Render("denied")
 	}
@@ -381,12 +443,12 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 	// a line that does not fit takes the argument and the outcome with
 	// it.
 	head := symbol + " " + truncateMiddle(name, max(8, width-4))
-	if t.summary != "" {
+	if summary != "" {
 		// The summary gives up room first: the name and the outcome
 		// matter more than the argument.
 		budget := width - lipgloss.Width(head) - lipgloss.Width(status) - 4
 		if budget >= 8 {
-			head += "  " + truncateMiddle(t.summary, budget)
+			head += "  " + truncateMiddle(summary, budget)
 		}
 	}
 
@@ -430,16 +492,16 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 			formatContextWindow(s.usage.InputTokens),
 			formatContextWindow(s.usage.OutputTokens)))
 	case toolFailed:
-		status = c.theme.failure.Render("failed: " + firstLine(s.err))
+		status = c.theme.failure.Render("failed: " + firstLine(stripControlSequences(s.err)))
 	}
 
-	head := symbol + " subagent " + s.name
-	if s.activity != "" {
+	head := symbol + " subagent " + stripControlSequences(s.name)
+	if activity := stripControlSequences(s.activity); activity != "" {
 		// The activity gives up room first: the name and the outcome
 		// matter more than the last tool call.
 		budget := width - lipgloss.Width(head) - lipgloss.Width(status) - 4
 		if budget >= 8 {
-			head += "  " + truncateMiddle(s.activity, budget)
+			head += "  " + truncateMiddle(activity, budget)
 		}
 	}
 
@@ -702,17 +764,30 @@ func firstLine(s string) string {
 // escape sequence can repaint it, hide a line or move the cursor. The
 // sequences are removed before the text is shown.
 func stripControlSequences(text string) string {
-	if !strings.ContainsRune(text, escape) {
-		return text
-	}
-
+	// A raw C1 byte (0x9b, for example) is not valid UTF-8. Drop the
+	// invalid bytes before turning the text into runes, or the decoder
+	// would turn them into U+FFFD and the control byte would survive.
+	text = strings.ToValidUTF8(text, "")
 	var out strings.Builder
 	out.Grow(len(text))
 
 	runes := []rune(text)
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
+		if r == '\n' || r == '\t' {
+			out.WriteRune(r)
+			continue
+		}
+		if r == '\r' {
+			continue
+		}
 		if r != escape {
+			// Other C0 and C1 controls are not text: they can move the
+			// cursor, ring the bell or start a control sequence the
+			// renderer does not understand.
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+				continue
+			}
 			out.WriteRune(r)
 			continue
 		}
@@ -734,8 +809,8 @@ func stripControlSequences(text string) string {
 					break
 				}
 			}
-		case ']':
-			// An OSC sequence ends with BEL or with ST.
+		case ']', 'P', '^', '_', 'X':
+			// OSC, DCS, PM, APC and SOS end with BEL or ST.
 			for i++; i < len(runes); i++ {
 				if runes[i] == bel {
 					break

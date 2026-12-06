@@ -58,6 +58,11 @@ type Data struct {
 	// was resumed. Their bodies are not part of the context any more, and
 	// the session says so.
 	ResumedSkills []string
+
+	// ProjectUntrusted marks the project instructions as repository data
+	// that has not been trusted. They remain context; they do not override
+	// the critical rules of the session.
+	ProjectUntrusted bool
 }
 
 // Options describes the session the system prompt is built for.
@@ -85,6 +90,10 @@ type Options struct {
 	// Template is the file that replaces the built-in template. Empty
 	// means the built-in one.
 	Template string
+
+	// ProjectUntrusted marks the project instructions as untrusted
+	// repository data in the rendered prompt.
+	ProjectUntrusted bool
 }
 
 // Prompt is the system prompt of a session.
@@ -115,13 +124,14 @@ func System(opts Options) (Prompt, error) {
 	}
 
 	data := Data{
-		Environment:   opts.Environment,
-		ProjectFiles:  ProjectFiles(opts.Files),
-		UserFiles:     UserFiles(opts.Files),
-		Skills:        opts.Skills,
-		Agents:        opts.Agents,
-		ResumedSkills: opts.ResumedSkills,
-		MCPServers:    opts.MCPServers,
+		Environment:      opts.Environment,
+		ProjectFiles:     ProjectFiles(opts.Files),
+		UserFiles:        UserFiles(opts.Files),
+		Skills:           opts.Skills,
+		Agents:           opts.Agents,
+		ResumedSkills:    opts.ResumedSkills,
+		MCPServers:       opts.MCPServers,
+		ProjectUntrusted: opts.ProjectUntrusted,
 	}
 
 	rendered, err := renderTemplate(text, data)

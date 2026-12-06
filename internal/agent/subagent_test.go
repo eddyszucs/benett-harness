@@ -543,7 +543,7 @@ func TestSubagentWithoutAResultIsReportedToTheParent(t *testing.T) {
 
 	// The parent has to read the failure, not a fabricated success.
 	refusal := toolResultText(prov.requests[len(prov.requests)-1])
-	if !strings.Contains(refusal, "no result") {
+	if !strings.Contains(refusal, "no result") && !strings.Contains(refusal, "empty response") {
 		t.Errorf("the refusal = %q, want it to report that there is no result", refusal)
 	}
 }

@@ -146,6 +146,12 @@ func parseRule(s string) (Rule, error) {
 	if tool == "" {
 		return Rule{}, fmt.Errorf("parse allowlist: malformed rule %q", s)
 	}
+	if strings.TrimSpace(pattern) == "" {
+		// "tool()" would otherwise mean the same thing as "tool": an
+		// unscoped approval. An empty target is almost always a mistake,
+		// and for an allow rule that mistake is dangerous.
+		return Rule{}, fmt.Errorf("parse allowlist: the rule %q has an empty target", s)
+	}
 	return Rule{Tool: tool, Pattern: pattern}, nil
 }
 
@@ -241,6 +247,52 @@ func matchWildcard(pattern, s string) bool {
 	return wildcardRE(pattern).MatchString(s)
 }
 
+// matchCommandAll reports whether every segment of a compound shell command
+// matches the rule. A prefix rule may approve its own command, but not a
+// second command hidden behind a separator.
+func matchCommandAll(pattern, command string) bool {
+	segments := splitCommand(command)
+	if len(segments) == 0 {
+		return false
+	}
+	for _, segment := range segments {
+		if !matchCommandPattern(pattern, segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchCommandAny reports whether any segment of a compound shell command
+// matches the rule. A deny rule fires when one segment is forbidden.
+func matchCommandAny(pattern, command string) bool {
+	for _, segment := range splitCommand(command) {
+		if matchCommandPattern(pattern, segment) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchCommandPattern matches one shell command segment.
+//
+// The "prefix:*" form is the documented Claude Code spelling for a command
+// prefix. It matches the prefix alone or the prefix followed by whitespace,
+// and never a different command that merely starts with the same text.
+func matchCommandPattern(pattern, segment string) bool {
+	segment = strings.TrimSpace(segment)
+	if strings.HasSuffix(pattern, ":*") {
+		prefix := strings.TrimSpace(strings.TrimSuffix(pattern, ":*"))
+		if prefix == "" {
+			return false
+		}
+		return segment == prefix ||
+			strings.HasPrefix(segment, prefix+" ") ||
+			strings.HasPrefix(segment, prefix+"\t")
+	}
+	return matchWildcard(pattern, segment)
+}
+
 // urlPatternRE converts a URL pattern into a regular expression.
 //
 // The "*" is the wildcard it is everywhere else, so a host pattern like
@@ -249,7 +301,7 @@ func matchWildcard(pattern, s string) bool {
 // one address would approve another one.
 func urlPatternRE(pattern string) *regexp.Regexp {
 	var b strings.Builder
-	b.WriteString("^")
+	b.WriteString("(?i)^")
 
 	for i := 0; i < len(pattern); i++ {
 		c := pattern[i]

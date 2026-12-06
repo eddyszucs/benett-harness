@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // ApplyPatch applies a multi-file, multi-hunk patch with context matching.
@@ -25,11 +27,13 @@ import (
 //	+first line
 //	*** Delete File: old.md
 //	*** End Patch
-type ApplyPatch struct{}
+type ApplyPatch struct {
+	resolver *workspace.Resolver
+}
 
 // NewApplyPatch returns the apply_patch tool.
-func NewApplyPatch() *ApplyPatch {
-	return &ApplyPatch{}
+func NewApplyPatch(options ...Option) *ApplyPatch {
+	return &ApplyPatch{resolver: applyOptions(options).resolver}
 }
 
 // Name implements tools.Tool.
@@ -58,6 +62,20 @@ func (a *ApplyPatch) Schema() map[string]any {
 	}
 }
 
+// patchMutation is one file change staged by apply_patch. Nothing is
+// written until every operation has been validated.
+type patchMutation struct {
+	path     string
+	display  string
+	data     []byte
+	original []byte
+	mode     os.FileMode
+	remove   bool
+	existed  bool
+	changed  int
+	kind     string
+}
+
 // Run implements tools.Tool.
 func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error) {
 	patch, ok := args["patch"].(string)
@@ -70,32 +88,129 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 		return "", err
 	}
 
+	mutations := make([]patchMutation, 0, len(ops))
+	seen := map[string]bool{}
 	var summary []string
-	for _, op := range ops {
+
+	for i := range ops {
+		op := &ops[i]
+		displayPath := op.path
+		if a.resolver != nil {
+			target, err := a.resolver.ResolveForWrite(op.path)
+			if err != nil {
+				return "", fmt.Errorf("apply_patch: %s: %w", displayPath, err)
+			}
+			op.path = target
+		}
+		if seen[op.path] {
+			return "", fmt.Errorf("apply_patch: %s appears more than once", displayPath)
+		}
+		seen[op.path] = true
+
+		mutation := patchMutation{path: op.path, display: displayPath, kind: op.kind, mode: 0o644}
+		if info, statErr := os.Stat(op.path); statErr == nil {
+			mutation.existed = true
+			mutation.mode = info.Mode().Perm()
+		} else if !os.IsNotExist(statErr) {
+			return "", fmt.Errorf("apply_patch: %s: %w", displayPath, statErr)
+		}
+
 		switch op.kind {
 		case opAdd:
-			if err := writeAddedFile(op.path, op.lines); err != nil {
-				return "", err
+			if mutation.existed {
+				return "", fmt.Errorf("apply_patch: add %s: the file already exists", displayPath)
 			}
-			summary = append(summary, fmt.Sprintf("A %s", op.path))
+			mutation.data = addedContent(op.lines)
+			summary = append(summary, fmt.Sprintf("A %s", displayPath))
 		case opDelete:
-			if err := os.Remove(op.path); err != nil {
-				return "", fmt.Errorf("apply_patch: delete %s: %w", op.path, err)
+			if !mutation.existed {
+				return "", fmt.Errorf("apply_patch: delete %s: the file does not exist", displayPath)
 			}
-			summary = append(summary, fmt.Sprintf("D %s", op.path))
+			data, truncated, readErr := readRawFile(op.path, maxReadBytes)
+			if readErr != nil {
+				return "", fmt.Errorf("apply_patch: read %s: %w", displayPath, readErr)
+			}
+			if truncated {
+				return "", fmt.Errorf("apply_patch: %s: the file is larger than the %d-byte edit limit", displayPath, maxReadBytes)
+			}
+			mutation.original = data
+			mutation.remove = true
+			summary = append(summary, fmt.Sprintf("D %s", displayPath))
 		case opUpdate:
-			changed, err := updateFile(op.path, op.lines)
-			if err != nil {
-				return "", err
+			if !mutation.existed {
+				return "", fmt.Errorf("apply_patch: read %s: no such file or directory", displayPath)
 			}
-			summary = append(summary, fmt.Sprintf("M %s (%d hunk%s)", op.path, changed, plural(changed)))
+			data, truncated, readErr := readRawFile(op.path, maxReadBytes)
+			if readErr != nil {
+				return "", fmt.Errorf("apply_patch: read %s: %w", displayPath, readErr)
+			}
+			if truncated {
+				return "", fmt.Errorf("apply_patch: %s: the file is larger than the %d-byte edit limit", displayPath, maxReadBytes)
+			}
+			updated, changed, applyErr := applyPatchContent(displayPath, data, op.lines)
+			if applyErr != nil {
+				return "", applyErr
+			}
+			mutation.original = data
+			mutation.data = updated
+			mutation.changed = changed
+			summary = append(summary, fmt.Sprintf("M %s (%d hunk%s)", displayPath, changed, plural(changed)))
 		}
+		mutations = append(mutations, mutation)
 	}
 
-	if len(summary) == 0 {
+	if len(mutations) == 0 {
 		return "", fmt.Errorf("apply_patch: the patch contains no operations")
 	}
+
+	committed := make([]patchMutation, 0, len(mutations))
+	for _, mutation := range mutations {
+		if err := commitMutation(mutation); err != nil {
+			rollbackErr := rollbackMutations(committed)
+			if rollbackErr != nil {
+				return "", fmt.Errorf("%w; rollback failed: %w", err, rollbackErr)
+			}
+			return "", err
+		}
+		committed = append(committed, mutation)
+	}
+
 	return strings.Join(summary, "\n"), nil
+}
+
+// commitMutation applies one staged change.
+func commitMutation(mutation patchMutation) error {
+	if mutation.remove {
+		if err := os.Remove(mutation.path); err != nil {
+			return fmt.Errorf("apply_patch: delete %s: %w", mutation.display, err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(mutation.path), 0o755); err != nil {
+		return fmt.Errorf("apply_patch: create directory for %s: %w", mutation.display, err)
+	}
+	if err := atomicWriteFile(mutation.path, mutation.data, mutation.mode); err != nil {
+		return fmt.Errorf("apply_patch: write %s: %w", mutation.display, err)
+	}
+	return nil
+}
+
+// rollbackMutations restores the changes committed before a failure.
+func rollbackMutations(committed []patchMutation) error {
+	var first error
+	for i := len(committed) - 1; i >= 0; i-- {
+		mutation := committed[i]
+		if !mutation.existed {
+			if err := os.Remove(mutation.path); err != nil && !os.IsNotExist(err) && first == nil {
+				first = err
+			}
+			continue
+		}
+		if err := atomicWriteFile(mutation.path, mutation.original, mutation.mode); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // plural returns "s" for a count other than one.
@@ -176,21 +291,14 @@ func parsePatch(text string) ([]patchOp, error) {
 	return ops, nil
 }
 
-// writeAddedFile writes the content of an added file.
-func writeAddedFile(path string, lines []string) error {
+// addedContent builds the content of an added file.
+func addedContent(lines []string) []byte {
 	var content strings.Builder
 	for _, line := range lines {
 		content.WriteString(strings.TrimPrefix(line, "+"))
 		content.WriteString("\n")
 	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("apply_patch: create directory for %s: %w", path, err)
-	}
-	if err := os.WriteFile(path, []byte(content.String()), 0o644); err != nil {
-		return fmt.Errorf("apply_patch: write %s: %w", path, err)
-	}
-	return nil
+	return []byte(content.String())
 }
 
 // hunk is one change of a file.
@@ -207,20 +315,21 @@ type hunk struct {
 	raw []string
 }
 
-// updateFile applies the hunks of an update operation and returns how many
-// hunks were applied.
-func updateFile(path string, lines []string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, fmt.Errorf("apply_patch: read %s: %w", path, err)
+// applyPatchContent applies the hunks of one update to the raw content and
+// returns the new bytes without writing them.
+func applyPatchContent(displayPath string, data []byte, lines []string) ([]byte, int, error) {
+	content := string(data)
+	eol, mixed := detectEOL(content)
+	if mixed {
+		return nil, 0, fmt.Errorf("apply_patch: %s: the file mixes CRLF and LF line endings; apply_patch refuses to rewrite it", displayPath)
 	}
-
-	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	fileLines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	hadFinalNewline := strings.HasSuffix(content, "\n")
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	fileLines := strings.Split(strings.TrimSuffix(normalized, "\n"), "\n")
 
 	hunks, err := parseHunks(lines)
 	if err != nil {
-		return 0, fmt.Errorf("apply_patch: %s: %w", path, err)
+		return nil, 0, fmt.Errorf("apply_patch: %s: %w", displayPath, err)
 	}
 
 	cursor := 0
@@ -229,8 +338,8 @@ func updateFile(path string, lines []string) (int, error) {
 	for i, h := range hunks {
 		index, ok := findHunk(fileLines, h, cursor)
 		if !ok {
-			return applied, fmt.Errorf("apply_patch: %s: hunk %d did not apply: the context was not found%s\n%s",
-				path, i+1, hunkHint(h), hunkExpectation(h))
+			return nil, applied, fmt.Errorf("apply_patch: %s: hunk %d did not apply: the context was not found%s\n%s",
+				displayPath, i+1, hunkHint(h), hunkExpectation(h))
 		}
 
 		rest := append([]string{}, fileLines[index+len(h.before):]...)
@@ -245,13 +354,13 @@ func updateFile(path string, lines []string) (int, error) {
 	}
 
 	out := strings.Join(fileLines, "\n")
-	if out != "" {
+	if hadFinalNewline && out != "" {
 		out += "\n"
 	}
-	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
-		return applied, fmt.Errorf("apply_patch: write %s: %w", path, err)
+	if eol == "\r\n" {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
 	}
-	return applied, nil
+	return []byte(out), applied, nil
 }
 
 // hunkHint describes the hint of a hunk for an error message.

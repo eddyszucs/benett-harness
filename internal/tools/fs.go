@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 var (
@@ -44,6 +46,16 @@ const (
 
 	// maxGrepMatches caps how many matches grep returns to the model.
 	maxGrepMatches = 100
+
+	// maxReadBytes bounds one file read. It is deliberately larger than
+	// the normal read window so paging remains useful, but small enough
+	// that a pathological file cannot exhaust memory.
+	maxReadBytes = 8 << 20
+
+	// maxListEntries and maxGlobMatches bound a directory listing and a
+	// glob. A tree with more entries is reported as truncated.
+	maxListEntries = 2000
+	maxGlobMatches = 5000
 
 	// gitDirName is never traversed and never matched.
 	gitDirName = ".git"
@@ -114,7 +126,7 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 		return "", fmt.Errorf("read_file: %s: limit must not be negative, got %d", path, limit)
 	}
 
-	content, size, valid, err := readNormalized("read_file", path)
+	content, size, valid, truncatedFile, err := readNormalizedLimit("read_file", path, maxReadBytes)
 	if err != nil {
 		return "", err
 	}
@@ -151,6 +163,9 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if omitted > 0 {
 		fmt.Fprintf(&b, "%s [truncated %d lines]\n", ellipsis, omitted)
 	}
+	if truncatedFile {
+		fmt.Fprintf(&b, "%s [file truncated at %d bytes]\n", ellipsis, maxReadBytes)
+	}
 	if !valid {
 		fmt.Fprintf(&b, "%s [not valid UTF-8, %d bytes]\n", ellipsis, size)
 	}
@@ -158,10 +173,14 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 }
 
 // WriteFile creates or overwrites a file with the given content.
-type WriteFile struct{}
+type WriteFile struct {
+	resolver *workspace.Resolver
+}
 
 // NewWriteFile returns a write_file tool.
-func NewWriteFile() *WriteFile { return &WriteFile{} }
+func NewWriteFile(options ...Option) *WriteFile {
+	return &WriteFile{resolver: applyOptions(options).resolver}
+}
 
 // Name returns the tool name the model calls.
 func (t *WriteFile) Name() string { return "write_file" }
@@ -203,21 +222,36 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	if err != nil {
 		return "", err
 	}
+	displayPath := path
+	if t.resolver != nil {
+		path, err = t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("write_file: %s: create parent directory: %w", path, err)
 	}
 	data := []byte(normalizeNewlines(content))
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return "", fmt.Errorf("write_file: %s: %w", path, err)
+	mode := fs.FileMode(0o644)
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode().Perm()
 	}
-	return fmt.Sprintf("wrote %s (%d bytes)", path, len(data)), nil
+	if err := atomicWriteFile(path, data, mode); err != nil {
+		return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
+	}
+	return fmt.Sprintf("wrote %s (%d bytes)", displayPath, len(data)), nil
 }
 
 // EditFile replaces an exact string in a file.
-type EditFile struct{}
+type EditFile struct {
+	resolver *workspace.Resolver
+}
 
 // NewEditFile returns an edit_file tool.
-func NewEditFile() *EditFile { return &EditFile{} }
+func NewEditFile(options ...Option) *EditFile {
+	return &EditFile{resolver: applyOptions(options).resolver}
+}
 
 // Name returns the tool name the model calls.
 func (t *EditFile) Name() string { return "edit_file" }
@@ -263,6 +297,13 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if err != nil {
 		return "", err
 	}
+	displayPath := path
+	if t.resolver != nil {
+		path, err = t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
+		}
+	}
 	oldString, err := requireString("edit_file", args, "old_string", true)
 	if err != nil {
 		return "", err
@@ -279,30 +320,28 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 		return "", fmt.Errorf("edit_file: %s: old_string must not be empty", path)
 	}
 
-	content, _, _, err := readNormalized("edit_file", path)
+	raw, truncatedFile, err := readRawFile(path, maxReadBytes)
 	if err != nil {
-		return "", err
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("edit_file: %s: no such file or directory", displayPath)
+		}
+		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
-	occurrences := strings.Count(content, oldString)
-	if occurrences == 0 {
-		return "", fmt.Errorf("edit_file: %s: old_string not found in the file", path)
+	if truncatedFile {
+		return "", fmt.Errorf("edit_file: %s: the file is larger than the %d-byte edit limit", path, maxReadBytes)
 	}
-	if occurrences > 1 && !replaceAll {
-		return "", fmt.Errorf("edit_file: %s: old_string occurs %d times, use a longer unique match or set replace_all", path, occurrences)
+	updated, replacements, err := replaceInFile(string(raw), oldString, newString, replaceAll)
+	if err != nil {
+		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
-
-	var updated string
-	replacements := 1
-	if replaceAll {
-		updated = strings.ReplaceAll(content, oldString, newString)
-		replacements = occurrences
-	} else {
-		updated = strings.Replace(content, oldString, newString, 1)
+	mode := fs.FileMode(0o644)
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode().Perm()
 	}
-	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
-		return "", fmt.Errorf("edit_file: %s: %w", path, err)
+	if err := atomicWriteFile(path, []byte(updated), mode); err != nil {
+		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
-	return fmt.Sprintf("edited %s (%d replacement%s)", path, replacements, pluralSuffix(replacements)), nil
+	return fmt.Sprintf("edited %s (%d replacement%s)", displayPath, replacements, pluralSuffix(replacements)), nil
 }
 
 // Ls lists the entries of a directory.
@@ -355,8 +394,12 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 
 	var b strings.Builder
 	if recursive {
-		if err := writeTree(&b, ctx, dir, ""); err != nil {
+		budget := maxListEntries
+		if err := writeTree(&b, ctx, dir, "", &budget); err != nil {
 			return "", err
+		}
+		if budget == 0 {
+			fmt.Fprintf(&b, "%s [listing truncated at %d entries]\n", ellipsis, maxListEntries)
 		}
 		return b.String(), nil
 	}
@@ -364,9 +407,16 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	truncated := len(entries) > maxListEntries
+	if truncated {
+		entries = entries[:maxListEntries]
+	}
 	for _, e := range entries {
 		b.WriteString(e.format(e.name))
 		b.WriteByte('\n')
+	}
+	if truncated {
+		fmt.Fprintf(&b, "%s [listing truncated at %d entries]\n", ellipsis, maxListEntries)
 	}
 	return b.String(), nil
 }
@@ -424,13 +474,20 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 		return "", fmt.Errorf("glob: %q is not a usable pattern", pattern)
 	}
 
-	var matches []globMatch
+	var (
+		matches   []globMatch
+		truncated bool
+	)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if len(matches) >= maxGlobMatches {
+			truncated = true
+			return fs.SkipAll
 		}
 		if d.IsDir() {
 			if d.Name() == gitDirName {
@@ -464,6 +521,9 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 	for _, m := range matches {
 		b.WriteString(m.path)
 		b.WriteByte('\n')
+	}
+	if truncated {
+		fmt.Fprintf(&b, "%s [glob truncated at %d matches]\n", ellipsis, maxGlobMatches)
 	}
 	return b.String(), nil
 }
@@ -604,6 +664,7 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		seen      int
 		shown     int
 		truncated bool
+		skipped   int
 	)
 	// stopWalk ends the walk once the match window is full, without
 	// reporting it as an error.
@@ -627,17 +688,12 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		if filter != "" && !fileMatchesFilter(root, p, d.Name(), filter) {
 			return nil
 		}
-		binary, binErr := isBinary(p)
-		if binErr != nil {
-			return binErr
-		}
-		if binary {
+		lines, ok := readSearchableFile(p)
+		if !ok {
+			// One unreadable or pathological file must not fail a search
+			// of the rest of the tree.
+			skipped++
 			return nil
-		}
-
-		lines, readErr := readLines(p)
-		if readErr != nil {
-			return fmt.Errorf("grep: %s: %w", p, readErr)
 		}
 
 		// lastEmitted keeps a line from being written twice, when the
@@ -699,7 +755,30 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		fmt.Fprintf(&b, "%s [%d matches shown, more follow: use offset=%d to see them]\n",
 			ellipsis, shown, offset+shown)
 	}
+	if skipped > 0 {
+		fmt.Fprintf(&b, "%s [%d files were skipped because they could not be searched]\n",
+			ellipsis, skipped)
+	}
 	return b.String(), nil
+}
+
+// readSearchableFile reads a file for grep. Binary, unreadable and
+// pathological files are reported as not searchable rather than failing the
+// whole search.
+func readSearchableFile(path string) ([]string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > maxReadBytes {
+		return nil, false
+	}
+	binary, err := isBinary(path)
+	if err != nil || binary {
+		return nil, false
+	}
+	lines, err := readLines(path)
+	if err != nil {
+		return nil, false
+	}
+	return lines, true
 }
 
 // fileMatchesFilter reports whether a file passes the name filter.
@@ -806,7 +885,10 @@ func listEntries(dir string) ([]lsEntry, error) {
 }
 
 // writeTree lists a directory and, recursively, everything under it.
-func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string) error {
+func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string, budget *int) error {
+	if budget == nil || *budget <= 0 {
+		return nil
+	}
 	entries, err := listEntries(dir)
 	if err != nil {
 		return err
@@ -815,18 +897,23 @@ func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string) erro
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("ls: %s: %w", dir, err)
 		}
+		if *budget <= 0 {
+			return nil
+		}
 		name := prefix + e.name
 		if e.mode == "d" {
 			if e.name == gitDirName {
 				continue
 			}
+			*budget--
 			b.WriteString(e.format(name))
 			b.WriteByte('\n')
-			if err := writeTree(b, ctx, filepath.Join(dir, e.name), name+string(filepath.Separator)); err != nil {
+			if err := writeTree(b, ctx, filepath.Join(dir, e.name), name+string(filepath.Separator), budget); err != nil {
 				return err
 			}
 			continue
 		}
+		*budget--
 		b.WriteString(e.format(name))
 		b.WriteByte('\n')
 	}
@@ -924,19 +1011,64 @@ func isBinary(path string) (bool, error) {
 	return bytes.IndexByte(buf[:n], 0) >= 0, nil
 }
 
-// readNormalized reads a file and normalizes its line endings to LF. It
-// reports the byte length of the returned content and whether that content is
-// valid UTF-8.
-func readNormalized(tool, path string) (content string, size int, validUTF8 bool, err error) {
-	data, err := os.ReadFile(path)
+// readRawFile reads at most max bytes of a regular file without changing its
+// line endings. It reports whether the file was cut.
+func readRawFile(path string, maxBytes int) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > maxBytes {
+		return data[:maxBytes], true, nil
+	}
+	return data, false, nil
+}
+
+// readNormalizedLimit reads at most max bytes of a regular file and
+// normalizes its line endings to LF. It reports whether the file was cut.
+//
+// A special file is refused: a named pipe or a device can block forever or
+// produce an endless stream, and a coding agent has no reason to read one.
+func readNormalizedLimit(tool, path string, maxBytes int) (content string, size int, validUTF8, truncated bool, err error) {
+	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", 0, false, fmt.Errorf("%s: %s: no such file or directory", tool, path)
+			return "", 0, false, false, fmt.Errorf("%s: %s: no such file or directory", tool, path)
 		}
-		return "", 0, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", 0, false, false, fmt.Errorf("%s: %s: is not a regular file", tool, path)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
+	if err != nil {
+		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+	}
+	if len(data) > maxBytes {
+		data = data[:maxBytes]
+		truncated = true
 	}
 	content = normalizeNewlines(string(data))
-	return content, len(content), utf8.ValidString(content), nil
+	return content, len(content), utf8.ValidString(content), truncated, nil
 }
 
 // normalizeNewlines converts CRLF line endings to LF.
@@ -963,6 +1095,105 @@ func pluralSuffix(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// detectEOL returns the line-ending convention of a text and reports
+// whether the file mixes the two conventions. A patch refuses a mixed file
+// rather than silently rewriting it.
+func detectEOL(content string) (eol string, mixed bool) {
+	crlf := strings.Count(content, "\r\n")
+	lf := strings.Count(content, "\n") - crlf
+	switch {
+	case crlf == 0:
+		return "\n", false
+	case lf == 0:
+		return "\r\n", false
+	default:
+		return "\n", true
+	}
+}
+
+// replaceInFile replaces an exact string while preserving the file's line
+// endings. The old string may be written with LF even when the file uses
+// CRLF; the replacement is converted to the file's convention.
+func replaceInFile(content, oldString, newString string, replaceAll bool) (string, int, error) {
+	if oldString == "" {
+		return "", 0, fmt.Errorf("old_string must not be empty")
+	}
+
+	candidates := []string{oldString}
+	eol, mixed := detectEOL(content)
+	if !mixed {
+		if eol == "\r\n" && !strings.Contains(oldString, "\r\n") {
+			candidates = append(candidates, strings.ReplaceAll(oldString, "\n", "\r\n"))
+		}
+		if eol == "\n" && strings.Contains(oldString, "\r\n") {
+			candidates = append(candidates, strings.ReplaceAll(oldString, "\r\n", "\n"))
+		}
+	}
+
+	match := ""
+	count := 0
+	for _, candidate := range candidates {
+		if n := strings.Count(content, candidate); n > count {
+			count = n
+			match = candidate
+		}
+	}
+	if count == 0 {
+		return "", 0, fmt.Errorf("old_string not found in the file")
+	}
+	if count > 1 && !replaceAll {
+		return "", 0, fmt.Errorf("old_string occurs %d times, use a longer unique match or set replace_all", count)
+	}
+
+	replacement := newString
+	if !mixed {
+		if strings.Contains(match, "\r\n") {
+			replacement = strings.ReplaceAll(strings.ReplaceAll(replacement, "\r\n", "\n"), "\n", "\r\n")
+		} else {
+			replacement = strings.ReplaceAll(replacement, "\r\n", "\n")
+		}
+	}
+
+	replacements := 1
+	if replaceAll {
+		replacements = count
+		return strings.ReplaceAll(content, match, replacement), replacements, nil
+	}
+	return strings.Replace(content, match, replacement, 1), replacements, nil
+}
+
+// atomicWriteFile writes a file through a temporary file in the same
+// directory, then renames it into place. The existing mode is preserved.
+func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
+	dir := filepath.Dir(path)
+	file, err := os.CreateTemp(dir, ".benett-write-*")
+	if err != nil {
+		return fmt.Errorf("create a temporary file: %w", err)
+	}
+	temp := file.Name()
+	defer func() { _ = os.Remove(temp) }()
+
+	if err := file.Chmod(mode); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("set the mode of the temporary file: %w", err)
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write the temporary file: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("flush the temporary file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close the temporary file: %w", err)
+	}
+	if err := os.Rename(temp, path); err != nil {
+		return fmt.Errorf("replace %s: %w", path, err)
+	}
+	return nil
 }
 
 // checkContext reports a canceled context before a tool does any work.

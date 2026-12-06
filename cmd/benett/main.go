@@ -82,6 +82,8 @@ func main() {
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
 	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
+	trustProject := fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents")
+	quiet := fs.Bool("quiet", false, "with --print, write only the model's answer to stdout")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -118,6 +120,8 @@ func main() {
 		PermissionMode: *permissionMode,
 		Prompt:         *promptFile,
 		MCPEager:       *mcpEager,
+		TrustProject:   *trustProject,
+		Quiet:          *quiet,
 	}
 
 	// The resume is optional: without the flag a new session is started,
@@ -146,6 +150,13 @@ func main() {
 func splitArgs(fs *flag.FlagSet, args []string) (flagArgs, positional []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+
+		if arg == "--" {
+			// Everything after the terminator is a task, even when it
+			// starts with a dash.
+			positional = append(positional, args[i+1:]...)
+			break
+		}
 
 		if !strings.HasPrefix(arg, "-") || arg == "-" {
 			positional = append(positional, arg)

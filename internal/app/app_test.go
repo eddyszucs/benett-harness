@@ -130,6 +130,45 @@ func TestBuildHonorsThePermissionModeOption(t *testing.T) {
 	}
 }
 
+func TestBuildAcceptsAnUnauthenticatedLocalProvider(t *testing.T) {
+	home, work := appTestEnv(t)
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+	  "model": "local/qwen",
+	  "providers": {
+	    "local": {
+	      "api_type": "openai",
+	      "base_url": "http://127.0.0.1:11434/v1",
+	      "auth": "none",
+	      "models": {"qwen": {"context_window": 32768}}
+	    }
+	  }
+	}`)
+	sess, err := Build(Options{Model: "local/qwen", WorkDir: work})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer sess.Close("test")
+	if sess.ContextWindow != 32768 {
+		t.Errorf("context window = %d, want 32768", sess.ContextWindow)
+	}
+}
+
+func TestBuildAcceptsABareModelName(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+	sess, err := Build(Options{Model: "MiniMax-M3", WorkDir: work})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer sess.Close("test")
+	if sess.Model != "MiniMax-M3" {
+		t.Errorf("model = %q, want the bare name", sess.Model)
+	}
+	if sess.ContextWindow != 1000000 {
+		t.Errorf("context window = %d, want 1000000", sess.ContextWindow)
+	}
+}
+
 func TestBuildRejectsAnUnusableConfiguration(t *testing.T) {
 	appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
@@ -157,7 +196,7 @@ func TestBuildRejectsAnUnusableConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, err := Build(Options{Model: "broken/model", WorkDir: work})
+		_, err := Build(Options{Model: "broken/model", WorkDir: work, TrustedProject: true})
 		if err == nil {
 			t.Fatal("Build returned no error for an unknown api_type")
 		}

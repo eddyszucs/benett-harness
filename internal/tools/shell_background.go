@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -64,6 +66,16 @@ func (j *backgroundJob) append(chunk []byte) {
 }
 
 // snapshot returns the output collected so far and the state of the job.
+// running reports whether the command is still alive.
+func (j *backgroundJob) running() bool {
+	select {
+	case <-j.done:
+		return false
+	default:
+		return true
+	}
+}
+
 func (j *backgroundJob) snapshot() (output string, dropped int, running bool, exit int) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -102,6 +114,17 @@ func (w *jobWriter) Write(p []byte) (int, error) {
 // for it.
 func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, fmt.Errorf("shell: the shell is closed")
+	}
+	if len(t.jobs) >= maxBackgroundJobs {
+		for handle, job := range t.jobs {
+			if !job.running() {
+				delete(t.jobs, handle)
+			}
+		}
+	}
 	if len(t.jobs) >= maxBackgroundJobs {
 		t.mu.Unlock()
 		return nil, fmt.Errorf("shell: %d background jobs are already running, stop one before starting another", maxBackgroundJobs)
@@ -109,6 +132,7 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	t.mu.Unlock()
 
 	cmd := shell.Command(command)
+	cmd.Env = env.Safe(t.envAllow, t.envValues)
 	job := &backgroundJob{cmd: cmd, done: make(chan struct{})}
 
 	writer := &jobWriter{job: job}
@@ -133,6 +157,35 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	job.handle = fmt.Sprintf("shell_%d", t.seq)
 	t.jobs[job.handle] = job
 	return job, nil
+}
+
+// Close stops every background job and refuses new ones.
+func (t *Shell) Close() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil
+	}
+	t.closed = true
+	jobs := make([]*backgroundJob, 0, len(t.jobs))
+	for _, job := range t.jobs {
+		jobs = append(jobs, job)
+	}
+	t.jobs = map[string]*backgroundJob{}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		if job.running() {
+			shell.Kill(job.cmd)
+		}
+	}
+	for _, job := range jobs {
+		select {
+		case <-job.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return nil
 }
 
 // job returns the background job with the given handle.
@@ -300,6 +353,9 @@ func (t *ShellStop) Run(ctx context.Context, args map[string]any) (string, error
 
 	select {
 	case <-job.done:
+		t.shell.mu.Lock()
+		delete(t.shell.jobs, handle)
+		t.shell.mu.Unlock()
 		return fmt.Sprintf("%s already finished\n", handle), nil
 	default:
 	}

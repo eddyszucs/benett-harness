@@ -10,6 +10,8 @@
 // is git-ignored by convention.
 package config
 
+import "strings"
+
 // Config is the whole configuration of a benett session.
 type Config struct {
 	// Model is the default model, as "provider/model". An empty value
@@ -33,6 +35,10 @@ type Config struct {
 
 	// Web holds the settings of the tools that reach the web.
 	Web WebConfig `json:"web"`
+
+	// ProjectWarnings holds project settings that were ignored because the
+	// project is not trusted. It is not part of the on-disk format.
+	ProjectWarnings []string `json:"-"`
 }
 
 // WebConfig holds the settings of the web tools.
@@ -98,6 +104,11 @@ type ProviderConfig struct {
 	// key itself is never stored in the configuration file.
 	APIKeyEnv string `json:"api_key_env"`
 
+	// Auth selects whether the provider requires an API key. Empty means
+	// required; "none" is for a local or otherwise unauthenticated
+	// endpoint. It is a user setting, not a project setting.
+	Auth string `json:"auth,omitempty"`
+
 	// APIKey holds the credential itself.
 	//
 	// It is only honored in the user configuration, which lives in
@@ -120,6 +131,20 @@ type ProviderConfig struct {
 	WebSearch string `json:"web_search"`
 }
 
+// Auth values for ProviderConfig.
+const (
+	// AuthRequired means the provider needs an API key. It is the default.
+	AuthRequired = "required"
+	// AuthNone means the provider accepts unauthenticated requests, as a
+	// local runtime usually does.
+	AuthNone = "none"
+)
+
+// RequiresAPIKey reports whether a key is required for this provider.
+func (p ProviderConfig) RequiresAPIKey() bool {
+	return p.Auth != AuthNone
+}
+
 // ModelConfig declares the settings of a single model.
 type ModelConfig struct {
 	// ContextWindow is the model's context size in tokens.
@@ -130,6 +155,17 @@ type ModelConfig struct {
 type PermissionConfig struct {
 	// Mode is one of default, acceptEdits, plan, bypass.
 	Mode string `json:"mode"`
+
+	// AdditionalDirs are directories outside the working directory in
+	// which writes are allowed after an explicit user decision. They are
+	// a user setting: a project must not be able to widen the area in
+	// which the agent may write.
+	AdditionalDirs []string `json:"additional_dirs,omitempty"`
+
+	// SensitivePathsAllow are explicit user exceptions to the default
+	// sensitive read paths (credential stores and similar directories).
+	// They are user-only; a project cannot add one.
+	SensitivePathsAllow []string `json:"sensitive_paths_allow,omitempty"`
 }
 
 // AgentConfig holds the agent loop settings.
@@ -142,6 +178,15 @@ type AgentConfig struct {
 	// milliseconds. Zero means the built-in default.
 	ShellTimeoutMS int `json:"shell_timeout_ms"`
 
+	// ShellEnvAllow names additional process variables the shell may
+	// inherit. The default allowlist lives in internal/env. This is a
+	// user setting; a project cannot add to it.
+	ShellEnvAllow []string `json:"shell_env_allow,omitempty"`
+
+	// ShellEnv holds values added to the shell environment. It is a user
+	// setting and is never read from an untrusted project.
+	ShellEnv map[string]string `json:"shell_env,omitempty"`
+
 	// CompactionThreshold is the fraction of the context window that
 	// triggers a compaction. It is a number between 0 and 1, and zero
 	// means the built-in default.
@@ -150,6 +195,10 @@ type AgentConfig struct {
 	// CompactionKeepTail is the number of messages that are kept
 	// verbatim after a compaction. Zero means the built-in default.
 	CompactionKeepTail int `json:"compaction_keep_tail"`
+
+	// MaxToolResultBytes caps one tool result before it reaches the model
+	// or the transcript. Zero means the built-in default.
+	MaxToolResultBytes int `json:"max_tool_result_bytes,omitempty"`
 }
 
 // SessionsConfig holds the settings of the session transcripts.
@@ -287,17 +336,37 @@ func (c Config) merge(other Config, from fileScope) Config {
 	if other.Permissions.Mode != "" {
 		out.Permissions.Mode = other.Permissions.Mode
 	}
+	if len(other.Permissions.AdditionalDirs) > 0 {
+		out.Permissions.AdditionalDirs = append([]string(nil), other.Permissions.AdditionalDirs...)
+	}
+	if len(other.Permissions.SensitivePathsAllow) > 0 {
+		out.Permissions.SensitivePathsAllow = append([]string(nil), other.Permissions.SensitivePathsAllow...)
+	}
 	if other.Agent.MaxTurns != 0 {
 		out.Agent.MaxTurns = other.Agent.MaxTurns
 	}
 	if other.Agent.ShellTimeoutMS != 0 {
 		out.Agent.ShellTimeoutMS = other.Agent.ShellTimeoutMS
 	}
+	if len(other.Agent.ShellEnvAllow) > 0 {
+		out.Agent.ShellEnvAllow = append([]string(nil), other.Agent.ShellEnvAllow...)
+	}
+	if len(other.Agent.ShellEnv) > 0 {
+		if out.Agent.ShellEnv == nil {
+			out.Agent.ShellEnv = map[string]string{}
+		}
+		for name, value := range other.Agent.ShellEnv {
+			out.Agent.ShellEnv[name] = value
+		}
+	}
 	if other.Agent.CompactionThreshold != 0 {
 		out.Agent.CompactionThreshold = other.Agent.CompactionThreshold
 	}
 	if other.Agent.CompactionKeepTail != 0 {
 		out.Agent.CompactionKeepTail = other.Agent.CompactionKeepTail
+	}
+	if other.Agent.MaxToolResultBytes != 0 {
+		out.Agent.MaxToolResultBytes = other.Agent.MaxToolResultBytes
 	}
 	if other.Sessions.MaxCount != 0 {
 		out.Sessions.MaxCount = other.Sessions.MaxCount
@@ -371,6 +440,9 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 	}
 	if other.APIKeyEnv != "" {
 		out.APIKeyEnv = other.APIKeyEnv
+	}
+	if other.Auth != "" {
+		out.Auth = other.Auth
 	}
 	if other.APIKey != "" {
 		out.APIKey = other.APIKey
@@ -449,6 +521,15 @@ func (c Config) ResolveProvider(model string) (ProviderConfig, string, error) {
 		return ProviderConfig{}, "", ErrNoModel
 	}
 
+	if !strings.Contains(model, "/") {
+		name, pc, ok := c.providerForBareModel(model)
+		if !ok {
+			return ProviderConfig{}, "", &UnknownProviderError{Name: model}
+		}
+		_ = name
+		return pc, model, nil
+	}
+
 	name := providerName(model)
 	pc, ok := c.Providers[name]
 	if !ok {
@@ -457,27 +538,104 @@ func (c Config) ResolveProvider(model string) (ProviderConfig, string, error) {
 	return pc, modelName(model), nil
 }
 
+// ProviderNameForModel returns the routing name of the provider that serves
+// a model. It is the name used for API-key lookup and for skill/model
+// routing.
+func (c Config) ProviderNameForModel(model string) (string, error) {
+	if model == "" {
+		model = c.Model
+	}
+	if model == "" {
+		return "", ErrNoModel
+	}
+	if strings.Contains(model, "/") {
+		name := providerName(model)
+		if _, ok := c.Providers[name]; !ok {
+			return "", &UnknownProviderError{Name: name}
+		}
+		return name, nil
+	}
+	name, _, ok := c.providerForBareModel(model)
+	if !ok {
+		return "", &UnknownProviderError{Name: model}
+	}
+	return name, nil
+}
+
+// providerForBareModel resolves a model without a provider prefix against
+// the provider of the configured default model, then against a unique model
+// declaration. It never picks a provider at random.
+func (c Config) providerForBareModel(model string) (string, ProviderConfig, bool) {
+	defaultName := providerName(c.Model)
+	if strings.Contains(c.Model, "/") {
+		if pc, ok := c.Providers[defaultName]; ok {
+			return defaultName, pc, true
+		}
+	}
+
+	var foundName string
+	var found ProviderConfig
+	count := 0
+	for name, pc := range c.Providers {
+		if _, ok := pc.Models[model]; ok {
+			foundName = name
+			found = pc
+			count++
+		}
+	}
+	if count == 1 {
+		return foundName, found, true
+	}
+	if len(c.Providers) == 1 {
+		for name, pc := range c.Providers {
+			return name, pc, true
+		}
+	}
+	// The default model may itself be bare. A provider whose name is the
+	// bare model is still a valid configured provider.
+	if pc, ok := c.Providers[model]; ok {
+		return model, pc, true
+	}
+	return "", ProviderConfig{}, false
+}
+
 // ContextWindowFor returns the context window declared for a model, in
 // tokens.
 //
 // It returns 0 when the model has no declared window, which means the
 // provider's own default applies.
 func (c Config) ContextWindowFor(model string) int {
-	name := providerName(model)
+	if strings.Contains(model, "/") {
+		name := providerName(model)
+		if pc, ok := c.Providers[name]; ok {
+			if window := declaredWindow(pc, model, modelName(model)); window > 0 {
+				return window
+			}
+		}
+		return 0
+	}
 
-	// A qualified model names its provider: look there first.
-	if pc, ok := c.Providers[name]; ok {
-		if window := declaredWindow(pc, model, modelName(model)); window > 0 {
+	if name, pc, ok := c.providerForBareModel(model); ok {
+		_ = name
+		if window := declaredWindow(pc, model, model); window > 0 {
 			return window
 		}
 	}
 
-	// A bare model name names no provider, so every provider is a
-	// candidate. A model declared by exactly one of them is that one.
+	// A bare model may not be declared by the default provider. A model
+	// declared by exactly one provider is still unambiguous; a model
+	// declared by two is not, and returns zero rather than a random map
+	// entry.
+	window := 0
+	count := 0
 	for _, pc := range c.Providers {
-		if window := declaredWindow(pc, model, modelName(model)); window > 0 {
-			return window
+		if candidate := declaredWindow(pc, model, model); candidate > 0 {
+			window = candidate
+			count++
 		}
+	}
+	if count == 1 {
+		return window
 	}
 	return 0
 }

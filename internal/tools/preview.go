@@ -40,6 +40,13 @@ func (t *WriteFile) Preview(args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	displayPath := path
+	if t.resolver != nil {
+		path, err = t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
+		}
+	}
 	content, err := requireString("write_file", args, "content", true)
 	if err != nil {
 		return "", err
@@ -70,16 +77,33 @@ func (t *EditFile) Preview(args map[string]any) (string, error) {
 		return "", err
 	}
 
-	old, err := readForPreview(path)
+	if t.resolver != nil {
+		target, err := t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("edit_file: %s: %w", path, err)
+		}
+		path = target
+	}
+
+	raw, truncated, err := readRawFile(path, maxReadBytes)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("edit_file: %s: no such file or directory", path)
+		}
+		return "", err
+	}
+	if truncated {
+		return "", fmt.Errorf("edit_file: %s: the file is larger than the %d-byte preview limit", path, maxReadBytes)
+	}
+	replaceAll, _, err := optionalBool("edit_file", args, "replace_all")
 	if err != nil {
 		return "", err
 	}
-	if oldString == "" {
-		return "", fmt.Errorf("edit_file: %s: old_string must not be empty", path)
+	updated, _, err := replaceInFile(string(raw), oldString, newString, replaceAll)
+	if err != nil {
+		return "", fmt.Errorf("edit_file: %s: %w", path, err)
 	}
-
-	updated := strings.Replace(old, oldString, newString, 1)
-	return diffPreview(path, old, updated), nil
+	return diffPreview(path, normalizeNewlines(string(raw)), normalizeNewlines(updated)), nil
 }
 
 // Preview implements Previewer.
@@ -131,12 +155,15 @@ func (t *ApplyPatch) Preview(args map[string]any) (string, error) {
 // readForPreview reads a file for a preview. A missing file is an empty
 // file, because that is what the write would produce.
 func readForPreview(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, truncated, err := readRawFile(path, maxReadBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", nil
 		}
 		return "", err
+	}
+	if truncated {
+		return "", fmt.Errorf("%s is larger than the %d-byte preview limit", path, maxReadBytes)
 	}
 	return normalizeNewlines(string(data)), nil
 }

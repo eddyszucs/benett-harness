@@ -152,6 +152,7 @@ func TestHTTPTransportReadsTheAnswerOfTheServer(t *testing.T) {
 			name:        "an empty answer",
 			contentType: "application/json",
 			body:        "",
+			wantErr:     "empty body",
 		},
 		{
 			name:        "an answer that is not json",
@@ -163,6 +164,7 @@ func TestHTTPTransportReadsTheAnswerOfTheServer(t *testing.T) {
 			name:        "an event that is not json",
 			contentType: "text/event-stream",
 			body:        "data: this is not an answer\n\n",
+			wantErr:     "decode the MCP message",
 		},
 	}
 
