@@ -51,6 +51,13 @@ func (t *tool) DisplayName() string {
 	return t.server + "/" + t.def.Name
 }
 
+// PermissionName returns the original server/tool spelling. A user writes
+// permission rules against the name the documentation uses, not the
+// provider-safe alias the model happens to call.
+func (t *tool) PermissionName() string {
+	return t.DisplayName()
+}
+
 // Description tells the model what the tool does.
 //
 // The description of the tool is written by the server, and the server is

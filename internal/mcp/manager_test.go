@@ -22,10 +22,14 @@ func TestManagerStartsTheServersAndRegistersTheirTools(t *testing.T) {
 		t.Fatalf("the tools = %v, want [%s]", names, safeName)
 	}
 
-	// The tool of the server is callable by its wire-safe name.
+	// The tool of the server is callable by its wire-safe name, while its
+	// permission rules keep the documented server/tool spelling.
 	tool, ok := registry.Get(safeName)
 	if !ok {
 		t.Fatal("the tool of the server is not registered")
+	}
+	if got := tool.(interface{ PermissionName() string }).PermissionName(); got != "helper/echo" {
+		t.Errorf("permission name = %q, want helper/echo", got)
 	}
 
 	out, err := tool.Run(context.Background(), map[string]any{"text": "hi"})

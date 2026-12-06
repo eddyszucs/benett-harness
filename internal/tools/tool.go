@@ -40,6 +40,26 @@ type DisplayNamer interface {
 	DisplayName() string
 }
 
+// PermissionNamer is an optional interface for a tool whose permission
+// rules use a different name from the wire-safe name the model calls.
+// An MCP tool returns its original "server/tool" spelling here.
+type PermissionNamer interface {
+	PermissionName() string
+}
+
+// PermissionName returns the name a permission rule uses for a tool.
+func PermissionName(t Tool) string {
+	if t == nil {
+		return ""
+	}
+	if named, ok := t.(PermissionNamer); ok {
+		if name := named.PermissionName(); name != "" {
+			return name
+		}
+	}
+	return t.Name()
+}
+
 // DisplayName returns the human-readable name of a tool.
 func DisplayName(t Tool) string {
 	if t == nil {

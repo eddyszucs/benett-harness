@@ -316,8 +316,8 @@ reason and usage.
 
 A model string is `provider/model` (e.g. `minimax/MiniMax-M3`,
 `anthropic/claude-sonnet-4-5`). A bare model resolves against the default
-provider. Unknown model → explicit error listing the known models, never a
-silent fallback.
+provider. An unknown provider or model → explicit error, never a silent
+fallback.
 
 ### Context windows
 

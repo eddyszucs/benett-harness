@@ -813,7 +813,11 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		return verdict{Decision: permission.Allow}, nil
 	}
 
-	toolCall := permission.ToolCall{Name: call.Name, Args: call.Input, Note: request.Note}
+	policyName := call.Name
+	if tool, ok := l.tools.Get(call.Name); ok {
+		policyName = tools.PermissionName(tool)
+	}
+	toolCall := permission.ToolCall{Name: policyName, Args: call.Input, Note: request.Note}
 
 	decision, err := l.permission.Decide(ctx, toolCall)
 	if err != nil {

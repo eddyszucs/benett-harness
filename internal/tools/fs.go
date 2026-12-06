@@ -766,6 +766,10 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 // pathological files are reported as not searchable rather than failing the
 // whole search.
 func readSearchableFile(path string) ([]string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > maxReadBytes {
+		return nil, false
+	}
 	binary, err := isBinary(path)
 	if err != nil || binary {
 		return nil, false

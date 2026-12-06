@@ -40,6 +40,13 @@ func (t *WriteFile) Preview(args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	displayPath := path
+	if t.resolver != nil {
+		path, err = t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
+		}
+	}
 	content, err := requireString("write_file", args, "content", true)
 	if err != nil {
 		return "", err
@@ -68,6 +75,14 @@ func (t *EditFile) Preview(args map[string]any) (string, error) {
 	newString, err := requireString("edit_file", args, "new_string", true)
 	if err != nil {
 		return "", err
+	}
+
+	if t.resolver != nil {
+		target, err := t.resolver.ResolveForWrite(path)
+		if err != nil {
+			return "", fmt.Errorf("edit_file: %s: %w", path, err)
+		}
+		path = target
 	}
 
 	raw, truncated, err := readRawFile(path, maxReadBytes)
