@@ -208,11 +208,25 @@ func TestRunEntersTheWorkingDirectoryOfTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the working directory of the process: %v", err)
 	}
-	if cwd != work {
-		t.Errorf("the process runs in %q, want %q", cwd, work)
+	// The process reports the resolved path of the directory it runs in, and
+	// the temporary directory of the test is the path as it was written. On
+	// macOS the two differ: the temporary directory lives under /var, which
+	// is a link to /private/var, so the same directory has two names. The
+	// comparison is made on the resolved paths, or the test fails on a
+	// platform where the directory is the same.
+	resolvedWork, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatalf("resolve the working directory of the session: %v", err)
 	}
-	if session.WorkDir != cwd {
-		t.Errorf("the session works in %q, but the process runs in %q", session.WorkDir, cwd)
+	if cwd != resolvedWork {
+		t.Errorf("the process runs in %q, want %q", cwd, resolvedWork)
+	}
+	resolvedSession, err := filepath.EvalSymlinks(session.WorkDir)
+	if err != nil {
+		t.Fatalf("resolve the working directory of the session: %v", err)
+	}
+	if resolvedSession != resolvedWork {
+		t.Errorf("the session works in %q, but the process runs in %q", resolvedSession, resolvedWork)
 	}
 }
 
