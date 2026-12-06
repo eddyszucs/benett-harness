@@ -3,17 +3,26 @@ title = "benett-harness gitleaks configuration"
 [extend]
 useDefault = true
 
+# The allowlist has two halves, and each of them is narrow on purpose:
+#
+# - the paths that never hold a credential: a build artifact, a vendored
+#   dependency, a checksum of a module, an example file. A file on one of
+#   these paths is skipped by the scan of the history;
+# - the names of the variables that carry a credential. A finding whose
+#   value is one of these names is the documentation of a key, not a key.
+#
+# Nothing else is excluded. A file that merely *names* a secret file — the
+# .gitignore does, and that is the whole of its interest — is scanned like
+# every other file: an exclusion of a whole file hides a credential that was
+# pasted into it.
 [allowlist]
 description = "Paths that never contain real credentials, and names that are documentation rather than credentials"
 paths = [
   '''(^|/)dist/''',
   '''(^|/)vendor/''',
-  '''(^|/)node_modules/''',
   '''(^|/)go\.sum$''',
   '''(^|/)go\.mod$''',
   '''\.example$''',
-  '''(^|/)\.gitignore$''',
-  '''(^|/)\.gitattributes$''',
 ]
 regexes = [
   '''ANTHROPIC_API_KEY''',

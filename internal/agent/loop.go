@@ -23,6 +23,13 @@ import (
 // DefaultMaxTurns caps how many model round-trips one request may take.
 const DefaultMaxTurns = 25
 
+// stopReasonPauseTurn is the stop reason of a provider that paused its own
+// loop.
+//
+// The provider used up its budget of searches and the request is sent again
+// with the content of the paused one. The turn is not over.
+const stopReasonPauseTurn = "pause_turn"
+
 // Recorder persists the events of a session.
 //
 // The recorder is the transcript: it is written after every event, so a
@@ -214,6 +221,12 @@ type Loop struct {
 	usage          provider.Usage
 	contextTokens  int
 	lastCompaction int
+
+	// serverSearchAllowed is the answer of the user about the web search
+	// of the provider, and serverSearchDecided says that the question was
+	// already asked. The question is asked once per session.
+	serverSearchAllowed bool
+	serverSearchDecided bool
 }
 
 // New returns a Loop.
@@ -292,9 +305,58 @@ func New(opts Options) *Loop {
 	return l
 }
 
+// allowServerSearch asks whether the session may use the web search of the
+// provider.
+//
+// The search of a provider runs on the servers of the provider: the harness
+// cannot ask about each of the searches, and it cannot know what the pages
+// say before they are read. The session therefore asks once, before the
+// first request that can search, and the answer lasts for the session.
+//
+// The decision goes through the permission manager like every other
+// decision of the session, so the rule that allows it is a rule of the
+// allowlist and not a special case of the loop.
+func (l *Loop) allowServerSearch(ctx context.Context) bool {
+	if l.serverSearchDecided {
+		return l.serverSearchAllowed
+	}
+	l.serverSearchDecided = true
+
+	searcher, ok := l.provider.(provider.WebSearcher)
+	if !ok || !searcher.ServerWebSearch() {
+		return false
+	}
+
+	call := provider.Content{
+		Type: provider.BlockToolUse,
+		ID:   "server_web_search",
+		Name: "web_search",
+		Input: map[string]any{
+			"source": "provider",
+			"detail": "the provider searches the web on its own servers: " +
+				"the pages it finds land in the context of the model",
+		},
+	}
+
+	// The reason travels with the arguments and not with the note of a
+	// third party: the note of a third party always asks the user, and
+	// a rule of the allowlist that names the search has to be honored.
+	verdict, err := l.decide(ctx, call, ask{})
+	if err != nil {
+		l.notice("the web search of the provider could not be asked about: " + err.Error())
+		return false
+	}
+
+	l.serverSearchAllowed = verdict.Decision == permission.Allow
+	if !l.serverSearchAllowed {
+		l.notice("the web search of the provider is off for this session.")
+	}
+
+	return l.serverSearchAllowed
+}
+
 // subagentSink returns the sink of the session when it reports the life of
 // the subagents.
-//
 // The sink of the session is the one thing that renders the run, and a sink
 // that does not care about the subagents is not broken.
 func (l *Loop) subagentSink() SubagentSink {
@@ -430,6 +492,17 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		systemBlocks = make([]provider.SystemBlock, 0, len(l.systemBlocks)+1)
 		systemBlocks = append(systemBlocks, l.systemBlocks...)
 		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: invocation.SystemBlock()})
+
+		// The transcript records the name of the skill. The body of a
+		// skill is part of the system prompt of the turn and the
+		// transcript does not hold the system prompt, so the name is
+		// what a resumed session keeps.
+		if err := l.record(session.Event{
+			Type:  session.EventSkillInvocation,
+			Skill: &session.SkillInfo{Name: invocation.Skill.Name},
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	l.messages = append(l.messages, provider.Message{
@@ -464,6 +537,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			SystemBlocks: systemBlocks,
 			Messages:     l.messages,
 			Tools:        l.toolDefinitions(),
+			WebSearch:    l.allowServerSearch(ctx),
 		}
 
 		resp, err := l.call(ctx, req)
@@ -500,6 +574,14 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 
 		calls := resp.ToolCalls()
 		if len(calls) == 0 {
+			if resp.StopReason == stopReasonPauseTurn {
+				// The provider paused its own loop: it used up
+				// its search budget and the request is sent
+				// again with the content of this one. The turn
+				// is not over, so the loop goes on.
+				continue
+			}
+
 			// The agent has answered and waits. The Stop hooks run
 			// now: they may not block anything, but the user has to
 			// know that they ran.
@@ -858,13 +940,31 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 }
 
 // normalizeContent returns the content of an assistant turn in the order
-// the conversation uses: the text first, then the tool calls.
+// the conversation uses: the text first, then the calls of the tools.
 //
 // The transcript records the text of a turn and its tool calls as separate
 // events, and the rebuild puts the text back before the tool calls. The
 // live conversation has to use the same order, or a resumed session would
 // not be the conversation the live one had.
+//
+// The order of the provider wins when the turn holds a block the harness
+// does not model. The result of a search answers the call of the turn
+// before it, and the provider checks that the two follow each other: a
+// text in front of the result breaks the pair, and the provider refuses
+// the request. The reasoning of a provider that thinks is in the same
+// category — it belongs to the turn, and it is not the harness's to move.
+//
+// A turn with such a block is not the turn of the transcript: the blocks
+// are not recorded, so a resumed session does not have them. That is a
+// known gap, and it is the price of the order of the protocol.
 func normalizeContent(content []provider.Content) []provider.Content {
+	for _, c := range content {
+		switch c.Type {
+		case provider.BlockServerToolUse, provider.BlockServerToolResult, provider.BlockOpaque:
+			return append([]provider.Content(nil), content...)
+		}
+	}
+
 	out := make([]provider.Content, 0, len(content))
 
 	for _, c := range content {
@@ -874,11 +974,6 @@ func normalizeContent(content []provider.Content) []provider.Content {
 	}
 	for _, c := range content {
 		if c.Type == provider.BlockToolUse {
-			out = append(out, c)
-		}
-	}
-	for _, c := range content {
-		if c.Type != provider.BlockText && c.Type != provider.BlockToolUse {
 			out = append(out, c)
 		}
 	}

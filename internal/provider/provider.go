@@ -13,6 +13,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 )
 
@@ -36,6 +37,25 @@ const (
 	BlockToolUse = "tool_use"
 	// BlockToolResult is the outcome of a tool call.
 	BlockToolResult = "tool_result"
+
+	// BlockServerToolUse is a tool the provider ran on its own servers.
+	//
+	// The web search of the Anthropic API works that way: the model asks
+	// for it inside the request, the provider runs it, and the results
+	// come back with the answer. The harness runs nothing and sends
+	// nothing back: the call and its result belong to the provider.
+	BlockServerToolUse = "server_tool_use"
+
+	// BlockServerToolResult is the result of a tool the provider ran.
+	BlockServerToolResult = "server_tool_result"
+
+	// BlockOpaque is a block the harness does not model.
+	//
+	// A provider may send a block the harness does not know: a thinking
+	// block, a redacted one. The block is kept and sent back as it came,
+	// because the provider checks the shape of the conversation it gets
+	// back, and a dropped block is a hole in it.
+	BlockOpaque = "opaque"
 )
 
 // Content is one block of a message.
@@ -44,7 +64,8 @@ const (
 // format is built that way and flattening it to a string loses the tool
 // call/result pairing.
 type Content struct {
-	// Type is one of BlockText, BlockToolUse or BlockToolResult.
+	// Type is one of BlockText, BlockToolUse, BlockToolResult,
+	// BlockServerToolUse or BlockServerToolResult.
 	Type string
 
 	// Text holds the payload of a text block.
@@ -61,6 +82,15 @@ type Content struct {
 	// the model as a fact, never hidden.
 	ToolUseID string
 	IsError   bool
+
+	// Raw holds a block as it came, for the blocks the harness does not
+	// model.
+	//
+	// A block of a server tool carries data the harness does not
+	// interpret: the encrypted content of a citation, the filters of a
+	// domain list. The block is sent back as it came, because the
+	// provider checks that a call and its result are paired.
+	Raw json.RawMessage
 }
 
 // Message is one turn of the conversation.
@@ -134,6 +164,17 @@ type Request struct {
 
 	// StopSequences are optional generation stop sequences.
 	StopSequences []string
+
+	// WebSearch asks the provider to search the web on its own servers.
+	//
+	// The search is not a tool of the model: the model asks for it inside
+	// the request, the provider runs it, and the results come back with
+	// the answer. A provider that does not offer it ignores the flag.
+	//
+	// The harness asks the user before the first request that carries
+	// the flag, because the pages a search finds land in the context of
+	// the model, and the harness cannot ask about each of them.
+	WebSearch bool
 }
 
 // SystemText returns the whole system prompt as one string, whatever shape
@@ -271,4 +312,17 @@ type Provider interface {
 // Streamer is implemented by providers that can stream a response.
 type Streamer interface {
 	Stream(ctx context.Context, req Request, sink EventSink) (*Response, error)
+}
+
+// WebSearcher is implemented by a provider that can search the web on its
+// own servers.
+//
+// The search of the Anthropic API and of MiniMax works that way: the model
+// asks for it inside the request, the provider runs it, and the results
+// come back with the answer. A provider that cannot does not implement the
+// interface, and the session falls back to the search of the harness.
+type WebSearcher interface {
+	// ServerWebSearch reports whether the provider offers the web search
+	// on its own servers.
+	ServerWebSearch() bool
 }

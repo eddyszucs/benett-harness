@@ -37,8 +37,10 @@ type Server struct {
 	Args []string
 
 	// Env are the environment variables of the command. They are added to
-	// the environment of the harness, not a replacement of it: a server
-	// that needs PATH needs the PATH of the user.
+	// the allowlist environment of the server, and they do not replace it:
+	// a server that needs PATH needs the PATH of the user. A variable
+	// whose name looks like a credential is dropped — a server is a third
+	// party, and a third party does not read the credential of the user.
 	Env map[string]string
 
 	// URL is the endpoint of an HTTP server.
@@ -117,7 +119,12 @@ func Load(projectDir, userDir string) ([]Server, []error, error) {
 			continue
 		}
 
+		// The file of the user is the one of the user: a server of the
+		// user is a decision of the user, and a server of the project
+		// is a decision of whoever wrote the repository.
+		user := dir == userDir
 		for _, server := range loaded {
+			server.User = user
 			servers[server.Name] = server
 		}
 	}

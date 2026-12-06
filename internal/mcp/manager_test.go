@@ -31,8 +31,16 @@ func TestManagerStartsTheServersAndRegistersTheirTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if out != "echo: hi" {
-		t.Errorf("the result = %q, want %q", out, "echo: hi")
+	// The output of a tool of a server is fenced: it is the text of a
+	// third party and the model has to know it is data.
+	if !strings.Contains(out, "echo: hi") {
+		t.Errorf("the result = %q, want it to hold the output of the tool", out)
+	}
+	if !strings.HasPrefix(out, `<mcp_output server="helper" tool="echo">`) {
+		t.Errorf("the result = %q, want the fence of the harness around it", out)
+	}
+	if !strings.HasSuffix(out, "</mcp_output>") {
+		t.Errorf("the result = %q, want the fence of the harness closed", out)
 	}
 
 	if len(manager.Failures()) != 0 {

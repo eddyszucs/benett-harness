@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -153,10 +155,146 @@ func TestStatusBarKeepsTheHint(t *testing.T) {
 	}
 }
 
+// The conversation scrolls: the keys move it up and down, and it stops
+// at both ends.
+func TestTheConversationScrolls(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	fillConversation(m, 40)
+
+	// The number of lines of the conversation is measured while the view
+	// is drawn, so the view has to be drawn once before the scroll knows
+	// how far it may go.
+	m.View()
+
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if m.scroll == 0 {
+		t.Fatal("the conversation did not scroll up")
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	up := m.scroll
+
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.scroll >= up {
+		t.Fatalf("the conversation did not scroll down: %d", m.scroll)
+	}
+
+	// The end of the conversation is the end of the scroll.
+	for i := 0; i < 100; i++ {
+		m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	}
+	if m.scroll != 0 {
+		t.Fatalf("the conversation scrolled to %d, want the end", m.scroll)
+	}
+
+	// The beginning of the conversation is the beginning of the scroll.
+	for i := 0; i < 100; i++ {
+		m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	}
+	if m.scroll <= 0 {
+		t.Fatalf("the conversation scrolled to %d, want the top", m.scroll)
+	}
+}
+
+// The working directory of the status bar is shortened, so the line
+// stays readable.
+func TestTheWorkingDirectoryIsShortened(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("the home directory is not known")
+	}
+
+	if got := shortenPath(home); got != "~" {
+		t.Errorf("the home directory is %q, want %q", got, "~")
+	}
+
+	below := filepath.Join(home, "projects", "benett")
+	want := "~" + string(filepath.Separator) + filepath.Join("projects", "benett")
+	if got := shortenPath(below); got != want {
+		t.Errorf("a directory below the home is %q, want %q", got, want)
+	}
+}
+
 // fillConversation appends enough messages to fill more than one screen.
 func fillConversation(m *model, count int) {
 	for i := 0; i < count; i++ {
 		m.conv.addUser("please list the files in the current directory")
 		m.conv.appendAssistant("here are the files, with a fairly long sentence of prose about them")
+	}
+}
+
+// The view fills the terminal: it is as tall as the terminal says, so
+// Bubble Tea cuts nothing off the top of it.
+func TestTheViewFillsTheTerminal(t *testing.T) {
+	cases := []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{name: "a short terminal", width: 80, height: 8},
+		{name: "the usual terminal", width: 80, height: 24},
+		{name: "a tall terminal", width: 80, height: 60},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+
+			lines := strings.Split(m.View(), "\n")
+
+			if len(lines) != tc.height {
+				t.Errorf("the view is %d lines tall, the terminal is %d", len(lines), tc.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > tc.width {
+					t.Errorf("line %d is %d columns wide, the terminal is %d", i+1, w, tc.width)
+				}
+			}
+		})
+	}
+}
+
+// The greeting has to fit the terminal: a line that is too wide is cut
+// by the renderer, and the cut text is gone.
+func TestTheGreetingIsCutToTheTerminal(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 20, Height: 24})
+
+	view := m.View()
+	greeting := strings.Split(view, "\n")[0]
+
+	if w := lipgloss.Width(greeting); w != 20 {
+		t.Errorf("the greeting is %d columns wide, want the 20 columns of the terminal", w)
+	}
+	if !strings.Contains(greeting, "…") {
+		t.Errorf("the greeting %q does not say that it was cut", greeting)
+	}
+	if strings.Contains(view, "press enter") {
+		t.Errorf("the greeting was not cut:\n%s", view)
+	}
+}
+
+// The status bar has to fit the terminal, and the model and the hint are
+// what has to survive a narrow one.
+func TestTheStatusBarFitsEightyColumns(t *testing.T) {
+	m := newTestModel(t)
+	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
+	m.opts.WorkDir = "/srv/projects/benett-harness"
+	m.opts.Branch = "feat/benett-phase-8"
+	m.opts.SessionID = "20261122-153000-a3f1"
+	m.opts.ContextWindow = 1000000
+
+	line := m.statusLine(80)
+
+	if w := lipgloss.Width(line); w > 80 {
+		t.Errorf("the status bar is %d columns wide, the terminal is 80", w)
+	}
+	if !strings.Contains(line, "minimax/MiniMax-M3.1-Flash") {
+		t.Errorf("the status bar is %q, want the model", line)
+	}
+	if !strings.Contains(line, "? help") {
+		t.Errorf("the status bar is %q, want the hint", line)
 	}
 }

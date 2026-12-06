@@ -5,6 +5,7 @@
 *.exe
 *.test
 *.out
+coverage
 coverage.*
 
 # --- Scratch space ---
@@ -13,15 +14,16 @@ coverage.*
 /.tmp/
 
 # --- Private working contract ---
-# AGENTS.md is the private agreement between Eddy and the agents working on
-# this repository. It is deliberately never committed or published.
+# AGENTS.md is the private agreement between the owner of the repository and
+# the agents working on it. It is deliberately never committed or published.
 # The public equivalent is CONTRIBUTING.md.
 /AGENTS.md
 
-# --- Planning documents and development scripts ---
-# The architecture plan, the roadmap and the development tooling are private.
-# They stay on this machine and are never published.
-/docs/
+# --- Private work orders and development scripts ---
+# The architecture document is published: it is the documentation of the
+# project for the contributors. The rest of the planning and the development
+# tooling are private: they stay on this machine and are never published.
+/docs/PHASE-*.md
 /scripts/
 
 # --- Secrets: never commit ---

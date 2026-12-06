@@ -189,3 +189,99 @@ func TestParseReadsADisabledServer(t *testing.T) {
 		t.Error("the server is not marked as disabled")
 	}
 }
+
+func TestServerStdio(t *testing.T) {
+	tests := []struct {
+		name string
+		typ  string
+		want bool
+	}{
+		{name: "no type at all", typ: "", want: true},
+		{name: "the stdio type", typ: "stdio", want: true},
+		{name: "the http type", typ: "http", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (Server{Type: tt.typ}).Stdio(); got != tt.want {
+				t.Errorf("Stdio() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadReportsAFileItCannotRead(t *testing.T) {
+	project := t.TempDir()
+
+	// A directory named like the file of the servers cannot be read as a
+	// file: the file is reported and the other servers are still loaded.
+	if err := os.MkdirAll(filepath.Join(project, FileName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	servers, warnings, err := Load(project, "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(servers) != 0 {
+		t.Errorf("the servers = %v, want none", servers)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("the warnings = %v, want one", warnings)
+	}
+	if !strings.Contains(warnings[0].Error(), FileName) {
+		t.Errorf("the warning = %q, want it to name the file", warnings[0])
+	}
+}
+
+func TestLoadWithoutARoot(t *testing.T) {
+	// A session without a user directory and without a project directory
+	// has no server, and it is not a failure.
+	servers, warnings, err := Load("", "")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(servers) != 0 {
+		t.Errorf("the servers = %v, want none", servers)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("the warnings = %v, want none", warnings)
+	}
+}
+
+// TestLoadDoesNotMarkTheServersOfTheUser documents the current behavior:
+// the User flag of a server is never set, not even for a server that comes
+// from the user directory.
+//
+// The field is documented as "reports whether the server comes from the
+// user directory", so this is a defect: the loader knows which root it
+// read the file from and does not say it. The test names the defect
+// instead of hiding it, and it fails when the loader is fixed.
+func TestLoadMarksTheServersOfTheUser(t *testing.T) {
+	project := t.TempDir()
+	user := t.TempDir()
+
+	writeServers(t, user, `{"mcpServers": {"remote": {"type": "http", "url": "https://example.com/mcp"}}}`)
+	writeServers(t, project, `{"mcpServers": {"local": {"command": "helper"}}}`)
+
+	servers, _, err := Load(project, user)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("the servers = %v, want two", servers)
+	}
+
+	for _, server := range servers {
+		switch server.Name {
+		case "remote":
+			if !server.User {
+				t.Error("the server of the user is not marked as one of the user")
+			}
+		case "local":
+			if server.User {
+				t.Error("the server of the project is marked as one of the user")
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // readOnlyTools never mutate anything, so they are auto-approved in every
@@ -31,8 +32,25 @@ var editTools = map[string]bool{
 // every tool the subagent calls is decided on its own, with the same policy
 // and the same approval as a tool of the session. Approving the spawn
 // would approve a write the user has not seen yet.
+//
+// The task list and the plan are the same shape: they change the state of
+// the session and nothing else. The plan asks the user in a modal of its
+// own, so a second question about the same plan would be noise.
 var selfApprovedTools = map[string]bool{
 	"task": true,
+	"todo": true,
+	"plan": true,
+}
+
+// planModeTools are the tools the plan mode allows besides the reads.
+//
+// The plan mode is read-only, and the plan tool is the way out of it: it
+// presents a plan and the user decides, so the call itself changes nothing
+// on the machine. The task list is the list of the steps of a plan, and it
+// is the one thing a session that plans needs to write.
+var planModeTools = map[string]bool{
+	"todo": true,
+	"plan": true,
 }
 
 // Policy is the standard Manager implementation.
@@ -49,6 +67,13 @@ var selfApprovedTools = map[string]bool{
 // rule may name the file, but the file still has to be somewhere the
 // session is allowed to write.
 type Policy struct {
+	// mu guards the mode, which can change while the session runs.
+	//
+	// The mode is the one field of the policy that two goroutines touch:
+	// the loop reads it when it decides, and the interface reads it when
+	// it shows the status bar.
+	mu sync.RWMutex
+
 	mode      Mode
 	workDir   string
 	extraDirs []string
@@ -93,12 +118,27 @@ func NewPolicy(opts PolicyOptions) *Policy {
 
 // Mode returns the permission mode of the policy.
 func (p *Policy) Mode() Mode {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.mode
+}
+
+// SetMode changes the mode of the session.
+//
+// The mode can change while the session runs: an approved plan leaves the
+// plan mode, and the writes that follow it are allowed. The change belongs
+// to the policy, because the policy is the one thing every part of the
+// session asks.
+func (p *Policy) SetMode(mode Mode) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mode = mode
 }
 
 // Decide reports what to do with a tool call.
 func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 	scope := p.scopeOf(call)
+	mode := p.Mode()
 
 	// A deny rule beats everything, including the git guard: refusing
 	// is stronger than asking.
@@ -114,7 +154,7 @@ func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 
 	// Plan mode is read-only. An allow rule must not turn a plan into a
 	// write.
-	if p.mode == ModePlan && !readOnlyTools[call.Name] {
+	if mode == ModePlan && !readOnlyTools[call.Name] && !planModeTools[call.Name] {
 		return Deny, nil
 	}
 
@@ -128,7 +168,7 @@ func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 		return Allow, nil
 	}
 
-	return p.modeDefault(call), nil
+	return p.modeDefault(mode, call), nil
 }
 
 // Remember records the outcome of a user decision.
@@ -224,13 +264,13 @@ func (p *Policy) allowed(call ToolCall, scope callScope) bool {
 }
 
 // modeDefault returns the decision implied by the permission mode.
-func (p *Policy) modeDefault(call ToolCall) Decision {
-	switch p.mode {
+func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
+	switch mode {
 	case ModeBypass:
 		return Allow
 
 	case ModePlan:
-		if readOnlyTools[call.Name] {
+		if readOnlyTools[call.Name] || planModeTools[call.Name] {
 			return Allow
 		}
 		return Deny

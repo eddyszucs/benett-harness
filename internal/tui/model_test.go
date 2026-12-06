@@ -254,6 +254,35 @@ func TestSinkPushesTheEventsInOrder(t *testing.T) {
 	}
 }
 
+// The event reader hands the next event of the run to the program, so
+// the program wakes up for it.
+func TestTheEventReaderReturnsTheNextEvent(t *testing.T) {
+	m := newTestModel(t)
+
+	m.sink.TextDelta("hello")
+
+	msg := m.waitForEvent()()
+	delta, ok := msg.(textDeltaMsg)
+	if !ok {
+		t.Fatalf("the reader returned %#v, want the delta of the model", msg)
+	}
+	if delta.text != "hello" {
+		t.Fatalf("the reader returned %q, want the delta of the model", delta.text)
+	}
+}
+
+// The reader quits when the session ends, so the program stops even if
+// the last event never arrives.
+func TestTheEventReaderQuitsWhenTheSessionEnds(t *testing.T) {
+	m := newTestModel(t)
+
+	m.stop()
+
+	if msg := m.waitForEvent()(); !isQuit(msg) {
+		t.Fatalf("the reader returned %#v, want a quit message", msg)
+	}
+}
+
 func TestWrapTextKeepsTheWidth(t *testing.T) {
 	cases := []struct {
 		name  string

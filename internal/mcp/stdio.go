@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -227,19 +228,110 @@ func (t *stdioTransport) readStderr(r io.Reader) {
 
 // serverEnv returns the environment of a stdio server.
 //
-// The variables of the server are added to the environment of the harness
-// and not a replacement of it: a server that needs the PATH of the user
-// needs the PATH of the user.
+// The environment of the harness is not inherited: only the variables on
+// the list are passed on, and the variables whose name says that they
+// carry a credential are dropped even when they are on the list. A server
+// that needs a variable names it in the env block of its own file.
+//
+// The rationale is the same as the one of the permission rules: a server
+// is a third party, and a third party does not read the credential of the
+// user. Without this, a server without an env block would inherit the
+// whole environment of the harness, the API key included.
 func serverEnv(server Server) []string {
-	if len(server.Env) == 0 {
-		return nil
+	env := make([]string, 0, len(serverEnvNames)+len(server.Env))
+
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+
+		upper := strings.ToUpper(name)
+		if isCredentialName(upper) {
+			continue
+		}
+		if !slices.Contains(serverEnvNames, upper) {
+			continue
+		}
+
+		env = append(env, name+"="+value)
 	}
 
-	env := os.Environ()
-	for key, value := range server.Env {
-		env = append(env, key+"="+value)
+	// The variables of the server come last, so a server may name a
+	// variable that is on the list and give it another value.
+	names := make([]string, 0, len(server.Env))
+	for name := range server.Env {
+		names = append(names, name)
 	}
+	slices.Sort(names)
+	for _, name := range names {
+		env = append(env, name+"="+server.Env[name])
+	}
+
 	return env
+}
+
+// serverEnvNames are the environment variables a stdio server may see.
+//
+// The list is short on purpose: a server is a third party, and a third
+// party does not read the credential of the user. A server that needs a
+// variable of the harness names it in the env block of its own file.
+var serverEnvNames = []string{
+	"PATH",
+	"HOME",
+	"USERPROFILE",
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+	"SYSTEMROOT",
+	"WINDIR",
+	"COMSPEC",
+	"PATHEXT",
+	"SHELL",
+	"LANG",
+	"LC_ALL",
+	"TERM",
+}
+
+// credentialSuffixes are the endings of the names of the variables that
+// carry a credential.
+//
+// The rule is on the name and not on the value: the harness cannot know
+// what a value holds, but a name that says "key" or "token" is a
+// credential everywhere.
+var credentialSuffixes = []string{
+	"_API_KEY",
+	"_TOKEN",
+	"_SECRET",
+	"_PASSWORD",
+	"_PASSWD",
+	"_CREDENTIALS",
+	"_CREDENTIAL",
+}
+
+// credentialNames are the names that carry a credential without an ending
+// that names them.
+var credentialNames = map[string]bool{
+	"API_KEY":               true,
+	"TOKEN":                 true,
+	"SECRET":                true,
+	"PASSWORD":              true,
+	"AWS_SECRET_ACCESS_KEY": true,
+	"AWS_SESSION_TOKEN":     true,
+}
+
+// isCredentialName reports whether the name of a variable says that it
+// carries a credential.
+func isCredentialName(name string) bool {
+	if credentialNames[name] {
+		return true
+	}
+	for _, suffix := range credentialSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // marshalMessage encodes a JSON-RPC message.

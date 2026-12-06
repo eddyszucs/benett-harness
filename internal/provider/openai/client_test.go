@@ -3,12 +3,14 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -512,9 +514,12 @@ func TestCompleteError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var calls int
+			// The handler of the server runs in a goroutine of its own, so
+			// the counter is an atomic one: a plain counter is a data race,
+			// and the detector of the CI finds it on Linux.
+			var calls atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				w.WriteHeader(tt.status)
 				fmt.Fprint(w, tt.body)
 			}))
@@ -531,18 +536,18 @@ func TestCompleteError(t *testing.T) {
 			if strings.Contains(err.Error(), "super-secret-key") {
 				t.Errorf("error leaks the api key: %q", err)
 			}
-			if calls != tt.wantCalls {
-				t.Errorf("server was called %d times, want %d", calls, tt.wantCalls)
+			if got := int(calls.Load()); got != tt.wantCalls {
+				t.Errorf("server was called %d times, want %d", got, tt.wantCalls)
 			}
 		})
 	}
 }
 
 func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			w.WriteHeader(http.StatusBadGateway)
 			fmt.Fprint(w, "upstream is down")
 			return
@@ -560,8 +565,8 @@ func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
 	if resp.Text() != "recovered" {
 		t.Errorf("text = %q, want recovered", resp.Text())
 	}
-	if calls != 2 {
-		t.Errorf("server was called %d times, want 2", calls)
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("server was called %d times, want 2", got)
 	}
 }
 
@@ -731,4 +736,451 @@ func TestName(t *testing.T) {
 // floatPtr returns a pointer to a copy of f.
 func floatPtr(f float64) *float64 {
 	return &f
+}
+
+// failingReader is a reader that never delivers anything.
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("the reader is broken")
+}
+
+// messageSummary renders the messages of a request as one string each.
+//
+// The tool calls of a message are part of the summary: a message that
+// carries a call and no text is not the same as a message that carries
+// nothing at all.
+func messageSummary(msgs []wireMessage) []string {
+	out := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		content := ""
+		if m.Content != nil {
+			content = *m.Content
+		}
+		if len(m.ToolCalls) > 0 {
+			names := make([]string, 0, len(m.ToolCalls))
+			for _, call := range m.ToolCalls {
+				names = append(names, call.Function.Name)
+			}
+			content += "[" + strings.Join(names, ",") + "]"
+		}
+		out = append(out, m.Role+":"+content)
+	}
+	return out
+}
+
+func TestBuildMessages(t *testing.T) {
+	tests := []struct {
+		name     string
+		request  provider.Request
+		want     []string
+		wantCall string
+	}{
+		{
+			name: "a user message",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "hi"}}},
+			}},
+			want: []string{"user:hi"},
+		},
+		{
+			name: "an assistant message with text and a tool call",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleAssistant, Content: []provider.Content{
+					{Type: provider.BlockText, Text: "reading"},
+					{Type: provider.BlockToolUse, ID: "call_1", Name: "read_file", Input: map[string]any{"path": "a.txt"}},
+				}},
+			}},
+			want: []string{"assistant:reading[read_file]"},
+		},
+		{
+			name: "an assistant message with nothing is dropped",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleAssistant, Content: []provider.Content{}},
+			}},
+			want: []string{},
+		},
+		{
+			name: "a tool result of a tool message",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleTool, Content: []provider.Content{
+					{Type: provider.BlockToolResult, ToolUseID: "call_1", Text: "contents"},
+				}},
+			}},
+			want:     []string{"tool:contents"},
+			wantCall: "call_1",
+		},
+		{
+			name: "a tool message with a block that is not a result is dropped",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleTool, Content: []provider.Content{
+					{Type: provider.BlockText, Text: "not a result"},
+				}},
+			}},
+			want: []string{},
+		},
+		{
+			name: "a tool result carried by a user message comes first",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{
+					{Type: provider.BlockToolResult, ToolUseID: "call_1", Text: "contents"},
+					{Type: provider.BlockText, Text: "and now"},
+				}},
+			}},
+			want: []string{"tool:contents", "user:and now"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msgs, err := buildMessages(tt.request)
+			if err != nil {
+				t.Fatalf("buildMessages: %v", err)
+			}
+
+			got := messageSummary(msgs)
+			if len(got) != len(tt.want) {
+				t.Fatalf("the messages = %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("the message %d = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+
+			if tt.wantCall != "" {
+				for _, m := range msgs {
+					if m.ToolCallID == tt.wantCall {
+						return
+					}
+				}
+				t.Errorf("no message carries the tool call id %q, want one", tt.wantCall)
+			}
+		})
+	}
+}
+
+func TestBuildMessagesRejectsArgumentsThatCannotBeEncoded(t *testing.T) {
+	req := provider.Request{Messages: []provider.Message{
+		{Role: provider.RoleAssistant, Content: []provider.Content{
+			{Type: provider.BlockToolUse, ID: "call_1", Name: "read_file", Input: map[string]any{
+				"path": make(chan int),
+			}},
+		}},
+	}}
+
+	_, err := buildMessages(req)
+	if err == nil {
+		t.Fatal("buildMessages returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "read_file") {
+		t.Errorf("the error = %q, want it to name the tool", err)
+	}
+}
+
+func TestBuildRequestSetsTheStreamFlag(t *testing.T) {
+	payload, err := New("secret-key", "https://openrouter.ai/api/v1").buildRequest(provider.Request{
+		Model: "anthropic/claude-sonnet-4-5",
+	}, true)
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatalf("decode the body: %v", err)
+	}
+	if body["stream"] != true {
+		t.Errorf("stream = %v, want true", body["stream"])
+	}
+}
+
+func TestCompleteRejectsAnAnswerThatIsNotJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, "this is not an answer")
+	}))
+	defer srv.Close()
+
+	client := testClient("secret-key", srv.URL)
+	_, err := client.Complete(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"})
+	if err == nil {
+		t.Fatal("Complete returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "decode response") {
+		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+}
+
+func TestCompleteRejectsAnAnswerWithNoChoices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"model":"anthropic/claude-sonnet-4-5","choices":[]}`)
+	}))
+	defer srv.Close()
+
+	client := testClient("secret-key", srv.URL)
+	_, err := client.Complete(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"})
+	if err == nil {
+		t.Fatal("Complete returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "no choices") {
+		t.Errorf("the error = %q, want it to name the missing choices", err)
+	}
+}
+
+func TestCompleteFailsWhenTheServerIsUnreachable(t *testing.T) {
+	// The server is closed before the call: the connection is refused.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+
+	client := testClient("super-secret-key", url)
+	_, err := client.Complete(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"})
+	if err == nil {
+		t.Fatal("Complete returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "request failed") {
+		t.Errorf("the error = %q, want it to name the failed request", err)
+	}
+	if strings.Contains(err.Error(), "super-secret-key") {
+		t.Errorf("the error leaks the api key: %q", err)
+	}
+}
+
+func TestStreamFinishesTheCallsOfAStreamWithoutAFinishReason(t *testing.T) {
+	// A stream that ends without a finish reason still carries the
+	// complete calls: the arguments of the call are all there.
+	events := []string{
+		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}`,
+		``,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		for _, line := range events {
+			fmt.Fprintln(w, line)
+		}
+	}))
+	defer srv.Close()
+
+	sink := &recordingSink{}
+	client := testClient("secret-key", srv.URL)
+	resp, err := client.Stream(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"}, sink)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	events2 := sink.snapshot()
+	if len(events2) != 4 {
+		t.Fatalf("the events = %v, want the start, the delta, the completion and the usage", events2)
+	}
+	if events2[2] != "done:call_1:read_file" {
+		t.Errorf("the last event = %q, want the completion of the call", events2[2])
+	}
+
+	calls := resp.ToolCalls()
+	if len(calls) != 1 {
+		t.Fatalf("the tool calls = %v, want one", calls)
+	}
+	if calls[0].Input["path"] != "a.txt" {
+		t.Errorf("the input of the call = %v, want path a.txt", calls[0].Input)
+	}
+}
+
+func TestStreamRejectsABrokenChunk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprintln(w, "data: {not json}")
+	}))
+	defer srv.Close()
+
+	sink := &recordingSink{}
+	client := testClient("secret-key", srv.URL)
+	_, err := client.Stream(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"}, sink)
+	if err == nil {
+		t.Fatal("Stream returned no error, want one")
+	}
+	if !strings.Contains(err.Error(), "decode stream chunk") {
+		t.Errorf("the error = %q, want it to name the broken chunk", err)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	tests := []struct {
+		name      string
+		arguments string
+		want      map[string]any
+		wantErr   bool
+	}{
+		{name: "no arguments at all", arguments: "", want: map[string]any{}},
+		{name: "only spaces", arguments: "   ", want: map[string]any{}},
+		{name: "the null object", arguments: "null", want: map[string]any{}},
+		{name: "an object", arguments: `{"path":"a.txt"}`, want: map[string]any{"path": "a.txt"}},
+		{name: "arguments that are not json", arguments: "not json", wantErr: true},
+		{name: "arguments that are not an object", arguments: "[1,2]", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseArgs("read_file", tt.arguments)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("parseArgs returned %v, want an error", got)
+				}
+				if !strings.Contains(err.Error(), "read_file") {
+					t.Errorf("the error = %q, want it to name the tool", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseArgs: %v", err)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("the arguments = %v, want %v", got, tt.want)
+			}
+			for k, v := range tt.want {
+				if got[k] != v {
+					t.Errorf("the argument %q = %v, want %v", k, got[k], v)
+				}
+			}
+		})
+	}
+}
+
+func TestMarshalArgs(t *testing.T) {
+	got, err := marshalArgs(nil)
+	if err != nil {
+		t.Fatalf("marshalArgs: %v", err)
+	}
+	if got != "{}" {
+		t.Errorf("marshalArgs(nil) = %q, want %q", got, "{}")
+	}
+
+	if _, err := marshalArgs(map[string]any{"path": make(chan int)}); err == nil {
+		t.Error("marshalArgs returned no error for arguments that cannot be encoded, want one")
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		max  int
+		want string
+	}{
+		{name: "the text is shorter than the limit", text: "hello", max: 10, want: "hello"},
+		{name: "the text is exactly the limit", text: "hello", max: 5, want: "hello"},
+		{name: "the text is cut", text: "hello world", max: 5, want: "hello"},
+		{
+			// The cut may not split a rune: a half rune is not a
+			// character.
+			name: "the cut falls in the middle of a rune",
+			text: "héllo",
+			max:  2,
+			want: "h",
+		},
+		{
+			name: "the cut falls on the boundary of a rune",
+			text: "héllo",
+			max:  3,
+			want: "hé",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := truncate(tt.text, tt.max); got != tt.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tt.text, tt.max, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRedact(t *testing.T) {
+	tests := []struct {
+		name   string
+		apiKey string
+		text   string
+		want   string
+	}{
+		{name: "no key at all", apiKey: "", text: "nothing to hide", want: "nothing to hide"},
+		{name: "the key is not in the text", apiKey: "secret", text: "nothing to hide", want: "nothing to hide"},
+		{name: "the key is in the text", apiKey: "secret", text: "the key is secret", want: "the key is [redacted]"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := New(tt.apiKey, "https://openrouter.ai/api/v1")
+			if got := client.redact(tt.text); got != tt.want {
+				t.Errorf("redact(%q) = %q, want %q", tt.text, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSnippetOfABrokenReader(t *testing.T) {
+	client := New("secret-key", "https://openrouter.ai/api/v1")
+
+	// A body that cannot be read carries nothing: the error message of
+	// the server is empty, not a panic.
+	if got := client.snippet(failingReader{}); got != "" {
+		t.Errorf("the snippet = %q, want it to be empty", got)
+	}
+}
+
+func TestCompleteStopsTheRetryWhenTheContextIsCancelled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, "overloaded")
+	}))
+	defer srv.Close()
+
+	client := New("secret-key", srv.URL)
+	// The pause before the retry is long, so the cancellation lands in it.
+	client.retryDelay = 5 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
+	_, err := client.Complete(ctx, provider.Request{Model: "anthropic/claude-sonnet-4-5"})
+	if err == nil {
+		t.Fatal("Complete returned no error, want the cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("the error = %v, want it to be the cancellation of the context", err)
+	}
+}
+
+func TestStreamStopsWhenTheContextIsCancelled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+
+		// The next chunk arrives after the context is canceled: the
+		// client reads it and stops.
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprint(w, "data: {\"choices\":[]}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	sink := &recordingSink{}
+	client := testClient("secret-key", srv.URL)
+	_, err := client.Stream(ctx, provider.Request{Model: "anthropic/claude-sonnet-4-5"}, sink)
+	if err == nil {
+		t.Fatal("Stream returned no error, want the cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("the error = %v, want it to be the cancellation of the context", err)
+	}
 }

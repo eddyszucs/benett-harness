@@ -3,34 +3,66 @@ name: CI
 on:
   push:
     branches: [main]
+    # A tag is what triggers the release. Without this line the release job
+    # can never run: a filter on branches does not match a tag push, so the
+    # job with its `startsWith(github.ref, 'refs/tags/v')` condition is
+    # never reached.
+    tags: ['v*']
   pull_request:
     branches: [main]
+
+# A push that supersedes a running workflow cancels it. Every run costs
+# minutes of the allowance of the account while the repository is private,
+# and the older run is worth nothing once the newer one exists.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
   GO_VERSION: '1.25'
+  # The shape of a path into a local machine: the drive letter of Windows,
+  # the home directory of a POSIX system. The pattern is defined once, here,
+  # and every check that reads published text uses it: the tracked tree, the
+  # pull request and the release. A check that carries a copy of the pattern
+  # is a check that drifts.
+  LOCAL_PATH_PATTERN: '(^|[^A-Za-z0-9_%])[A-Za-z]:[\\/]|/home/[^/[:space:]"<>]+/|/Users/[^/[:space:]"<>]+/'
+  # The shapes of a credential: the keys of the providers, the tokens of the
+  # forges, the access key of a cloud, a private key, a bearer token.
+  SECRET_PATTERN: 'sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{16,}|sk-cp-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer [A-Za-z0-9._~+/=-]{24,}'
 
 jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          # No go.sum exists yet (the module has no dependencies), and
-          # setup-go's cache is keyed on go.sum. Re-enable caching once the
-          # first dependency lands.
-          cache: false
+          # The cache of setup-go is keyed on go.sum: the module has
+          # dependencies, so the cache saves the download on every job.
+          cache: true
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
           # Must be a v2 build: v1 is compiled with Go 1.24 and refuses to
           # load a config whose module targets Go 1.25.
           version: v2.15.0
+      - name: go.mod is tidy
+        run: |
+          # A contributor whose go.mod drifts from go.sum breaks the build
+          # of everybody else. The check is cheap and it runs here because
+          # the lint job already has the toolchain.
+          go mod tidy
+          if ! git diff --quiet -- go.mod go.sum; then
+            echo "::error::go.mod or go.sum changed after 'go mod tidy'; commit the result"
+            git diff -- go.mod go.sum
+            exit 1
+          fi
 
   test:
     name: test (${{ matrix.os }})
@@ -45,31 +77,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: go vet
-        run: go vet ./...
-      - name: go test
-        run: go test ./...
-
-  test-macos:
-    name: test (macos)
-    # GitHub's hosted macOS pool is capacity constrained, and private
-    # repositories get low priority on it: the job waits 15+ minutes and is
-    # then cancelled without ever running. A starved macOS pool must not block
-    # a pull request, so this job is advisory.
-    #
-    # macOS support is still enforced as a hard gate: the darwin-amd64 and
-    # darwin-arm64 entries in the build matrix below must compile for macOS.
-    # This job adds runtime coverage on top of that.
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: go vet
         run: go vet ./...
       - name: go test
@@ -78,18 +86,23 @@ jobs:
   race:
     name: test (race)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: go test -race
         run: go test -race ./...
 
-  secret-scan:
-    name: secret scan
+  scans:
+    name: secret and path scan
+    # The two scans share a job: they are two steps of one question — may
+    # this tree be published — and a job of its own costs a runner start and
+    # a checkout.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,105 +118,160 @@ jobs:
       - name: credential pattern scan (working tree)
         run: |
           if git grep -n -I -E \
-            -e 'sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{16,}' \
-            -e 'sk-cp-[A-Za-z0-9_-]{20,}' \
-            -e 'sk-or-v1-[A-Za-z0-9]{16,}' \
-            -e 'ghp_[A-Za-z0-9]{30,}' \
-            -e 'AKIA[0-9A-Z]{16}' \
-            -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-            -e 'Bearer [A-Za-z0-9._~+/=-]{24,}' \
+            -e "$SECRET_PATTERN" \
             -- . ':!*.example' ':!.github/workflows/ci.yml'; then
             echo "credential-shaped strings found in the working tree"
             exit 1
           fi
-
-  local-path-scan:
-    name: local path scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
       - name: no path into a local machine in the published tree
         run: |
           # A drive letter or a home directory in a tracked file tells every
           # reader the layout of the author's machine. It is not a secret,
           # but it does not belong in a public repository.
           #
-          # The pattern is the same one the local scanner uses; see
-          # scripts/local-path-scan.sh, which is private to this machine.
+          # The pattern is the one of the workflow environment; see the
+          # LOCAL_PATH_PATTERN above. The same pattern reads the pull
+          # request and the release.
           if git grep -n -I -E \
-            -e '(^|[^A-Za-z0-9_%])[A-Za-z]:[\\/]' \
-            -e '/home/[^/[:space:]"<>]+/' \
-            -e '/Users/[^/[:space:]"<>]+/' \
+            -e "$LOCAL_PATH_PATTERN" \
             -- . ':!.github/workflows/ci.yml'; then
             echo "a local path is published in the tree"
             exit 1
           fi
 
-  build:
-    name: build ${{ matrix.target }}
+  pull-request-text:
+    name: pull request text scan
+    # The title of a pull request lands in the notes of a release, and the
+    # body lands in the pull request itself: both are published text, and
+    # both are read by everybody. The job runs on a pull request only, and
+    # it is not a gate of the release: a skipped job must not skip the
+    # release with it.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-amd64
-            goos: linux
-            goarch: amd64
-          - target: linux-arm64
-            goos: linux
-            goarch: arm64
-          - target: darwin-amd64
-            goos: darwin
-            goarch: amd64
-          - target: darwin-arm64
-            goos: darwin
-            goarch: arm64
-          - target: windows-amd64
-            goos: windows
-            goarch: amd64
+    timeout-minutes: 5
+    steps:
+      - name: no path into a local machine and no credential in the pull request
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pull-request.txt"
+          if grep -n -I -E -e "$LOCAL_PATH_PATTERN" "$RUNNER_TEMP/pull-request.txt"; then
+            echo "::error::a path into a local machine is in the title or the body of the pull request"
+            exit 1
+          fi
+          if grep -n -I -E -e "$SECRET_PATTERN" "$RUNNER_TEMP/pull-request.txt"; then
+            echo "::error::a credential-shaped string is in the title or the body of the pull request"
+            exit 1
+          fi
+
+  build:
+    name: build every target
+    # The five targets are cross-compiled in one job: one checkout, one
+    # download of the modules, five builds. A job per target cost five
+    # runner starts and five downloads of the same modules for the same
+    # result.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: Build
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          VERSION: ${{ github.ref_name }}
+          CGO_ENABLED: '0'
+          # The version is the tag on a release and "dev" everywhere else:
+          # the name of a pull request ref is not a version.
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
         run: |
-          CGO_ENABLED=0 go build -trimpath \
-            -ldflags "-s -w -X main.version=$VERSION" \
-            -o "benett-${{ matrix.target }}${{ matrix.goos == 'windows' && '.exe' || '' }}" \
-            ./cmd/benett
-      - name: Checksum
-        run: sha256sum benett-${{ matrix.target }}* > "benett-${{ matrix.target }}.sha256"
+          set -eu
+          mkdir -p dist
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
+            goos="${target%-*}"
+            goarch="${target#*-}"
+            suffix=""
+            if [ "$goos" = "windows" ]; then suffix=".exe"; fi
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" \
+              -o "dist/benett-$target$suffix" ./cmd/benett
+          done
+          (cd dist && sha256sum benett-* > checksums.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: benett-${{ matrix.target }}
-          path: benett-${{ matrix.target }}*
+          name: benett
+          path: dist/
+          # The artifacts of a run are only needed until the release of the
+          # tag is published. The default keeps them for ninety days, and
+          # five binaries per run add up to the storage allowance of the
+          # account.
+          retention-days: 7
 
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test, race, secret-scan, build]
+    # The scans gate the release too: the tree of the tag is published.
+    needs: [lint, test, race, scans, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
+      # The notes of a release are generated from the pull requests, so the
+      # job has to be able to read them.
+      pull-requests: read
     steps:
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          # The messages of the commits of the tag are published with the
+          # release, so the whole history has to be here.
+          fetch-depth: 0
       - name: Download artifacts
         uses: actions/download-artifact@v7
         with:
           path: dist
-          merge-multiple: true
       - name: Checksums
         run: |
           cd dist
           sha256sum benett-* > checksums.txt
+      - name: Release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes of a release are generated from the titles of the pull
+          # requests, so a title is published text. The notes are generated
+          # here, scanned here, and published as they are: the body that is
+          # scanned is the body that goes out.
+          printf '{"tag_name":"%s"}' "${{ github.ref_name }}" > "$RUNNER_TEMP/notes-request.json"
+          gh api -X POST "repos/${{ github.repository }}/releases/generate-notes" \
+            --input "$RUNNER_TEMP/notes-request.json" \
+            --jq '.body // ""' > "$RUNNER_TEMP/release-notes.md"
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "::error::the notes of the release are empty"
+            exit 1
+          fi
+      - name: no path into a local machine and no credential in the release
+        run: |
+          # The messages of the commits of the tag and the body of the
+          # release are published. A path into a local machine and a
+          # credential are refused in both, with the pattern of the tree
+          # scan.
+          git log --format=%B "${{ github.ref_name }}" > "$RUNNER_TEMP/commit-messages.txt"
+          for file in "$RUNNER_TEMP/commit-messages.txt" "$RUNNER_TEMP/release-notes.md"; do
+            if grep -n -I -E -e "$LOCAL_PATH_PATTERN" "$file"; then
+              echo "::error::a path into a local machine is published in $file"
+              exit 1
+            fi
+            if grep -n -I -E -e "$SECRET_PATTERN" "$file"; then
+              echo "::error::a credential-shaped string is published in $file"
+              exit 1
+            fi
+          done
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           draft: false
-          generate_release_notes: true
+          # The body that was scanned is the body that is published.
+          body_path: ${{ runner.temp }}/release-notes.md

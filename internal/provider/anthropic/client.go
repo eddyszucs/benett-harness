@@ -48,6 +48,20 @@ const (
 	// arguments can be large and the default scanner limit (64 KiB) is
 	// not enough.
 	maxEventBytes = 1 << 20
+
+	// serverWebSearchToolType is the type of the web search of the
+	// provider.
+	//
+	// The version is part of the type: the API refuses a version it does
+	// not serve, and the harness has no way to ask which ones it serves.
+	// The Anthropic API and MiniMax serve the same one.
+	serverWebSearchToolType = "web_search_20250305"
+
+	// serverWebSearchToolName is the name the model uses for the search.
+	serverWebSearchToolName = "web_search"
+
+	// maxServerSearches is how many searches one request may run.
+	maxServerSearches = 5
 )
 
 // Client calls the Anthropic Messages API.
@@ -63,6 +77,14 @@ type Client struct {
 	// tests need not wait two seconds; production uses
 	// defaultRetryDelay.
 	retryDelay time.Duration
+
+	// serverWebSearch says that the provider offers the web search on its
+	// own servers.
+	//
+	// The Anthropic API and MiniMax do; a gateway that speaks the same
+	// format may not. The configuration of the session decides, and the
+	// decision is what the harness asks the user about.
+	serverWebSearch bool
 }
 
 // New returns a client for the Anthropic Messages format.
@@ -83,6 +105,22 @@ func New(apiKey, baseURL string) *Client {
 // Name returns the provider's routing name.
 func (c *Client) Name() string {
 	return "anthropic"
+}
+
+// SetServerWebSearch tells the client that the provider offers the web
+// search on its own servers.
+//
+// The decision belongs to the configuration of the session: the Anthropic
+// API and MiniMax serve the search, and a gateway that speaks the same
+// format may not.
+func (c *Client) SetServerWebSearch(enabled bool) {
+	c.serverWebSearch = enabled
+}
+
+// ServerWebSearch reports whether the provider offers the web search on its
+// own servers.
+func (c *Client) ServerWebSearch() bool {
+	return c.serverWebSearch
 }
 
 // ContextWindow returns the context window of a model in tokens.
@@ -187,7 +225,7 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		MaxTokens:     maxTokens,
 		Messages:      buildMessages(req.Messages),
 		System:        buildSystem(req),
-		Tools:         buildTools(req.Tools),
+		Tools:         buildTools(req.Tools, req.WebSearch && c.serverWebSearch),
 		Temperature:   req.Temperature,
 		StopSequences: req.StopSequences,
 		Stream:        stream,
@@ -410,6 +448,15 @@ func buildMessages(messages []provider.Message) []wireMessage {
 						Name:  c.Name,
 						Input: input,
 					})
+				case provider.BlockServerToolUse:
+					blocks = append(blocks, serverToolUseBlock(c))
+				case provider.BlockServerToolResult:
+					blocks = append(blocks, serverToolResultBlock(c))
+				case provider.BlockOpaque:
+					// The block goes back as it came.
+					if len(c.Raw) > 0 {
+						blocks = append(blocks, c.Raw)
+					}
 				}
 			}
 			if len(blocks) > 0 {
@@ -441,6 +488,89 @@ func buildMessages(messages []provider.Message) []wireMessage {
 	return out
 }
 
+// withThinking puts the text of a reasoning block back into the block.
+//
+// The block arrives in pieces: the shape of it comes with the start of the
+// block and the text comes with the deltas. The block is sent back as it
+// came, so the text has to be put back into it.
+func withThinking(raw json.RawMessage, thinking string) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return raw
+	}
+	fields["thinking"] = thinking
+
+	merged, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return merged
+}
+
+// serverToolUseRaw rebuilds the block of a call of a tool the provider ran.
+//
+// The streamed form arrives in pieces, so the block is put back together
+// from its parts. The result is the same block the provider would have
+// sent whole.
+func serverToolUseRaw(id, name string, input map[string]any) json.RawMessage {
+	if input == nil {
+		input = map[string]any{}
+	}
+
+	raw, err := json.Marshal(wireServerToolUseBlock{
+		Type:  "server_tool_use",
+		ID:    id,
+		Name:  name,
+		Input: input,
+	})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// serverToolUseBlock turns a call of a tool the provider ran back into the
+// wire format.
+//
+// The block is sent back as it came when the provider gave it whole. The
+// rebuilt form is the same block: a call that arrives in pieces — the
+// streamed form — is put back together from its parts.
+func serverToolUseBlock(c provider.Content) any {
+	if len(c.Raw) > 0 {
+		return c.Raw
+	}
+
+	input := c.Input
+	if input == nil {
+		input = map[string]any{}
+	}
+	return wireServerToolUseBlock{
+		Type:  "server_tool_use",
+		ID:    c.ID,
+		Name:  c.Name,
+		Input: input,
+	}
+}
+
+// serverToolResultBlock turns the result of a tool the provider ran back
+// into the wire format.
+//
+// The result carries data the harness does not model — the encrypted
+// content of a citation — so it is sent back as it came.
+func serverToolResultBlock(c provider.Content) any {
+	if len(c.Raw) > 0 {
+		return c.Raw
+	}
+	return map[string]any{
+		"type":        "web_search_tool_result",
+		"tool_use_id": c.ToolUseID,
+	}
+}
+
 // resultCount returns how many of the leading blocks of a user message
 // are tool results.
 func resultCount(blocks []any) int {
@@ -456,17 +586,32 @@ func resultCount(blocks []any) int {
 }
 
 // buildTools converts tool definitions into the Anthropic wire format.
-func buildTools(tools []provider.ToolDefinition) []wireTool {
-	if len(tools) == 0 {
-		return nil
-	}
-	out := make([]wireTool, 0, len(tools))
+//
+// The web search of the provider is not a tool of the model: it is a tool
+// of the provider, and it is offered in the same list with a type of its
+// own. The model asks for it inside the request, and the results come back
+// with the answer.
+func buildTools(tools []provider.ToolDefinition, serverWebSearch bool) []wireTool {
+	out := make([]wireTool, 0, len(tools)+1)
+
 	for _, t := range tools {
 		out = append(out, wireTool{
 			Name:        t.Name,
 			Description: t.Description,
 			InputSchema: t.InputSchema,
 		})
+	}
+
+	if serverWebSearch {
+		out = append(out, wireTool{
+			Type:    serverWebSearchToolType,
+			Name:    serverWebSearchToolName,
+			MaxUses: maxServerSearches,
+		})
+	}
+
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -501,6 +646,32 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 				Name:  block.Name,
 				Input: input,
 			})
+		case "server_tool_use":
+			input := block.Input
+			if input == nil {
+				input = map[string]any{}
+			}
+			out.Content = append(out.Content, provider.Content{
+				Type:  provider.BlockServerToolUse,
+				ID:    block.ID,
+				Name:  block.Name,
+				Input: input,
+				Raw:   block.raw,
+			})
+		case "web_search_tool_result":
+			out.Content = append(out.Content, provider.Content{
+				Type:      provider.BlockServerToolResult,
+				ToolUseID: block.ToolUseID,
+				Raw:       block.raw,
+			})
+		default:
+			// A block the harness does not model is kept and sent
+			// back as it came: the provider checks the shape of the
+			// conversation it gets back.
+			out.Content = append(out.Content, provider.Content{
+				Type: provider.BlockOpaque,
+				Raw:  block.raw,
+			})
 		}
 	}
 	return out, nil
@@ -510,6 +681,20 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 type streamBlock struct {
 	text strings.Builder
 	tool *streamTool
+
+	// serverTool says that the tool of the block is one the provider ran
+	// on its own servers.
+	serverTool bool
+
+	// opaque is a block the harness does not model and that arrived
+	// whole: the result of a search, and the reasoning of a provider
+	// that thinks.
+	opaque *provider.Content
+
+	// thinking is the text of a reasoning block. It is not shown to the
+	// user and it is not put in the context of the model, but the block
+	// is sent back as it came.
+	thinking strings.Builder
 }
 
 // streamTool accumulates the arguments of a tool call as they stream in.
@@ -636,12 +821,40 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				break
 			}
 			b := blockAt(ev.Index)
-			if ev.ContentBlock.Type == "tool_use" {
+			switch ev.ContentBlock.Type {
+			case "tool_use":
 				b.tool = &streamTool{
 					id:   ev.ContentBlock.ID,
 					name: ev.ContentBlock.Name,
 				}
 				sink.ToolCallStarted(b.tool.id, b.tool.name)
+			case "server_tool_use":
+				// A call of a tool the provider runs on its own
+				// servers. It streams its arguments the way a tool
+				// call does, and the interface is told about it the
+				// same way: the user has to see that the model
+				// searched.
+				b.tool = &streamTool{
+					id:   ev.ContentBlock.ID,
+					name: ev.ContentBlock.Name,
+				}
+				b.serverTool = true
+				sink.ToolCallStarted(b.tool.id, b.tool.name)
+			case "text":
+				// The text of the block arrives with the deltas.
+			case "web_search_tool_result":
+				b.opaque = &provider.Content{
+					Type:      provider.BlockServerToolResult,
+					ToolUseID: ev.ContentBlock.ToolUseID,
+					Raw:       ev.ContentBlock.raw,
+				}
+			default:
+				// A block the harness does not model: it is kept and
+				// sent back as it came.
+				b.opaque = &provider.Content{
+					Type: provider.BlockOpaque,
+					Raw:  ev.ContentBlock.raw,
+				}
 			}
 		case "content_block_delta":
 			if ev.Delta == nil {
@@ -658,6 +871,11 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				}
 				b.tool.args.WriteString(ev.Delta.PartialJSON)
 				sink.ToolCallDelta(b.tool.id, ev.Delta.PartialJSON)
+			case "thinking_delta":
+				// The reasoning of the provider is not shown and it is
+				// not put in the context of the model, but the block is
+				// sent back as it came.
+				b.thinking.WriteString(ev.Delta.Thinking)
 			}
 		case "content_block_stop":
 			b, ok := blocks[ev.Index]
@@ -702,6 +920,20 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	for _, index := range order {
 		b := blocks[index]
 		switch {
+		case b.opaque != nil:
+			block := *b.opaque
+			if b.thinking.Len() > 0 {
+				block.Raw = withThinking(block.Raw, b.thinking.String())
+			}
+			resp.Content = append(resp.Content, block)
+		case b.serverTool && b.tool != nil:
+			resp.Content = append(resp.Content, provider.Content{
+				Type:  provider.BlockServerToolUse,
+				ID:    b.tool.id,
+				Name:  b.tool.name,
+				Input: b.tool.parsed,
+				Raw:   serverToolUseRaw(b.tool.id, b.tool.name, b.tool.parsed),
+			})
 		case b.tool != nil:
 			resp.Content = append(resp.Content, provider.Content{
 				Type:  provider.BlockToolUse,

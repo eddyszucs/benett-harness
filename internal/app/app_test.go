@@ -78,6 +78,7 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		"read_file", "read_files", "write_file", "edit_file", "apply_patch",
 		"ls", "glob", "grep", "shell",
 		"shell_output", "shell_stop",
+		"web_fetch", "todo", "plan",
 	}
 	if got := session.Tools.Names(); !slices.Equal(got, wantTools) {
 		t.Errorf("tool names = %v, want %v", got, wantTools)
@@ -164,4 +165,92 @@ func TestBuildRejectsAnUnusableConfiguration(t *testing.T) {
 			t.Errorf("error = %q, want it to name the unknown api_type", err)
 		}
 	})
+}
+
+// TestRunEntersTheWorkingDirectoryOfTheSession checks that the session runs
+// in the directory it declares.
+//
+// The tools resolve a relative path against the working directory of the
+// process and the permission policy resolves the same path against the
+// working directory of the session: without the move, a write is approved
+// in one directory and lands in another.
+func TestRunEntersTheWorkingDirectoryOfTheSession(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+
+	// The working directory of the process is global state: the test
+	// gives it back when it is done.
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("the working directory of the process: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Errorf("restore the working directory of the process: %v", err)
+		}
+	})
+
+	if err := enterWorkDir(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work}); err != nil {
+		t.Fatalf("enterWorkDir: %v", err)
+	}
+
+	session, err := Build(Options{
+		Version: "test",
+		Model:   "minimax/MiniMax-M3.1-Flash",
+		WorkDir: work,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer session.Close("test")
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("the working directory of the process: %v", err)
+	}
+	// The two directories are compared by their identity and not by their
+	// spelling: the process reports the resolved path of the directory it
+	// runs in, and the temporary directory of the test is the path as it was
+	// written. On macOS the temporary directory lives under /var, which is a
+	// link to /private/var; on Windows the process may report the short name
+	// of the directory. Both spell the same directory, and the identity is
+	// the same thing on every platform.
+	processDir, err := os.Stat(cwd)
+	if err != nil {
+		t.Fatalf("stat the working directory of the process: %v", err)
+	}
+	workDir, err := os.Stat(work)
+	if err != nil {
+		t.Fatalf("stat the working directory of the session: %v", err)
+	}
+	if !os.SameFile(processDir, workDir) {
+		t.Errorf("the process runs in %q, want %q", cwd, work)
+	}
+	sessionDir, err := os.Stat(session.WorkDir)
+	if err != nil {
+		t.Fatalf("stat the working directory of the session: %v", err)
+	}
+	if !os.SameFile(sessionDir, processDir) {
+		t.Errorf("the session works in %q, but the process runs in %q", session.WorkDir, cwd)
+	}
+}
+
+// TestEnterWorkDirReportsADirectoryThatCannotBeEntered checks that a
+// working directory that does not exist is an error and not a silent
+// fallback.
+//
+// A session that runs somewhere else than it says is worse than a session
+// that does not start.
+func TestEnterWorkDirReportsADirectoryThatCannotBeEntered(t *testing.T) {
+	appTestEnv(t)
+
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	err := enterWorkDir(Options{WorkDir: missing})
+	if err == nil {
+		t.Fatal("enterWorkDir returned no error for a directory that does not exist")
+	}
+	if !strings.Contains(err.Error(), "enter the working directory") {
+		t.Errorf("error = %q, want it to name the working directory", err)
+	}
 }

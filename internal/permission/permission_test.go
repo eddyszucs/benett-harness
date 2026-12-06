@@ -30,6 +30,17 @@ func TestModeDefaults(t *testing.T) {
 		{name: "accept edits allows the task tool", mode: ModeAcceptEdits, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
 		{name: "plan denies the task tool", mode: ModePlan, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Deny},
 		{name: "bypass allows the task tool", mode: ModeBypass, tool: "task", args: map[string]any{"agent": "reviewer"}, want: Allow},
+		{name: "default asks for a fetch", mode: ModeDefault, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Prompt},
+		{name: "default asks for a search", mode: ModeDefault, tool: "web_search", args: map[string]any{"query": "golang"}, want: Prompt},
+		{name: "accept edits asks for a fetch", mode: ModeAcceptEdits, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Prompt},
+		{name: "plan denies a fetch", mode: ModePlan, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Deny},
+		{name: "plan denies a search", mode: ModePlan, tool: "web_search", args: map[string]any{"query": "golang"}, want: Deny},
+		{name: "bypass allows a fetch", mode: ModeBypass, tool: "web_fetch", args: map[string]any{"url": "https://example.com/"}, want: Allow},
+		{name: "bypass allows a search", mode: ModeBypass, tool: "web_search", args: map[string]any{"query": "golang"}, want: Allow},
+		{name: "default allows the task list", mode: ModeDefault, tool: "todo", args: map[string]any{}, want: Allow},
+		{name: "plan allows the task list", mode: ModePlan, tool: "todo", args: map[string]any{}, want: Allow},
+		{name: "default allows the plan", mode: ModeDefault, tool: "plan", args: map[string]any{}, want: Allow},
+		{name: "plan allows the plan", mode: ModePlan, tool: "plan", args: map[string]any{}, want: Allow},
 	}
 
 	for _, tt := range tests {
@@ -122,6 +133,53 @@ func TestGitWriteAlwaysPrompts(t *testing.T) {
 			}
 			if got != Prompt {
 				t.Errorf("Decide = %v, want Prompt for %q", got, cmd)
+			}
+		})
+	}
+}
+
+// TestGitWriteBehindASeparatorAlwaysPrompts is the regression test for the
+// separators of cmd.exe: the shell runs "git status & git push" as two
+// commands, so the guard has to see two of them.
+//
+// The decision has to be Prompt and never Allow: a git write that hides
+// behind a harmless command is still a git write.
+func TestGitWriteBehindASeparatorAlwaysPrompts(t *testing.T) {
+	work := t.TempDir()
+
+	// The allowlist approves every git command, which must not be enough
+	// to let a publish through.
+	list := Allowlist{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}
+
+	tests := []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{name: "the ampersand of cmd.exe", command: "git status & git push", want: Prompt},
+		{name: "the double ampersand", command: "git status && git push", want: Prompt},
+		{name: "the semicolon", command: "git status ; git push", want: Prompt},
+		{name: "the pipe", command: "git status | git push", want: Prompt},
+		{name: "the newline", command: "git status\ngit push", want: Prompt},
+		{name: "the carriage return of windows", command: "git status\r\ngit push", want: Prompt},
+		{name: "the write comes first", command: "git push & git status", want: Prompt},
+		{name: "the ampersand without a space", command: "git status&git push", want: Prompt},
+		{name: "two harmless commands are not guarded", command: "git status & git log", want: Allow},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+
+			got, err := p.Decide(context.Background(), ToolCall{
+				Name: "shell",
+				Args: map[string]any{"command": tt.command},
+			})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v for %q", got, tt.want, tt.command)
 			}
 		})
 	}
@@ -273,5 +331,121 @@ func TestParseMode(t *testing.T) {
 	}
 	if m, err := ParseMode("plan"); err != nil || m != ModePlan {
 		t.Fatalf("ParseMode(\"plan\") = %v, %v", m, err)
+	}
+}
+
+func TestTheModeChangesWhileTheSessionRuns(t *testing.T) {
+	work := t.TempDir()
+	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work})
+
+	if p.Mode() != ModePlan {
+		t.Fatalf("the mode is %v, want %v", p.Mode(), ModePlan)
+	}
+
+	p.SetMode(ModeAcceptEdits)
+
+	if p.Mode() != ModeAcceptEdits {
+		t.Fatalf("the mode is %v, want %v", p.Mode(), ModeAcceptEdits)
+	}
+
+	got, err := p.Decide(context.Background(), ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}})
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if got != Allow {
+		t.Fatalf("Decide = %v, want Allow after the mode changed", got)
+	}
+}
+
+// TestAFetchIsScopedToItsOrigin checks that a rule about an origin approves
+// the addresses of that origin and nothing else.
+//
+// The scope of a fetch is the origin — the scheme, the host and the port —
+// and not the whole address. A rule that named the address would approve
+// every path under it, and a rule for one host has to stay a rule for that
+// host.
+func TestAFetchIsScopedToItsOrigin(t *testing.T) {
+	work := t.TempDir()
+
+	p := NewPolicy(PolicyOptions{
+		Mode:    ModeDefault,
+		WorkDir: work,
+		Lists: []Allowlist{
+			{Allow: []Rule{{Tool: "web_fetch", Pattern: "https://example.com"}}},
+		},
+	})
+
+	tests := []struct {
+		name string
+		url  string
+		want Decision
+	}{
+		{name: "the origin of the rule", url: "https://example.com", want: Allow},
+		{name: "a path under the origin", url: "https://example.com/one", want: Allow},
+		{name: "a query under the origin", url: "https://example.com/one?id=2", want: Allow},
+		{name: "another host", url: "https://other.example.com/two", want: Prompt},
+		{name: "another scheme", url: "http://example.com/one", want: Prompt},
+		{name: "a host that ends with the host of the rule", url: "https://example.com.evil.test/one", want: Prompt},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := p.Decide(context.Background(), ToolCall{
+				Name: "web_fetch",
+				Args: map[string]any{"url": tt.url},
+			})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v for %q", got, tt.want, tt.url)
+			}
+		})
+	}
+}
+
+// TestTheScopeOfAFetchIsItsOrigin checks that the scope of a fetch names
+// the origin of the address and not the address itself.
+func TestTheScopeOfAFetchIsItsOrigin(t *testing.T) {
+	work := t.TempDir()
+	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+
+	scope := p.scopeOf(ToolCall{
+		Name: "web_fetch",
+		Args: map[string]any{"url": "https://example.com/page?id=1#top"},
+	})
+
+	if !scope.known {
+		t.Fatal("the scope of a fetch is unknown")
+	}
+	if len(scope.targets) != 1 {
+		t.Fatalf("the scope has %d targets, want 1", len(scope.targets))
+	}
+	if want := "https://example.com"; scope.targets[0].raw != want {
+		t.Errorf("the target of the scope is %q, want the origin %q", scope.targets[0].raw, want)
+	}
+}
+
+// TestURLPatternsMatchLiterally checks the two characters of a URL
+// pattern: the "*" is a wildcard, and the "?" is the character it is.
+func TestURLPatternsMatchLiterally(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		address string
+		want    bool
+	}{
+		{name: "the star covers a host", pattern: "https://*.example.com", address: "https://api.example.com", want: true},
+		{name: "the star does not cover another host", pattern: "https://*.example.com", address: "https://api.example.org", want: false},
+		{name: "the question mark matches itself", pattern: "https://example.com?a=1", address: "https://example.com?a=1", want: true},
+		{name: "the question mark is not any character", pattern: "https://example.com?a=1", address: "https://example.comAa=1", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := matchURL(tt.pattern, tt.address); got != tt.want {
+				t.Errorf("matchURL(%q, %q) = %v, want %v", tt.pattern, tt.address, got, tt.want)
+			}
+		})
 	}
 }

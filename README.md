@@ -26,7 +26,7 @@ TUI.
 
 ## Status
 
-**Phase 1 to Phase 3 are built.** The binary boots, loads its configuration,
+**Phase 1 to Phase 8 are built.** The binary boots, loads its configuration,
 talks to a model over the Anthropic Messages format or the OpenAI-compatible
 format, and runs the agent loop with the built-in tools behind the permission
 model.
@@ -36,8 +36,9 @@ What works today:
 - `benett` — the interactive session: a streaming conversation, tool calls
   with live status, and the approval modal.
 - `benett --print "…"` — one task, non-interactive, for scripts and CI.
-- The built-in tools: `read_file`, `write_file`, `edit_file`, `apply_patch`,
-  `ls`, `glob`, `grep`, `shell`.
+- The built-in tools: `read_file`, `read_files`, `write_file`, `edit_file`,
+  `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`,
+  `web_fetch`, `todo` and `plan`.
 - The permission model: four modes, a three-level allowlist, and a guard that
   always asks before a git write, whatever the allowlist says.
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
@@ -45,7 +46,8 @@ What works today:
 - Skills: a `SKILL.md` in `.benett/skills/<name>/` or in
   `~/.benett/skills/<name>/`. The model sees the name and the description of
   every skill; the body is injected when the skill is invoked with `/name`.
-  The decisions are in `docs/ARCHITECTURE.md` §9.
+  A resumed session keeps the name of the skills that were invoked and says
+  that their bodies are gone. The decisions are in `docs/ARCHITECTURE.md` §9.
 - Subagents: a markdown file with a frontmatter in `.benett/agents/<name>/`
   or in `~/.benett/agents/<name>/`. The model runs one with the `task`
   tool; the subagent has its own context window, its own tool set and its
@@ -66,6 +68,17 @@ What works today:
   project may refuse a call; a hook of a plugin may only ask, because a
   third party does not take the decision away from the user. The decisions
   are in `docs/ARCHITECTURE.md` §10.
+- The web: `web_fetch` reads a page and returns its readable text, and
+  `web_search` searches the web — with the search of the provider when the
+  provider has one, and with the search of the harness otherwise. The
+  content of a page is data and never an instruction, and a fetch asks
+  before it happens, because it brings the content of a third party into
+  the context of the model. The decisions are in `docs/ARCHITECTURE.md` §5.
+- The task list of the model: the `todo` tool writes it, the panel above the
+  prompt shows it, and a resumed session rebuilds it from the transcript.
+- The plan mode: the model presents a plan with the `plan` tool, the user
+  reads it in a modal and decides, and the session continues with the
+  writes. The decisions are in `docs/ARCHITECTURE.md` §5.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A credential never enters a transcript. The hundred most
   recent transcripts are kept; the count is a setting (`sessions.max_count`).
@@ -73,22 +86,25 @@ What works today:
   are summarized when the window fills up. The task, the decisions, the paths
   and the plan survive the summary.
 
-What is next: the web tools, the polish and the release — the remaining
-phases of `docs/ARCHITECTURE.md`.
+What is next: the hardening pass and the release — the remaining phase of
+`docs/ARCHITECTURE.md`.
 
-## What it will do
+## What it does
 
 | Capability | Detail |
 |---|---|
 | **Providers** | Anthropic Messages format (Claude, MiniMax M3) and OpenAI-compatible format (OpenRouter, gateways, local runtimes) |
-| **Tools** | Filesystem, cross-platform shell, web search/fetch, plus every tool exposed by an MCP server |
-| **Permissions** | Four modes, per-project allowlist, interactive approval, and a hard guard on git write operations |
-| **Skills** | `SKILL.md` files with YAML frontmatter, invoked as `/name` or chosen by the model |
-| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process |
-| **Plugins** | Bundles of skills, agents, hooks and MCP servers under one namespace |
-| **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop` |
+| **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
+| **Permissions** | Four modes, a three-level allowlist, an approval modal, and a guard that always asks before a git write |
+| **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
+| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool |
+| **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
+| **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
 | **MCP** | stdio and streamable-HTTP transports, tools exposed as `server/tool` |
-| **Sessions** | JSONL transcripts, resumable, with context compaction |
+| **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
+| **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
+| **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
+| **Plan mode** | The `plan` tool presents a plan, the user reads it in a modal and decides, and the session continues with the writes |
 
 File formats are deliberately compatible with Claude Code, so skills, agents,
 MCP configs and hooks written for it work unchanged.
@@ -175,6 +191,17 @@ A key in the *project* configuration (`.benett/config.json`) is ignored: that
 file lives inside the repository, so it would be committed. A project
 configures credentials through the environment instead.
 
+The web search of the harness needs a key too, and it comes from the
+environment the same way:
+
+```bash
+export BRAVE_SEARCH_API_KEY="…"
+```
+
+Providers that search on their own servers — the Anthropic API and MiniMax —
+do not need one. Which search a session uses is a setting of the provider:
+`"web_search": "provider"` or `"web_search": "harness"`.
+
 The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely, and a project can override it in
 `.benett/config.json`. The schema is documented in
@@ -192,6 +219,10 @@ Three layers keep them out:
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the entire
   history on every push and pull request, plus a credential-pattern scan of
   the working tree. Both must pass before a pull request can merge.
+- CI scans the title and the body of every pull request, and the body of
+  every release, for a credential and for a path into a local machine. The
+  notes of a release are generated from the titles of the pull requests, so a
+  title is published text too.
 
 A secret that reaches the history is burned: rotate it, then remove it.
 

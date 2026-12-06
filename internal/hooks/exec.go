@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/shell"
@@ -131,7 +133,7 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 	}
 
 	cmd := shell.Command(hook.Command)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = hookEnv(
 		"CLAUDE_PROJECT_DIR="+req.WorkDir,
 		"BENNETT_SESSION_ID="+req.SessionID,
 		"BENNETT_EVENT="+string(hook.Event),
@@ -166,6 +168,105 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 		waitForKill(done)
 		return Outcome{Hook: hook, ExitCode: -1, Output: capOutput(out.String()), TimedOut: true}
 	}
+}
+
+// hookEnvNames are the environment variables a hook process may see.
+//
+// The list is short on purpose. A hook is a third party: a hook of a
+// project is committed to the repository and a hook of a plugin comes
+// from outside, so either of them is able to print the key that pays for
+// the session. A hook that needs a variable of the harness reads it from
+// the payload on its standard input, or from the variables the hook
+// contract promises.
+var hookEnvNames = []string{
+	"PATH",
+	"HOME",
+	"USERPROFILE",
+	"TMPDIR",
+	"TEMP",
+	"TMP",
+	"SYSTEMROOT",
+	"WINDIR",
+	"COMSPEC",
+	"PATHEXT",
+	"SHELL",
+	"LANG",
+	"LC_ALL",
+	"TERM",
+}
+
+// credentialSuffixes are the endings of the names of the variables that
+// carry a credential.
+//
+// The rule is on the name and not on the value: the harness cannot know
+// what a value holds, but a name that says "key" or "token" is a
+// credential everywhere.
+var credentialSuffixes = []string{
+	"_API_KEY",
+	"_TOKEN",
+	"_SECRET",
+	"_PASSWORD",
+	"_PASSWD",
+	"_CREDENTIALS",
+	"_CREDENTIAL",
+}
+
+// credentialNames are the names that carry a credential without an ending
+// that names them.
+var credentialNames = map[string]bool{
+	"API_KEY":               true,
+	"TOKEN":                 true,
+	"SECRET":                true,
+	"PASSWORD":              true,
+	"AWS_SECRET_ACCESS_KEY": true,
+	"AWS_SESSION_TOKEN":     true,
+}
+
+// hookEnv builds the environment of a hook process.
+//
+// The environment of the harness is not inherited: only the variables on
+// the list are passed on, and the variables whose name says that they
+// carry a credential are dropped even when they are on the list. The
+// variables of the hook contract are added at the end.
+//
+// The rationale is the same as the one of the permission rules: a hook is
+// a third party, and a third party does not read the credential of the
+// user.
+func hookEnv(contract ...string) []string {
+	env := make([]string, 0, len(hookEnvNames)+len(contract))
+
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+
+		upper := strings.ToUpper(name)
+		if isCredentialName(upper) {
+			continue
+		}
+		if !slices.Contains(hookEnvNames, upper) {
+			continue
+		}
+
+		env = append(env, name+"="+value)
+	}
+
+	return append(env, contract...)
+}
+
+// isCredentialName reports whether the name of a variable says that it
+// carries a credential.
+func isCredentialName(name string) bool {
+	if credentialNames[name] {
+		return true
+	}
+	for _, suffix := range credentialSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // waitForKill waits for the killed hook to be reaped, but not forever: a

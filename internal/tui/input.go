@@ -78,6 +78,34 @@ func (i *inputArea) reset() {
 	i.histIdx = -1
 }
 
+// cursorAtStart reports whether the cursor of the prompt sits at its very
+// first character.
+//
+// The session needs the place of the cursor to tell a key of the history
+// from a key of the text area: a prompt that is written in the middle
+// belongs to the text area, and a prompt whose cursor has not left its
+// beginning belongs to the history.
+func (i *inputArea) cursorAtStart() bool {
+	if i.ta.Line() != 0 {
+		return false
+	}
+	info := i.ta.LineInfo()
+	return info.StartColumn+info.ColumnOffset == 0
+}
+
+// moveCursorToStart puts the cursor at the first character of the prompt.
+//
+// The history is walked with the arrow keys, and a key of the history only
+// works while the cursor sits at the start of the prompt. A recalled
+// prompt therefore has to put the cursor back there, or the next press of
+// the arrow key would move the cursor instead of walking the history.
+func (i *inputArea) moveCursorToStart() {
+	i.ta.CursorStart()
+	for i.ta.Line() > 0 {
+		i.ta.CursorUp()
+	}
+}
+
 // focus gives the keyboard to the prompt.
 func (i *inputArea) focus() tea.Cmd {
 	return i.ta.Focus()
@@ -120,7 +148,7 @@ func (i *inputArea) historyPrev() {
 	}
 
 	i.ta.SetValue(i.history[i.histIdx])
-	i.ta.CursorEnd()
+	i.moveCursorToStart()
 }
 
 // historyNext moves towards the newest prompt.
@@ -136,7 +164,7 @@ func (i *inputArea) historyNext() {
 		i.histIdx = -1
 		i.ta.SetValue("")
 	}
-	i.ta.CursorEnd()
+	i.moveCursorToStart()
 }
 
 // height returns how many rows the prompt occupies.

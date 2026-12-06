@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -91,6 +92,11 @@ func LoadAllowlist(path string) (Allowlist, error) {
 }
 
 // SaveAllowlist writes an allowlist file.
+//
+// The file holds the decisions of the user about what the model may do, so
+// it is written for the owner alone: a file that everybody may read is a
+// file that everybody may change. An existing file keeps its mode, because
+// the mode of a file the user made is the user's business.
 func SaveAllowlist(path string, list Allowlist) error {
 	raw := fileAllowlist{}
 	for _, r := range list.Allow {
@@ -109,7 +115,7 @@ func SaveAllowlist(path string, list Allowlist) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create allowlist directory %s: %w", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write allowlist %s: %w", path, err)
 	}
 	return nil
@@ -143,11 +149,31 @@ func parseRule(s string) (Rule, error) {
 	return Rule{Tool: tool, Pattern: pattern}, nil
 }
 
+// caseInsensitiveFS reports whether the filesystem of the platform compares
+// paths without regard to the case.
+//
+// Windows and macOS are case-insensitive by default, so the same file has
+// many spellings and a rule that names one of them has to cover the others:
+// a deny rule that fails to match fails open, which is the wrong way to
+// fail. Linux compares with regard to the case, and a rule there is read
+// the way it was written.
+func caseInsensitiveFS() bool {
+	switch runtime.GOOS {
+	case "windows", "darwin":
+		return true
+	default:
+		return false
+	}
+}
+
 // pathPatternRE converts a path glob into a regular expression.
 //
 // "**" crosses directory separators, "*" stays inside one segment.
 func pathPatternRE(pattern string) *regexp.Regexp {
 	var b strings.Builder
+	if caseInsensitiveFS() {
+		b.WriteString("(?i)")
+	}
 	b.WriteString("^")
 
 	for i := 0; i < len(pattern); i++ {
@@ -213,4 +239,36 @@ func wildcardRE(pattern string) *regexp.Regexp {
 // matchWildcard reports whether the string matches the wildcard pattern.
 func matchWildcard(pattern, s string) bool {
 	return wildcardRE(pattern).MatchString(s)
+}
+
+// urlPatternRE converts a URL pattern into a regular expression.
+//
+// The "*" is the wildcard it is everywhere else, so a host pattern like
+// "*.example.com" keeps working. A "?" is not: it is the character that
+// starts the query string of a URL, and read as "any character" a rule for
+// one address would approve another one.
+func urlPatternRE(pattern string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteString("^")
+
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		switch c {
+		case '*':
+			b.WriteString(".*")
+		case '.', '+', '(', ')', '|', '^', '$', '{', '}', '[', ']', '\\', '?':
+			b.WriteString("\\")
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+
+	b.WriteString("$")
+	return regexp.MustCompile(b.String())
+}
+
+// matchURL reports whether the address matches the URL pattern.
+func matchURL(pattern, s string) bool {
+	return urlPatternRE(pattern).MatchString(s)
 }

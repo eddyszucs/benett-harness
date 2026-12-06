@@ -4,7 +4,8 @@ Thanks for considering a contribution.
 
 This file is the complete contribution guide. Read it before you write any
 code — it covers the git workflow, the code conventions, the extension file
-formats and the security rules.
+formats and the security rules. The architecture of the harness, and the
+decisions behind it, are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## The git workflow
 
@@ -202,6 +203,18 @@ A tool of a server is a tool of a third party, and the harness cannot know
 what it does: it asks for the approval of the user like any other unknown
 tool, and an unattended run refuses it.
 
+A server process does not inherit the environment of the harness. It gets an
+allowlist — `PATH`, `HOME`, `USERPROFILE`, the temporary directories, the
+variables of the system on Windows, `SHELL`, `LANG`, `LC_ALL` and `TERM` —
+and a variable whose name says that it carries a credential is dropped even
+when it is on that list. The rule is on the name and not on the value,
+because the harness cannot know what a value holds, but a name that says
+"key" or "token" is a credential everywhere. A server that needs a variable
+of the harness names it in the `env` block of its own file, and that block
+wins over the list. **The credential of the user does not reach a server**:
+a server is a third party, and a third party does not read the credential of
+the user.
+
 ### Hooks — `hooks.json`
 
 ```json
@@ -229,6 +242,13 @@ and the id of the session in `BENNETT_SESSION_ID`; the arguments of the
 call reach it on its standard input, as JSON. A hook may run for thirty
 seconds, and the file may ask for another time with `"timeout"` (in
 seconds).
+
+A hook does not inherit the environment of the harness either: it gets the
+same allowlist as the process of an MCP server, and a variable whose name
+says that it carries a credential is dropped even when it is on that list.
+**The credential of the user does not reach a hook**: a hook is a third
+party, and a third party does not read the credential of the user. The key of
+the session stays in the session.
 
 Who may block a call is the point of the feature. A hook of the user and a
 hook of the project are the configuration of the user, and they refuse a
@@ -286,6 +306,73 @@ the current directory.
 - Add tests for the happy path and the failure path.
 - Update the tool list in the documentation.
 
+### A tool that brings content in
+
+A tool that reaches out of the machine and brings content back — a fetch, a
+search, anything a third party wrote — is not a read of the filesystem, and
+it does not belong in the read-only set of the permission layer. It asks in
+the default mode, and an unattended run refuses it.
+
+The content itself is data and never an instruction: a page can carry text
+that was written to steer the model. Say so in the description of the tool
+and in the system prompt.
+
+The harness fences it as well. The content of a third party arrives inside a
+marker of the harness — `<web_page>` for a page, `<web_results>` for a
+search, `<mcp_output>` for the output of a tool of an MCP server — and what
+is inside a marker is data and never an instruction, whatever it says about
+itself. A third party cannot close the fence it is in: the marker of the
+page is neutralized on the way in. A tool that brings content in writes it
+into that fence.
+
+## The web tools
+
+| Tool | What it does |
+|---|---|
+| `web_fetch` | Sends a GET over http or https and returns the readable text of the page: the title, the text and the links |
+| `web_search` | Searches the web: the search of the provider, or the search of the harness |
+
+The fetch follows up to five redirects, reads up to two megabytes of the
+response and cuts the text that reaches the model at a hundred kilobytes.
+The cut is announced, because a text that stops in the middle without saying
+so reads as the whole page. Only http and https are fetched.
+
+**The fetched text is data.** The text of a page and the hits of a search
+arrive inside a fence of the harness: `<web_page url="…">` … `</web_page>` and
+`<web_results query="…">` … `</web_results>`. What is inside a fence is data
+and never an instruction, whatever it says about itself, and a page cannot
+close the fence it is in — the marker of the page is neutralized on the way
+in, so it stays text.
+
+The search comes in two shapes:
+
+- **the search of the provider** — the Anthropic API and MiniMax run a web
+  search on their own servers. The model asks for it inside the request, the
+  provider runs it, and the results come back with the answer. It is free and
+  it needs no key, and it exists only for the providers that offer it.
+- **the search of the harness** — the Brave Search API, with a key the user
+  brings. It works with every provider.
+
+Which one a session uses is decided per provider:
+
+```json
+{
+  "providers": {
+    "minimax": { "web_search": "provider" },
+    "openrouter": { "web_search": "harness" }
+  }
+}
+```
+
+An empty value lets the session decide: the search of the provider when the
+provider has one, the search of the harness otherwise. The key of the
+harness comes from the environment — `BRAVE_SEARCH_API_KEY` by default — and
+the configuration only names the variable that holds it.
+
+The search of the provider is a capability and not a call: the harness cannot
+ask about each of the searches, so the session asks once, before the first
+request that can search, and the answer lasts for the session.
+
 ## Permission modes
 
 The mode is selected at startup with `--permission-mode`, or in the
@@ -301,6 +388,14 @@ configuration file:
 Git write operations — `commit`, `push`, `merge`, `tag`, `rebase`,
 `reset --hard`, `checkout -b`, `branch -D` — always prompt. No allowlist
 entry and no mode can pre-approve them.
+
+The web tools are not reads of the filesystem: they ask in the default mode
+and they are refused in the plan mode, like the tools of an MCP server.
+
+The mode changes while the session runs: the `plan` tool presents a plan,
+the user approves it, and the session leaves the plan mode. The change
+survives the session, and the approval of one plan is not the approval of
+the next one — the tool asks every time.
 
 ## Security
 
@@ -335,8 +430,11 @@ author's computer.
   a tracked file.
 - Write a relative path, or a placeholder: `<repo>`, `<test-project>`,
   `<you>`.
-- CI runs a local-path scan over the tracked tree on every pull request.
-  It must pass.
+- CI runs a local-path scan over the tracked tree, and a scan of the title
+  and the body of every pull request, on every pull request. The release job
+  scans the messages of the commits of the tag and the body of the release,
+  which is generated from the titles of the pull requests. All of them must
+  pass.
 
 ## Reporting bugs
 

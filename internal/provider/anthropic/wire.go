@@ -1,5 +1,7 @@
 package anthropic
 
+import "encoding/json"
+
 // The wire types below mirror the Anthropic Messages API exactly. They
 // exist so the JSON tags live in one place and the translation to the
 // shared provider types stays readable.
@@ -65,10 +67,15 @@ type wireToolResultBlock struct {
 }
 
 // wireTool is a tool offered to the model.
+//
+// A tool of the provider is a server tool: it has a type of its own, and
+// the model asks for it inside the request instead of calling it.
 type wireTool struct {
+	Type        string         `json:"type,omitempty"`
 	Name        string         `json:"name"`
 	Description string         `json:"description,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
+	MaxUses     int            `json:"max_uses,omitempty"`
 }
 
 // wireResponse is a complete Messages response.
@@ -80,9 +87,41 @@ type wireResponse struct {
 }
 
 // wireContentBlock is one block of a complete response.
+//
+// The block keeps the JSON it came in, because a block of a server tool
+// carries data the harness does not model: the encrypted content of a
+// citation, the filters of a domain list. The block is sent back as it
+// came, because the provider checks that a call and its result are paired.
 type wireContentBlock struct {
 	Type  string         `json:"type"`
 	Text  string         `json:"text"`
+	ID    string         `json:"id"`
+	Name  string         `json:"name"`
+	Input map[string]any `json:"input"`
+
+	// ToolUseID links a result of a server tool back to its call.
+	ToolUseID string `json:"tool_use_id"`
+
+	// raw is the block as it came.
+	raw json.RawMessage
+}
+
+// UnmarshalJSON keeps the block as it came.
+func (b *wireContentBlock) UnmarshalJSON(data []byte) error {
+	type alias wireContentBlock
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+
+	*b = wireContentBlock(decoded)
+	b.raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// wireServerToolUseBlock is a call of a tool the provider ran.
+type wireServerToolUseBlock struct {
+	Type  string         `json:"type"`
 	ID    string         `json:"id"`
 	Name  string         `json:"name"`
 	Input map[string]any `json:"input"`
@@ -118,6 +157,7 @@ type wireMessageStart struct {
 type wireDelta struct {
 	Type        string `json:"type"`
 	Text        string `json:"text"`
+	Thinking    string `json:"thinking"`
 	PartialJSON string `json:"partial_json"`
 	StopReason  string `json:"stop_reason"`
 }

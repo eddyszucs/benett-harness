@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -413,4 +414,181 @@ func TestExecutorReportsACommandThatCannotRun(t *testing.T) {
 	if reported != 1 {
 		t.Fatalf("the failure was reported %d times, want 1", reported)
 	}
+}
+
+// TestIsCredentialName checks which names say that they carry a credential.
+//
+// The rule is on the name: the harness cannot know what a value holds, but
+// a name that says "key" or "token" is a credential everywhere.
+func TestIsCredentialName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{name: "MINIMAX_API_KEY", want: true},
+		{name: "ANTHROPIC_API_KEY", want: true},
+		{name: "OPENROUTER_API_KEY", want: true},
+		{name: "GITHUB_TOKEN", want: true},
+		{name: "MY_SECRET", want: true},
+		{name: "DB_PASSWORD", want: true},
+		{name: "DB_PASSWD", want: true},
+		{name: "APP_CREDENTIALS", want: true},
+		{name: "APP_CREDENTIAL", want: true},
+		{name: "API_KEY", want: true},
+		{name: "TOKEN", want: true},
+		{name: "SECRET", want: true},
+		{name: "PASSWORD", want: true},
+		{name: "AWS_SECRET_ACCESS_KEY", want: true},
+		{name: "AWS_SESSION_TOKEN", want: true},
+		{name: "PATH", want: false},
+		{name: "HOME", want: false},
+		{name: "TERM", want: false},
+		{name: "LANG", want: false},
+		{name: "BENNETT_SESSION_ID", want: false},
+		{name: "CLAUDE_PROJECT_DIR", want: false},
+		{name: "API_KEYSTORE", want: false},
+		{name: "TOKENIZER", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCredentialName(tc.name); got != tc.want {
+				t.Errorf("the name %q carries a credential: %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHookEnvDropsTheCredentials checks that the environment of a hook
+// carries no credential.
+//
+// A hook is a third party: a hook of a project is committed to the
+// repository and a hook of a plugin comes from outside, so either of them
+// is able to print the key that pays for the session. A third party does
+// not read the credential of the user.
+func TestHookEnvDropsTheCredentials(t *testing.T) {
+	names := []string{
+		"MINIMAX_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"GITHUB_TOKEN",
+		"MY_SECRET",
+		"DB_PASSWORD",
+		"DB_PASSWD",
+		"APP_CREDENTIALS",
+		"APP_CREDENTIAL",
+		"API_KEY",
+		"TOKEN",
+		"SECRET",
+		"PASSWORD",
+		"AWS_SECRET_ACCESS_KEY",
+		"AWS_SESSION_TOKEN",
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "the-secret")
+
+			env := envMap(hookEnv())
+			if value, ok := env[name]; ok {
+				t.Errorf("the environment of the hook carries %s=%s", name, value)
+			}
+		})
+	}
+}
+
+// TestHookEnvKeepsTheAllowedVariables checks that a hook sees the
+// variables of the machine and nothing else.
+func TestHookEnvKeepsTheAllowedVariables(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("BENNETT_HOOK_TEST_UNDECLARED", "undeclared")
+
+	env := envMap(hookEnv())
+
+	if env["TERM"] != "xterm-256color" {
+		t.Errorf("TERM = %q, want the value of the machine", env["TERM"])
+	}
+	if _, ok := env["BENNETT_HOOK_TEST_UNDECLARED"]; ok {
+		t.Error("the environment of the hook carries a variable it did not ask for")
+	}
+	if _, ok := os.LookupEnv("PATH"); ok {
+		if _, ok := env["PATH"]; !ok {
+			t.Error("the environment of the hook has no PATH")
+		}
+	}
+}
+
+// TestHookEnvCarriesTheContractVariables checks that the variables the
+// hook contract promises are always there.
+//
+// A hook needs the directory of the session and the identity of the
+// session, whatever the environment of the machine holds.
+func TestHookEnvCarriesTheContractVariables(t *testing.T) {
+	env := envMap(hookEnv(
+		"CLAUDE_PROJECT_DIR=/tmp/project",
+		"BENNETT_SESSION_ID=session-1",
+		"BENNETT_EVENT=SessionStart",
+		"BENNETT_TOOL_NAME=shell",
+	))
+
+	want := map[string]string{
+		"CLAUDE_PROJECT_DIR": "/tmp/project",
+		"BENNETT_SESSION_ID": "session-1",
+		"BENNETT_EVENT":      "SessionStart",
+		"BENNETT_TOOL_NAME":  "shell",
+	}
+	for name, value := range want {
+		if env[name] != value {
+			t.Errorf("%s = %q, want %q", name, env[name], value)
+		}
+	}
+}
+
+// TestExecutorDoesNotGiveTheCredentialToAHook checks that a hook does not
+// see the key of the user.
+//
+// The hook prints its whole environment, so this is the check that the
+// credential does not reach a third party.
+func TestExecutorDoesNotGiveTheCredentialToAHook(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "the-secret-key")
+
+	command := "set"
+	if runtime.GOOS != "windows" {
+		command = "env"
+	}
+
+	executor := NewExecutor([]Hook{{
+		Event:   EventSessionStart,
+		Command: command,
+	}}, nil)
+
+	outcomes := executor.Fire(context.Background(), Request{
+		Event:     EventSessionStart,
+		SessionID: "session-1",
+		WorkDir:   "demo-project",
+	})
+	if len(outcomes) != 1 {
+		t.Fatalf("the hook ran %d times", len(outcomes))
+	}
+	if outcomes[0].Err != nil {
+		t.Fatalf("the hook failed: %v", outcomes[0].Err)
+	}
+	if strings.Contains(outcomes[0].Output, "the-secret-key") {
+		t.Errorf("the hook saw the credential of the user:\n%s", outcomes[0].Output)
+	}
+	if !strings.Contains(outcomes[0].Output, "CLAUDE_PROJECT_DIR") {
+		t.Errorf("the hook did not see the directory of the session:\n%s", outcomes[0].Output)
+	}
+}
+
+// envMap turns an environment into a map.
+func envMap(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		out[name] = value
+	}
+	return out
 }

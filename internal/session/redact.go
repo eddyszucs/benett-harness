@@ -27,6 +27,16 @@ var credentialPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`AIza[0-9A-Za-z_-]{30,}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
 	regexp.MustCompile(`Bearer [A-Za-z0-9._~+/=-]{24,}`),
+
+	// The key of the harness itself. The configuration of a provider may
+	// hold the key in the file, and a tool that reads the configuration
+	// hands it to the model.
+	regexp.MustCompile(`(?i)("api_key"\s*:\s*")[^"]+(")`),
+	regexp.MustCompile(`(?i)(api[_-]?key\s*[=:]\s*)[^\s"']{12,}`),
+
+	// A token of a session: three parts, separated by dots, each of them
+	// a run of base64url characters.
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
 }
 
 // Redact replaces the credential-shaped strings of a text.
@@ -87,31 +97,44 @@ func redactValue(value any) any {
 
 // redactEvent removes the credentials of an event.
 //
-// The event is changed in place: it is about to be written, and nobody
-// else holds it.
+// The event is about to be written to the transcript, and the transcript is
+// the thing that may be shared. The caller keeps its own copy of the text:
+// the live conversation shows what the tool said, because the user is
+// looking at his own session, and a marker in the middle of a line of
+// output is a lie about what happened.
 func redactEvent(ev *Event) {
 	if ev.Session != nil {
-		ev.Session.Model = Redact(ev.Session.Model)
-		ev.Session.WorkDir = Redact(ev.Session.WorkDir)
-		ev.Session.Version = Redact(ev.Session.Version)
-		ev.Session.Reason = Redact(ev.Session.Reason)
+		session := *ev.Session
+		session.Model = Redact(session.Model)
+		session.WorkDir = Redact(session.WorkDir)
+		session.Version = Redact(session.Version)
+		session.Reason = Redact(session.Reason)
+		ev.Session = &session
 	}
 
 	if ev.Message != nil {
-		for i, block := range ev.Message.Blocks {
-			ev.Message.Blocks[i] = Redact(block)
+		message := *ev.Message
+		blocks := make([]string, len(message.Blocks))
+		for i, block := range message.Blocks {
+			blocks[i] = Redact(block)
 		}
+		message.Blocks = blocks
+		ev.Message = &message
 	}
 
 	if ev.Tool != nil {
-		ev.Tool.Name = Redact(ev.Tool.Name)
-		ev.Tool.Output = Redact(ev.Tool.Output)
-		if ev.Tool.Input != nil {
-			ev.Tool.Input, _ = redactValue(ev.Tool.Input).(map[string]any)
+		tool := *ev.Tool
+		tool.Name = Redact(tool.Name)
+		tool.Output = Redact(tool.Output)
+		if tool.Input != nil {
+			tool.Input, _ = redactValue(tool.Input).(map[string]any)
 		}
+		ev.Tool = &tool
 	}
 
 	if ev.Compaction != nil {
-		ev.Compaction.Summary = Redact(ev.Compaction.Summary)
+		compaction := *ev.Compaction
+		compaction.Summary = Redact(compaction.Summary)
+		ev.Compaction = &compaction
 	}
 }

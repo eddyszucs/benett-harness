@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,141 @@ func TestParseAllowlistReadsAWholeToolRule(t *testing.T) {
 	}
 	if want := (Rule{Tool: "shell", Pattern: "rm -rf:*"}); list.Deny[0] != want {
 		t.Errorf("deny rule = %+v, want %+v", list.Deny[0], want)
+	}
+}
+
+// TestDenyRulesMatchAPathWhateverItsCase checks that a deny rule holds on a
+// filesystem that does not distinguish the case of a path.
+//
+// The same file has many spellings there, and a rule that fails to match
+// fails open: the deny would not deny.
+func TestDenyRulesMatchAPathWhateverItsCase(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("Linux compares paths with regard to the case")
+	}
+
+	work := t.TempDir()
+	list := Allowlist{Deny: []Rule{{Tool: "read_file", Pattern: "/srv/secrets/.ssh/**"}}}
+	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+
+	tests := []struct {
+		name string
+		path string
+		want Decision
+	}{
+		{name: "the spelling of the rule", path: "/srv/secrets/.ssh/id_rsa", want: Deny},
+		{name: "another spelling of the same file", path: "/srv/SECRETS/.ssh/id_rsa", want: Deny},
+		{name: "another file", path: "/srv/secrets/.sshx/id_rsa", want: Allow},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := p.Decide(context.Background(), ToolCall{
+				Name: "read_file",
+				Args: map[string]any{"path": tt.path},
+			})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v for %q", got, tt.want, tt.path)
+			}
+		})
+	}
+}
+
+// TestDenyRulesCompareTheCaseOnLinux is the other half of the rule above:
+// on a filesystem that distinguishes the case, a rule is read the way it
+// was written.
+func TestDenyRulesCompareTheCaseOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux compares paths with regard to the case")
+	}
+
+	work := t.TempDir()
+	list := Allowlist{Deny: []Rule{{Tool: "read_file", Pattern: "/srv/secrets/.ssh/**"}}}
+	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+
+	tests := []struct {
+		name string
+		path string
+		want Decision
+	}{
+		{name: "the spelling of the rule", path: "/srv/secrets/.ssh/id_rsa", want: Deny},
+		{name: "another spelling", path: "/srv/Secrets/.ssh/id_rsa", want: Allow},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := p.Decide(context.Background(), ToolCall{
+				Name: "read_file",
+				Args: map[string]any{"path": tt.path},
+			})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v for %q", got, tt.want, tt.path)
+			}
+		})
+	}
+}
+
+// TestSaveAllowlistWritesTheFilePrivate checks that the persisted decisions
+// of the user are not readable by everybody.
+func TestSaveAllowlistWritesTheFilePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions.json")
+
+	if err := SaveAllowlist(path, Allowlist{Allow: []Rule{{Tool: "read_file"}}}); err != nil {
+		t.Fatalf("SaveAllowlist: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat the saved allowlist: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// Windows has no POSIX permission bits: os.Stat reports 0666
+		// for every writable file, whatever mode it was created
+		// with, so the bits are only checked where they exist.
+		if info.Mode().Perm()&0o200 == 0 {
+			t.Errorf("the saved allowlist is not writable by its owner: %v", info.Mode())
+		}
+		return
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("the mode of the saved allowlist = %v, want %v", got, os.FileMode(0o600))
+	}
+}
+
+// TestSaveAllowlistKeepsTheModeOfAnExistingFile checks that the save leaves
+// the mode of a file the user made alone.
+func TestSaveAllowlistKeepsTheModeOfAnExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "permissions.json")
+
+	if err := os.WriteFile(path, []byte(`{"allow":[]}`), 0o640); err != nil {
+		t.Fatalf("write the allowlist: %v", err)
+	}
+	// The umask of the machine must not decide the mode of the test.
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatalf("chmod the allowlist: %v", err)
+	}
+
+	if err := SaveAllowlist(path, Allowlist{Allow: []Rule{{Tool: "read_file"}}}); err != nil {
+		t.Fatalf("SaveAllowlist: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat the saved allowlist: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("the mode of the allowlist = %v, want %v: an existing file keeps its mode", got, os.FileMode(0o640))
 	}
 }
 

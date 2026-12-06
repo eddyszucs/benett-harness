@@ -28,6 +28,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
+	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
@@ -72,6 +73,15 @@ type Options struct {
 func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// The session runs in the directory it declares. The tools resolve a
+	// relative path against the working directory of the process and the
+	// permission policy resolves the same path against the working
+	// directory of the session: without the move, a write is approved in
+	// one directory and lands in another.
+	if err := enterWorkDir(opts); err != nil {
+		return err
+	}
 
 	sess, err := Build(opts)
 	if err != nil {
@@ -178,7 +188,43 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Subagents:     sess.Subagents.List(),
 		Plugins:       sess.Plugins.List(),
 		MCPSessions:   sess.MCP.Sessions,
+		Todos:         sess.Todos.Items,
+		Mode:          sess.Mode,
+		PlanApprover:  sess.PlanApprover,
 	})
+}
+
+// enterWorkDir moves the process into the working directory of the
+// session.
+//
+// The paths are resolved and the configuration is read before the move, so
+// the configuration of the directory the user pointed at is the one that is
+// used. The move happens before the session is built, so the tools, the
+// shell and the MCP servers all run where the session says it runs.
+//
+// A directory that cannot be entered is an error the user sees: a session
+// that runs somewhere else than it says is worse than a session that does
+// not start.
+//
+// The move is not undone: the session owns the directory for as long as it
+// lives.
+func enterWorkDir(opts Options) error {
+	paths, err := config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+
+	// The configuration is read here and not only in Build, because the
+	// read has to happen while the process still stands in the directory
+	// the user pointed at.
+	if _, err := config.Load(paths); err != nil {
+		return err
+	}
+
+	if err := os.Chdir(paths.WorkDir); err != nil {
+		return fmt.Errorf("enter the working directory %s: %w", paths.WorkDir, err)
+	}
+	return nil
 }
 
 // toolPreview renders what a tool call would change.
@@ -240,6 +286,23 @@ type Session struct {
 
 	// Permission decides whether a tool call may run.
 	Permission permission.Manager
+
+	// Todos is the task list of the model. The tool writes it and the
+	// interface shows it.
+	Todos *todo.List
+
+	// Mode returns the permission mode of the session.
+	//
+	// It is a function and not a value, because the mode changes while
+	// the session runs: an approved plan leaves the plan mode.
+	Mode func() string
+
+	// PlanApprover asks the user about a plan. The plan tool holds the
+	// same object.
+	PlanApprover *tui.PlanApprover
+
+	// Warnings are the problems found while the session was built.
+	Warnings []error
 
 	// SystemPrompt is the prompt sent with every request.
 	SystemPrompt string
@@ -336,6 +399,49 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The task list of the model lives in the memory of the session, and
+	// the tool and the panel share it.
+	taskList := todo.NewList()
+
+	// The warnings of the session are shown before the first request: a
+	// tool the model may ask for and that is not there is a tool the user
+	// has to know about.
+	var warnings []error
+
+	// The plan tool asks the user in a modal of its own, and the answer
+	// leaves the plan mode. The decision is recorded by the policy, which
+	// is the one thing every part of the session asks.
+	planDecider := &planDecider{policy: policy}
+	planApprover := tui.NewPlanApprover()
+
+	if err := registry.Register(tools.NewTodo(taskList)); err != nil {
+		return nil, fmt.Errorf("register the todo tool: %w", err)
+	}
+	if err := registry.Register(tools.NewPlan(planApprover, planDecider)); err != nil {
+		return nil, fmt.Errorf("register the plan tool: %w", err)
+	}
+
+	// The search of the harness is the one that works with every
+	// provider. It is registered when the provider of the session does
+	// not search on its own servers and when the user brought a key: a
+	// search without a key is a request that cannot be answered, and
+	// the session says so instead of offering a tool that always fails.
+	if config.WebSearchMode(providerConfigOf(cfg, cfg.Model)) == config.WebSearchHarness {
+		searcher, err := buildSearcher(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if searcher != nil {
+			if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
+				return nil, fmt.Errorf("register the web_search tool: %w", err)
+			}
+		} else {
+			warnings = append(warnings, fmt.Errorf(
+				"the web search of the harness is not configured: set %s in the environment",
+				cfg.Web.Search.APIKeyEnv))
+		}
+	}
+
 	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
 	if err != nil {
 		return nil, err
@@ -377,6 +483,21 @@ func Build(opts Options) (*Session, error) {
 
 	environment := prompt.Detect(paths.WorkDir)
 
+	// The transcript is opened before the prompt is built: a resumed
+	// session has to know which skills it lost the body of, and that is
+	// in the transcript. The transcript is opened before the model is
+	// asked anything too: a session that cannot be persisted is a session
+	// that is not remembered.
+	store := session.NewStore(paths.SessionsDir())
+	transcript, writer, sessionID, err := openSession(store, opts.Resume, session.SessionInfo{
+		Model:   cfg.Model,
+		WorkDir: paths.WorkDir,
+		Version: opts.Version,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	templatePath, err := prompt.ResolveTemplate(opts.Prompt, paths.UserPromptFile("system"))
 	if err != nil {
 		return nil, err
@@ -387,12 +508,47 @@ func Build(opts Options) (*Session, error) {
 		return nil, err
 	}
 
+	// The skills that were invoked before the session was resumed are
+	// named in the prompt: the body of a skill is part of the system
+	// prompt of the turn it was invoked in, and the transcript holds the
+	// conversation and not the system prompt.
+
+	// The MCP servers of the session are read before the prompt is built:
+	// the prompt tells the model that the text of a server is data, and
+	// the rule only makes sense when there is a server. The manager
+	// registers their tools into the registry of the tools, and the loop
+	// has to know when to start them.
+	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
+	if err != nil {
+		return nil, err
+	}
+
+	// The servers of the plugins join them, under the namespace of their
+	// plugin.
+	mcpServers = append(mcpServers, pluginSet.Servers()...)
+
+	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+
+	var resumedSkills []string
+	if transcript != nil {
+		resumedSkills = transcript.InvokedSkills()
+	}
+
+	// The names of the servers are in the prompt: the model has to know
+	// that the text of a server is data.
+	var mcpNames []string
+	for _, server := range mcpServers {
+		mcpNames = append(mcpNames, server.Name)
+	}
+
 	systemPrompt, err := prompt.System(prompt.Options{
-		Environment: environment,
-		Files:       instructionFiles,
-		Skills:      skillRegistry.List(),
-		Agents:      agentRegistry.List(),
-		Template:    templatePath,
+		Environment:   environment,
+		Files:         instructionFiles,
+		Skills:        skillRegistry.List(),
+		Agents:        agentRegistry.List(),
+		ResumedSkills: resumedSkills,
+		MCPServers:    mcpNames,
+		Template:      templatePath,
 	})
 	if err != nil {
 		return nil, err
@@ -436,33 +592,6 @@ func Build(opts Options) (*Session, error) {
 	if subagentPrompt.Dynamic != "" {
 		subagentBlocks = append(subagentBlocks, provider.SystemBlock{Text: subagentPrompt.Dynamic})
 	}
-
-	// The transcript is opened before the model is asked anything: a
-	// session that cannot be persisted is a session that is not
-	// remembered.
-	store := session.NewStore(paths.SessionsDir())
-	transcript, writer, sessionID, err := openSession(store, opts.Resume, session.SessionInfo{
-		Model:   cfg.Model,
-		WorkDir: paths.WorkDir,
-		Version: opts.Version,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// The MCP servers of the session are read before the loop is built:
-	// the manager registers their tools into the registry of the tools,
-	// and the loop has to know when to start them.
-	mcpServers, mcpWarnings, err := mcp.Load(paths.ProjectDir, paths.UserDir)
-	if err != nil {
-		return nil, err
-	}
-
-	// The servers of the plugins join them, under the namespace of their
-	// plugin.
-	mcpServers = append(mcpServers, pluginSet.Servers()...)
-
-	mcpManager := mcp.NewManager(mcpServers, registry, nil)
 
 	// The hooks of the session surround the calls of the model. The hooks
 	// of the user and of the project may refuse a call, and the hooks of
@@ -515,6 +644,17 @@ func Build(opts Options) (*Session, error) {
 			Usage:         transcript.Usage(),
 			ContextTokens: transcript.ContextTokens(),
 		})
+
+		// The task list of the model is rebuilt from the transcript: the
+		// calls of the tool are recorded, and a call carries the whole
+		// list. The last call wins.
+		for _, input := range transcript.TodoCalls("todo") {
+			items, ok := todo.ParseItems(input["todos"])
+			if !ok {
+				continue
+			}
+			taskList.Set(items)
+		}
 	}
 
 	return &Session{
@@ -529,6 +669,10 @@ func Build(opts Options) (*Session, error) {
 		MCP:           mcpManager,
 		MCPWarnings:   mcpWarnings,
 		Permission:    policy,
+		Todos:         taskList,
+		Mode:          func() string { return string(policy.Mode()) },
+		PlanApprover:  planApprover,
+		Warnings:      warnings,
 		SystemPrompt:  systemPrompt.Text(),
 		ModelName:     modelName,
 		ContextWindow: contextWindow,
@@ -637,7 +781,12 @@ func buildProvider(cfg config.Config) (provider.Provider, string, error) {
 
 	switch pc.APIType {
 	case config.APITypeAnthropic:
-		return anthropic.New(apiKey, baseURL), modelName, nil
+		client := anthropic.New(apiKey, baseURL)
+		// The Anthropic API and MiniMax search the web on their own
+		// servers, and a gateway that speaks the same format may not:
+		// the configuration of the session decides.
+		client.SetServerWebSearch(config.WebSearchMode(pc) == config.WebSearchProvider)
+		return client, modelName, nil
 	case config.APITypeOpenAI:
 		return openai.New(apiKey, baseURL), modelName, nil
 	default:
@@ -663,7 +812,9 @@ func keyEnvName(pc config.ProviderConfig, providerName string) string {
 	if pc.APIKeyEnv != "" {
 		return pc.APIKeyEnv
 	}
-	return "BENNETT_" + strings.ToUpper(providerName) + "_API_KEY"
+	// The name is the one the configuration reads, so the message that
+	// tells the user which variable to set names a variable that exists.
+	return config.KeyEnvName(providerName)
 }
 
 // providerNameOf returns the provider part of a model string.
@@ -675,6 +826,10 @@ func providerNameOf(model string) string {
 }
 
 // buildTools registers the built-in tools.
+//
+// The web tools are registered here as well: the fetch is always there, and
+// the search of the harness is there when a key is configured and the
+// provider of the session does not search on its own servers.
 func buildTools(cfg config.Config) *tools.Registry {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
@@ -685,7 +840,7 @@ func buildTools(cfg config.Config) *tools.Registry {
 	// they share its job table.
 	shell := tools.NewShell(timeout)
 
-	return tools.NewRegistry(
+	registry := tools.NewRegistry(
 		tools.NewReadFile(),
 		tools.NewReadFiles(),
 		tools.NewWriteFile(),
@@ -697,7 +852,97 @@ func buildTools(cfg config.Config) *tools.Registry {
 		shell,
 		tools.NewShellOutput(shell),
 		tools.NewShellStop(shell),
+		tools.NewWebFetch(
+			fetchTimeout(cfg),
+			fetchMaxBytes(cfg),
+			fetchMaxTextBytes(cfg),
+		),
 	)
+
+	return registry
+}
+
+// fetchTimeout is how long a fetch of the session may take.
+func fetchTimeout(cfg config.Config) time.Duration {
+	if cfg.Web.Fetch.TimeoutMS > 0 {
+		return time.Duration(cfg.Web.Fetch.TimeoutMS) * time.Millisecond
+	}
+	return tools.DefaultFetchTimeout
+}
+
+// fetchMaxBytes is how many bytes of a response the session reads.
+func fetchMaxBytes(cfg config.Config) int {
+	if cfg.Web.Fetch.MaxBytes > 0 {
+		return cfg.Web.Fetch.MaxBytes
+	}
+	return tools.DefaultMaxBody
+}
+
+// fetchMaxTextBytes is how many characters of a page reach the model.
+func fetchMaxTextBytes(cfg config.Config) int {
+	if cfg.Web.Fetch.MaxTextBytes > 0 {
+		return cfg.Web.Fetch.MaxTextBytes
+	}
+	return tools.DefaultMaxText
+}
+
+// buildSearcher returns the searcher of the harness.
+//
+// It returns nil when the key is not in the environment: the key belongs
+// to the user, and a search without one cannot be answered.
+func buildSearcher(cfg config.Config) (tools.Searcher, error) {
+	switch cfg.Web.Search.Provider {
+	case "", config.DefaultWebSearchProvider:
+		key := os.Getenv(cfg.Web.Search.APIKeyEnv)
+		if key == "" {
+			return nil, nil
+		}
+		timeout := tools.DefaultSearchTimeout
+		if cfg.Web.Search.TimeoutMS > 0 {
+			timeout = time.Duration(cfg.Web.Search.TimeoutMS) * time.Millisecond
+		}
+		searcher, err := tools.NewBraveSearch(cfg.Web.Search.BaseURL, key, timeout)
+		if err != nil {
+			return nil, fmt.Errorf("the web search: %w", err)
+		}
+		return searcher, nil
+	default:
+		return nil, fmt.Errorf("the web search: unknown provider %q", cfg.Web.Search.Provider)
+	}
+}
+
+// providerConfigOf returns the configuration of the provider of a model.
+func providerConfigOf(cfg config.Config, model string) config.ProviderConfig {
+	pc, _, err := cfg.ResolveProvider(model)
+	if err != nil {
+		return config.ProviderConfig{}
+	}
+	return pc
+}
+
+// planDecider records what the user decided about a plan.
+//
+// The decision of the user about a plan changes the mode of the session:
+// an approved plan leaves the plan mode, so the writes that follow it are
+// allowed. The change survives the session, and the plan tool asks again
+// for every plan: the approval of one plan is not the approval of the
+// next one.
+type planDecider struct {
+	// policy holds the mode of the session.
+	policy *permission.Policy
+}
+
+// PlanDecided implements tools.PlanDecider.
+func (d *planDecider) PlanDecided(approved bool) {
+	if !approved {
+		return
+	}
+
+	// The mode only changes when it is the plan mode: a session that was
+	// in another mode keeps it.
+	if d.policy.Mode() == permission.ModePlan {
+		d.policy.SetMode(permission.ModeAcceptEdits)
+	}
 }
 
 // buildPolicy loads the allowlists and returns the permission policy.
@@ -728,7 +973,7 @@ func buildPolicy(paths config.Paths, mode permission.Mode) (*permission.Policy, 
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
 func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string) error {
-	sink := &printSink{out: stdout}
+	sink := &printSink{out: stdout, notes: stderr}
 	sess.Loop.SetSink(sink)
 
 	// The id of the session goes to stderr: stdout carries the answer of
@@ -752,6 +997,10 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 // printSink writes the assistant text to a writer as it streams.
 type printSink struct {
 	out io.Writer
+
+	// notes is where the remarks of the session go. They are not part of
+	// the answer of the model, so they do not go to the same writer.
+	notes io.Writer
 
 	// wrote records that something was written, so the final response
 	// is not printed a second time.
@@ -789,9 +1038,17 @@ func (s *printSink) TokenUsage(provider.Usage) {}
 // Notice implements agent.NoticeSink.
 //
 // A remark of the session is reported, so the log of a headless run says
-// what the harness did and why.
+// what the harness did and why. The prefix is the harness and not a hook:
+// a remark is not always about a hook.
+//
+// The remark goes to the error output: stdout carries the answer of the
+// model, and a remark is not part of it.
 func (s *printSink) Notice(text string) {
-	fmt.Fprintf(s.out, "\n[hook] %s\n", text)
+	out := s.notes
+	if out == nil {
+		out = s.out
+	}
+	fmt.Fprintf(out, "\n[benett] %s\n", text)
 }
 
 // SubagentStarted implements agent.SubagentSink.
