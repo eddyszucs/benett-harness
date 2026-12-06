@@ -1,0 +1,46 @@
+name: macOS runtime check
+
+# The runtime check on macOS is a weekly safety net and a check of every
+# release, not a check of every push.
+#
+# Three facts make the weekly rhythm enough:
+#
+#   - the Linux job of the CI runs the POSIX branch of every file that has
+#     one, and the shell of the platform is the shell of a POSIX system;
+#   - the build matrix of the CI compiles the darwin binaries on every push,
+#     so a change that does not compile for macOS fails the pull request;
+#   - a macOS minute costs about ten Linux minutes, and this job was the
+#     largest single cost of a run.
+#
+# When the repository is public the minutes of standard runners are free and
+# this job can go back to the pull request: the guard is the `on:` block.
+
+on:
+  schedule:
+    # Monday, a little after three in the morning UTC.
+    - cron: '17 3 * * 1'
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.25'
+
+jobs:
+  test-macos:
+    name: test (macos)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...

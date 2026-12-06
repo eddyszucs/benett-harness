@@ -3,8 +3,20 @@ name: CI
 on:
   push:
     branches: [main]
+    # A tag is what triggers the release. Without this line the release job
+    # can never run: a filter on branches does not match a tag push, so the
+    # job with its `startsWith(github.ref, 'refs/tags/v')` condition is
+    # never reached.
+    tags: ['v*']
   pull_request:
     branches: [main]
+
+# A push that supersedes a running workflow cancels it. Every run costs
+# minutes of the allowance of the account while the repository is private,
+# and the older run is worth nothing once the newer one exists.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,20 +37,32 @@ jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          # The cache of setup-go is keyed on go.sum. The module has
-          # dependencies now, so the cache can be re-enabled.
-          cache: false
+          # The cache of setup-go is keyed on go.sum: the module has
+          # dependencies, so the cache saves the download on every job.
+          cache: true
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
           # Must be a v2 build: v1 is compiled with Go 1.24 and refuses to
           # load a config whose module targets Go 1.25.
           version: v2.15.0
+      - name: go.mod is tidy
+        run: |
+          # A contributor whose go.mod drifts from go.sum breaks the build
+          # of everybody else. The check is cheap and it runs here because
+          # the lint job already has the toolchain.
+          go mod tidy
+          if ! git diff --quiet -- go.mod go.sum; then
+            echo "::error::go.mod or go.sum changed after 'go mod tidy'; commit the result"
+            git diff -- go.mod go.sum
+            exit 1
+          fi
 
   test:
     name: test (${{ matrix.os }})
@@ -53,31 +77,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: go vet
-        run: go vet ./...
-      - name: go test
-        run: go test ./...
-
-  test-macos:
-    name: test (macos)
-    # GitHub's hosted macOS pool is capacity constrained, and private
-    # repositories get low priority on it: the job waits 15+ minutes and is
-    # then cancelled without ever running. A starved macOS pool must not block
-    # a pull request, so this job is advisory.
-    #
-    # macOS support is still enforced as a hard gate: the darwin-amd64 and
-    # darwin-arm64 entries in the build matrix below must compile for macOS.
-    # This job adds runtime coverage on top of that.
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: go vet
         run: go vet ./...
       - name: go test
@@ -86,18 +86,23 @@ jobs:
   race:
     name: test (race)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: go test -race
         run: go test -race ./...
 
-  secret-scan:
-    name: secret scan
+  scans:
+    name: secret and path scan
+    # The two scans share a job: they are two steps of one question — may
+    # this tree be published — and a job of its own costs a runner start and
+    # a checkout.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -118,12 +123,6 @@ jobs:
             echo "credential-shaped strings found in the working tree"
             exit 1
           fi
-
-  local-path-scan:
-    name: local path scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
       - name: no path into a local machine in the published tree
         run: |
           # A drive letter or a home directory in a tracked file tells every
@@ -149,6 +148,7 @@ jobs:
     # release with it.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: no path into a local machine and no credential in the pull request
         env:
@@ -166,55 +166,55 @@ jobs:
           fi
 
   build:
-    name: build ${{ matrix.target }}
+    name: build every target
+    # The five targets are cross-compiled in one job: one checkout, one
+    # download of the modules, five builds. A job per target cost five
+    # runner starts and five downloads of the same modules for the same
+    # result.
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-amd64
-            goos: linux
-            goarch: amd64
-          - target: linux-arm64
-            goos: linux
-            goarch: arm64
-          - target: darwin-amd64
-            goos: darwin
-            goarch: amd64
-          - target: darwin-arm64
-            goos: darwin
-            goarch: arm64
-          - target: windows-amd64
-            goos: windows
-            goarch: amd64
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
       - name: Build
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          VERSION: ${{ github.ref_name }}
+          CGO_ENABLED: '0'
+          # The version is the tag on a release and "dev" everywhere else:
+          # the name of a pull request ref is not a version.
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dev' }}
         run: |
-          CGO_ENABLED=0 go build -trimpath \
-            -ldflags "-s -w -X main.version=$VERSION" \
-            -o "benett-${{ matrix.target }}${{ matrix.goos == 'windows' && '.exe' || '' }}" \
-            ./cmd/benett
-      - name: Checksum
-        run: sha256sum benett-${{ matrix.target }}* > "benett-${{ matrix.target }}.sha256"
+          set -eu
+          mkdir -p dist
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
+            goos="${target%-*}"
+            goarch="${target#*-}"
+            suffix=""
+            if [ "$goos" = "windows" ]; then suffix=".exe"; fi
+            GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" \
+              -o "dist/benett-$target$suffix" ./cmd/benett
+          done
+          (cd dist && sha256sum benett-* > checksums.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: benett-${{ matrix.target }}
-          path: benett-${{ matrix.target }}*
+          name: benett
+          path: dist/
+          # The artifacts of a run are only needed until the release of the
+          # tag is published. The default keeps them for ninety days, and
+          # five binaries per run add up to the storage allowance of the
+          # account.
+          retention-days: 7
 
   release:
     name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test, race, secret-scan, build]
+    # The scans gate the release too: the tree of the tag is published.
+    needs: [lint, test, race, scans, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       # The notes of a release are generated from the pull requests, so the
@@ -231,7 +231,6 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: dist
-          merge-multiple: true
       - name: Checksums
         run: |
           cd dist
