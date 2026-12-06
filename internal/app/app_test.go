@@ -208,25 +208,30 @@ func TestRunEntersTheWorkingDirectoryOfTheSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the working directory of the process: %v", err)
 	}
-	// The process reports the resolved path of the directory it runs in, and
-	// the temporary directory of the test is the path as it was written. On
-	// macOS the two differ: the temporary directory lives under /var, which
-	// is a link to /private/var, so the same directory has two names. The
-	// comparison is made on the resolved paths, or the test fails on a
-	// platform where the directory is the same.
-	resolvedWork, err := filepath.EvalSymlinks(work)
+	// The two directories are compared by their identity and not by their
+	// spelling: the process reports the resolved path of the directory it
+	// runs in, and the temporary directory of the test is the path as it was
+	// written. On macOS the temporary directory lives under /var, which is a
+	// link to /private/var; on Windows the process may report the short name
+	// of the directory. Both spell the same directory, and the identity is
+	// the same thing on every platform.
+	processDir, err := os.Stat(cwd)
 	if err != nil {
-		t.Fatalf("resolve the working directory of the session: %v", err)
+		t.Fatalf("stat the working directory of the process: %v", err)
 	}
-	if cwd != resolvedWork {
-		t.Errorf("the process runs in %q, want %q", cwd, resolvedWork)
-	}
-	resolvedSession, err := filepath.EvalSymlinks(session.WorkDir)
+	workDir, err := os.Stat(work)
 	if err != nil {
-		t.Fatalf("resolve the working directory of the session: %v", err)
+		t.Fatalf("stat the working directory of the session: %v", err)
 	}
-	if resolvedSession != resolvedWork {
-		t.Errorf("the session works in %q, but the process runs in %q", resolvedSession, resolvedWork)
+	if !os.SameFile(processDir, workDir) {
+		t.Errorf("the process runs in %q, want %q", cwd, work)
+	}
+	sessionDir, err := os.Stat(session.WorkDir)
+	if err != nil {
+		t.Fatalf("stat the working directory of the session: %v", err)
+	}
+	if !os.SameFile(sessionDir, processDir) {
+		t.Errorf("the session works in %q, but the process runs in %q", session.WorkDir, cwd)
 	}
 }
 
