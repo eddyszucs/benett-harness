@@ -28,6 +28,18 @@ func TestFencedCodeKeepsItsIndentation(t *testing.T) {
 	}
 }
 
+func TestRuntimeReportsBecomeConversationNotices(t *testing.T) {
+	notices := make(chan string, 1)
+	m := newModel(t.Context(), Options{RuntimeNotices: notices})
+	notices <- "the MCP server broke"
+	msg := m.waitForRuntimeNotice()()
+	m.Update(msg)
+	rendered := strings.Join(m.conv.render(80, ""), "\n")
+	if !strings.Contains(rendered, "the MCP server broke") {
+		t.Fatalf("the runtime report is not in the conversation: %q", rendered)
+	}
+}
+
 func TestLargeApprovalArgumentsAreElided(t *testing.T) {
 	m := newModel(t.Context(), Options{})
 	m.height = 30

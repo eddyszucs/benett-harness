@@ -171,6 +171,7 @@ Once built:
 benett                      # interactive TUI
 benett "add a test"         # one-shot, non-interactive
 benett --print "add a test" # the same, spelled out
+benett --print "add a test" --quiet # the answer only, no tool results
 benett --model minimax/MiniMax-M3.1-Flash
 benett --permission-mode acceptEdits
 benett --workdir <project>

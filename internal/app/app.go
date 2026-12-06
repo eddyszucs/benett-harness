@@ -80,6 +80,11 @@ type Options struct {
 	// TrustedProject reports the effective trust decision to Build. It is
 	// set by Run after consulting the user trust store.
 	TrustedProject bool
+
+	// Quiet suppresses tool results in the headless output, leaving the
+	// model's answer on stdout. It is opt-in; the default text contract is
+	// unchanged.
+	Quiet bool
 }
 
 // Run executes a benett session.
@@ -239,7 +244,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	}
 
 	if opts.Print != "" {
-		return runPrint(ctx, stdout, stderr, sess, opts.Print)
+		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
 	return tui.Run(ctx, tui.Options{
 		Loop:           sess.Loop,
@@ -1260,8 +1265,9 @@ func canonicalPaths(paths []string) []string {
 }
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
-func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string) error {
-	sink := &printSink{out: stdout, notes: stderr}
+func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet ...bool) error {
+	quietOutput := len(quiet) > 0 && quiet[0]
+	sink := &printSink{out: stdout, notes: stderr, quiet: quietOutput}
 	sess.Loop.SetSink(sink)
 
 	// The id of the session goes to stderr: stdout carries the answer of
@@ -1293,6 +1299,10 @@ type printSink struct {
 	// wrote records that something was written, so the final response
 	// is not printed a second time.
 	wrote bool
+
+	// quiet keeps tool results out of stdout for scripts that want the
+	// answer alone.
+	quiet bool
 }
 
 // TextDelta implements provider.EventSink.
@@ -1312,6 +1322,9 @@ func (s *printSink) ToolCallCompleted(string, string, map[string]any) {}
 
 // ToolResult implements provider.EventSink.
 func (s *printSink) ToolResult(id, name, output string, isError bool) {
+	if s.quiet {
+		return
+	}
 	s.wrote = true
 	if isError {
 		fmt.Fprintf(s.out, "\n[%s failed] %s\n", name, output)

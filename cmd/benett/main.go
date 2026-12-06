@@ -83,6 +83,7 @@ func main() {
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
 	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
 	trustProject := fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents")
+	quiet := fs.Bool("quiet", false, "with --print, write only the model's answer to stdout")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -120,6 +121,7 @@ func main() {
 		Prompt:         *promptFile,
 		MCPEager:       *mcpEager,
 		TrustProject:   *trustProject,
+		Quiet:          *quiet,
 	}
 
 	// The resume is optional: without the flag a new session is started,

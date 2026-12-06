@@ -984,6 +984,12 @@ The filter prevents accidental inheritance; it is not a filesystem sandbox.
 below them, including `~/.benett/config.json`. A project server is not
 started at all until the project is trusted.
 
+**The instructions of a server.** A server may return guidance in its
+handshake. The harness keeps it for the user and shows it in the help
+overlay as third-party text; it is not injected into the system prompt. A
+server cannot write the rules of the session. This is a deliberate decision,
+so the value is not silently discarded.
+
 **The output of a tool of a server is data.** The description of the tool
 and the output it returns were written by the server, and the server is a
 third party: they may carry text that tries to steer the model. The

@@ -113,7 +113,7 @@ func (m *model) approvalBox(width int) []string {
 		content = append(content, m.theme.dim.Render(line))
 	}
 
-	if note := strings.TrimSpace(call.Note); note != "" {
+	if note := strings.TrimSpace(stripControlSequences(call.Note)); note != "" {
 		content = append(content, "")
 		content = append(content, m.theme.failure.Render(note))
 	}

@@ -1136,6 +1136,10 @@ func (m *model) helpBox(width int) []string {
 					m.theme.accent.Render(stripControlSequences(session.Name))+"  "+
 						m.theme.dim.Render(stripControlSequences(fmt.Sprintf(
 							"%d tools, protocol %s", session.Tools, session.Version))))
+				if instructions := stripControlSequences(session.Instructions); instructions != "" {
+					content = append(content,
+						m.theme.dim.Render("  instructions: "+truncateEnd(instructions, max(8, width-18))))
+				}
 			}
 		}
 	}
