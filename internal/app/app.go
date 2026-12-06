@@ -8,6 +8,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -541,12 +542,20 @@ type Session struct {
 	writer *session.Writer
 }
 
-// Close ends the session and writes the session_end event.
+// Close ends the session, stops the processes it owns, and writes the
+// session_end event.
 func (s *Session) Close(reason string) error {
-	if s.writer == nil {
-		return nil
+	var errs []error
+	if s.Shell != nil {
+		errs = append(errs, s.Shell.Close())
 	}
-	return s.writer.Close(reason)
+	if s.MCP != nil {
+		errs = append(errs, s.MCP.Close())
+	}
+	if s.writer != nil {
+		errs = append(errs, s.writer.Close(reason))
+	}
+	return errors.Join(errs...)
 }
 
 // Build wires a session from the configuration on disk.
@@ -620,7 +629,7 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	if !opts.TrustedProject && projectNeedsTrust(paths, cfg.ProjectWarnings) {
 		warnings = append(warnings, fmt.Errorf(
-			"the project is not trusted: its configuration, skills, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
+			"the project is not trusted: its privileged configuration, skills, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
 	}
 
 	projectSkillsDir := paths.ProjectSkillsDir()

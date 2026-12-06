@@ -571,6 +571,9 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		if err != nil {
 			return nil, err
 		}
+		if resp == nil {
+			return nil, fmt.Errorf("the provider returned no response")
+		}
 
 		l.usage.InputTokens += resp.Usage.TotalInputTokens()
 		l.usage.OutputTokens += resp.Usage.OutputTokens
@@ -720,10 +723,19 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			return nil, err
 		}
 
+		// The hooks and the permission layer use the documented tool
+		// name. The model may call a provider-safe alias for an MCP tool,
+		// while a project writes its rules and matchers against
+		// "server/tool".
+		hookCall := call
+		if tool, ok := l.tools.Get(call.Name); ok {
+			hookCall.Name = tools.PermissionName(tool)
+		}
+
 		// The PreToolUse hooks run before the permission check: a hook
 		// that refuses the call must not make the user answer a question
 		// about a call that is not going to happen.
-		outcomes := l.fire(ctx, hooks.EventPreToolUse, call, "")
+		outcomes := l.fire(ctx, hooks.EventPreToolUse, hookCall, "")
 
 		if refusal := blockRefusal(outcomes); refusal != nil {
 			l.notice(fmt.Sprintf("the %s hook of %s refused the call to %s",
@@ -763,7 +775,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 
 		output, err := l.runTool(ctx, call)
 		if err != nil {
-			l.fire(ctx, hooks.EventPostToolUseFailure, call, err.Error())
+			l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, err.Error())
 			result := l.result(call, err.Error(), true)
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
@@ -772,7 +784,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			continue
 		}
 
-		l.fire(ctx, hooks.EventPostToolUse, call, output)
+		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
 		result := l.result(call, output, false)
 		if err := l.recordToolResult(call, result); err != nil {
