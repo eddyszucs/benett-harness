@@ -948,11 +948,13 @@ func TestCompleteFailsWhenTheServerIsUnreachable(t *testing.T) {
 	}
 }
 
-func TestStreamFinishesTheCallsOfAStreamWithoutAFinishReason(t *testing.T) {
-	// A stream that ends without a finish reason still carries the
-	// complete calls: the arguments of the call are all there.
+func TestStreamFinishesTheCallsOfAStreamThatEndsWithDone(t *testing.T) {
+	// A stream may carry a completion signal without a finish_reason. The
+	// arguments of the call are all there, and [DONE] says the stream is
+	// complete.
 	events := []string{
 		`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}]}}]}`,
+		`data: [DONE]`,
 		``,
 	}
 

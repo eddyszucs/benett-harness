@@ -74,6 +74,7 @@ func (c *Client) adoptModern(msg *message) (*Client, error) {
 	c.version = chooseVersion(res.SupportedVersions)
 	c.instructions = res.Instructions
 	c.info = serverInfoOf(res.Meta)
+	c.transport.setProtocolVersion(c.version)
 
 	return c, nil
 }
@@ -139,6 +140,7 @@ func (c *Client) legacyHandshake(ctx context.Context) (*Client, error) {
 	}
 	c.info = res.ServerInfo
 	c.instructions = res.Instructions
+	c.transport.setProtocolVersion(c.version)
 
 	// The server waits for this notification before it serves anything.
 	if err := c.transport.notify(ctx, methodInitialized, map[string]any{}); err != nil {
@@ -183,7 +185,18 @@ func (c *Client) callWith(ctx context.Context, method string, params map[string]
 		req.Params["_meta"] = c.meta()
 	}
 
-	return c.transport.request(ctx, req)
+	msg, err := c.transport.request(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil {
+		return nil, fmt.Errorf("the MCP server answered %s with nothing", method)
+	}
+	if idKey(msg.ID) != idKey(req.ID) {
+		return nil, fmt.Errorf("the MCP server answered the wrong request: got id %s, want %s",
+			string(msg.ID), string(req.ID))
+	}
+	return msg, nil
 }
 
 // meta returns the metadata a modern request carries.
@@ -265,6 +278,11 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (st
 	}
 
 	text := renderContent(res.Content)
+	if text == "" && res.StructuredContent != nil {
+		if data, err := json.MarshalIndent(res.StructuredContent, "", "  "); err == nil {
+			text = string(data)
+		}
+	}
 
 	// A tool that failed reports it in the result, and the model has to
 	// read the failure as a failure.

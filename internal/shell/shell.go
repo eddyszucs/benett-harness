@@ -34,3 +34,10 @@ func Name() string {
 func Kill(cmd *exec.Cmd) {
 	killProcessTree(cmd)
 }
+
+// Configure puts a command in its own process group so Kill can reach the
+// children it starts. It is used by the MCP transport as well as the shell
+// tool; the platform differences stay in this package.
+func Configure(cmd *exec.Cmd) {
+	configureCommand(cmd)
+}

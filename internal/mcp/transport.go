@@ -25,6 +25,10 @@ type transport interface {
 	// messages.
 	logs() []string
 
+	// setProtocolVersion records the version negotiated with the server.
+	// The HTTP transport sends it with legacy requests after the handshake.
+	setProtocolVersion(version string)
+
 	// close releases the transport.
 	close() error
 }

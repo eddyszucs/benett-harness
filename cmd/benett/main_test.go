@@ -79,6 +79,12 @@ func TestSplitArgsKeepsTheFlagsAndThePositionalApart(t *testing.T) {
 			wantPosition: nil,
 		},
 		{
+			name:         "the terminator protects a task that starts with a dash",
+			args:         []string{"--model", "x", "--", "--starts-with-a-dash"},
+			wantFlags:    []string{"--model", "x"},
+			wantPosition: []string{"--starts-with-a-dash"},
+		},
+		{
 			name:         "a lone dash is a task",
 			args:         []string{"-"},
 			wantFlags:    nil,

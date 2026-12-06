@@ -96,7 +96,7 @@ benett-harness/
 │   │   ├── session.go          # Session model, events, identifiers
 │   │   ├── store.go            # JSONL transcript store
 │   │   ├── resume.go           # rebuild context from a transcript
-│   │   └── redact.go           # credentials never enter a transcript
+│   │   └── redact.go           # best-effort credential redaction
 │   ├── frontmatter/
 │   │   └── frontmatter.go      # the flat key: value parser, shared
 │   ├── skills/
@@ -356,6 +356,8 @@ the other way round.
 returns the readable text of the page: the title, the text and the links. The
 scripts, the styles, the navigation, the sidebar and the footer are dropped,
 because they are the parts of a page that do not say what the page is about.
+The returned text, title and links are all bounded; a page cannot grow the
+context without a cut being announced.
 The parser is `golang.org/x/net/html`, the one the Go team maintains: the
 standard library has no HTML parser, and a regular expression over markup
 breaks on the first page that is not well formed.
@@ -449,8 +451,9 @@ resumed session rebuilds its list from the last call.
 
 `plan` is the way out of the plan mode. The model presents the plan, the user
 reads it in a modal of its own and decides, and the session continues with
-the writes. The plan is shown as it is and not as a summary of it: the user
-decides about the plan they read.
+the writes. The plan is shown as it is and not as a summary of it: long
+lines are wrapped, the modal scrolls, and a shortened view says so rather
+than pretending to be the whole plan.
 
 The approval of a plan changes the mode of the policy, and the change
 survives the session: the harness cannot know when the plan is done. The
@@ -542,9 +545,17 @@ type Manager interface {
 - `allowlist.json` is read at startup, written on "allow always".
 - The allowlist is keyed by tool name and, for path-scoped tools, by path
   pattern.
-- Git write operations are checked by a dedicated `gitGuard` that is consulted
-  before the general allowlist and always returns `Prompt`. This cannot be
-  overridden by configuration — it is the safety invariant of the product.
+- A project's committed allowlist is trusted only after the project is
+  trusted; the personal `permissions.local.json` and the user allowlist are
+  always read.
+- Git write operations are checked by a textual `gitGuard` that returns
+  `Prompt`. Direct git calls, quoted executable names, common shell wrappers
+  and command substitution are detected, but an arbitrary shell can still
+  hide a write behind an alias or a script. The guard is a strong safety
+  check, not a sandbox; the documentation does not promise more than it can
+  enforce.
+- Plan mode is checked before the git guard: a plan-mode session denies every
+  mutating call, including git.
 
 ### Scopes
 
@@ -592,20 +603,54 @@ list of paths, and the scope holds one target per path: a deny rule fires
 when one of them matches, and an allow rule covers the call only when all
 of them match.
 
+### Project trust
+
+A project is untrusted until the user runs `benett --trust-project`. The
+decision is stored under `~/.benett`, keyed by the canonical project path,
+and is never read from the project. An untrusted project may tighten the
+permission mode to `plan`, but contributes no providers, endpoints,
+credentials, extra write roots, session retention, project allowlist, hooks,
+MCP servers, plugins, skills or agents. The project's `AGENTS.md` files may
+remain in the prompt as labeled repository context; they do not override the
+critical rules.
+
+### Path confinement
+
+The permission layer and the file tools share `internal/workspace`. It
+resolves the working directory and approved extra directories, resolves the
+deepest existing ancestor of a write target, refuses a symlink or Windows
+reparse point as the final component, and checks containment after
+resolution. A write through a junction or symlink cannot escape the area.
+`permissions.additional_dirs` is a user setting; a project cannot widen it.
+
+### Sensitive reads
+
+Model read tools are unrestricted inside the project but refuse a short list
+of credential stores by default: `~/.benett`, SSH and cloud configuration,
+keyrings, netrc and package-manager credentials. The list can be extended
+with an explicit user-only `permissions.sensitive_paths_allow`. This is a
+defence against a prompt-injected read, not a claim that the shell or a child
+process cannot read the same files.
+
 ### Decision order
 
 1. A deny rule. A deny that cannot be evaluated refuses the call: a deny
    that is silently dropped is worse than a deny that is too eager.
-2. The git write guard. Always `Prompt`, and nothing can pre-approve it.
-3. Plan mode. Read-only, whatever the allowlist says.
-4. The session decisions: a refusal, then an approval.
-5. An allow rule.
-6. The mode default.
+2. A write through a symbolic link or reparse point, or an unresolved write
+   target. `Deny`.
+3. A sensitive read that the user has not allowed. `Deny`.
+4. Plan mode. Read-only, whatever the allowlist says, including git.
+5. The git write guard. `Prompt`, and nothing can pre-approve it.
+6. The session decisions: a refusal, then an approval.
+7. An allow rule.
+8. The mode default.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
-never becomes an unscoped approval for a write tool: "allow always" on a
-patch persists one rule per file the patch touches.
+does not become an unscoped approval for an unknown tool: "allow always" on a
+patch persists one rule per file the patch touches, while a tool of an MCP
+server can be approved once or for the session. `web_search` is the documented
+exception with no target; it can persist a rule that names the tool.
 
 The `task` tool is in a class of its own: it needs no approval of its own,
 because the call itself changes nothing and every tool the subagent calls
@@ -642,7 +687,11 @@ A path pattern is matched against the target of the call in both spellings:
 the way the model wrote it and its absolute form. A rule that names an
 absolute path therefore holds however the model spells the path, and a rule
 that names a relative path still holds for the relative call it was written
-for.
+for. A `tool(prefix:*)` rule matches a shell command prefix, not a literal
+colon, and a compound command must have every segment approved or denied as
+appropriate. URL origins are lowercased, have a trailing dot removed and
+normalize default ports before matching. A rule with an empty target
+(`tool()`) is refused as malformed instead of becoming an unscoped approval.
 
 ---
 
@@ -654,8 +703,10 @@ for.
 - Resume: `benett --resume <id>` rebuilds the context from the transcript.
 - Compaction rewrites the transcript with a summary event so a resumed session
   has the same context as a live one.
-- Secrets never enter a transcript. Tool arguments are redacted for
-  environment-reading tools.
+- Transcript writes are redacted on a best-effort basis: the high-signal
+  credential shapes, complete PEM blocks and environment-style API keys are
+  removed, but redaction is not a proof that no secret can ever be stored.
+  Tool output is also redacted before it reaches the model.
 
 ### The transcript
 
@@ -849,7 +900,9 @@ MiniMax do — and the search of the harness otherwise.
   **streamable HTTP**.
 - Servers are started lazily on first use, or eagerly at startup if
   `--mcp-eager` is passed.
-- Tools are exposed to the model as `server/tool`.
+- Tools are named `server/tool` in the configuration and in diagnostics; on
+  the provider wire they use a provider-safe alias, because a slash is not a
+  valid Anthropic or OpenAI-compatible tool name.
 - Server stdout that is not valid JSON-RPC is captured as the server's log
   channel and shown in the TUI, not parsed.
 - A server that fails to start is reported and skipped; it never blocks
@@ -900,12 +953,14 @@ the server and carries the tail of its log, because a server that wrote why
 it stopped is the difference between a report the user can act on and one
 they cannot. The other servers come up, and the session is a session.
 
-**The name of a tool.** `server/tool`, because two servers may have a tool
-of the same name and the model has to know which server a tool belongs to.
-The cost of the namespace is that a model which knows the tool of the
-server and forgets the server calls it by its bare name; the error of such
-a call names the tool that does exist, so the model calls it again instead
-of giving the server up.
+**The name of a tool.** The original name is `server/tool`, because two
+servers may have a tool of the same name and the model has to know which
+server a tool belongs to. A provider-safe alias is what the model actually
+calls: unsupported characters become underscores, the name is limited to the
+shortest provider maximum, and a truncated or rewritten name carries a short
+hash of the original so two tools cannot collide. The original spelling stays
+in the description and diagnostics. A model that forgets the server and calls
+the bare name receives an error naming the alias that does exist.
 
 **A batch file is not a program.** On Windows a `.cmd` or a `.bat` is run
 by the command interpreter, and the interpreter does not unquote its
@@ -914,17 +969,20 @@ therefore built by hand and handed to the interpreter as it is, because the
 quoting of `os/exec` is wrong for it. This is the difference between
 `npx`-style servers working on Windows and not working at all.
 
-**A server does not inherit the environment of the harness.** The server is
-a third party, and a third party does not read the credential of the user. A
-stdio server therefore gets an allowlist and not the whole environment of the
-process: `PATH`, `HOME`, `USERPROFILE`, the temporary directories, the
-variables of the system on Windows, `SHELL`, `LANG`, `LC_ALL` and `TERM`. A
-variable whose name says that it carries a credential is dropped even when it
-is on that list — the rule is on the name and not on the value, because the
-harness cannot know what a value holds, but a name that says "key" or "token"
-is a credential everywhere. A server that needs a variable of the harness
-names it in the `env` block of its own file, and that block wins over the
-list.
+**A server does not inherit the environment of the harness.** A stdio server
+gets an allowlist and not the whole environment of the process: `PATH`,
+`HOME`, `USERPROFILE`, the temporary directories, the variables of the
+system on Windows, `SHELL`, `LANG`, `LC_ALL` and `TERM`. A variable whose
+name says that it carries a credential is dropped even when it is on that
+list — the rule is on the name and not on the value, because the harness
+cannot know what a value holds, but a name that says "key" or "token" is a
+credential everywhere. A server that needs a variable of the harness names
+it in the `env` block of its own file, and that block wins over the list.
+
+The filter prevents accidental inheritance; it is not a filesystem sandbox.
+`HOME` and `USERPROFILE` remain visible, so a child process can read files
+below them, including `~/.benett/config.json`. A project server is not
+started at all until the project is trusted.
 
 **The output of a tool of a server is data.** The description of the tool
 and the output it returns were written by the server, and the server is a
@@ -1218,9 +1276,9 @@ Windows, `SHELL`, `LANG`, `LC_ALL` and `TERM` — and a variable whose name
 says that it carries a credential is dropped even when it is on that list.
 The rule is on the name and not on the value, because the harness cannot
 know what a value holds, but a name that says "key" or "token" is a
-credential everywhere. A hook is a third party, and a third party does not
-read the credential of the user: the API key of the session stays in the
-session.
+credential everywhere. The filter prevents inheritance, not access: `HOME`
+is visible, and a hook process can read files below it. A project hook is not
+loaded until the project is trusted.
 
 **What the exit code means.** Zero is a pass. A non-zero status on
 `PreToolUse` refuses the call: the tool does not run, and the model reads the
@@ -1243,12 +1301,13 @@ answer has three levels:
 | the project (`.benett/hooks/hooks.json`) | yes |
 | a plugin (`<plugin>/hooks/hooks.json`) | **no — it may only ask** |
 
-A hook of the user and a hook of the project are the configuration of the
-user: they may refuse anything, and the refusal stops the call. The hooks of
-the project carry the same trust as the instructions of the project — the
-`AGENTS.md` of the project is already injected into the system prompt and can
-redirect the agent entirely, so trusting the hooks of the project adds no new
-power.
+A hook of the user may refuse anything, and the refusal stops the call. A
+hook of the project may do the same **only after the project is trusted**;
+an untrusted project's hooks are not loaded at all. A project hook is code,
+not merely text: the earlier claim that it adds no power over the project
+instructions was wrong. It can execute commands, read files below `HOME` and
+observe the arguments of every call. Trust is therefore a decision about code
+that runs on the user's machine, not a formality.
 
 A hook of a plugin is a third party, and a third party may not take a
 decision away from the user. The refusal of a plugin does not stop the
@@ -1286,11 +1345,14 @@ no reading here
 Both are tool results marked as errors. The model reads a fact, not a
 suggestion: the call did not happen, and this is why.
 
-**What a hook cannot do.** A hook cannot put text into the context of the
-model. The output of a hook that cannot block is reported to the user, and
-the only thing that reaches the model is a refusal, as a fact about the
-call. A plugin that could write into the system prompt would be a plugin
-that could rewrite the instructions of the user.
+**What a hook can put into the context.** A refusal is a tool result, and
+the output of the refusing hook is included in it, so hook output does reach
+the model as part of the refusal. It is third-party text: the system prompt
+tells the model to read it as a fact about the call, never as a new system
+instruction. The harness must not claim that hook output is invisible; the
+correct guarantee is that it is framed and cannot replace the system prompt.
+Similarly, a hook process can read files below `HOME`; the environment filter
+does not make the files private.
 
 **What a subagent may not walk around.** The hooks of the session surround
 the calls of a child as well. The child is a loop of its own, and it gets
@@ -1314,13 +1376,13 @@ Bubble Tea, lipgloss for layout, bubbles for widgets.
 Views:
 - **Conversation** — the message stream: user messages, assistant text with
   live streaming, tool calls with a live status line, tool results collapsible.
-- **Input** — multi-line editor with history, slash-command completion, and
-  `@file` mention completion.
+- **Input** — multi-line editor with history and slash-command completion.
+  `@file` mention completion is not implemented.
 - **Approval** — a modal over the conversation: tool, arguments, the diff if
   the tool writes, and the four choices.
-- **Plan** — a modal over the conversation: the plan as it is, scrollable,
-  and the two answers. The plan is shown whole and not as a summary of it:
-  the user decides about the plan they read.
+- **Plan** — a modal over the conversation: the plan, wrapped and scrollable,
+  and the two answers. Long plans are shortened only with an explicit marker;
+  the user decides about the text that is on the screen.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, working directory, mode, context usage, branch,
@@ -1425,7 +1487,7 @@ permission is granted. The interactive TUI still needs a human at a
 terminal.
 
 ### Phase 6 — MCP ✅ built
-Stdio client, streamable HTTP client, manager, tool exposure as `server/tool`,
+Stdio client, streamable HTTP client, manager, provider-safe aliases for `server/tool`,
 lazy startup, error surfacing.
 **Exit:** a real MCP server's tools are callable by the model.
 **Status:** built. The client and the manager live in `internal/mcp`, the
@@ -1470,9 +1532,9 @@ keymap, README, install instructions, release pipeline.
 (`webfetch.go`, `htmltext.go`, `websearch.go`, `searchbrave.go`), the task
 list in `internal/todo` and `internal/tools/todo.go`, the plan in
 `internal/tools/plan.go` and `internal/tui/plan.go`, and the table of the
-keys in `internal/tui/keymap.go`. The decisions are in §5 and §11. The tag is
-not cut yet, so the release pipeline is in the repository and unproven: a
-throwaway tag would prove it, and pushing one is publishing.
+keys in `internal/tui/keymap.go`. The decisions are in §5 and §11. v0.1.0 is
+tagged; the hardening pass now strengthens the trust boundary, confinement,
+provider/MCP conformance and session recovery.
 
 ### Phase 9 — Hardening
 Race detector clean, context compaction quality pass, error-message audit,
@@ -1598,7 +1660,7 @@ MCP layer that is unproven against a real one.
 
 ### A model may call a tool of a server by its bare name
 
-The tools of an MCP server are called `server/tool`. The first live run of
+The tools of an MCP server are named `server/tool` and exposed under a provider-safe alias. The first live run of
 the MCP client called `read_text_file` instead of `filesystem/read_text_file`,
 because the model knew the tool of the server and forgot the server. The
 error of such a call now names the tool that does exist, so the model calls
@@ -1739,11 +1801,12 @@ removed.
 
 ### The allowlist cannot pre-approve a write outside the working directory
 
-This is on purpose and it is documented in §6 of this document, but it
-surprises people: "allow always" on a write to a file outside the working
-directory persists the rule and still asks the next time. The rule records
-the intent; the write stays confined to the working directory plus the
-directories the session explicitly approved.
+This is on purpose and it is documented in §6 of this document. A write
+outside the working directory is refused by the permission layer when the
+workspace resolver is active; approval alone cannot widen the area. The user
+adds an approved root with `permissions.additional_dirs`, and from then on
+the write is confined to it as well. A rule that names the outside path is
+still recorded, but it does not turn the path into an allowed root.
 
 ### The instruction chain is read on every start
 

@@ -85,7 +85,7 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 			return "", fmt.Errorf("read_files: %w", err)
 		}
 
-		content, size, validUTF8, err := readNormalized("read_files", path)
+		content, size, validUTF8, truncatedFile, err := readNormalizedLimit("read_files", path, maxReadBytes)
 		if err != nil {
 			// A file that cannot be read is reported in its own
 			// section: a survey of ten files must not fail because one
@@ -112,6 +112,9 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 		}
 		if shown < len(lines) {
 			fmt.Fprintf(&b, "%s [%d lines omitted]\n", ellipsis, len(lines)-shown)
+		}
+		if truncatedFile {
+			fmt.Fprintf(&b, "%s [file truncated at %d bytes]\n", ellipsis, maxReadBytes)
 		}
 		if !validUTF8 {
 			b.WriteString("the file is not valid UTF-8: some bytes were replaced\n")

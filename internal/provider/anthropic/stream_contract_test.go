@@ -24,6 +24,9 @@ func sseServer(t *testing.T, lines []string) *httptest.Server {
 		for _, line := range lines {
 			fmt.Fprintln(w, line)
 		}
+		// A valid stream ends with message_stop. Tests that need a
+		// truncated stream construct their own server.
+		fmt.Fprintln(w, `data: {"type":"message_stop"}`)
 	}))
 	t.Cleanup(srv.Close)
 	return srv

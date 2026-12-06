@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
 // The limits of the stdio transport.
@@ -54,6 +56,7 @@ type stdioTransport struct {
 // newStdioTransport starts a server and returns the transport to it.
 func newStdioTransport(server Server) (*stdioTransport, error) {
 	cmd := serverCommand(server)
+	shell.Configure(cmd)
 	cmd.Env = serverEnv(server)
 
 	stdin, err := cmd.StdinPipe()
@@ -124,6 +127,10 @@ func (t *stdioTransport) logs() []string {
 	return t.logBuf.lines()
 }
 
+// setProtocolVersion is meaningful only to the HTTP transport: stdio has no
+// protocol-version header.
+func (t *stdioTransport) setProtocolVersion(string) {}
+
 // close stops the server.
 func (t *stdioTransport) close() error {
 	var err error
@@ -144,9 +151,7 @@ func (t *stdioTransport) close() error {
 			// The server did not go. It is killed: a server that
 			// ignores the end of its input would keep the session
 			// alive forever.
-			if t.cmd.Process != nil {
-				_ = t.cmd.Process.Kill()
-			}
+			shell.Kill(t.cmd)
 			err = <-waited
 		}
 

@@ -143,6 +143,13 @@ type wireEvent struct {
 	ContentBlock *wireContentBlock `json:"content_block"`
 	Delta        *wireDelta        `json:"delta"`
 	Usage        *wireUsage        `json:"usage"`
+	Error        *wireError        `json:"error"`
+}
+
+// wireError is an error payload a provider may send in a stream event.
+type wireError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
 }
 
 // wireMessageStart opens a streamed response and carries the model name

@@ -1,7 +1,6 @@
 package hooks
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -139,10 +139,10 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 		"BENNETT_EVENT="+string(hook.Event),
 		"BENNETT_TOOL_NAME="+req.ToolName,
 	)
-	cmd.Stdin = bytes.NewReader(payload)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stdin = strings.NewReader(string(payload))
+	out := limit.NewWriter(maxOutput)
+	cmd.Stdout = out
+	cmd.Stderr = out
 
 	if err := cmd.Start(); err != nil {
 		return Outcome{Hook: hook, ExitCode: -1, Err: fmt.Errorf("start the %s hook: %w", hook.Event, err)}
@@ -157,16 +157,16 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 	select {
 	case err := <-done:
 		code, failure := exitCode(err)
-		return Outcome{Hook: hook, ExitCode: code, Output: capOutput(out.String()), Err: failure}
+		return Outcome{Hook: hook, ExitCode: code, Output: boundedOutput(out), Err: failure}
 	case <-ctx.Done():
 		shell.Kill(cmd)
 		waitForKill(done)
-		return Outcome{Hook: hook, ExitCode: -1, Output: capOutput(out.String()),
+		return Outcome{Hook: hook, ExitCode: -1, Output: boundedOutput(out),
 			Err: fmt.Errorf("the %s hook was canceled: %w", hook.Event, ctx.Err())}
 	case <-timer.C:
 		shell.Kill(cmd)
 		waitForKill(done)
-		return Outcome{Hook: hook, ExitCode: -1, Output: capOutput(out.String()), TimedOut: true}
+		return Outcome{Hook: hook, ExitCode: -1, Output: boundedOutput(out), TimedOut: true}
 	}
 }
 
@@ -345,7 +345,20 @@ func exitCode(err error) (int, error) {
 	return -1, err
 }
 
+// boundedOutput renders a bounded writer and announces any cut.
+func boundedOutput(out *limit.Writer) string {
+	text := out.String()
+	if out.Dropped() > 0 {
+		text += fmt.Sprintf("\n[truncated %d bytes]", out.Dropped())
+	}
+	return text
+}
+
 // capOutput cuts an oversized output and says how much was dropped.
+//
+// It is kept for callers that already hold a complete string. The executor
+// itself uses the bounded writer so the string never grows in the first
+// place.
 func capOutput(output string) string {
 	if len(output) <= maxOutput {
 		return output

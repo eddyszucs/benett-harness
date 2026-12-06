@@ -134,11 +134,11 @@ func TestCreateReportsTheFailuresOfTheIdentifier(t *testing.T) {
 		},
 		{
 			// The identifier becomes the name of the transcript, so an
-			// identifier with a separator in it asks for a file in a
-			// directory that was never made.
-			name:    "a transcript that cannot be written",
+			// identifier with a separator in it is refused before any
+			// file is created.
+			name:    "an identifier with a separator",
 			id:      "nested/session",
-			wantErr: "create the transcript",
+			wantErr: "invalid session id",
 		},
 	}
 

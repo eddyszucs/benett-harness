@@ -295,10 +295,11 @@ func TestRunWritesTheAnswerOfTheModelToStdout(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	if err := Run(&out, &errOut, Options{
-		Version: "test",
-		Model:   "stub/model",
-		WorkDir: work,
-		Print:   "the task",
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
 	}); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
@@ -349,10 +350,11 @@ func TestRunReportsTheMCPServerThatDidNotComeUp(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	err := Run(&out, &errOut, Options{
-		Version: "test",
-		Model:   "stub/model",
-		WorkDir: work,
-		Print:   "the task",
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
 	})
 	if err == nil {
 		t.Fatal("the run returned no error although the provider cannot be reached")
@@ -390,10 +392,11 @@ func TestRunReportsTheMCPServersThatCannotBeRead(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	_ = Run(&out, &errOut, Options{
-		Version: "test",
-		Model:   "stub/model",
-		WorkDir: work,
-		Print:   "the task",
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
 	})
 
 	if !strings.Contains(errOut.String(), "benett: parse the MCP servers") {
@@ -426,10 +429,11 @@ func TestRunReportsASkillThatDidNotLoad(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	_ = Run(&out, &errOut, Options{
-		Version: "test",
-		Model:   "stub/model",
-		WorkDir: work,
-		Print:   "the task",
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
 	})
 
 	if !strings.Contains(errOut.String(), "benett: skill") {
@@ -477,10 +481,11 @@ func TestRunRemovesTheOldTranscripts(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	err := Run(&out, &errOut, Options{
-		Version: "test",
-		Model:   "stub/model",
-		WorkDir: work,
-		Print:   "the task",
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
 	})
 	if err == nil {
 		t.Fatal("the run returned no error although the provider cannot be reached")

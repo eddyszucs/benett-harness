@@ -2,12 +2,15 @@ package session
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +19,22 @@ import (
 
 // transcriptSuffix is the extension of a transcript file.
 const transcriptSuffix = ".jsonl"
+
+// maxTranscriptBytes bounds one transcript read. A transcript larger than
+// this is refused loudly rather than loaded until the process runs out of
+// memory.
+const maxTranscriptBytes = 64 << 20
+
+// sessionIDPattern is the shape NewID produces and the shape a file name
+// under the sessions directory may have. It excludes separators, traversal
+// and arbitrary file names.
+var sessionIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$`)
+
+// ValidID reports whether an identifier can safely become a transcript file
+// name.
+func ValidID(id string) bool {
+	return sessionIDPattern.MatchString(id)
+}
 
 // lastSessionFile names the file that remembers the session that was
 // opened last.
@@ -76,29 +95,45 @@ func (s *Store) Create(id string, info SessionInfo) (*Writer, error) {
 	if id == "" {
 		return nil, fmt.Errorf("session: the id of a new session is empty")
 	}
+	if !ValidID(id) {
+		return nil, fmt.Errorf("session: invalid session id %q", id)
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return nil, fmt.Errorf("session: create the sessions directory: %w", err)
+	}
+
+	lock, err := s.acquireLock(id)
+	if err != nil {
+		return nil, err
 	}
 
 	info.ID = id
 	file, err := os.OpenFile(s.Path(id), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
+		releaseLock(lock)
 		if os.IsExist(err) {
 			return nil, fmt.Errorf("session %s: %w", id, ErrSessionExists)
 		}
 		return nil, fmt.Errorf("session: create the transcript %s: %w", id, err)
 	}
 
-	w := &Writer{file: file, encoder: json.NewEncoder(file)}
+	w := &Writer{file: file, encoder: json.NewEncoder(file), lockPath: lock}
 	if err := w.Record(Event{Type: EventSessionStart, Session: &info}); err != nil {
-		file.Close()
+		_ = w.Close("failed")
 		return nil, err
 	}
 
-	// A new session is the one that was opened last.
+	// A new session is the one that was opened last, both globally and for
+	// this working directory.
 	if err := s.Remember(id); err != nil {
-		file.Close()
+		_ = w.Close("failed")
 		return nil, err
+	}
+	if info.WorkDir != "" {
+		if err := s.RememberFor(info.WorkDir, id); err != nil {
+			_ = w.Close("failed")
+			return nil, err
+		}
 	}
 
 	return w, nil
@@ -127,11 +162,70 @@ func (s *Store) remembered() string {
 	}
 
 	id := strings.TrimSpace(string(data))
-	if id == "" {
+	if id == "" || !ValidID(id) {
 		return ""
 	}
 	if _, err := os.Stat(s.Path(id)); err != nil {
 		// The session it names is gone: the answer is stale.
+		return ""
+	}
+	return id
+}
+
+// RememberFor writes down the session last opened in a working directory.
+//
+// The global last-session marker is kept for older stores, but a bare
+// --resume in a project should prefer that project's session.
+func (s *Store) RememberFor(workDir, id string) error {
+	if workDir == "" {
+		return nil
+	}
+	path := s.lastSessionFor(workDir)
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("session: create the sessions directory: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(id+"\n"), 0o600); err != nil {
+		return fmt.Errorf("session: remember the last session: %w", err)
+	}
+	return nil
+}
+
+// LatestFor returns the most recent session for a working directory, then
+// falls back to the global marker for stores created before per-directory
+// markers existed.
+func (s *Store) LatestFor(workDir string) (string, error) {
+	if workDir != "" {
+		if id := s.rememberedAt(s.lastSessionFor(workDir)); id != "" {
+			return id, nil
+		}
+	}
+	return s.Latest()
+}
+
+// lastSessionFor returns the marker path for a working directory.
+func (s *Store) lastSessionFor(workDir string) string {
+	canonical := workDir
+	if abs, err := filepath.Abs(workDir); err == nil {
+		canonical = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(canonical); err == nil {
+		canonical = resolved
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(canonical)))
+	return filepath.Join(s.dir, "last-session-"+hex.EncodeToString(sum[:6]))
+}
+
+// rememberedAt reads one marker file.
+func (s *Store) rememberedAt(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" || !ValidID(id) {
+		return ""
+	}
+	if _, err := os.Stat(s.Path(id)); err != nil {
 		return ""
 	}
 	return id
@@ -164,30 +258,46 @@ func (s *Store) Reopen(id string, info SessionInfo) (*Writer, error) {
 	if id == "" {
 		return nil, fmt.Errorf("session: the id of the session to resume is empty")
 	}
+	if !ValidID(id) {
+		return nil, fmt.Errorf("session: invalid session id %q", id)
+	}
 
 	transcript, err := s.Open(id)
 	if err != nil {
 		return nil, err
 	}
 
+	lock, err := s.acquireLock(id)
+	if err != nil {
+		return nil, err
+	}
+
 	file, err := os.OpenFile(s.Path(id), os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		releaseLock(lock)
 		return nil, fmt.Errorf("session: open the transcript %s for writing: %w", id, err)
 	}
 
 	info.ID = id
 	info.Resumed = true
 
-	w := &Writer{file: file, encoder: json.NewEncoder(file), seq: transcript.LastSeq()}
+	w := &Writer{file: file, encoder: json.NewEncoder(file), seq: transcript.LastSeq(), lockPath: lock}
 	if err := w.Record(Event{Type: EventSessionStart, Session: &info}); err != nil {
-		file.Close()
+		_ = w.Close("failed")
 		return nil, err
 	}
 
-	// The session that continues is the one that was opened last.
+	// The session that continues is the one that was opened last, both
+	// globally and for this working directory.
 	if err := s.Remember(id); err != nil {
-		file.Close()
+		_ = w.Close("failed")
 		return nil, err
+	}
+	if info.WorkDir != "" {
+		if err := s.RememberFor(info.WorkDir, id); err != nil {
+			_ = w.Close("failed")
+			return nil, err
+		}
 	}
 
 	return w, nil
@@ -202,6 +312,9 @@ func (s *Store) Reopen(id string, info SessionInfo) (*Writer, error) {
 func (s *Store) Open(id string) (*Transcript, error) {
 	if id == "" {
 		return nil, fmt.Errorf("session: the id of the session to open is empty")
+	}
+	if !ValidID(id) {
+		return nil, fmt.Errorf("session: invalid session id %q", id)
 	}
 
 	path := s.Path(id)
@@ -249,7 +362,11 @@ func (s *Store) List() ([]string, error) {
 		if !strings.HasSuffix(name, transcriptSuffix) {
 			continue
 		}
-		ids = append(ids, strings.TrimSuffix(name, transcriptSuffix))
+		id := strings.TrimSuffix(name, transcriptSuffix)
+		if !ValidID(id) {
+			continue
+		}
+		ids = append(ids, id)
 	}
 
 	sort.Strings(ids)
@@ -371,8 +488,12 @@ func (s *Store) Latest() (string, error) {
 		if err != nil {
 			continue
 		}
+		id := strings.TrimSuffix(name, transcriptSuffix)
+		if !ValidID(id) {
+			continue
+		}
 		if latest == "" || info.ModTime().After(modTime) {
-			latest = strings.TrimSuffix(name, transcriptSuffix)
+			latest = id
 			modTime = info.ModTime()
 		}
 	}
@@ -390,41 +511,47 @@ func (s *Store) Latest() (string, error) {
 func readEvents(path string, file *os.File) (events []Event, truncated bool, dropped int, err error) {
 	reader := bufio.NewReaderSize(file, 64*1024)
 
-	var lines [][]byte
+	total := 0
+	lineNo := 0
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			lines = append(lines, line)
+		total += len(line)
+		if total > maxTranscriptBytes {
+			return nil, false, 0, fmt.Errorf(
+				"session: the transcript %s is larger than the %d-byte read limit",
+				path, maxTranscriptBytes)
 		}
+		if len(line) > 0 {
+			lineNo++
+			trimmed := strings.TrimSpace(string(line))
+			if trimmed != "" {
+				var ev Event
+				if unmarshalErr := json.Unmarshal([]byte(trimmed), &ev); unmarshalErr != nil {
+					lastPartial := readErr != nil &&
+						errors.Is(readErr, io.EOF) &&
+						!strings.HasSuffix(string(line), "\n")
+					if lastPartial {
+						// The session died in the middle of a line. The
+						// events before it are intact, and the partial
+						// line is work that never finished.
+						truncated = true
+						dropped = len(line)
+						break
+					}
+					return nil, false, 0, fmt.Errorf(
+						"session: the transcript %s is corrupt at line %d: %w",
+						path, lineNo, unmarshalErr)
+				}
+				events = append(events, ev)
+			}
+		}
+
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
 			return nil, false, 0, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
 		}
-	}
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(string(line))
-		if trimmed == "" {
-			continue
-		}
-
-		var ev Event
-		if unmarshalErr := json.Unmarshal([]byte(trimmed), &ev); unmarshalErr != nil {
-			last := i == len(lines)-1
-			if last && !strings.HasSuffix(string(line), "\n") {
-				// The session died in the middle of a line. The
-				// events before it are intact, and the partial
-				// line is work that never finished.
-				truncated = true
-				dropped = len(line)
-				break
-			}
-			return nil, false, 0, fmt.Errorf("session: the transcript %s is corrupt at line %d: %w", path, i+1, unmarshalErr)
-		}
-
-		events = append(events, ev)
 	}
 
 	return events, truncated, dropped, nil
@@ -436,11 +563,12 @@ func readEvents(path string, file *os.File) (events []Event, truncated bool, dro
 // keep the events that came before the kill, because those events are the
 // work that was done.
 type Writer struct {
-	mu      sync.Mutex
-	file    *os.File
-	encoder *json.Encoder
-	seq     int
-	closed  bool
+	mu       sync.Mutex
+	file     *os.File
+	encoder  *json.Encoder
+	seq      int
+	closed   bool
+	lockPath string
 }
 
 // Record appends an event to the transcript.
@@ -490,12 +618,39 @@ func (w *Writer) Close(reason string) error {
 	redactEvent(&ev)
 
 	if err := w.encoder.Encode(&ev); err != nil {
-		w.file.Close()
+		_ = w.file.Close()
+		releaseLock(w.lockPath)
 		return fmt.Errorf("session: write the transcript: %w", err)
 	}
 	if err := w.file.Sync(); err != nil {
-		w.file.Close()
+		_ = w.file.Close()
+		releaseLock(w.lockPath)
 		return fmt.Errorf("session: flush the transcript: %w", err)
 	}
-	return w.file.Close()
+	err := w.file.Close()
+	releaseLock(w.lockPath)
+	return err
+}
+
+// acquireLock creates the per-session lock file.
+func (s *Store) acquireLock(id string) (string, error) {
+	path := s.Path(id) + ".lock"
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			return "", fmt.Errorf("session %s: the transcript is open in another process; remove %s if that process is gone", id, path)
+		}
+		return "", fmt.Errorf("session: create the lock for %s: %w", id, err)
+	}
+	_, _ = fmt.Fprintf(file, "%d\n", os.Getpid())
+	_ = file.Close()
+	return path, nil
+}
+
+// releaseLock removes a lock file. A missing lock is not an error.
+func releaseLock(path string) {
+	if path == "" {
+		return
+	}
+	_ = os.Remove(path)
 }

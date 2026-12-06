@@ -35,6 +35,10 @@ type httpTransport struct {
 	// a modern server, which has no sessions.
 	session string
 
+	// version is the protocol version negotiated by the client. The
+	// legacy era carries it in a header on requests after the handshake.
+	version string
+
 	mu sync.Mutex
 }
 
@@ -131,6 +135,13 @@ func (t *httpTransport) notify(ctx context.Context, method string, params map[st
 // A server over HTTP has no standard streams: it has no log channel.
 func (t *httpTransport) logs() []string { return nil }
 
+// setProtocolVersion records the version negotiated with the server.
+func (t *httpTransport) setProtocolVersion(version string) {
+	t.mu.Lock()
+	t.version = version
+	t.mu.Unlock()
+}
+
 // close releases the transport.
 func (t *httpTransport) close() error {
 	t.client.CloseIdleConnections()
@@ -161,7 +172,13 @@ func (t *httpTransport) setHeaders(req *http.Request, msg *message) {
 	// The version of a modern request is in its metadata, and the header
 	// that names it is the same version. A legacy request carries no
 	// metadata and no version.
-	if version := requestVersion(msg); version != "" {
+	version := requestVersion(msg)
+	if version == "" {
+		t.mu.Lock()
+		version = t.version
+		t.mu.Unlock()
+	}
+	if version != "" {
 		req.Header.Set("MCP-Protocol-Version", version)
 	}
 
@@ -214,7 +231,7 @@ func readResponse(resp *http.Response) (*message, error) {
 		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, nil
+		return nil, fmt.Errorf("the MCP server answered with an empty body")
 	}
 
 	msg, err := parseMessage(data)
@@ -241,7 +258,9 @@ func readEventStream(body io.Reader) (*message, error) {
 
 		if line == "" {
 			// The end of an event.
-			if msg := parseEventData(data); msg != nil {
+			if msg, err := parseEventData(data); err != nil {
+				return nil, err
+			} else if msg != nil {
 				return msg, nil
 			}
 			data = data[:0]
@@ -262,28 +281,30 @@ func readEventStream(body io.Reader) (*message, error) {
 		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
 	}
 
-	if msg := parseEventData(data); msg != nil {
+	if msg, err := parseEventData(data); err != nil {
+		return nil, err
+	} else if msg != nil {
 		return msg, nil
 	}
 
-	return nil, nil
+	return nil, fmt.Errorf("the MCP server ended the event stream without an answer")
 }
 
 // parseEventData reads the message of an event, when it carries one.
-func parseEventData(data []string) *message {
+func parseEventData(data []string) (*message, error) {
 	if len(data) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	msg, err := parseMessage([]byte(strings.Join(data, "\n")))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
 	}
 	if msg.ID == nil {
 		// A notification of the stream, not the answer.
-		return nil
+		return nil, nil
 	}
-	return msg
+	return msg, nil
 }
 
 // readSnippet reads the beginning of a body, for an error message.

@@ -67,6 +67,8 @@ func (t *fakeTransport) notify(ctx context.Context, method string, params map[st
 
 func (t *fakeTransport) logs() []string { return t.logLines }
 
+func (t *fakeTransport) setProtocolVersion(string) {}
+
 func (t *fakeTransport) close() error { return nil }
 
 // result builds a message that carries a result.

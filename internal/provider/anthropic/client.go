@@ -49,6 +49,9 @@ const (
 	// not enough.
 	maxEventBytes = 1 << 20
 
+	// maxResponseBytes bounds a non-streaming response.
+	maxResponseBytes = 16 << 20
+
 	// serverWebSearchToolType is the type of the web search of the
 	// provider.
 	//
@@ -166,9 +169,12 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 			}
 			return c.statusError(status, raw)
 		}
-		raw, err := io.ReadAll(body)
+		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 		if err != nil {
 			return fmt.Errorf("anthropic: read response: %w", err)
+		}
+		if len(raw) > maxResponseBytes {
+			return fmt.Errorf("anthropic: the response is larger than the %d-byte limit", maxResponseBytes)
 		}
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			return fmt.Errorf("anthropic: decode response: %w", err)
@@ -215,6 +221,10 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 
 // buildRequest encodes a provider request in the Anthropic wire format.
 func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error) {
+	if err := provider.ValidateTools(req.Tools); err != nil {
+		return nil, fmt.Errorf("anthropic: %w", err)
+	}
+
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
@@ -285,7 +295,9 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming bool, fn fu
 			return fmt.Errorf("anthropic: build request: %w", err)
 		}
 		httpReq.Header.Set("content-type", "application/json")
-		httpReq.Header.Set("x-api-key", c.apiKey)
+		if c.apiKey != "" {
+			httpReq.Header.Set("x-api-key", c.apiKey)
+		}
 		httpReq.Header.Set("anthropic-version", apiVersion)
 
 		client := c.completeClient
@@ -777,6 +789,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	blocks := map[int]*streamBlock{}
 	var order []int
 	stopReason := ""
+	messageStop := false
 	usage := provider.Usage{}
 
 	blockAt := func(index int) *streamBlock {
@@ -811,6 +824,13 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 
 		switch ev.Type {
+		case "error":
+			if ev.Error != nil && ev.Error.Message != "" {
+				return nil, fmt.Errorf("anthropic: stream failed: %s", ev.Error.Message)
+			}
+			return nil, fmt.Errorf("anthropic: stream failed")
+		case "message_stop":
+			messageStop = true
 		case "message_start":
 			if ev.Message != nil {
 				resp.Model = ev.Message.Model
@@ -903,6 +923,9 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("anthropic: read stream: %w", err)
+	}
+	if !messageStop && stopReason == "" {
+		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
 	}
 
 	// A tool block that never got a content_block_stop is still complete

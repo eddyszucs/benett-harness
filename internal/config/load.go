@@ -21,12 +21,33 @@ const (
 	EnvShellTimeoutMS = "BENNETT_SHELL_TIMEOUT_MS"
 )
 
-// Load reads the configuration for a working directory.
+// Load reads the full configuration for a working directory.
+//
+// It is the trusted form: the caller has established that the project may
+// contribute its hooks, MCP servers, plugins and full settings. Use
+// LoadSafe for a project that has not been trusted.
 //
 // The user file and the project file are both optional; a missing file is
 // not an error. A malformed file is an error: silently ignoring a broken
 // configuration would send the session to the wrong model.
 func Load(paths Paths) (Config, error) {
+	return load(paths, false)
+}
+
+// LoadSafe reads the configuration of a project whose executable or
+// privileged settings are not trusted.
+//
+// The user configuration is applied in full. The project may only tighten
+// the permission mode (plan, or default when the user's mode is not already
+// stricter); its providers, endpoints, credentials, extra write roots,
+// session retention, web limits and agent limits are ignored. The ignored
+// fields are reported in ProjectWarnings.
+func LoadSafe(paths Paths) (Config, error) {
+	return load(paths, true)
+}
+
+// load reads the configuration in either trust mode.
+func load(paths Paths, safeProject bool) (Config, error) {
 	cfg := Default()
 
 	user, err := readConfigFile(paths.UserConfigFile())
@@ -45,10 +66,83 @@ func Load(paths Paths) (Config, error) {
 	// configuration, outside the checkout.
 	stripKeys(project)
 
+	var warnings []string
+	if safeProject {
+		project, warnings = safeProjectConfig(project, cfg.Permissions.Mode)
+	}
+
 	cfg = cfg.merge(project, projectScope)
+	cfg.ProjectWarnings = warnings
 
 	applyEnv(&cfg)
 	return cfg, nil
+}
+
+// safeProjectConfig removes every privileged or widening field from a
+// project configuration. The project may tighten the permission mode; it may
+// not add a provider, redirect an endpoint, add a write root, change session
+// retention, or change an agent limit.
+func safeProjectConfig(project Config, userMode string) (Config, []string) {
+	var warnings []string
+	out := Config{}
+
+	if project.Model != "" {
+		warnings = append(warnings, "the project model is ignored until the project is trusted")
+	}
+
+	// A project may tighten the mode, never widen it. Plan is the strictest;
+	// default is safe only when the user is not already in plan mode.
+	switch project.Permissions.Mode {
+	case "":
+	case "plan":
+		out.Permissions.Mode = "plan"
+	case "default":
+		if userMode != "plan" {
+			out.Permissions.Mode = "default"
+		} else {
+			warnings = append(warnings, "the project asks for the default permission mode while the user is in plan mode; the user mode wins")
+		}
+	default:
+		warnings = append(warnings, "the project permission mode is ignored until the project is trusted")
+	}
+	if len(project.Permissions.AdditionalDirs) > 0 {
+		warnings = append(warnings, "the project write directories are ignored until the project is trusted")
+	}
+	if len(project.Permissions.SensitivePathsAllow) > 0 {
+		warnings = append(warnings, "the project sensitive-path exceptions are ignored until the project is trusted")
+	}
+
+	if len(project.Providers) > 0 {
+		warnings = append(warnings, "the project provider settings are ignored until the project is trusted")
+	}
+	if agentConfigured(project.Agent) {
+		warnings = append(warnings, "the project agent settings are ignored until the project is trusted")
+	}
+	if project.Sessions != (SessionsConfig{}) {
+		warnings = append(warnings, "the project session settings are ignored until the project is trusted")
+	}
+	if project.Web != (WebConfig{}) {
+		warnings = append(warnings, "the project web settings are ignored until the project is trusted")
+	}
+	if len(project.Plugins.Disabled) > 0 {
+		// Disabling a plugin only takes power away, and a project plugin is
+		// not loaded while the project is untrusted. Keep the setting for a
+		// future trust upgrade.
+		out.Plugins.Disabled = append([]string(nil), project.Plugins.Disabled...)
+	}
+
+	return out, warnings
+}
+
+// agentConfigured reports whether a project set any agent setting.
+func agentConfigured(agent AgentConfig) bool {
+	return agent.MaxTurns != 0 ||
+		agent.ShellTimeoutMS != 0 ||
+		len(agent.ShellEnvAllow) != 0 ||
+		len(agent.ShellEnv) != 0 ||
+		agent.CompactionThreshold != 0 ||
+		agent.CompactionKeepTail != 0 ||
+		agent.MaxToolResultBytes != 0
 }
 
 // stripKeys removes the credentials from a configuration that lives inside

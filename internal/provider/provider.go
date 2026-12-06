@@ -211,6 +211,10 @@ type Usage struct {
 	// CacheCreationTokens is the number of input tokens that were
 	// written to the cache.
 	CacheCreationTokens int
+
+	// Unmeasured says that the provider did not report usage. It is not
+	// the same thing as a measured zero: the context is unknown.
+	Unmeasured bool
 }
 
 // TotalInputTokens returns the size of the whole input of the call.

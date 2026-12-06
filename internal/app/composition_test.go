@@ -207,6 +207,7 @@ func TestBuildFailsWhenTheSessionCannotBeBuilt(t *testing.T) {
 				Model:          tc.model,
 				WorkDir:        work,
 				PermissionMode: tc.permissionMode,
+				TrustedProject: true,
 			})
 			if err == nil {
 				t.Fatal("Build returned no error")
@@ -243,7 +244,7 @@ func TestBuildWarnsWhenTheSearchOfTheHarnessHasNoKey(t *testing.T) {
 			work := t.TempDir()
 			writeProjectConfig(t, work, `{"providers":{"minimax":{"web_search":"harness"}}}`)
 
-			sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+			sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work, TrustedProject: true})
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}
@@ -294,7 +295,7 @@ func TestBuildFailsWhenAnAllowlistCannotBeRead(t *testing.T) {
 		t.Fatalf("write the allowlist: %v", err)
 	}
 
-	_, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+	_, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work, TrustedProject: true})
 	if err == nil {
 		t.Fatal("Build returned no error")
 	}
@@ -321,7 +322,7 @@ func TestBuildReportsHooksThatCannotBeRead(t *testing.T) {
 		t.Fatalf("write the hooks: %v", err)
 	}
 
-	sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+	sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work, TrustedProject: true})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

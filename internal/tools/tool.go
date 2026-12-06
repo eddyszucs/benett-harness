@@ -33,6 +33,26 @@ type Tool interface {
 	Run(ctx context.Context, args map[string]any) (string, error)
 }
 
+// DisplayNamer is an optional interface for a tool whose wire-safe name is
+// not the name a person should read. An MCP tool uses it to keep the
+// original "server/tool" spelling for diagnostics.
+type DisplayNamer interface {
+	DisplayName() string
+}
+
+// DisplayName returns the human-readable name of a tool.
+func DisplayName(t Tool) string {
+	if t == nil {
+		return ""
+	}
+	if named, ok := t.(DisplayNamer); ok {
+		if name := named.DisplayName(); name != "" {
+			return name
+		}
+	}
+	return t.Name()
+}
+
 // Registry resolves tools by name.
 //
 // The zero value is not usable; build one with NewRegistry or Register.

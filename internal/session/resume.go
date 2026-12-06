@@ -161,19 +161,36 @@ func (t *Transcript) Usage() provider.Usage {
 	return total
 }
 
-// ContextTokens returns the measured size of the context of the session.
-//
-// It is the input size of the last call the session made. A session that
-// never called a model has no context.
-func (t *Transcript) ContextTokens() int {
+// WorkDir returns the working directory recorded by the session.
+func (t *Transcript) WorkDir() string {
 	for i := len(t.Events) - 1; i >= 0; i-- {
 		ev := t.Events[i]
-		if ev.Type != EventAssistantMessage || ev.Message == nil || ev.Message.Usage == nil {
-			continue
+		if ev.Type == EventSessionStart && ev.Session != nil && ev.Session.WorkDir != "" {
+			return ev.Session.WorkDir
 		}
-		return ev.Message.Usage.Input
 	}
-	return 0
+	return ""
+}
+
+// ContextTokens returns the measured size of the context of the session.
+//
+// A compaction replaces the conversation with a summary and a tail, so the
+// usage before it no longer describes the context. If the last event is a
+// compaction with no later call, the size is unknown and the next call must
+// measure it.
+func (t *Transcript) ContextTokens() int {
+	last := 0
+	for _, ev := range t.Events {
+		switch ev.Type {
+		case EventAssistantMessage:
+			if ev.Message != nil && ev.Message.Usage != nil {
+				last = ev.Message.Usage.Input
+			}
+		case EventCompaction:
+			last = 0
+		}
+	}
+	return last
 }
 
 // LastSeq returns the number of the last event of the transcript.

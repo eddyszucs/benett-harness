@@ -29,15 +29,25 @@ const mcpThirdPartyNotice = "The description and the output of this tool were wr
 // server a tool belongs to, and two servers may have a tool of the same
 // name.
 type tool struct {
-	server string
-	def    Tool
-	client *Client
+	server      string
+	def         Tool
+	client      *Client
+	safeName    string
+	displayName string
 }
 
 var _ tools.Tool = (*tool)(nil)
 
-// Name returns the name the model calls the tool with.
+// Name returns the wire-safe name the model calls the tool with.
 func (t *tool) Name() string {
+	return t.safeName
+}
+
+// DisplayName returns the original server/tool spelling for diagnostics.
+func (t *tool) DisplayName() string {
+	if t.displayName != "" {
+		return t.displayName
+	}
 	return t.server + "/" + t.def.Name
 }
 

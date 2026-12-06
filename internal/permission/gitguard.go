@@ -179,17 +179,25 @@ func commandSeparator(token string) bool {
 }
 
 // isGitBinary reports whether the token names the git executable.
+//
+// Shell wrappers and command substitution can leave punctuation on the
+// token ("git", "$(which git)", git.exe), so the punctuation is removed
+// before the comparison. The check is deliberately eager: a false positive
+// only asks the user.
 func isGitBinary(token string) bool {
-	base := filepath.Base(token)
-	base = strings.TrimSuffix(base, ".exe")
-	return base == "git"
+	base := strings.Trim(filepath.Base(token), "\"'`$(){}[]")
+	lower := strings.ToLower(base)
+	for _, suffix := range []string{".exe", ".cmd", ".bat", ".com"} {
+		lower = strings.TrimSuffix(lower, suffix)
+	}
+	return lower == "git"
 }
 
 // gitSubcommand returns the subcommand of a git invocation and the flags
 // that follow it.
 func gitSubcommand(args []string) (string, []string) {
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
+		arg := strings.Trim(args[i], "\"'`")
 		if !strings.HasPrefix(arg, "-") {
 			return arg, args[i+1:]
 		}

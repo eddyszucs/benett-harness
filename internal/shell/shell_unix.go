@@ -18,6 +18,17 @@ func shellCommand(command string) *exec.Cmd {
 // shellName describes the active shell.
 func shellName() string { return "/bin/sh (-c)" }
 
+// configureCommand puts a command in its own process group.
+func configureCommand(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+}
+
 // killProcessTree stops the command and every process it started.
 func killProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {

@@ -17,12 +17,13 @@ func TestManagerStartsTheServersAndRegistersTheirTools(t *testing.T) {
 	}
 
 	names := registry.Names()
-	if len(names) != 1 || names[0] != "helper/echo" {
-		t.Fatalf("the tools = %v, want [helper/echo]", names)
+	safeName := providerToolName("helper", "echo")
+	if len(names) != 1 || names[0] != safeName {
+		t.Fatalf("the tools = %v, want [%s]", names, safeName)
 	}
 
-	// The tool of the server is callable.
-	tool, ok := registry.Get("helper/echo")
+	// The tool of the server is callable by its wire-safe name.
+	tool, ok := registry.Get(safeName)
 	if !ok {
 		t.Fatal("the tool of the server is not registered")
 	}
@@ -81,7 +82,7 @@ func TestManagerReportsAServerThatDidNotComeUp(t *testing.T) {
 	// The other server still came up: one broken server does not stop
 	// the session.
 	names := registry.Names()
-	if len(names) != 1 || names[0] != "helper/echo" {
+	if len(names) != 1 || names[0] != providerToolName("helper", "echo") {
 		t.Fatalf("the tools = %v, want the tools of the server that came up", names)
 	}
 
