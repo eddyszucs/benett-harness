@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -103,10 +104,13 @@ func TestWebFetchRefusalNamesTheHostAndNotTheAddress(t *testing.T) {
 // check that counts is the one at the moment of the connection: the one that
 // was done earlier is a promise the name may break.
 func TestWebFetchRefusesTheAddressTheNameAnswersWithAtTheMomentOfTheConnection(t *testing.T) {
-	var calls, dials int
+	// The handler of the server runs in a goroutine of its own, so the
+	// counter of the calls is an atomic one: a plain counter is a data race,
+	// and the detector of the CI finds it on Linux.
+	var calls, dials atomic.Int64
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("the secret of the machine"))
 	}))
@@ -125,7 +129,7 @@ func TestWebFetchRefusesTheAddressTheNameAnswersWithAtTheMomentOfTheConnection(t
 		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
 	}
 	fetch.dial = func(_ context.Context, _, _ string) (net.Conn, error) {
-		dials++
+		dials.Add(1)
 		return nil, fmt.Errorf("the connection must not be opened")
 	}
 
@@ -136,11 +140,11 @@ func TestWebFetchRefusesTheAddressTheNameAnswersWithAtTheMomentOfTheConnection(t
 	if !strings.Contains(err.Error(), `the host "public.example" may not be reached by a fetch`) {
 		t.Errorf("the error %q does not carry the refusal of the guard", err)
 	}
-	if dials != 0 {
-		t.Errorf("the connection was opened %d times, want 0", dials)
+	if got := int(dials.Load()); got != 0 {
+		t.Errorf("the connection was opened %d times, want 0", got)
 	}
-	if calls != 0 {
-		t.Errorf("the server was called %d times, want 0", calls)
+	if got := int(calls.Load()); got != 0 {
+		t.Errorf("the server was called %d times, want 0", got)
 	}
 }
 
@@ -151,10 +155,10 @@ func TestWebFetchRefusesTheAddressTheNameAnswersWithAtTheMomentOfTheConnection(t
 // A redirect is a page that names another URL, and the page is a third party:
 // the name it names is resolved and checked like any other.
 func TestWebFetchRefusesARedirectToANameThatResolvesToTheMachine(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("the secret of the machine"))
 	}))
@@ -180,18 +184,18 @@ func TestWebFetchRefusesARedirectToANameThatResolvesToTheMachine(t *testing.T) {
 	if !strings.Contains(err.Error(), `the host "machine.example" may not be reached by a fetch`) {
 		t.Errorf("the error %q does not carry the refusal of the guard", err)
 	}
-	if calls != 0 {
-		t.Errorf("the target was called %d times, want 0", calls)
+	if got := int(calls.Load()); got != 0 {
+		t.Errorf("the target was called %d times, want 0", got)
 	}
 }
 
 // TestWebFetchRefusesAPageThatRedirectsTooMuch checks that the chain of
 // redirects ends, and that the end is reported.
 func TestWebFetchRefusesAPageThatRedirectsTooMuch(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		http.Redirect(w, r, "http://public.example/again", http.StatusFound)
 	}))
 	defer server.Close()
@@ -205,8 +209,8 @@ func TestWebFetchRefusesAPageThatRedirectsTooMuch(t *testing.T) {
 	if !strings.Contains(err.Error(), "the page redirects more than 5 times") {
 		t.Errorf("the error %q does not say that the chain was too long", err)
 	}
-	if calls > maxRedirects+1 {
-		t.Errorf("the server was called %d times, want at most %d", calls, maxRedirects+1)
+	if got := int(calls.Load()); got > maxRedirects+1 {
+		t.Errorf("the server was called %d times, want at most %d", got, maxRedirects+1)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -553,9 +554,12 @@ func TestCompleteError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var calls int
+			// The handler of the server runs in a goroutine of its own, so
+			// the counter is an atomic one: a plain counter is a data race,
+			// and the detector of the CI finds it on Linux.
+			var calls atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				w.WriteHeader(tt.status)
 				fmt.Fprint(w, tt.body)
 			}))
@@ -572,18 +576,18 @@ func TestCompleteError(t *testing.T) {
 			if strings.Contains(err.Error(), "super-secret-key") {
 				t.Errorf("error leaks the api key: %q", err)
 			}
-			if calls != tt.wantCalls {
-				t.Errorf("server was called %d times, want %d", calls, tt.wantCalls)
+			if got := int(calls.Load()); got != tt.wantCalls {
+				t.Errorf("server was called %d times, want %d", got, tt.wantCalls)
 			}
 		})
 	}
 }
 
 func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			w.WriteHeader(http.StatusBadGateway)
 			fmt.Fprint(w, "upstream is down")
 			return
@@ -601,8 +605,8 @@ func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
 	if resp.Text() != "recovered" {
 		t.Errorf("text = %q, want recovered", resp.Text())
 	}
-	if calls != 2 {
-		t.Errorf("server was called %d times, want 2", calls)
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("server was called %d times, want 2", got)
 	}
 }
 

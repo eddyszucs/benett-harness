@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -240,10 +241,10 @@ func TestWebFetchRefusesTheAddressesOfTheMachine(t *testing.T) {
 // the refusal of the loopback happens before the request leaves the
 // machine.
 func TestWebFetchRefusesTheLoopbackWithoutReachingTheServer(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("the secret of the machine"))
 	}))
@@ -254,8 +255,8 @@ func TestWebFetchRefusesTheLoopbackWithoutReachingTheServer(t *testing.T) {
 	if err == nil {
 		t.Fatal("the fetch was allowed")
 	}
-	if calls != 0 {
-		t.Fatalf("the server was called %d times, want 0", calls)
+	if got := int(calls.Load()); got != 0 {
+		t.Fatalf("the server was called %d times, want 0", got)
 	}
 	if !strings.Contains(err.Error(), "may not be reached") {
 		t.Fatalf("the error %q does not say that the host may not be reached", err)
@@ -311,10 +312,10 @@ func TestWebFetchRefusesANameThatResolvesToTheMachine(t *testing.T) {
 // TestWebFetchRefusesARedirectToTheMachine checks that the guard runs on
 // every hop of a redirect: a page may name another URL.
 func TestWebFetchRefusesARedirectToTheMachine(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("the secret of the machine"))
 	}))
@@ -330,8 +331,8 @@ func TestWebFetchRefusesARedirectToTheMachine(t *testing.T) {
 	if err == nil {
 		t.Fatal("the redirect was allowed")
 	}
-	if calls != 0 {
-		t.Fatalf("the target was called %d times, want 0", calls)
+	if got := int(calls.Load()); got != 0 {
+		t.Fatalf("the target was called %d times, want 0", got)
 	}
 	if !strings.Contains(err.Error(), "may not be reached") {
 		t.Fatalf("the error %q does not say that the host may not be reached", err)

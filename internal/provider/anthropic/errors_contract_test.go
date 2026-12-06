@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -79,9 +80,12 @@ func TestCompleteReportsTheStatusOfTheAnswer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var calls int
+			// The handler of the server runs in a goroutine of its own, so
+			// the counter is an atomic one: a plain counter is a data race,
+			// and the detector of the CI finds it on Linux.
+			var calls atomic.Int64
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
+				calls.Add(1)
 				w.WriteHeader(tt.status)
 				fmt.Fprint(w, tt.body)
 			}))
@@ -101,8 +105,8 @@ func TestCompleteReportsTheStatusOfTheAnswer(t *testing.T) {
 			if strings.Contains(err.Error(), "super-secret-key") {
 				t.Errorf("the error leaks the key of the user: %q", err)
 			}
-			if calls != tt.wantCalls {
-				t.Errorf("the provider was called %d times, want %d", calls, tt.wantCalls)
+			if got := int(calls.Load()); got != tt.wantCalls {
+				t.Errorf("the provider was called %d times, want %d", got, tt.wantCalls)
 			}
 		})
 	}
@@ -113,10 +117,10 @@ func TestCompleteReportsTheStatusOfTheAnswer(t *testing.T) {
 //
 // The provider is not the only thing between the harness and the answer.
 func TestCompleteRetriesAfterAFailureOfTheNetwork(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		calls.Add(1)
+		if calls.Load() == 1 {
 			// The connection breaks in the middle of the answer.
 			hijacker, ok := w.(http.Hijacker)
 			if !ok {
@@ -145,8 +149,8 @@ func TestCompleteRetriesAfterAFailureOfTheNetwork(t *testing.T) {
 	if resp.Text() != "recovered" {
 		t.Errorf("the text = %q, want recovered", resp.Text())
 	}
-	if calls != 2 {
-		t.Errorf("the provider was called %d times, want 2", calls)
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("the provider was called %d times, want 2", got)
 	}
 }
 
@@ -156,9 +160,9 @@ func TestCompleteRetriesAfterAFailureOfTheNetwork(t *testing.T) {
 // The error names the failure and not the status of an answer that never
 // came.
 func TestCompleteReportsAFailureOfTheNetwork(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		hijacker, ok := w.(http.Hijacker)
 		if !ok {
 			t.Error("the server cannot take the connection over")
@@ -181,8 +185,8 @@ func TestCompleteReportsAFailureOfTheNetwork(t *testing.T) {
 	if !strings.Contains(err.Error(), "request failed") {
 		t.Errorf("the error = %q, want it to say the request failed", err)
 	}
-	if calls != 2 {
-		t.Errorf("the provider was called %d times, want 2", calls)
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("the provider was called %d times, want 2", got)
 	}
 }
 
@@ -192,9 +196,9 @@ func TestCompleteReportsAFailureOfTheNetwork(t *testing.T) {
 // The arguments of a tool are part of the request, and a request that
 // cannot be encoded is a request the provider cannot read.
 func TestCompleteReportsARequestThatCannotBeEncoded(t *testing.T) {
-	var calls int
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 		w.Header().Set("content-type", "application/json")
 		fmt.Fprint(w, `{"model":"claude-sonnet-4-5","content":[],"stop_reason":"end_turn"}`)
 	}))
@@ -215,8 +219,8 @@ func TestCompleteReportsARequestThatCannotBeEncoded(t *testing.T) {
 	if !strings.Contains(err.Error(), "encode request") {
 		t.Errorf("the error = %q, want it to say the request could not be encoded", err)
 	}
-	if calls != 0 {
-		t.Errorf("the provider was called %d times, want none", calls)
+	if got := int(calls.Load()); got != 0 {
+		t.Errorf("the provider was called %d times, want none", got)
 	}
 }
 
