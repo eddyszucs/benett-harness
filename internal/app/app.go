@@ -20,6 +20,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -480,6 +481,10 @@ type Session struct {
 	// interface shows it.
 	Todos *todo.List
 
+	// Factories holds the playbooks of the session. The loop carries the
+	// block of an active one and checks the closing steps at turn end.
+	Factories *factories.Engine
+
 	// Mode returns the permission mode of the session.
 	//
 	// It is a function and not a value, because the mode changes while
@@ -551,6 +556,12 @@ func (s *Session) Close(reason string) error {
 	}
 	if s.MCP != nil {
 		errs = append(errs, s.MCP.Close())
+	}
+	if s.Factories != nil {
+		// The ledger is written one last time: a session that ends keeps
+		// the record of the factories it ran, which is what /factory
+		// report reads.
+		errs = append(errs, s.Factories.Close())
 	}
 	if s.writer != nil {
 		errs = append(errs, s.writer.Close(reason))
@@ -635,11 +646,13 @@ func Build(opts Options) (result *Session, err error) {
 	projectSkillsDir := paths.ProjectSkillsDir()
 	projectAgentsDir := paths.ProjectAgentsDir()
 	projectPluginsDir := paths.ProjectPluginsDir()
+	projectFactoriesDir := paths.ProjectFactoriesDir()
 	projectMCPDir := paths.ProjectDir
 	if !opts.TrustedProject {
 		projectSkillsDir = ""
 		projectAgentsDir = ""
 		projectPluginsDir = ""
+		projectFactoriesDir = ""
 		projectMCPDir = ""
 	}
 
@@ -848,6 +861,54 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	hookExecutor := hooks.NewExecutor(hookList, nil)
 
+	// The factories of the session are read before the loop is built: the
+	// model has to see the tools of an active playbook in the request, and
+	// the loop is what carries the block. The engine owns the ledger, the
+	// trace and the approvals, and it outlives a turn.
+	factoryEngine, err := factories.New(factories.Options{
+		SessionID:      sessionID,
+		WorkDir:        paths.WorkDir,
+		ProjectDir:     projectFactoriesDir,
+		GlobalDir:      paths.UserFactoriesDir(),
+		StateDir:       paths.FactoriesStateDir(),
+		TrustedProject: opts.TrustedProject,
+		KnownSkillIDs:  skillNames(skillRegistry),
+		MaxBlockTokens: cfg.Factories.MaxBlockTokens,
+		MaxReminders:   cfg.Factories.MaxReminders,
+		MaxTraceEvents: cfg.Factories.MaxTraceEvents,
+		SamplePrompts:  cfg.Factories.SamplePrompts,
+		Disabled:       cfg.Factories.Disabled,
+		Redact:         session.Redact,
+		VCSSampler:     workingTree(paths.WorkDir),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the factories: %w", err)
+	}
+	if factoryEngine != nil {
+		warnings = append(warnings, factoryEngine.Warnings()...)
+	}
+
+	// The factory tools are registered only when the session has a
+	// playbook: a tool that always answers "no factory is active" is a
+	// tool the model wastes a call on, and a session that never uses a
+	// factory does not carry the names either.
+	if factoryEngine != nil && len(factoryEngine.Factories()) > 0 {
+		for _, name := range []string{"factory_step", "factory_show", "factory_brief"} {
+			var tool tools.Tool
+			switch name {
+			case "factory_step":
+				tool = tools.NewFactoryStep(factoryEngine)
+			case "factory_show":
+				tool = tools.NewFactoryShow(factoryEngine)
+			default:
+				tool = tools.NewFactoryBrief(factoryEngine)
+			}
+			if err := registry.Register(tool); err != nil {
+				return nil, fmt.Errorf("register the %s tool: %w", name, err)
+			}
+		}
+	}
+
 	loop := agent.New(agent.Options{
 		Provider:            prov,
 		Tools:               registry,
@@ -871,6 +932,7 @@ func Build(opts Options) (result *Session, err error) {
 		Hooks:               hookExecutor,
 		SessionID:           sessionID,
 		WorkDir:             paths.WorkDir,
+		Factories:           factoryEngine,
 	})
 
 	// The task tool is registered after the loop is built, because the
@@ -918,6 +980,7 @@ func Build(opts Options) (result *Session, err error) {
 		MCPWarnings:    mcpWarnings,
 		Permission:     policy,
 		Todos:          taskList,
+		Factories:      factoryEngine,
 		Mode:           func() string { return string(policy.Mode()) },
 		PlanApprover:   planApprover,
 		Warnings:       warnings,

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -198,6 +199,19 @@ type Options struct {
 	// WorkDir is the directory the session runs in. The hooks find it in
 	// their environment.
 	WorkDir string
+
+	// Factories holds the factory playbooks of the session. The engine
+	// decides when a playbook reaches the model and checks the closing
+	// steps at the end of a turn. It may be nil, and a session without
+	// factories is a session that never had one.
+	Factories *factories.Engine
+
+	// Delegated marks the loop of a subagent.
+	//
+	// A child is never injected and never triggers: the playbook is the
+	// parent's. What the child does is reported to the parent as
+	// evidence for its closing checks.
+	Delegated bool
 }
 
 // Loop runs requests against a model.
@@ -213,6 +227,8 @@ type Loop struct {
 	hooks      *hooks.Executor
 	sessionID  string
 	workDir    string
+	factories  *factories.Engine
+	delegated  bool
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
@@ -282,6 +298,8 @@ func New(opts Options) *Loop {
 		hooks:            opts.Hooks,
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
+		factories:        opts.Factories,
+		delegated:        opts.Delegated,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
 		hiddenTools:      map[string]bool{},
@@ -327,6 +345,7 @@ func New(opts Options) *Loop {
 		hooks:            opts.Hooks,
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
+		factories:        opts.Factories,
 	}
 
 	return l
@@ -493,6 +512,23 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
 
+	// A message that starts with /factory is a command of the session and
+	// not a request for the model. The command either answers (the ledger
+	// is the record of it) or turns into the prompt of a run, which is how
+	// an explicit load, the interview and the mining reach the model.
+	promptOrigin := "user"
+	if l.factories != nil && !l.delegated && factories.IsCommand(prompt) {
+		result, err := l.factories.Command(prompt)
+		if err != nil {
+			return nil, err
+		}
+		if result.Prompt == "" {
+			return commandResponse(result.Output), nil
+		}
+		prompt = result.Prompt
+		promptOrigin = "factory"
+	}
+
 	// A session without skills has no commands: a message that starts
 	// with a slash is a request like any other. A subagent has no
 	// skills, so the brief of a subagent is never a command.
@@ -514,11 +550,9 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	// turn: the instructions of a skill are nearer than the instructions
 	// of the project, and the nearest instruction has the last word. The
 	// message of the user stays what the user typed.
-	systemBlocks := l.systemBlocks
+	var skillBlock string
 	if invocation.Command {
-		systemBlocks = make([]provider.SystemBlock, 0, len(l.systemBlocks)+1)
-		systemBlocks = append(systemBlocks, l.systemBlocks...)
-		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: invocation.SystemBlock()})
+		skillBlock = invocation.SystemBlock()
 
 		// The transcript records the name of the skill. The body of a
 		// skill is part of the system prompt of the turn and the
@@ -530,6 +564,14 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		}); err != nil {
 			return nil, err
 		}
+	}
+
+	// The admission of the prompt is the moment the intent rules read:
+	// a prompt that implies a job puts the playbook in front of the model
+	// before the first tool call of the turn.
+	if l.factories != nil && !l.delegated {
+		l.factories.HandlePrompt(prompt, promptOrigin)
+		l.factories.TurnStart()
 	}
 
 	l.messages = append(l.messages, provider.Message{
@@ -544,6 +586,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		return nil, err
 	}
 
+	// A turn that does not end with an answer was interrupted: the user
+	// stopped it or a call failed. The stop check of such a turn is
+	// skipped, because nagging about a job the user stopped is noise.
+	completed := false
+	defer func() {
+		if l.factories != nil && !l.delegated && !completed {
+			l.factories.TurnInterrupted()
+		}
+	}()
+
 	for turn := 0; turn < l.maxTurns; turn++ {
 		// The tools of the session may not all be there yet: the MCP
 		// servers are started when the session first needs them, and
@@ -557,6 +609,12 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		if err := l.compactIfNeeded(ctx, model, window); err != nil {
 			return nil, err
 		}
+
+		// The system prompt of the request is rebuilt for every call:
+		// the body of an invoked skill and the playbooks of the active
+		// factories go last, and a factory that started in the middle
+		// of the turn has to reach the call that follows it.
+		systemBlocks := l.requestBlocks(skillBlock)
 
 		req := provider.Request{
 			Model:        model,
@@ -622,9 +680,30 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 				continue
 			}
 
+			// The stop check runs before the turn is closed. A
+			// factory whose closing steps are open sends one
+			// reminder, and the turn goes on with it: the model has
+			// not finished the job it was given.
+			if l.factories != nil && !l.delegated {
+				if reminder, pending := l.factories.TurnEnd(); pending {
+					l.messages = append(l.messages, provider.Message{
+						Role:    provider.RoleUser,
+						Content: []provider.Content{{Type: provider.BlockText, Text: reminder}},
+					})
+					if err := l.record(session.Event{
+						Type:    session.EventUserMessage,
+						Message: &session.MessageInfo{Blocks: []string{reminder}},
+					}); err != nil {
+						return nil, err
+					}
+					continue
+				}
+			}
+
 			// The agent has answered and waits. The Stop hooks run
 			// now: they may not block anything, but the user has to
 			// know that they ran.
+			completed = true
 			l.fire(ctx, hooks.EventStop, provider.Content{}, "")
 			return resp, nil
 		}
@@ -773,8 +852,16 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			l.notice(fmt.Sprintf("%s ran, but %s", call.Name, request.Note))
 		}
 
+		// The call is about to run, so this is the moment a playbook
+		// watches: the edit of a source file, the git command, the
+		// command line. The block of a factory that this starts reaches
+		// the model on the next call of the turn.
+		l.observeTool(call, "before", "", false)
+
 		output, err := l.runTool(ctx, call)
 		if err != nil {
+			l.observeTool(call, "after", err.Error(), true)
+			l.observeToolResult(call, err.Error(), true)
 			l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, err.Error())
 			result := l.result(call, err.Error(), true)
 			if err := l.recordToolResult(call, result); err != nil {
@@ -784,6 +871,8 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			continue
 		}
 
+		l.observeTool(call, "after", output, false)
+		l.observeToolResult(call, output, false)
 		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
 		result := l.result(call, output, false)
@@ -1000,6 +1089,11 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 		// A hidden tool is runnable but not offered: the model does not
 		// know it exists.
 		if l.hiddenTools[t.Name()] {
+			continue
+		}
+		// A gated tool is offered only while it applies: a factory tool
+		// with no active playbook is a call the model wastes.
+		if !tools.Offered(t) {
 			continue
 		}
 		defs = append(defs, provider.ToolDefinition{
