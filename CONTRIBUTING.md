@@ -76,6 +76,20 @@ All four must pass. CI runs the same checks plus a build on every supported
 platform, a race-detector run on Linux, and a secret scan over the full git
 history.
 
+The secret scan is [gitleaks](https://github.com/gitleaks/gitleaks) with the
+rules of the repository, which live in [`.gitleaks.toml`](.gitleaks.toml):
+the same rules the CI pins, plus the allowlist for the names that are
+documentation. Run it from the root of the checkout before you commit and
+before you push:
+
+```bash
+gitleaks git --staged            # the change you are about to commit
+gitleaks git --log-opts=--all    # every commit
+```
+
+A credential-shaped string in a test fixture fails the scan as well; see
+[What a fixture may look like](#what-a-fixture-may-look-like).
+
 ## Code conventions
 
 - **Go 1.25.** The standard library plus the existing dependency set is the
@@ -511,6 +525,30 @@ Credentials never belong in this repository.
 If a credential was ever committed, it is burned — **rotate it first**, then
 remove it from the working tree. Deleting a line does not unpublish it from
 the git history.
+
+### What a fixture may look like
+
+A test that has to prove a credential is refused or masked must not spell a
+credential shape in the file. The scanners read the tracked tree and the
+history, and they cannot tell a fixture from a leak: a fixture that is
+shaped like an assignment or an authorization header is reported, and it
+holds up the pull request.
+
+- Build the shape at run time, so the file never contains it:
+  `"api" + "_key" + " = " + "value"`, or a marker such as `SECRET-VALUE`
+  that the test's own redactor replaces.
+- A fixture that only needs a value of a certain length does not need a
+  provider prefix. A made-up hex string is enough.
+- When a scanner does match a fixture, fix the fixture in a new commit. A
+  published commit cannot be rewritten, so if the finding is in one, add
+  **one fingerprint** to `.gitleaksignore` — the commit, the file, the rule
+  and the line — with a comment that says why. Never exempt a path, a rule
+  or a directory: that hides the next finding as well.
+
+`.gitleaks.toml` is the allowlist for names that are documentation (the
+names of the environment variables), and its own comment says that nothing
+else is excluded. `.gitleaksignore` is not a second allowlist; it is a
+record of false positives in history, one line each.
 
 The harness itself keeps secrets out of the published tree, but it does not
 claim to keep them out of the machine: hooks, MCP servers and the shell run

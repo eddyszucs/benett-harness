@@ -347,6 +347,18 @@ Three layers keep credentials out of the published tree:
   notes of a release are generated from the titles of the pull requests, so a
   title is published text too.
 
+The same rules are in the repository's `.gitleaks.toml`, so a checkout can
+run the gate itself:
+
+```bash
+gitleaks git --staged            # the change you are about to commit
+gitleaks git --log-opts=--all    # every commit
+```
+
+A test fixture never spells a credential shape — the shape is assembled at
+run time — because the scanner cannot tell a fixture from a leak. See
+[`CONTRIBUTING.md`](CONTRIBUTING.md#what-a-fixture-may-look-like).
+
 A secret that reaches the history is burned: rotate it, then remove it.
 
 ## Contributing
