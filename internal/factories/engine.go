@@ -493,9 +493,17 @@ func (e *Engine) processObservations(observations []Observed) {
 
 		for index, predicate := range factory.State {
 			var matched *PredicateMatch
+			// The moment of the observation that fired the trigger is
+			// the moment the run starts. Taking the clock again here
+			// would put the start a few nanoseconds after the event,
+			// and the stop check drops the evidence of an event that
+			// happened before the run: the event that started the job
+			// would stop being evidence for its own closing step.
+			matchedAt := e.now()
 			for i := range observations {
 				if match, ok := EvaluatePredicate(predicate, observations[i], ctx); ok {
 					matched = &match
+					matchedAt = observations[i].At
 					break
 				}
 			}
@@ -518,7 +526,7 @@ func (e *Engine) processObservations(observations []Observed) {
 				ConsumeOnce(e.ledger, factory.ID, key)
 			}
 
-			at := e.now()
+			at := matchedAt
 			if run != nil && run.State == RunClosed {
 				AddCandidate(e.ledger, &Candidate{
 					ID:       factory.ID,
