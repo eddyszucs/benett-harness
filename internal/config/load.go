@@ -131,6 +131,18 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		out.Plugins.Disabled = append([]string(nil), project.Plugins.Disabled...)
 	}
 
+	if project.Factories.Disabled {
+		// Switching the factories off only takes power away: a project
+		// may do it before it is trusted.
+		out.Factories.Disabled = true
+	}
+	if project.Factories.MaxBlockTokens != 0 ||
+		project.Factories.MaxReminders != 0 ||
+		project.Factories.MaxTraceEvents != 0 ||
+		len(project.Factories.SamplePrompts) > 0 {
+		warnings = append(warnings, "the project factory settings are ignored until the project is trusted")
+	}
+
 	return out, warnings
 }
 

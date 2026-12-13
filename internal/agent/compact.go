@@ -112,6 +112,13 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		sink.Compacted(split, len(l.messages)-1)
 	}
 
+	// The head of the conversation held the playbooks that were injected
+	// into it. The factories give every live run its body again on the
+	// next call, because the summary kept the work and not the steps.
+	if l.factories != nil && !l.delegated {
+		l.factories.MarkCompacted()
+	}
+
 	return nil
 }
 

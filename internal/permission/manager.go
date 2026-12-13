@@ -38,10 +38,17 @@ var editTools = map[string]bool{
 // The task list and the plan are the same shape: they change the state of
 // the session and nothing else. The plan asks the user in a modal of its
 // own, so a second question about the same plan would be noise.
+//
+// The factory tools are in that class too: factory_step writes a note in
+// the ledger, factory_show and factory_brief return text the model already
+// has in its system prompt. None of them does anything on the machine.
 var selfApprovedTools = map[string]bool{
-	"task": true,
-	"todo": true,
-	"plan": true,
+	"task":          true,
+	"todo":          true,
+	"plan":          true,
+	"factory_step":  true,
+	"factory_show":  true,
+	"factory_brief": true,
 }
 
 // planModeTools are the tools the plan mode allows besides the reads.
@@ -49,10 +56,14 @@ var selfApprovedTools = map[string]bool{
 // The plan mode is read-only, and the plan tool is the way out of it: it
 // presents a plan and the user decides, so the call itself changes nothing
 // on the machine. The task list is the list of the steps of a plan, and it
-// is the one thing a session that plans needs to write.
+// is the one thing a session that plans needs to write. The factory tools
+// record and read a playbook, which is the same kind of state.
 var planModeTools = map[string]bool{
-	"todo": true,
-	"plan": true,
+	"todo":          true,
+	"plan":          true,
+	"factory_step":  true,
+	"factory_show":  true,
+	"factory_brief": true,
 }
 
 // unscopedApprovalTools have no target but are safe to approve as a whole

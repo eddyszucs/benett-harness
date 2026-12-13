@@ -158,6 +158,32 @@ func (p Paths) UserHooksFile() string {
 	return filepath.Join(p.UserDir, "hooks", "hooks.json")
 }
 
+// UserFactoriesDir returns the directory holding the factories of the user.
+//
+// The factories of the user are available in every project, and they are
+// the user's own: they need no approval.
+func (p Paths) UserFactoriesDir() string {
+	return filepath.Join(p.UserDir, "factories")
+}
+
+// ProjectFactoriesDir returns the directory holding the factories of the
+// project.
+//
+// A factory of the project is committed with the repository, so it is a
+// third party: it is untrusted until the user approves that exact content.
+func (p Paths) ProjectFactoriesDir() string {
+	return filepath.Join(p.ProjectDir, "factories")
+}
+
+// FactoriesStateDir returns the directory holding the state of the
+// factories: the approvals of project factories and the ledgers.
+//
+// The state lives beside the factories of the user and not in the project:
+// a file inside a repository cannot approve a factory of that repository.
+func (p Paths) FactoriesStateDir() string {
+	return filepath.Join(p.UserFactoriesDir(), ".state")
+}
+
 // ProjectHooksFile returns the path of the hooks of the project.
 //
 // The hooks of the project belong to the project the user opened, and they

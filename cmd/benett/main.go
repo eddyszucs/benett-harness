@@ -84,6 +84,9 @@ func main() {
 	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
 	trustProject := fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents")
 	quiet := fs.Bool("quiet", false, "with --print, write only the model's answer to stdout")
+	factoryCheck := &optionalString{}
+	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
+	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -93,6 +96,27 @@ func main() {
 
 	if *showVersion {
 		fmt.Printf("%s %s\n", appName, version)
+		return
+	}
+
+	// The check of a factory library is a session of its own without a
+	// session: it reads files, lints them and replays the fixtures, and
+	// it needs no model and no key. It exits non-zero when a factory has
+	// an error, so CI can refuse the change.
+	if factoryCheck.set {
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		if err := app.CheckFactories(os.Stdout, factoryCheck.value, workDir, *factoryCheckJSON); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			os.Exit(1)
+		}
 		return
 	}
 

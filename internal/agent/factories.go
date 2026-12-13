@@ -1,0 +1,209 @@
+package agent
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/factories"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/tools"
+)
+
+// This file is the seam between the loop and the factories: it turns what
+// the loop does into observations the trigger engine understands.
+//
+// The loop knows nothing about triggers. It reports that a tool is about to
+// run, that a shell command ran and what it exited with, and the engine
+// decides whether that starts a job. The loop of a subagent reports the
+// same events, and the engine records them as evidence for the parent.
+
+// observe hands an observation to the factory engine.
+func (l *Loop) observe(event factories.Observed) {
+	if l.factories == nil {
+		return
+	}
+	if l.delegated {
+		l.factories.ObserveDelegated(event)
+		return
+	}
+	l.factories.Observe(event)
+}
+
+// observeTool reports a tool call that is about to run.
+//
+// The call is reported after the hooks and the permission layer allowed it
+// and before the tool runs: a call that was refused or denied did not
+// happen, and a playbook that starts because of a call nobody made would be
+// started by the wrong thing.
+func (l *Loop) observeTool(call provider.Content, phase, output string, isError bool) {
+	if l.factories == nil {
+		return
+	}
+
+	name := call.Name
+	if tool, ok := l.tools.Get(call.Name); ok {
+		name = tools.PermissionName(tool)
+	}
+
+	event := factories.Observed{
+		Kind:   factories.KindTool,
+		Tool:   name,
+		Phase:  phase,
+		CallID: call.ID,
+		Input:  call.Input,
+	}
+	switch {
+	case isError:
+		event.Status = "error"
+	case phase == "after":
+		event.Status = "completed"
+	}
+	l.observe(event)
+
+	// A shell call is more than a tool call: the command is what a
+	// playbook watches, and its result is what a closing step proves.
+	if name != "shell" || phase != "before" {
+		return
+	}
+	command := stringArgument(call.Input, "command")
+	if command == "" {
+		return
+	}
+	l.observe(factories.Observed{
+		Kind:    factories.KindShell,
+		CallID:  call.ID,
+		Command: command,
+		Cwd:     l.workDir,
+	})
+}
+
+// observeToolResult reports the result of a shell command.
+//
+// The exit status is the one the shell tool reported at the end of its
+// output. The tool returns it as text, because the model reads it with the
+// output; the loop parses it back rather than teaching the tool a second
+// result shape for one consumer.
+func (l *Loop) observeToolResult(call provider.Content, output string, isError bool) {
+	if l.factories == nil {
+		return
+	}
+
+	name := call.Name
+	if tool, ok := l.tools.Get(call.Name); ok {
+		name = tools.PermissionName(tool)
+	}
+	if name != "shell" {
+		return
+	}
+	command := stringArgument(call.Input, "command")
+	if command == "" {
+		return
+	}
+
+	exit := shellExitStatus(output)
+	if isError {
+		exit = -1
+	}
+	l.observe(factories.Observed{
+		Kind:    factories.KindResult,
+		CallID:  call.ID,
+		Command: command,
+		Exit:    exit,
+		Output:  boundObservation(output, maxObservedOutputBytes),
+	})
+}
+
+// maxObservedOutputBytes caps the output of a shell command that the
+// factory engine keeps.
+//
+// The evidence of a session lives in memory until the session ends, and a
+// command can print a hundred kilobytes. The cap is generous — an output
+// predicate matches a line, not a file — and the cut is made from the head,
+// because an anchored pattern is anchored at the start.
+const maxObservedOutputBytes = 16 * 1024
+
+// boundObservation caps a text and announces the cut.
+func boundObservation(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	kept := text[:limit]
+	for len(kept) > 0 && !utf8.ValidString(kept) {
+		kept = kept[:len(kept)-1]
+	}
+	return kept + "\n… [truncated for the factory evidence]"
+}
+
+// shellExitStatus reads the status the shell tool wrote at the end of its
+// output. A command that was started in the background never wrote one.
+func shellExitStatus(output string) int {
+	trimmed := strings.TrimRight(output, "\n")
+	line := trimmed
+	if index := strings.LastIndexByte(trimmed, '\n'); index >= 0 {
+		line = trimmed[index+1:]
+	}
+	const prefix = "exit status "
+	if !strings.HasPrefix(line, prefix) {
+		return -1
+	}
+	status, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, prefix)))
+	if err != nil {
+		return -1
+	}
+	return status
+}
+
+// stringArgument reads a string argument of a tool call.
+func stringArgument(input map[string]any, key string) string {
+	if input == nil {
+		return ""
+	}
+	value, ok := input[key]
+	if !ok {
+		return ""
+	}
+	text, _ := value.(string)
+	return text
+}
+
+// requestBlocks builds the system prompt of the next call.
+//
+// The static blocks come first, then the body of an invoked skill, and the
+// playbooks of the active factories last. The order is the precedence: the
+// nearest instruction has the last word, and the playbook states that it
+// wins over the project instructions — a position alone does not carry it.
+//
+// The factory block is rendered for every call and not once per run: the
+// digest window is computed from the calls that were made, and a factory
+// that started in the middle of the turn has to reach the call after it.
+func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
+	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+2)
+	blocks = append(blocks, l.systemBlocks...)
+
+	if skillBlock != "" {
+		blocks = append(blocks, provider.SystemBlock{Text: skillBlock})
+	}
+
+	if l.factories != nil && !l.delegated {
+		if block, ok := l.factories.Injection(); ok {
+			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+		}
+	}
+
+	return blocks
+}
+
+// commandResponse builds the answer of a command that does not call the model.
+//
+// The text is shown to the user and is not a turn of the conversation: the
+// command changed the state of the session, and the ledger is its record.
+func commandResponse(text string) *provider.Response {
+	if text == "" {
+		text = "(the command produced no output)"
+	}
+	return &provider.Response{
+		Content:    []provider.Content{{Type: provider.BlockText, Text: text}},
+		StopReason: "end_turn",
+	}
+}

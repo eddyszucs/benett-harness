@@ -103,14 +103,15 @@ history.
 The harness reads the same on-disk formats as Claude Code. The frontmatter
 parser is a deliberately flat `key: value` subset rather than full YAML, so
 simple skills, agents, MCP configs and hooks work unchanged; advanced YAML
-features are not interpreted. Extra fields are permitted and ignored by
-components that do not understand them.
+features are not interpreted. Factory frontmatter is the exception — it
+nests — and is read by a small YAML subset of its own. Extra fields are
+permitted and ignored by components that do not understand them.
 
 A project is not trusted by default. Until `benett --trust-project` is run,
 its configuration (including its allowlist), hooks, MCP servers, plugins,
-skills and agents are disabled. The project may only tighten the permission
-mode to `plan`. Trust is stored in the user's `~/.benett` directory, keyed by
-the canonical project path, never in the repository.
+skills, agents and factories are disabled. The project may only tighten the
+permission mode to `plan`. Trust is stored in the user's `~/.benett`
+directory, keyed by the canonical project path, never in the repository.
 
 ### Skills — `SKILL.md`
 
@@ -307,6 +308,63 @@ The body of a skill of a plugin and the definition of an agent of a plugin
 do not override the rules of the session and the instructions of the project
 files: a plugin is a third party, and a bundle that comes from anywhere may
 not take the instructions of the user away.
+
+### Factories — `SKILL.md` with metadata
+
+A factory is a Markdown playbook for a repeatable job: steps and closing
+steps in the body, triggers and verification in the frontmatter under
+`metadata`. It is a valid skill file, so a harness that reads skills can use
+it without the factories feature; what the harness adds is the trigger and
+the stop check.
+
+```markdown
+---
+name: Coding
+description: How to change code: branch, edit, test, review.
+metadata:
+  openfactories/scope: code-style
+  openfactories/stage: work
+  openfactories/triggers:
+    intent:
+      - phrases: ["fix the bug"]
+    state:
+      - id: first-source-edit
+        on: tool
+        tools: [write_file, edit_file]
+        path: { include: ["src/**"] }
+  openfactories/closing:
+    - step: 6
+      id: tests-green
+      verify: { on: shell.result, command: "(?i)test", exit: 0 }
+    - step: 7
+      id: diff-shown
+      attest: true
+---
+
+## Steps
+1. Make the change.
+
+## Closing steps
+6. Run the test suite.
+7. Show the diff.
+```
+
+Discovered in `.benett/factories/<id>/SKILL.md` (project) and
+`~/.benett/factories/<id>/SKILL.md` (user); the two metafactories ship
+inside the binary. The read frontmatter is a nested YAML subset — block
+mappings, block lists, flow collections, quoted scalars and block scalars —
+because the triggers nest; the flat parser of the skills is not used there.
+Unknown keys under `metadata` are warned about and ignored.
+
+`scope` and `closing` are required; each closing step needs a `verify`
+predicate or `attest: true`, and its number continues after the last step of
+the body. `requires` on a user factory names the project configuration keys
+it needs. A project factory is untrusted until `/factory approve <id>`, and
+an edit invalidates the approval: nothing inside the repository grants trust.
+
+`benett --factory-check` lints a library and replays the `tests/*.jsonl`
+fixtures of each factory, with no host and no model. A change to a trigger or
+a closing step comes with a fixture.
 
 ### Project instructions — `AGENTS.md`
 

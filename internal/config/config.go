@@ -36,9 +36,39 @@ type Config struct {
 	// Web holds the settings of the tools that reach the web.
 	Web WebConfig `json:"web"`
 
+	// Factories holds the settings of the factory playbooks.
+	Factories FactoriesConfig `json:"factories"`
+
 	// ProjectWarnings holds project settings that were ignored because the
 	// project is not trusted. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
+}
+
+// FactoriesConfig holds the settings of the factory playbooks.
+//
+// A factory is a Markdown playbook for a repeatable job. The settings here
+// are the cost of the feature and nothing else: when a playbook is
+// injected, how big it may be, and how often a run is reminded before it
+// closes as incomplete.
+type FactoriesConfig struct {
+	// Disabled switches the factories off for the session.
+	Disabled bool `json:"disabled"`
+
+	// MaxBlockTokens caps one injected block, in estimated tokens. Zero
+	// means the built-in default.
+	MaxBlockTokens int `json:"max_block_tokens"`
+
+	// MaxReminders is how many times a run is reminded before it closes
+	// as incomplete. Zero means the built-in default.
+	MaxReminders int `json:"max_reminders"`
+
+	// MaxTraceEvents caps the trace of a session, which /factory mine
+	// reads. Zero means the built-in default.
+	MaxTraceEvents int `json:"max_trace_events"`
+
+	// SamplePrompts are the prompts of the intent dry run of /factory
+	// check. Empty means the built-in ones.
+	SamplePrompts []string `json:"sample_prompts,omitempty"`
 }
 
 // WebConfig holds the settings of the web tools.
@@ -394,6 +424,25 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if other.Web.Search.TimeoutMS != 0 {
 		out.Web.Search.TimeoutMS = other.Web.Search.TimeoutMS
+	}
+
+	if other.Factories.Disabled {
+		// A disabled feature stays disabled whatever a later file says.
+		// It takes power away, and a project that switches the factories
+		// off is honored without asking.
+		out.Factories.Disabled = true
+	}
+	if other.Factories.MaxBlockTokens != 0 {
+		out.Factories.MaxBlockTokens = other.Factories.MaxBlockTokens
+	}
+	if other.Factories.MaxReminders != 0 {
+		out.Factories.MaxReminders = other.Factories.MaxReminders
+	}
+	if other.Factories.MaxTraceEvents != 0 {
+		out.Factories.MaxTraceEvents = other.Factories.MaxTraceEvents
+	}
+	if len(other.Factories.SamplePrompts) > 0 {
+		out.Factories.SamplePrompts = append([]string(nil), other.Factories.SamplePrompts...)
 	}
 
 	// The two lists of the plugins that are switched off keep their scope.

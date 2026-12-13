@@ -4,8 +4,8 @@ A terminal-first AI coding agent harness, written in Go.
 
 `benett` is not a chatbot with a terminal bolted on. It is the machinery an
 agentic coding loop needs — providers, tools, permissions, skills, subagents,
-plugins, MCP servers, hooks and resumable sessions — driven from a full-screen
-TUI.
+plugins, MCP servers, hooks, factory playbooks and resumable sessions —
+driven from a full-screen TUI.
 
 ```
 ┌─ benett ─────────────────────────────────────────────────────┐
@@ -83,6 +83,13 @@ What works today:
 - The plan mode: the model presents a plan with the `plan` tool, the user
   reads it in a modal and decides, and the session continues with the
   writes. The decisions are in `docs/ARCHITECTURE.md` §5.
+- Factories: a Markdown playbook for a repeatable job, reached explicitly
+  (`/factory <id>`), by intent (a phrase in the prompt) or by state (the
+  first edit of a source file, a git command, a failing check). The playbook
+  is injected into the system prompt of every call of the turn, and at the
+  end of the turn the harness checks whether its closing steps actually
+  happened. A run that is not done is reminded once and then reported. The
+  decisions are in `docs/ARCHITECTURE.md` §9a.
 - Sessions: every session is a JSONL transcript, and `benett --resume <id>`
   continues it. A resumed interactive session shows its previous
   conversation. Transcript writes are redacted on a best-effort basis; a
@@ -114,6 +121,7 @@ session/UI correctness.
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
 | **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
 | **Plan mode** | The `plan` tool presents a plan, the user reads it in a modal and decides, and the session continues with the writes |
+| **Factories** | Playbooks for repeatable jobs, triggered by the prompt, a tool call or the VCS state, injected into the system prompt, with a stop check of their closing steps and a trust gate for the ones a repository ships |
 
 File formats are deliberately compatible with Claude Code, so skills, agents,
 MCP configs and hooks written for it work unchanged.
@@ -178,6 +186,8 @@ benett --workdir <project>
 benett --trust-project      # explicitly enable this project's components
 benett --resume             # continue this project's most recent session
 benett --resume <id>        # continue that one
+benett --factory-check      # lint the project's factory library, then exit
+benett --factory-check <dir># the same for another library
 ```
 
 The flags may come in any order, before or after the task.
@@ -250,6 +260,69 @@ A few user-only settings worth knowing:
 `auth: "none"` is for a local endpoint that does not require a key. The
 additional directories and sensitive-path exceptions are user decisions; a
 project cannot add them to an untrusted session.
+
+### Factories
+
+A factory is a playbook for a repeatable job. It is a valid `SKILL.md` with
+a `metadata` block, and it lives in one of two libraries:
+
+```
+<project>/.benett/factories/<id>/SKILL.md   # committed with the project
+~/.benett/factories/<id>/SKILL.md           # yours, in every project
+```
+
+In the session, `/factory coding` loads one now. A prompt or an edit can
+load one too, when the factory says what starts it:
+
+```markdown
+---
+name: Coding
+description: How to change code in this repo: branch, edit, test, review.
+metadata:
+  openfactories/scope: code-style
+  openfactories/stage: work
+  openfactories/triggers:
+    intent:
+      - phrases: ["fix the bug", "add a feature"]
+    state:
+      - id: first-source-edit
+        on: tool
+        tools: [write_file, edit_file]
+        path: { include: ["src/**"] }
+  openfactories/closing:
+    - step: 6
+      id: tests-green
+      verify: { on: shell.result, command: "(?i)test", exit: 0 }
+    - step: 7
+      id: diff-shown
+      attest: true
+---
+
+## Steps
+1. Create a branch for the change.
+...
+
+## Closing steps
+6. Run the full test suite and record the result.
+7. Show the diff and ask before committing.
+```
+
+The commands are `/factory list`, `status`, `why`, `show`, `pause`,
+`resume`, `skip`, `off`, `check`, `new`, `mine`, `report`, `export`,
+`approve` and `revoke`. `/factory why` explains every decision, including an
+intent match that a negation suppressed.
+
+A factory of your own library is trusted. A factory that arrives inside a
+repository is not: it can only be injected after `/factory approve <id>`, and
+editing the file invalidates the approval. The harness never executes the
+content of a factory; the model runs every command through its normal tools
+and permissions.
+
+`benett --factory-check` lints a library and replays its `tests/*.jsonl`
+fixtures without a model, which is what CI should run before a trigger
+changes. A project may switch the feature off with `"factories":
+{"disabled": true}` in its configuration; the limits of the block live in
+`~/.benett/config.json`.
 
 ## Security
 

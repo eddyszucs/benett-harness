@@ -33,6 +33,27 @@ type Tool interface {
 	Run(ctx context.Context, args map[string]any) (string, error)
 }
 
+// Gated is an optional interface for a tool that only applies sometimes.
+//
+// A gated tool is registered like every other one and is offered to the
+// model only while Enabled reports true. The factory tools are the reason:
+// a playbook tool is useful while a factory is active and noise otherwise,
+// and a tool the model is offered is a tool it calls.
+type Gated interface {
+	Enabled() bool
+}
+
+// Offered reports whether a tool is offered to the model.
+func Offered(t Tool) bool {
+	if t == nil {
+		return false
+	}
+	if gated, ok := t.(Gated); ok {
+		return gated.Enabled()
+	}
+	return true
+}
+
 // DisplayNamer is an optional interface for a tool whose wire-safe name is
 // not the name a person should read. An MCP tool uses it to keep the
 // original "server/tool" spelling for diagnostics.

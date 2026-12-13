@@ -1,0 +1,17 @@
+# gitleaks reads this file by default. Each line exempts one finding, by the
+# fingerprint the scan prints — the commit, the file, the rule and the line.
+# A finding at another commit or another line is still reported.
+#
+# The two below are test fixtures in the commit that added the factories
+# feature, before the fixtures were rebuilt to spell no credential shape:
+#
+#  - a lint fixture that carried a credential assignment, to prove the
+#    linter refuses one;
+#  - a redaction fixture that carried an authorization header, to prove the
+#    evidence is masked before it is written.
+#
+# Neither is a credential. The current tree carries no such shape, so a scan
+# of a new commit reports nothing; these lines only cover the history that
+# was already pushed.
+28e5f3b2293707eb0a1b5041048c97667e3b7629:internal/factories/parse_test.go:generic-api-key:151
+28e5f3b2293707eb0a1b5041048c97667e3b7629:internal/factories/hardening_test.go:curl-auth-header:196

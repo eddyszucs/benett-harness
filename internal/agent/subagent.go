@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -87,6 +88,10 @@ type SubagentRunner struct {
 	// in. The hooks of the session find them in their environment.
 	sessionID string
 	workDir   string
+
+	// factories is the factory engine of the parent. The child reports
+	// its work to it and is never injected.
+	factories *factories.Engine
 }
 
 // Spawn runs a subagent and returns its final result.
@@ -215,6 +220,12 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		Hooks:     r.hooks,
 		SessionID: r.sessionID,
 		WorkDir:   r.workDir,
+
+		// The child reports what it does to the factory engine of the
+		// parent, as evidence for its closing checks, and is never
+		// injected: the playbook is the parent's, and the parent decides.
+		Factories: r.factories,
+		Delegated: true,
 	})
 
 	resp, err := child.Run(ctx, brief)
@@ -261,6 +272,21 @@ func (r *SubagentRunner) childBlocks(def subagent.Agent) []provider.SystemBlock 
 	return blocks
 }
 
+// childFactoryTools are the factory tools a subagent never receives.
+//
+// The playbook belongs to the parent. A child that could record a step or
+// read a body is a child that writes the parent's ledger from inside a
+// brief: the parent's closing check would then close on the word of a
+// subagent, and the harness would report a job as proven by a worker that
+// only claimed it. The child still contributes evidence — its tool and
+// shell results are mirrored to the parent — but it does not speak for the
+// run.
+var childFactoryTools = map[string]bool{
+	"factory_step":  true,
+	"factory_show":  true,
+	"factory_brief": true,
+}
+
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
@@ -273,11 +299,17 @@ func (r *SubagentRunner) childBlocks(def subagent.Agent) []provider.SystemBlock 
 // that is offered a delegating tool delegates, and a child that believes
 // it is a parent answers as one. A model that calls the tool anyway reads
 // the refusal of the depth limit and not "unknown tool".
+//
+// The factory tools are not in the registry of the child at all: they are
+// the parent's, and a tool that is absent cannot be called.
 func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
 	var list []tools.Tool
 
 	for _, tool := range r.tools.List() {
 		if tool.Name() == taskToolName {
+			continue
+		}
+		if childFactoryTools[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {
