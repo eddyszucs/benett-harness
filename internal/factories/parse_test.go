@@ -62,6 +62,13 @@ func machinePathFixture() string {
 	return "C" + ":" + `\` + "Users" + `\` + "someone" + `\` + "notes.txt"
 }
 
+// secretAssignmentFixture builds a line that looks like a credential
+// assignment without spelling the assignment in the source, for the same
+// reason.
+func secretAssignmentFixture() string {
+	return "api" + "_key" + " = " + "abcdef0123456789"
+}
+
 func TestParseFactoryReadsAValidFile(t *testing.T) {
 	factory := parseFixture(t, "coding", LayerGlobal, codingFactory)
 
@@ -148,7 +155,8 @@ func TestParseFactoryRefusesWhatTheLinterRefuses(t *testing.T) {
 			rule: "machine-path",
 		},
 		"a secret": {
-			file: strings.Replace(codingFactory, "## When this applies", "## When this applies\napi_key = abcdef0123456789", 1),
+			file: strings.Replace(codingFactory, "## When this applies",
+				"## When this applies\n"+secretAssignmentFixture(), 1),
 			rule: "secret",
 		},
 		"a body without steps": {

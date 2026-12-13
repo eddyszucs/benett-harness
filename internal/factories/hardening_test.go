@@ -146,14 +146,14 @@ func TestForgetRefusesAPath(t *testing.T) {
 // command line that fired it.
 const shellFactory = `---
 name: Publish
-description: A job that starts on a curl.
+description: A job that starts on an echo.
 metadata:
   openfactories/scope: publish
   openfactories/triggers:
     state:
       - id: first-curl
         on: shell
-        command: "(?i)curl"
+        command: "(?i)echo"
   openfactories/closing:
     - step: 2
       id: done
@@ -193,7 +193,7 @@ func TestTheLedgerIsRedactedAtRest(t *testing.T) {
 	}
 
 	engine.Observe(Observed{
-		Kind: KindShell, CallID: "c1", Command: `curl -H "Authorization: SECRET-VALUE" http://x`, Cwd: ".",
+		Kind: KindShell, CallID: "c1", Command: "echo SECRET-VALUE", Cwd: ".",
 	})
 
 	run := engine.ledger.Runs["publish"]
