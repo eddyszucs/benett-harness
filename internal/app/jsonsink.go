@@ -8,6 +8,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
 // jsonEventVersion is the version of the headless event stream.
@@ -54,7 +55,9 @@ const jsonEventVersion = 1
 // cache counts to a total that already includes them.
 //
 // The output of a tool is emitted verbatim and is the same exposure as in
-// text mode; redaction of secrets is a separate concern.
+// text mode; redaction of secrets is a separate concern. The arguments of a
+// tool call are redacted, because a command argument can carry a key and
+// the stream is written to stdout and the logs of CI.
 type jsonSink struct {
 	out       io.Writer
 	sessionID string
@@ -155,13 +158,16 @@ func (s *jsonSink) ToolCallDelta(string, string) {}
 // ToolCallCompleted implements provider.EventSink.
 //
 // The arguments are emitted as an object, with nil emitted as an empty
-// object so the field is always an object. When the arguments cannot be
-// marshaled, the event carries args_error instead and the run goes on.
+// object so the field is always an object. Every string in the arguments is
+// redacted on a copy before marshaling, with the same patterns the
+// transcript applies: the live call keeps the real value. When the
+// arguments cannot be marshaled, the event carries args_error instead and
+// the run goes on.
 func (s *jsonSink) ToolCallCompleted(id, name string, arguments map[string]any) {
 	event := map[string]any{"type": "tool_completed", "id": id, "name": name}
 	if arguments == nil {
 		event["args"] = map[string]any{}
-	} else if raw, err := json.Marshal(arguments); err != nil {
+	} else if raw, err := json.Marshal(redactArguments(arguments)); err != nil {
 		event["args_error"] = err.Error()
 	} else {
 		event["args"] = json.RawMessage(raw)
@@ -170,6 +176,52 @@ func (s *jsonSink) ToolCallCompleted(id, name string, arguments map[string]any) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emitLocked(event)
+}
+
+// redactArguments returns a copy of the arguments with every string redacted.
+//
+// The copy matters: the model gets its real arguments, only the emitted
+// event is scrubbed. The shape mirrors redactValue of the session package:
+// strings, objects, arrays and string slices recurse, everything else is
+// kept as it is.
+func redactArguments(arguments map[string]any) map[string]any {
+	out := make(map[string]any, len(arguments))
+	for key, value := range arguments {
+		out[key] = redactJSONValue(value)
+	}
+	return out
+}
+
+// redactJSONValue returns a copy of a JSON value with every string redacted.
+func redactJSONValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return session.Redact(v)
+
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = redactJSONValue(item)
+		}
+		return out
+
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = redactJSONValue(item)
+		}
+		return out
+
+	case []string:
+		out := make([]string, len(v))
+		for i, item := range v {
+			out[i] = session.Redact(item)
+		}
+		return out
+
+	default:
+		return value
+	}
 }
 
 // ToolResult implements provider.EventSink.

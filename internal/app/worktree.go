@@ -18,6 +18,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/memory"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/shell"
@@ -34,6 +35,11 @@ const (
 	// worktree. An include list is for a .env and a local config, not for
 	// an accidental copy of a large untracked directory.
 	maxWorktreeIncludeBytes = 64 << 20
+
+	// worktreeHookTimeout bounds one worktree hook. Finish runs after the
+	// run of a session, when a cancellation may never come: a hook that
+	// hangs would block the close of the session forever.
+	worktreeHookTimeout = 30 * time.Second
 )
 
 // Worktree is one isolated checkout of a repository.
@@ -448,21 +454,31 @@ func gitOutputCtx(ctx context.Context, dir string, args ...string) (string, erro
 	return string(out), nil
 }
 
+// buildWorktreeEnv returns the environment of a worktree hook: the filtered
+// environment of the harness, without the credentials of the user, plus the
+// directory, branch and worktrees root of the worktree as literal values.
+func buildWorktreeEnv(w *Worktree, root string) []string {
+	return env.Safe(nil, map[string]string{
+		"BENNETT_WORKTREE_DIR":    w.Dir,
+		"BENNETT_WORKTREE_BRANCH": w.Branch,
+		"BENNETT_WORKTREE_ROOT":   root,
+	})
+}
+
 // runWorktreeHook runs one worktree hook command in the platform shell.
 //
 // The command runs in the repository root and sees the directory, branch
-// and worktrees root of the worktree in its environment.
+// and worktrees root of the worktree in its environment. It is bounded by
+// worktreeHookTimeout.
 func runWorktreeHook(ctx context.Context, command, dir, root string, w *Worktree) error {
 	if strings.TrimSpace(command) == "" {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, worktreeHookTimeout)
+	defer cancel()
 	cmd := shell.Command(command)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"BENNETT_WORKTREE_DIR="+w.Dir,
-		"BENNETT_WORKTREE_BRANCH="+w.Branch,
-		"BENNETT_WORKTREE_ROOT="+root,
-	)
+	cmd.Env = buildWorktreeEnv(w, root)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output

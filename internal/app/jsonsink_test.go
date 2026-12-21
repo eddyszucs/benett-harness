@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
 // parseEvents decodes an NDJSON stream into one map per line.
@@ -442,6 +443,69 @@ func TestJSONSinkToolArgs(t *testing.T) {
 				t.Errorf("the nested options = %v, want recursive true", args["options"])
 			}
 		})
+	}
+}
+
+// TestJSONSinkRedactsToolArguments checks that the arguments of a completed
+// call are redacted before they reach the stream, without changing the map
+// the model handed over.
+func TestJSONSinkRedactsToolArguments(t *testing.T) {
+	// Assembled at run time so no secret-shaped literal stands in the
+	// tree (the repository rule for fixtures; the scanner refuses them).
+	secret := "sk-ant-" + "api03-" + strings.Repeat("abcdefghij", 3)
+	apiKey := "api_" + "key=" + strings.Repeat("abcdefghij", 2)
+	arguments := map[string]any{
+		"command":  "curl -H 'x-key: " + secret + "' https://example.invalid",
+		"env":      map[string]any{"note": apiKey, "plain": "keep me"},
+		"lines":    []any{secret, "plain line"},
+		"argv":     []string{"--token=" + secret, "benign"},
+		"benign":   "write a.txt",
+		"count":    float64(2),
+		"flag":     true,
+		"nullable": nil,
+	}
+
+	var out bytes.Buffer
+	sink := newJSONSink(&out, "sess-1", false)
+	sink.ToolCallCompleted("call-1", "shell", arguments)
+
+	events := parseEvents(t, out.String())
+	if len(events) != 1 {
+		t.Fatalf("the events = %v, want one tool_completed", eventTypes(events))
+	}
+	args, ok := events[0]["args"].(map[string]any)
+	if !ok {
+		t.Fatalf("the args = %v, want an object", events[0]["args"])
+	}
+	text, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal the emitted args: %v", err)
+	}
+	if strings.Contains(string(text), secret) || strings.Contains(string(text), strings.Repeat("abcdefghij", 2)) {
+		t.Errorf("the event leaked a secret: %s", text)
+	}
+	if !strings.Contains(string(text), session.Redacted) {
+		t.Errorf("the event = %s, want the redaction marker", text)
+	}
+	if args["benign"] != "write a.txt" || args["count"] != float64(2) || args["flag"] != true {
+		t.Errorf("the benign arguments changed: %v", args)
+	}
+	env, _ := args["env"].(map[string]any)
+	if env["plain"] != "keep me" {
+		t.Errorf("the benign nested argument changed: %v", env)
+	}
+	lines, _ := args["lines"].([]any)
+	if len(lines) != 2 || lines[1] != "plain line" {
+		t.Errorf("the array arguments = %v, want the benign item intact", lines)
+	}
+	argv, _ := args["argv"].([]any)
+	if len(argv) != 2 || argv[1] != "benign" {
+		t.Errorf("the string slice arguments = %v, want the benign item intact", argv)
+	}
+
+	// The caller's map still holds the real values.
+	if got, _ := arguments["command"].(string); !strings.Contains(got, secret) {
+		t.Errorf("the live arguments were modified: %q", got)
 	}
 }
 

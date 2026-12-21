@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
@@ -94,6 +95,13 @@ const (
 
 	// maxDiffStderrChars caps the git error text carried into an error.
 	maxDiffStderrChars = 500
+
+	// maxGitOutputBytes is the hard ceiling on the stdout of one git
+	// command buffered before parsing. The parsed diff has its own,
+	// smaller caps; this bounds the memory a repository with a huge diff
+	// can cost while the output is read. Truncated output still parses,
+	// and the parser caps and marks it.
+	maxGitOutputBytes = 16 << 20
 
 	// gitNullPath is the null device as git spells it on every platform,
 	// including the Windows build of git.
@@ -238,14 +246,16 @@ func resolveBaseRef(ctx context.Context, workDir string) (string, error) {
 }
 
 // runGit runs one git command in a directory and returns its standard
-// output. A non-zero exit is an error carrying the trimmed stderr (capped
-// at maxDiffStderrChars); allowDiffExit accepts exit status 1 as well,
-// which is what `git diff --no-index` returns when the files differ.
+// output, capped at maxGitOutputBytes. A non-zero exit is an error carrying
+// the trimmed stderr (capped at maxDiffStderrChars); allowDiffExit accepts
+// exit status 1 as well, which is what `git diff --no-index` returns when
+// the files differ.
 func runGit(ctx context.Context, dir string, allowDiffExit bool, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := limit.NewWriter(maxGitOutputBytes)
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()

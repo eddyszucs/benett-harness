@@ -50,13 +50,20 @@ type memorySession struct {
 	key     string
 	workDir string
 
+	// trusted reports that the project is trusted by the user. The
+	// committed project layer (<workdir>/.benett/memory.md) is read from
+	// the repository, so it is injected only when the project is trusted:
+	// the other .benett components are trust-gated too, and committed
+	// project memory must not instruct the model in an untrusted project.
+	trusted bool
+
 	disabled atomic.Bool
 }
 
 // newMemorySession builds the memory state of a session. The switch starts
 // from the configuration.
-func newMemorySession(store *memory.Store, key, workDir string, disabled bool) *memorySession {
-	m := &memorySession{store: store, key: key, workDir: workDir}
+func newMemorySession(store *memory.Store, key, workDir string, disabled, trusted bool) *memorySession {
+	m := &memorySession{store: store, key: key, workDir: workDir, trusted: trusted}
 	m.disabled.Store(disabled)
 	return m
 }
@@ -111,11 +118,13 @@ func (m *memorySession) wipe() error {
 //
 // The block is read from disk on every call, so a note written during the
 // turn or a file wiped with /memory reaches the next request. The committed
-// project layer is included when it exists, labeled as the project's own
-// and without the guidance: the agent does not write that file. The agent's
-// notes are included with the guidance when the file exists. When the
-// session's memory is off, or when there is neither a project layer nor an
-// agent file, the block is empty and the prompt is unchanged.
+// project layer is included when it exists and the project is trusted,
+// labeled as the project's own and without the guidance: the agent does not
+// write that file, and the repository does not instruct the model until the
+// user trusts it. The agent's notes are included with the guidance when the
+// file exists. When the session's memory is off, or when there is neither a
+// project layer nor an agent file, the block is empty and the prompt is
+// unchanged.
 func (m *memorySession) mainBlock() string {
 	if !m.enabled() {
 		return ""
@@ -123,9 +132,11 @@ func (m *memorySession) mainBlock() string {
 
 	var parts []string
 
-	if text, ok, err := memory.ProjectFileText(m.workDir); err == nil && ok {
-		if index := memory.Index(text); index != "" {
-			parts = append(parts, projectMemoryHeader+"\n\n"+index)
+	if m.trusted {
+		if text, ok, err := memory.ProjectFileText(m.workDir); err == nil && ok {
+			if index := memory.Index(text); index != "" {
+				parts = append(parts, projectMemoryHeader+"\n\n"+index)
+			}
 		}
 	}
 
