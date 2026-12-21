@@ -46,6 +46,12 @@ type PermissionsInfo struct {
 	// ReviewerModel is the model the reviewer answers with. Empty means
 	// the session model.
 	ReviewerModel string
+
+	// SandboxLevel is the OS sandbox level of the shell tool: read-only,
+	// workspace-write or full. SandboxCapability says how the platform
+	// enforces it, including the degraded Windows mode.
+	SandboxLevel      string
+	SandboxCapability string
 }
 
 // permissionsState is what the modal of the permissions shows.
@@ -121,6 +127,13 @@ func (m *model) permissionsBox(width int) []string {
 	}
 	content = append(content, m.theme.dim.Render(truncateEnd(
 		"mode: "+stripControlSequences(mode), contentWidth)))
+	if state.info.SandboxLevel != "" {
+		sandboxLine := "sandbox: " + stripControlSequences(state.info.SandboxLevel)
+		if capability := stripControlSequences(state.info.SandboxCapability); capability != "" {
+			sandboxLine += " (" + capability + ")"
+		}
+		content = append(content, m.theme.dim.Render(truncateEnd(sandboxLine, contentWidth)))
+	}
 	content = append(content, "")
 
 	body := []string{m.theme.boxTitle.Render(truncateEnd("Global rules", contentWidth))}

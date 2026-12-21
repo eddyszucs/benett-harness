@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/eddyszucs/benett-harness/internal/memory"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -17,6 +18,7 @@ type toolOptions struct {
 	workDir       string
 	shellEnvAllow []string
 	shellEnv      map[string]string
+	sandbox       *sandbox.Sandbox
 	snapshot      func(paths []string) error
 	memory        *memory.Store
 	memoryKey     string
@@ -80,6 +82,14 @@ func WithMemory(store *memory.Store, key string, enabled func() bool) Option {
 func WithMemoryAgent(agent string) Option {
 	return func(opts *toolOptions) {
 		opts.memoryAgent = agent
+	}
+}
+
+// WithSandbox gives the shell tool the operating-system sandbox its commands
+// run in. A nil sandbox leaves commands unwrapped, as at the full level.
+func WithSandbox(sb *sandbox.Sandbox) Option {
+	return func(opts *toolOptions) {
+		opts.sandbox = sb
 	}
 }
 

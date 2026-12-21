@@ -169,6 +169,12 @@ func RunDoctorChecks(ctx context.Context, paths config.Paths, opts DoctorOptions
 		for _, warning := range cfg.ProjectWarnings {
 			add(tui.DoctorWarn, "config", warning)
 		}
+		if sb, sbErr := resolveSandbox(cfg, paths.WorkDir); sbErr != nil {
+			add(tui.DoctorFail, "sandbox", sbErr.Error())
+		} else {
+			level, capability := sandboxDescription(sb)
+			add(tui.DoctorOK, "sandbox", fmt.Sprintf("%s (%s)", level, capability))
+		}
 		for _, name := range sortedProviderNames(cfg.Providers) {
 			pc := cfg.Providers[name]
 			checks = append(checks, providerKeyCheck(name, pc))

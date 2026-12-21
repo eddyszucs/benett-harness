@@ -2244,6 +2244,15 @@ func (m *model) statusLine(width int) string {
 		head = append(head, "mode "+mode)
 	}
 
+	// The OS sandbox fences the shell commands even when they are
+	// approved. The segment is shown whenever the fence is on (the full
+	// level is the absence of a fence, so it has nothing to show), and it
+	// says "(degraded)" on Windows where the restricted token strips
+	// privileges but does not fence the filesystem or the network.
+	if sandboxLevel := m.sandboxSegment(); sandboxLevel != "" {
+		head = append(head, sandboxLevel)
+	}
+
 	// The profile says which configuration is active: the same binary can
 	// run with different models and modes under different profiles.
 	if m.profile != "" {
@@ -2331,6 +2340,24 @@ func (m *model) sessionCost() (float64, bool) {
 		return 0, false
 	}
 	return m.sessionCostFn()
+}
+
+// sandboxSegment returns the status-bar segment of the OS sandbox, or ""
+// when the session runs at the full level or without a sandbox.
+func (m *model) sandboxSegment() string {
+	if m.permissionsFn == nil {
+		return ""
+	}
+	info := m.permissionsFn()
+	level := stripControlSequences(info.SandboxLevel)
+	if level == "" || level == "full" {
+		return ""
+	}
+	segment := "sandbox:" + level
+	if strings.Contains(info.SandboxCapability, "degraded") {
+		segment += " (degraded)"
+	}
+	return segment
 }
 
 // autoReviewEnabled reports whether "approve for me" is on for the session.

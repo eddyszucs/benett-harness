@@ -175,6 +175,13 @@ benett-harness/
 │   │   ├── shell.go            # the platform shell, in one place
 │   │   ├── shell_unix.go
 │   │   └── shell_windows.go    # cmd.exe, with the command line built by hand
+│   ├── sandbox/                # the OS fence around shell commands
+│   │   ├── sandbox.go          # Level, Config, Resolve, Wrap/Release, capability
+│   │   ├── seatbelt.go         # the macOS Seatbelt profile builder
+│   │   ├── sandbox_linux.go    # Landlock ruleset, hidden __sandbox launcher
+│   │   ├── sandbox_darwin.go   # sandbox-exec -p prefix
+│   │   ├── sandbox_windows.go  # restricted token (degraded)
+│   │   └── sandbox_other.go    # loud refusal on unsupported platforms
 │   └── prompt/
 │       ├── prompt.go           # package doc, the Prompt type
 │       ├── template.go         # template rendering, user replacement
@@ -227,7 +234,10 @@ benett-harness/
 - `app` is the only package that knows every other package. It builds the
   object graph and hands the pieces to `tui` through parameters, so `tui`
   never imports `app` and no cycle can form.
-- `cmd/benett` imports only `app`.
+- `sandbox` imports only the standard library and `golang.org/x/sys`; `tools`
+  and `app` use it, and `config` uses its level parser.
+- `cmd/benett` imports `app` and `sandbox`: `sandbox.Main` handles the hidden
+  `__sandbox` launcher subcommand before any flag is parsed.
 
 ---
 
@@ -711,6 +721,101 @@ understand a backslash. A command line that quotes a path would run with the
 backslashes in it. The whole line is wrapped in a pair of quotes, because the
 interpreter strips the outer quotes of the text that follows `/c` and runs
 what is left.
+
+### OS-level shell sandbox
+
+`internal/sandbox` is a second fence inside the permission layer. The
+permission layer decides whether the model may run a command; the sandbox
+limits the command the operating system runs, even after approval and across
+command chains. The `shell` tool (foreground and background) wraps its
+`*exec.Cmd` with `WithSandbox`; hooks, MCP servers and user scripts are out of
+scope and run as before.
+
+```go
+type Level string
+const (
+    LevelReadOnly       Level = "read-only"
+    LevelWorkspaceWrite Level = "workspace-write"
+    LevelFull           Level = "full"
+)
+
+type Config struct{ Level Level; Network bool; Writable []string }
+
+func Resolve(cfg Config, workDir string) (*Sandbox, error)
+func (s *Sandbox) Wrap(cmd *exec.Cmd) error
+func (s *Sandbox) Release(cmd *exec.Cmd)
+func (s *Sandbox) Capability() string
+func Main(args []string) bool // hidden __sandbox launcher (Linux)
+```
+
+The levels and the defaults:
+
+- `read-only`: only the temp directory is writable.
+- `workspace-write` (the default): the working directory, the configured
+  `sandbox.writable` directories, the temp directory and `GOCACHE` from the
+  environment when set. The harness never shells out to `go env` at startup.
+- `full`: the explicit escape hatch; `Resolve` still validates the request,
+  `buildTools` passes no sandbox and the shell command is untouched.
+- The network is off at every level below `full` unless `sandbox.network` is
+  true. Reads stay unrestricted; the temp directory is always writable, the
+  one hole of `read-only`.
+- `Resolve` validates the level, requires the working directory to exist,
+  cleans and deduplicates the writable set (relative entries resolve against
+  the working directory), and rejects control characters in paths because the
+  Seatbelt profile is line-oriented. A level the platform cannot enforce is
+  an error at session build, never a silent unsandboxed run.
+
+Per-platform mechanism, all behind the same `Wrap` seam:
+
+- **Linux (Landlock).** `Wrap` rewrites the prepared command to
+  `cmd.Path = <self executable>`, `cmd.Args = [self, "__sandbox", "--",
+  <original argv...>]`, and puts the rules JSON
+  (`{level, network, writable}`) in `BENNETT_SANDBOX_RULES`. `cmd/benett`
+  dispatches `sandbox.Main(os.Args)` before flag parsing. The launcher reads
+  the rules, probes the Landlock ABI with
+  `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`, creates
+  a ruleset handling the filesystem access bits the ABI knows (read/execute
+  allowed on `/`, all handled rights allowed beneath each writable directory),
+  sets the TCP bind/connect bits when the network is off, calls
+  `prctl(PR_SET_NO_NEW_PRIVS)`, restricts itself with
+  `landlock_restrict_self`, drops the rules variable from the environment and
+  `exec`s the original argv in place. Same PID, process group, stdio and
+  environment; a timeout kill still reaches the children. Any failure exits
+  `127` with a message on stderr and never runs the payload. A non-full level
+  needs Landlock ABI 1; network-off needs ABI 4 (Linux 6.7+) because the TCP
+  rules arrived there, and a kernel below either requirement fails the build.
+- **macOS (Seatbelt).** `Wrap` prefixes the command with `sandbox-exec -p
+  <profile> -- <original argv...>`. The profile is `(version 1) (allow
+  default) (deny file-write*)` followed by `(allow file-write* (subpath
+  "<dir>"))` for each writable directory, and `(deny network*)` when the
+  network is off. Strings escape `\` and `"`; `Resolve` refuses newlines and
+  other control characters. A macOS without `sandbox-exec` fails the build.
+- **Windows (degraded).** `Wrap` creates a restricted copy of the process
+  token with `CreateRestrictedToken` and `DISABLE_MAX_PRIVILEGE` (opening the
+  token with `TOKEN_DUPLICATE|TOKEN_QUERY|TOKEN_ASSIGN_PRIMARY|
+  TOKEN_IMPERSONATE` so `CreateProcessAsUser` accepts it), sets
+  `cmd.SysProcAttr.Token`, and `Release` closes the token after `Start`. The
+  capability is reported as `windows: degraded (privilege strip only)`; a
+  token alone cannot fence same-user ACL writes or the network, so neither is
+  claimed in v1.
+- **Other platforms.** Any non-full level fails at `Resolve` with an explicit
+  unsupported-platform error; `full` is a no-op.
+
+Configuration: `sandbox.level`, `sandbox.network` (pointer, nil = off),
+`sandbox.writable`; the default is `workspace-write`. The merge takes level
+and writable list from the highest layer that sets them and the network
+pointer from the highest layer that sets it. An unknown level fails the load.
+`safeProjectConfig` strips the whole project `sandbox` block with a warning.
+`--sandbox` overrides the level in `app.Options` and `Build` applies it before
+the tools and the worktree isolator are built; an invalid level exits 2 in
+`cmd/benett` and fails `Build` for programmatic callers.
+
+Visibility: `Session.PermissionsInfo` carries `SandboxLevel` and
+`SandboxCapability`; the TUI status bar shows `sandbox:<level>` (with
+` (degraded)` when the capability says so) while the level is not `full`, the
+`/permissions` modal shows the same line with the capability, and the doctor
+check prints `sandbox: <level> (<capability>)` or a failure line when
+`Resolve` fails.
 
 ### Background commands
 

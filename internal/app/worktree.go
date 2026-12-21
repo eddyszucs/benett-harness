@@ -551,7 +551,10 @@ func (i *worktreeIsolator) Create(ctx context.Context, label string, parentMode 
 		return fail(err)
 	}
 
-	registry, shellTool := buildTools(i.cfg, resolver, nil)
+	registry, shellTool, _, err := buildTools(i.cfg, resolver, nil)
+	if err != nil {
+		return fail(err)
+	}
 
 	policy, err := buildPolicyAt(i.paths, parentMode, resolver, wt.Dir, i.cfg.Permissions, i.trustedProject, "")
 	if err != nil {

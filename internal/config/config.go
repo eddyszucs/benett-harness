@@ -32,6 +32,10 @@ type Config struct {
 	// Permissions holds the permission settings.
 	Permissions PermissionConfig `json:"permissions"`
 
+	// Sandbox holds the settings of the operating-system sandbox of the
+	// shell tool. It is a second fence inside the permission layer.
+	Sandbox SandboxConfig `json:"sandbox"`
+
 	// Agent holds the agent loop settings.
 	Agent AgentConfig `json:"agent"`
 
@@ -366,6 +370,28 @@ type PermissionConfig struct {
 	AutoReview AutoReviewConfig `json:"auto_review"`
 }
 
+// SandboxConfig holds the settings of the operating-system sandbox of the
+// shell tool.
+//
+// The section is a user setting: a project configuration cannot set it
+// before the project is trusted, because a level or a writable directory
+// from the repository could only widen the fence or break it.
+type SandboxConfig struct {
+	// Level is one of read-only, workspace-write or full. Empty means the
+	// default, workspace-write. "full" is the explicit escape hatch.
+	Level string `json:"level,omitempty"`
+
+	// Network allows outbound network access while the command runs in the
+	// sandbox. Nil means unset (off): the network is fenced by default.
+	Network *bool `json:"network,omitempty"`
+
+	// Writable are extra directories that may be written at the
+	// workspace-write level, beyond the working directory, the temp
+	// directory and GOCACHE. A relative path is resolved against the
+	// working directory.
+	Writable []string `json:"writable,omitempty"`
+}
+
 // AutoReviewConfig holds the "approve for me" auto-review settings.
 //
 // Enabled is a pointer on purpose: the zero value of the struct has to mean
@@ -506,6 +532,7 @@ func Default() Config {
 			},
 		},
 		Permissions: PermissionConfig{Mode: "default"},
+		Sandbox:     SandboxConfig{Level: "workspace-write"},
 		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
 		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
 		Web: WebConfig{
@@ -593,6 +620,18 @@ func (c Config) merge(other Config, from fileScope) Config {
 			merged[category] = policy
 		}
 		out.Permissions.AutoReview.Categories = merged
+	}
+	if other.Sandbox.Level != "" {
+		out.Sandbox.Level = other.Sandbox.Level
+	}
+	if other.Sandbox.Network != nil {
+		// The pointer lets a layer switch the network off as well as on;
+		// a nil value leaves the lower layer's choice.
+		network := *other.Sandbox.Network
+		out.Sandbox.Network = &network
+	}
+	if len(other.Sandbox.Writable) > 0 {
+		out.Sandbox.Writable = append([]string(nil), other.Sandbox.Writable...)
 	}
 	if other.Agent.MaxTurns != 0 {
 		out.Agent.MaxTurns = other.Agent.MaxTurns

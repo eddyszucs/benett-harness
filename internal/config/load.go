@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
 // Environment variables that override the configuration files.
@@ -148,7 +149,25 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	if err := validateUI(cfg.UI); err != nil {
 		return Config{}, fmt.Errorf("ui: %w", err)
 	}
+	if err := normalizeSandbox(&cfg.Sandbox); err != nil {
+		return Config{}, fmt.Errorf("sandbox: %w", err)
+	}
 	return cfg, nil
+}
+
+// normalizeSandbox validates the sandbox level and rewrites the "readonly"
+// alias to its canonical spelling. An unknown level fails the load loudly
+// instead of silently falling back to the default fence.
+func normalizeSandbox(cfg *SandboxConfig) error {
+	if cfg.Level == "" {
+		return nil
+	}
+	level, err := sandbox.ParseLevel(cfg.Level)
+	if err != nil {
+		return err
+	}
+	cfg.Level = string(level)
+	return nil
 }
 
 // validateUI checks the settings of the interface that the configuration
@@ -319,6 +338,14 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		// loosen its categories until the project is trusted; the whole
 		// block stays out of the merged configuration.
 		warnings = append(warnings, "the project auto-review settings are ignored until the project is trusted")
+	}
+
+	if project.Sandbox.Level != "" || project.Sandbox.Network != nil || len(project.Sandbox.Writable) > 0 {
+		// Sandbox settings can only widen the fence (a higher level, the
+		// network, extra writable directories) or break it (a level the
+		// machine cannot enforce). The whole block stays out until the
+		// project is trusted.
+		warnings = append(warnings, "the project sandbox settings are ignored until the project is trusted")
 	}
 
 	if len(project.Providers) > 0 {

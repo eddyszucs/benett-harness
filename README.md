@@ -42,8 +42,9 @@ What works today:
   `web_fetch`, `todo` and `plan`.
 - The permission model: four modes, a three-level allowlist, path confinement
   that resolves symlinks and Windows junctions, and a git-write guard. The
-  guard detects direct and common wrapped git invocations and asks the user;
-  it is a safety check, not a sandbox.
+  guard detects direct and common wrapped git invocations and asks the user.
+  The permission layer is an application-level decision; the shell tool also
+  runs inside an operating-system sandbox (see "OS-level shell sandbox").
 - Project instructions: `AGENTS.md` and `CLAUDE.md` are collected from the
   working directory upwards and injected into the system prompt.
 - Skills: a `SKILL.md` in `.benett/skills/<name>/` or in
@@ -126,6 +127,7 @@ session/UI correctness.
 | **Providers** | Anthropic Messages format (Claude, MiniMax M3) and OpenAI-compatible format (OpenRouter, gateways, local runtimes) |
 | **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
 | **Permissions** | Four modes, a three-level allowlist, an approval modal, path confinement, and a git-write guard |
+| **Sandbox** | OS-enforced fence for shell commands: read-only, workspace-write (default) or full, with a separate network switch; Landlock on Linux, Seatbelt on macOS, degraded privilege-strip token on Windows |
 | **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
 | **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool; `isolation: worktree` runs one in its own git checkout |
 | **Parallel agents** | `agent_spawn`, `agent_steer`, `agent_wait`, `agent_close` and `agent_list` run several subagents at once; `/agents` groups them by state (working, needs input, done, failed) to peek, steer and close; `/agent <name> <brief>` and `--agent <name> --print <brief>` dispatch one from the prompt or the command line |
@@ -1024,6 +1026,72 @@ The project `auto_review` block is ignored with a warning while the project
 is not trusted, like the project rules: approving calls without the user is
 power-expanding, so a repository may not switch it on.
 
+### OS-level shell sandbox
+
+The permission layer decides whether the model may run a shell command. The
+sandbox is a second fence inside it: a command that was approved still runs
+inside limits the operating system enforces, so a bad command cannot write
+outside its workspace or reach the network.
+
+Three levels, selected in the configuration or with `--sandbox`:
+
+| Level | Writable | Network | Notes |
+|---|---|---|---|
+| `read-only` | only the temp directory | off unless `sandbox.network` is true | the model may look, not touch the workspace |
+| `workspace-write` | the working directory, `sandbox.writable`, the temp directory and `GOCACHE` | off unless `sandbox.network` is true | the default |
+| `full` | everywhere | everywhere | explicit escape hatch; the command is not wrapped at all |
+
+`--sandbox` takes `readonly` (or `read-only`), `workspace-write` or `full`
+and overrides the configuration. The configuration section is:
+
+```json
+{
+  "sandbox": {
+    "level": "workspace-write",
+    "network": false,
+    "writable": ["../shared-libs"]
+  }
+}
+```
+
+A relative `writable` path is resolved against the working directory. `full`
+is never the default: with nothing configured the session runs at
+`workspace-write` with the network off. Named configuration profiles can
+bundle a `sandbox` section like any other setting — a dedicated profile can be
+the "what is writable and whether the network is on" preset. The `sandbox`
+section of a project configuration is ignored with a warning until the project
+is trusted, because a level, a network switch or a writable directory from a
+repository could only widen the fence or break it.
+
+What the fence covers, per platform:
+
+| Platform | Mechanism | Filesystem | Network | Status |
+|---|---|---|---|---|
+| Linux | Landlock ruleset, applied by a hidden launcher subcommand that re-executes the shell tool's binary and then replaces itself with the command | Landlock (ABI 1+) | Landlock TCP bind/connect rules (ABI 4+; Linux 6.7+) | enforced; needed capabilities are ABI 1+, and network-off needs ABI 4+ |
+| macOS | `sandbox-exec -p <profile>` with a Seatbelt profile | Seatbelt `file-write*` subpaths | Seatbelt `network*` | enforced; needs `sandbox-exec` |
+| Windows | restricted token (`CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE`) | **not fenced in v1** | **not fenced in v1** | **degraded** — privileges are stripped only; the level is still recorded and reported |
+
+A level below `full` that the machine cannot enforce fails the session build
+with an explicit error instead of silently running the command unsandboxed.
+On Linux the network switch uses Landlock's TCP rules, which do not cover UDP
+sockets or raw sockets. Reads stay unrestricted on every platform: the fence
+is about writes and the network. The temp directory is always writable, even
+at `read-only`; that is the one deliberate hole, so test tooling keeps
+working. Only the `GOCACHE` environment variable is added to the writable set
+when it is set — the harness does not run `go env` at startup.
+
+Hooks, MCP servers and the user's status-line and notification commands are
+**not** inside the sandbox. They are the user's own scripts and run as the
+previous shell did; only the `shell` tool of the model (foreground and
+background jobs) is fenced.
+
+The status bar shows `sandbox:<level>` while the fence is on (and
+`sandbox:<level> (degraded)` on Windows), `/permissions` shows the level and
+how the platform enforces it, and `benett doctor` reports a `sandbox` line,
+for example `sandbox: workspace-write (landlock abi 4)`,
+`sandbox: workspace-write (seatbelt)`, or
+`sandbox: workspace-write (windows: degraded (privilege strip only))`.
+
 ### Lifecycle hooks
 
 Hooks live in `~/.benett/hooks/hooks.json` (user),
@@ -1849,10 +1917,15 @@ Credentials never belong in this repository. benett reads them from the
 environment or from `~/.benett/config.json`, which lives outside the checkout.
 
 The shell runs with a filtered environment, and the MCP and hook children do
-not inherit credential-shaped variables. The shell can still read files the
-user can read, and a child process can read the user's home directory; this
-is risk reduction, not a sandbox. A project must be explicitly trusted before
-its hooks, MCP servers, plugins, skills, commands or agents can run.
+not inherit credential-shaped variables. The shell tool is additionally
+fenced by the operating-system sandbox (Landlock on Linux, Seatbelt on macOS;
+see "OS-level shell sandbox"), which limits writes and can switch the network
+off even for approved commands. That fence is not universal: it does not
+apply to hooks, MCP servers or user status-line/notification scripts, reads
+stay unrestricted, the temp directory is always writable, Windows is degraded
+(privilege strip only, with no filesystem or network fence in v1), and on
+Linux the network rules cover TCP only. A project must be explicitly trusted
+before its hooks, MCP servers, plugins, skills, commands or agents can run.
 
 Three layers keep credentials out of the published tree:
 

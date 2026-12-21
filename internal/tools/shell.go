@@ -19,6 +19,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/limit"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -40,6 +41,7 @@ type Shell struct {
 	workDir     string
 	envAllow    []string
 	envValues   map[string]string
+	sandbox     *sandbox.Sandbox
 
 	// mu guards the background job table.
 	mu sync.Mutex
@@ -77,6 +79,7 @@ func NewShell(timeout time.Duration, options ...Option) *Shell {
 		workDir:     opts.workDir,
 		envAllow:    opts.shellEnvAllow,
 		envValues:   opts.shellEnv,
+		sandbox:     opts.sandbox,
 		jobs:        map[string]*backgroundJob{},
 	}
 }
@@ -151,8 +154,19 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	out := limit.NewWriter(maxShellOutput)
 	cmd.Stdout = out
 	cmd.Stderr = out
+	if t.sandbox != nil {
+		if err := t.sandbox.Wrap(cmd); err != nil {
+			return "", fmt.Errorf("shell: sandbox: %w", err)
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		if t.sandbox != nil {
+			t.sandbox.Release(cmd)
+		}
 		return "", fmt.Errorf("shell: start %q: %w", command, err)
+	}
+	if t.sandbox != nil {
+		t.sandbox.Release(cmd)
 	}
 
 	done := make(chan error, 1)

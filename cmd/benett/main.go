@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/app"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
 const appName = "benett"
@@ -68,6 +69,13 @@ func (o *optionalString) IsBoolFlag() bool { return true }
 func (o *optionalString) TakesOptionalValue() bool { return true }
 
 func main() {
+	// The Linux sandbox launcher is a hidden subcommand of this binary:
+	// it applies the Landlock ruleset and replaces itself with the shell
+	// command. It is handled before the flag parser sees its arguments.
+	if sandbox.Main(os.Args) {
+		return
+	}
+
 	fs := flag.NewFlagSet(appName, flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "%s %s - a terminal-first AI coding agent harness\n\n", appName, version)
@@ -91,6 +99,7 @@ func main() {
 	agentName := fs.String("agent", "", "with --print, run this subagent on the task as its brief and print its result")
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
+	sandboxLevel := fs.String("sandbox", "", "OS sandbox for shell commands: readonly, workspace-write or full (default workspace-write)")
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
 	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
 	trustProject := fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents")
@@ -413,6 +422,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: unknown --format %q (want text or json)\n", appName, *format)
 		os.Exit(2)
 	}
+	if *sandboxLevel != "" {
+		if _, err := sandbox.ParseLevel(*sandboxLevel); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: --sandbox: %v\n", appName, err)
+			os.Exit(2)
+		}
+	}
 	if *format == "json" && task == "" {
 		fmt.Fprintf(os.Stderr, "%s: --format %s requires --print\n", appName, *format)
 		os.Exit(2)
@@ -427,6 +442,7 @@ func main() {
 		Agent:          *agentName,
 		Format:         *format,
 		PermissionMode: *permissionMode,
+		Sandbox:        *sandboxLevel,
 		Prompt:         *promptFile,
 		MCPEager:       *mcpEager,
 		TrustProject:   *trustProject,

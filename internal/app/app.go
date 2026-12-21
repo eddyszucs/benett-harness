@@ -33,6 +33,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/provider/anthropic"
 	"github.com/eddyszucs/benett-harness/internal/provider/openai"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
@@ -91,6 +92,11 @@ type Options struct {
 	// PermissionMode overrides the configured permission mode. It is one
 	// of default, acceptEdits, plan or bypass.
 	PermissionMode string
+
+	// Sandbox overrides the configured OS sandbox level of the shell tool:
+	// readonly (or read-only), workspace-write or full. Empty uses the
+	// configuration. Full is the explicit escape hatch from the fence.
+	Sandbox string
 
 	// Prompt is the file that replaces the built-in system prompt.
 	Prompt string
@@ -973,6 +979,12 @@ type Session struct {
 	// ThemeCustoms are the custom themes read from the user directory and,
 	// when the project is trusted, from the project directory.
 	ThemeCustoms map[string]tui.ThemeSpec
+
+	// sandboxLevel and sandboxCapability describe the OS sandbox of the
+	// shell tool of the session. The level is "full" when the session has
+	// no fence.
+	sandboxLevel      string
+	sandboxCapability string
 }
 
 // WorktreeReport returns what happened to the worktree of the session when
@@ -1079,6 +1091,17 @@ func Build(opts Options) (result *Session, err error) {
 	if opts.PermissionMode != "" {
 		cfg.Permissions.Mode = opts.PermissionMode
 	}
+	// The sandbox level is resolved after the flag override, before the
+	// tools and the worktree isolator are built, so every shell tool of
+	// the session (the main one and the isolated subagents) carries the
+	// same level.
+	if opts.Sandbox != "" {
+		level, parseErr := sandbox.ParseLevel(opts.Sandbox)
+		if parseErr != nil {
+			return nil, fmt.Errorf("--sandbox: %w", parseErr)
+		}
+		cfg.Sandbox.Level = string(level)
+	}
 
 	mode, err := permission.ParseMode(cfg.Permissions.Mode)
 	if err != nil {
@@ -1123,7 +1146,10 @@ func Build(opts Options) (result *Session, err error) {
 		return snapshotHook(paths)
 	}
 
-	registry, shellTool := buildTools(cfg, resolver, snapshot)
+	registry, shellTool, sandboxEnv, err := buildTools(cfg, resolver, snapshot)
+	if err != nil {
+		return nil, err
+	}
 	policy, err := buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
@@ -1582,48 +1608,52 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	sandboxLevel, sandboxCapability := sandboxDescription(sandboxEnv)
+
 	return &Session{
-		Loop:            loop,
-		Provider:        prov,
-		providers:       providers,
-		Tools:           registry,
-		Shell:           shellTool,
-		Skills:          skillRegistry,
-		Commands:        commandRegistry,
-		Subagents:       agentRegistry,
-		Plugins:         pluginSet,
-		Hooks:           hookExecutor,
-		hooksTrust:      hookTrust,
-		HookWarnings:    hookWarnings,
-		MCP:             mcpManager,
-		MCPWarnings:     mcpWarnings,
-		Permission:      policy,
-		Todos:           taskList,
-		Factories:       factoryEngine,
-		Scheduler:       scheduler,
-		Mode:            func() string { return string(policy.Mode()) },
-		PlanApprover:    planApprover,
-		Warnings:        warnings,
-		SystemPrompt:    systemPrompt.Text(),
-		ModelName:       modelName,
-		ContextWindow:   contextWindow,
-		MaxTurns:        cfg.Agent.MaxTurns,
-		Model:           cfg.Model,
-		WorkDir:         paths.WorkDir,
-		Branch:          environment.Branch,
-		Config:          cfg,
-		Paths:           paths,
-		ProjectTrusted:  opts.TrustedProject,
-		SessionID:       sessionID,
-		Version:         opts.Version,
-		Store:           store,
-		Transcript:      transcript,
-		writer:          writer,
-		checkpointer:    checkpointer,
-		memory:          sessionMemory,
-		worktree:        opts.worktree,
-		worktreeManager: opts.worktreeManager,
-		ThemeCustoms:    themeCustoms,
+		Loop:              loop,
+		Provider:          prov,
+		providers:         providers,
+		Tools:             registry,
+		Shell:             shellTool,
+		Skills:            skillRegistry,
+		Commands:          commandRegistry,
+		Subagents:         agentRegistry,
+		Plugins:           pluginSet,
+		Hooks:             hookExecutor,
+		hooksTrust:        hookTrust,
+		HookWarnings:      hookWarnings,
+		MCP:               mcpManager,
+		MCPWarnings:       mcpWarnings,
+		Permission:        policy,
+		Todos:             taskList,
+		Factories:         factoryEngine,
+		Scheduler:         scheduler,
+		Mode:              func() string { return string(policy.Mode()) },
+		PlanApprover:      planApprover,
+		Warnings:          warnings,
+		SystemPrompt:      systemPrompt.Text(),
+		ModelName:         modelName,
+		ContextWindow:     contextWindow,
+		MaxTurns:          cfg.Agent.MaxTurns,
+		Model:             cfg.Model,
+		WorkDir:           paths.WorkDir,
+		Branch:            environment.Branch,
+		Config:            cfg,
+		Paths:             paths,
+		ProjectTrusted:    opts.TrustedProject,
+		SessionID:         sessionID,
+		Version:           opts.Version,
+		Store:             store,
+		Transcript:        transcript,
+		writer:            writer,
+		checkpointer:      checkpointer,
+		memory:            sessionMemory,
+		worktree:          opts.worktree,
+		worktreeManager:   opts.worktreeManager,
+		ThemeCustoms:      themeCustoms,
+		sandboxLevel:      sandboxLevel,
+		sandboxCapability: sandboxCapability,
 	}, nil
 }
 
@@ -1824,16 +1854,31 @@ func providerNameOf(model string) string {
 // The web tools are registered here as well: the fetch is always there, and
 // the search of the harness is there when a key is configured and the
 // provider of the session does not search on its own servers.
-func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error) (*tools.Registry, *tools.Shell) {
+func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error) (*tools.Registry, *tools.Shell, *sandbox.Sandbox, error) {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
 	}
 	workDir := resolver.Root()
 
+	// The OS sandbox is resolved here and fails the build when this
+	// machine cannot enforce the configured level: a session must not run
+	// a command unsandboxed when a fence was asked for.
+	sandboxEnv, err := resolveSandbox(cfg, workDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	shellOptions := []tools.Option{
+		tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv),
+		tools.WithWorkDir(workDir),
+	}
+	if sandboxEnv != nil {
+		shellOptions = append(shellOptions, tools.WithSandbox(sandboxEnv))
+	}
+
 	// The background tools read and stop the jobs of this shell tool, so
 	// they share its job table.
-	shell := tools.NewShell(timeout, tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv), tools.WithWorkDir(workDir))
+	shell := tools.NewShell(timeout, shellOptions...)
 
 	// Every file tool resolves a relative path against the working
 	// directory of the session it was built for, so a session running in
@@ -1857,7 +1902,7 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(p
 		),
 	)
 
-	return registry, shell
+	return registry, shell, sandboxEnv, nil
 }
 
 // fetchTimeout is how long a fetch of the session may take.

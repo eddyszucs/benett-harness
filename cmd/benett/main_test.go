@@ -516,6 +516,11 @@ func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
 			args:    []string{"--agent", "reviewer", "review the code"},
 			wantErr: "--agent requires --print",
 		},
+		{
+			name:    "a sandbox level that does not exist",
+			args:    []string{"--sandbox", "wide-open", "--print", "hello"},
+			wantErr: "unknown sandbox level",
+		},
 	}
 
 	for _, tt := range tests {
