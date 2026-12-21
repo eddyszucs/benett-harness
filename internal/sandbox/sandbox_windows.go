@@ -29,13 +29,21 @@ var (
 	procCreateRestrictedToken = advapi32.NewProc("CreateRestrictedToken")
 )
 
-// probePlatform reports the Windows sandbox as available in degraded mode.
+// probePlatform checks that the Windows sandbox can enforce the requested
+// level.
 //
 // A restricted token strips privileges but a token alone cannot fence
-// same-user ACL writes and it does not fence the network. The level is still
-// recorded and reported so the session says what it asked for and what it
-// got.
+// same-user ACL writes and it does not fence the network. Only workspace-write
+// is accepted, reported as degraded: the level is recorded and the capability
+// says what it got (stripped privileges, writes outside the workspace and
+// network access not fenced). Read-only is an error because the platform
+// cannot enforce it, and the session fails to build rather than run without
+// the fence it asked for.
 func probePlatform(level Level, network bool) (string, *platformState, error) {
+	if level == LevelReadOnly {
+		return "", nil, errors.New(
+			"the Windows sandbox cannot enforce the read-only level (a restricted token does not fence filesystem writes); pass --sandbox full to run without a sandbox")
+	}
 	return "windows: degraded (privilege strip only)", &platformState{}, nil
 }
 

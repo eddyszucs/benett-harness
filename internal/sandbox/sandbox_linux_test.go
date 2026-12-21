@@ -47,6 +47,50 @@ func resolveLinux(t *testing.T, cfg Config, workDir string) *Sandbox {
 	return sb
 }
 
+// TestProbeABI checks the required Landlock ABI per level and network switch.
+func TestProbeABI(t *testing.T) {
+	tests := []struct {
+		name    string
+		level   Level
+		network bool
+		abi     int
+		wantErr string
+	}{
+		{name: "abi 0 rejects read-only", level: LevelReadOnly, network: true, abi: 0, wantErr: "does not provide"},
+		{name: "abi 0 rejects workspace-write", level: LevelWorkspaceWrite, network: true, abi: 0, wantErr: "does not provide"},
+		{name: "abi 1 rejects read-only", level: LevelReadOnly, network: true, abi: 1, wantErr: "ABI 1"},
+		{name: "abi 1 rejects workspace-write", level: LevelWorkspaceWrite, network: true, abi: 1, wantErr: "ABI 1"},
+		{name: "abi 2 rejects read-only", level: LevelReadOnly, network: true, abi: 2, wantErr: "ABI 2"},
+		{name: "abi 2 rejects workspace-write", level: LevelWorkspaceWrite, network: true, abi: 2, wantErr: "ABI 2"},
+		{name: "abi 3 accepts read-only", level: LevelReadOnly, network: true, abi: 3},
+		{name: "abi 3 accepts workspace-write", level: LevelWorkspaceWrite, network: true, abi: 3},
+		{name: "abi 3 rejects read-only network-off", level: LevelReadOnly, network: false, abi: 3, wantErr: "network is off"},
+		{name: "abi 3 rejects workspace-write network-off", level: LevelWorkspaceWrite, network: false, abi: 3, wantErr: "network is off"},
+		{name: "abi 4 accepts read-only network-off", level: LevelReadOnly, network: false, abi: 4},
+		{name: "abi 4 accepts workspace-write network-off", level: LevelWorkspaceWrite, network: false, abi: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := probeABI(tt.level, tt.network, tt.abi)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("probeABI(%q, %t, %d) = %v, want nil", tt.level, tt.network, tt.abi, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("probeABI(%q, %t, %d) = nil, want an error", tt.level, tt.network, tt.abi)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), "--sandbox full") {
+				t.Errorf("error = %q, want a suggestion to pass --sandbox full", err)
+			}
+		})
+	}
+}
+
 // runSandboxed runs one /bin/sh command through Wrap and returns its combined
 // output. The sandbox rules are applied by the launcher in the child.
 func runSandboxed(t *testing.T, sb *Sandbox, dir, command string) (string, error) {
