@@ -19,6 +19,10 @@ coverage.*
 # The public equivalent is CONTRIBUTING.md.
 /AGENTS.md
 
+# --- Private research documents ---
+# Feature-gap research notes (e.g. other harnesses vs benett). Local only.
+/documents/
+
 # --- Private work orders and development scripts ---
 # The architecture document is published: it is the documentation of the
 # project for the contributors. The rest of the planning and the development
