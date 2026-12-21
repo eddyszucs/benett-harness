@@ -155,4 +155,13 @@ func redactEvent(ev *Event) {
 		}
 		ev.Metadata = &metadata
 	}
+
+	if ev.PermissionReview != nil {
+		review := *ev.PermissionReview
+		review.Tool = Redact(review.Tool)
+		review.Category = Redact(review.Category)
+		review.Outcome = Redact(review.Outcome)
+		review.Reason = Redact(review.Reason)
+		ev.PermissionReview = &review
+	}
 }

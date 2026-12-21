@@ -442,6 +442,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Redo:             sess.Redo,
 		RewindTo:         sess.RewindTo,
 		Diff:             sess.Diff,
+		ApproveLast:      sess.ApproveLast,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
@@ -1247,6 +1248,7 @@ func Build(opts Options) (result *Session, err error) {
 		WorkDir:             paths.WorkDir,
 		Factories:           factoryEngine,
 		Checkpointer:        checkpointer,
+		AutoReview:          autoReviewOptions(cfg.Permissions.AutoReview),
 	})
 
 	// The task tool is registered after the loop is built, because the

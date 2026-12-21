@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
@@ -254,6 +256,12 @@ type Options struct {
 	// refuses even in bypass mode, and an ask asks even when the session
 	// already approved the same call.
 	AgentRules []permission.OrderedRule
+
+	// AutoReview is the resolved "approve for me" configuration: a
+	// reviewer agent that decides mode-default prompts on the user's
+	// behalf. A nil value, or one that is disabled, leaves the loop
+	// unchanged: every prompt goes to the human approver.
+	AutoReview *AutoReviewConfig
 }
 
 // Loop runs requests against a model.
@@ -272,6 +280,14 @@ type Loop struct {
 	factories  *factories.Engine
 	delegated  bool
 	agentRules []permission.OrderedRule
+
+	// autoReview is the "approve for me" configuration; reviewTimeout caps
+	// one reviewer call. deniedMu guards lastAutoDenied, the last call
+	// the auto-review subsystem refused, which /approve-last may override.
+	autoReview     *AutoReviewConfig
+	reviewTimeout  time.Duration
+	deniedMu       sync.Mutex
+	lastAutoDenied *permission.ToolCall
 
 	// checkpointer receives the turn boundaries and userTurns is the
 	// number of user prompts the session has had so far. The count is
@@ -352,6 +368,8 @@ func New(opts Options) *Loop {
 		factories:        opts.Factories,
 		delegated:        opts.Delegated,
 		agentRules:       append([]permission.OrderedRule(nil), opts.AgentRules...),
+		autoReview:       opts.AutoReview,
+		reviewTimeout:    autoReviewTimeout,
 		checkpointer:     opts.Checkpointer,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
@@ -1075,6 +1093,19 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	// nothing, and a third party may not turn that into a refusal.
 	if decision == permission.Allow && request.Note != "" && !l.bypass() {
 		decision = permission.Prompt
+	}
+
+	// "Approve for me": only a mode-default prompt with no plugin ask
+	// pending can be handed to the auto-review subsystem. A git guard
+	// prompt, an ordered ask, a session rule and every other reason are
+	// not the mode default and never reach it — a git write always
+	// prompts a human (AGENTS.md §9), and auto-review replaces the modes
+	// and nothing else.
+	if decision == permission.Prompt && reason == permission.ReasonModeDefault &&
+		request.Note == "" && l.autoReviewActive() {
+		if result, handled := l.autoReviewPrompt(ctx, call, toolCall); handled {
+			return result, nil
+		}
 	}
 
 	if decision != permission.Prompt {

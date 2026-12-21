@@ -85,6 +85,17 @@ const (
 	// hidden tail of the conversation becomes live again and the files
 	// restore from the redo checkpoint the rewind captured.
 	EventRewindRedo EventType = "rewind_redo"
+
+	// EventPermissionReview records a decision of the auto-review
+	// subsystem ("approve for me"): the tool that was asked about, its
+	// category, whether the reviewer allowed, denied or escalated it,
+	// and why.
+	//
+	// The record is the audit trail of the feature. It is adjacent to
+	// the conversation, not part of it: the model never sees it, a
+	// resume ignores it, the summary counts do not move, and the live
+	// fold keeps it.
+	EventPermissionReview EventType = "permission_review"
 )
 
 // The scopes of a rewind: what a rollback touches.
@@ -137,6 +148,27 @@ type Event struct {
 
 	// Rewind carries the details of a rewind or of a redo.
 	Rewind *RewindInfo `json:"rewind,omitempty"`
+
+	// PermissionReview carries the audit record of an auto-review
+	// decision.
+	PermissionReview *PermReviewInfo `json:"permission_review,omitempty"`
+}
+
+// PermReviewInfo is the payload of a permission_review event.
+type PermReviewInfo struct {
+	// Tool is the tool the permission question was about.
+	Tool string `json:"tool"`
+
+	// Category is the auto-review category of the call.
+	Category string `json:"category"`
+
+	// Outcome is what the auto-review subsystem decided: "allowed",
+	// "denied" or "escalated" (the human decides).
+	Outcome string `json:"outcome"`
+
+	// Reason is why: the category policy that decided it or the
+	// reviewer's one-sentence reason.
+	Reason string `json:"reason"`
 }
 
 // RewindInfo is the payload of a rewind or a redo event.

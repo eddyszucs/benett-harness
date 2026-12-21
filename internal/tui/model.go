@@ -186,6 +186,12 @@ type Options struct {
 	// It may be nil, and then /diff says it is not available.
 	Diff func(scope DiffScope) (*DiffView, error)
 
+	// ApproveLast overrides the last auto-review denial: the call is
+	// approved for this session and the tool it names is returned, so
+	// the user can ask benett to retry it. It may be nil, and then
+	// /approve-last says it is not available.
+	ApproveLast func(ctx context.Context) (string, error)
+
 	// Memory returns the long-term memory of the session for the /memory
 	// modal: the file path, its content and whether memory is on. It is
 	// implemented by the composition root.
@@ -294,6 +300,9 @@ type OpenedSession struct {
 
 	// Diff reads what a scope of the session's working directory changed.
 	Diff func(scope DiffScope) (*DiffView, error)
+
+	// ApproveLast overrides the last auto-review denial of the session.
+	ApproveLast func(ctx context.Context) (string, error)
 
 	// Memory returns the long-term memory of the session for /memory.
 	Memory func() MemoryState
@@ -1231,6 +1240,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parsePermissionsCommand(text) {
 		return m.openPermissions()
 	}
+	// /approve-last overrides the last auto-review denial for the session
+	// and never becomes a turn either.
+	if parseApproveLastCommand(text) {
+		return m.runApproveLast()
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1425,7 +1439,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "approve-last"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1435,7 +1449,7 @@ func (m *model) skillHint(width int) []string {
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
 			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
-			skill.Name == "permissions" {
+			skill.Name == "permissions" || skill.Name == "approve-last" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1512,6 +1526,12 @@ func (m *model) statusLine(width int) string {
 		head = append(head, "profile "+stripControlSequences(m.profile))
 	}
 
+	// Auto-review approves mode-default prompts without asking: the user
+	// has to see that the session is doing that.
+	if m.autoReviewEnabled() {
+		head = append(head, "auto-review")
+	}
+
 	// The optional parts go from the least important to the most
 	// important, because they are dropped from the end when the
 	// terminal is too narrow: the measurement of the context and the
@@ -1569,6 +1589,14 @@ func (m *model) mode() string {
 		return ""
 	}
 	return m.modeFn()
+}
+
+// autoReviewEnabled reports whether "approve for me" is on for the session.
+func (m *model) autoReviewEnabled() bool {
+	if m.permissionsFn == nil {
+		return false
+	}
+	return m.permissionsFn().AutoReviewEnabled
 }
 
 // statusText joins the parts of the status bar.
@@ -1638,7 +1666,10 @@ func (m *model) helpBox(width int) []string {
 			m.theme.dim.Render("view, switch off or wipe the notes the agent keeps between sessions for this project"))
 	content = append(content,
 		m.theme.accent.Render("/permissions")+"  "+
-			m.theme.dim.Render("show the permission mode, the ordered rules and the allowlist counts"))
+			m.theme.dim.Render("show the permission mode, the ordered rules, the allowlist counts and the auto-review policy"))
+	content = append(content,
+		m.theme.accent.Render("/approve-last")+"  "+
+			m.theme.dim.Render("override the last auto-review denial for this session, then ask benett to retry it"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

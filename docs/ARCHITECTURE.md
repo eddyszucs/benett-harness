@@ -70,6 +70,7 @@ benett-harness/
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
 │   │   ├── side.go             # /btw: a side question outside the conversation
+│   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
 │   │   ├── subagent.go         # subagent runner (in-process)
 │   │   └── hooks.go            # the hooks around the calls of the model
@@ -99,6 +100,7 @@ benett-harness/
 │   │   ├── manager.go          # the policy, the decisions, the mode
 │   │   ├── allowlist.go        # read/write permissions.json
 │   │   ├── rules.go            # ordered allow/ask/deny rules, globs, per-agent rules
+│   │   ├── category.go         # auto-review categories and policies
 │   │   ├── shellsplit.go       # split a shell command on its separators
 │   │   ├── scope.go            # what a rule may be scoped to, per tool
 │   │   ├── gitguard.go         # the git write guard
@@ -798,6 +800,51 @@ the refusal message (`permission denied: write_file (agent rule "deny
 write_file")`) and in `ToolCall.Rule` so the approval modal shows the
 deciding rule. `/permissions` renders the mode, the global rules in order
 and the allowlist counts in a read-only modal.
+
+### Auto-review ("approve for me")
+
+Auto-review is a layer in the agent loop, not a change to the decision
+order of the policy. The loop hands a prompt to the reviewer only when it
+is `Prompt` with reason `permission.ReasonModeDefault`, no plugin ask is
+pending, and the loop has a resolved `agent.AutoReviewConfig` with
+`Enabled`. A git guard prompt, an ordered ask, a session refusal, plan
+mode and bypass mode are never the mode default and never reach it — the
+git write guard always prompts a human (AGENTS.md §9).
+
+`permission.CategoryOf` maps a call to `shell` (`shell`, `shell_output`,
+`shell_stop`), `write` (edit tools and `memory_write` inside the working
+directory), `external` (a write whose lexical target is outside it),
+`mcp` (a name with `/`), `web` (`web_fetch`, `web_search`) or `other`.
+The policy of a category is `allow`, `deny`, `ask` or `review`; every
+category defaults to `review`. The configuration is
+`permissions.auto_review` (`enabled` is a tri-state pointer so a layer can
+switch the feature on or off; `categories` merge per key; an unknown
+category or policy fails the load; an untrusted project's block is
+stripped with a warning).
+
+On `review` the loop makes one direct `Provider.Complete` call with no
+sink, no tools and no conversation: the system prompt is the written
+reviewer policy, the user message is JSON carrying the tool, category,
+redacted and capped arguments and the working directory, and the answer
+must be one JSON object `{"decision":"allow|deny|ask","reason":"..."}`.
+The reviewer model is the session model unless `reviewer_model` names
+another model of the same provider; an unresolvable model is an error.
+The call has a 30 s timeout and its usage counts toward the session spend
+without moving the measured context (like `/btw`). Any error, timeout,
+`ask` verdict or unparsable answer escalates to the human approval modal.
+
+Every auto-review decision appends a `permission_review` event with the
+tool, category, outcome (`allowed`, `denied`, `escalated`) and reason.
+The event is redacted, ignored by resume and the summary counts, kept by
+the live fold and the export. If the audit append fails on an allow path
+the allow is not taken and the prompt escalates to the human; a denial
+stands without the audit because refusing is the safe direction. The last
+denied call is remembered on the loop, and `Loop.ApproveLast` (the TUI
+command `/approve-last`) records a session approval for it
+(`permission.Remember` with `ScopeSession`) and clears it, so retrying the
+call runs it without a second prompt. `/permissions` shows the enabled
+state, the effective category policies and the reviewer model, and the
+status bar shows `auto-review` while the feature is on.
 
 ### Allowlist format
 

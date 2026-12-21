@@ -139,7 +139,28 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	if _, err := permission.ParseOrderedRulesConfig(cfg.Permissions.Rules); err != nil {
 		return Config{}, fmt.Errorf("permission rules: %w", err)
 	}
+	// The auto-review categories are validated on the final merged
+	// configuration, like the rules: an unknown category or policy fails
+	// the load loudly instead of silently doing nothing.
+	if err := validateAutoReview(cfg.Permissions.AutoReview); err != nil {
+		return Config{}, fmt.Errorf("permissions auto_review: %w", err)
+	}
 	return cfg, nil
+}
+
+// validateAutoReview checks the category policies of the configuration.
+func validateAutoReview(cfg AutoReviewConfig) error {
+	for category, policy := range cfg.Categories {
+		if !permission.ValidAutoReviewCategory(category) {
+			return fmt.Errorf("unknown category %q (want one of %s)",
+				category, strings.Join(permission.AutoReviewCategories(), ", "))
+		}
+		if !permission.ValidAutoReviewPolicy(policy) {
+			return fmt.Errorf("category %q: unknown policy %q (want allow, deny, ask or review)",
+				category, policy)
+		}
+	}
+	return nil
 }
 
 // selectProfile resolves the profile name for a run and validates every
@@ -271,6 +292,15 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		// merged configuration until the project is trusted, and the
 		// warning says so.
 		warnings = append(warnings, "the project permission rules are ignored until the project is trusted")
+	}
+	if project.Permissions.AutoReview.Enabled != nil ||
+		project.Permissions.AutoReview.ReviewerModel != "" ||
+		len(project.Permissions.AutoReview.Categories) > 0 {
+		// Auto-review is power-expanding: it approves calls without the
+		// user. A project may not enable it, point it at a model or
+		// loosen its categories until the project is trusted; the whole
+		// block stays out of the merged configuration.
+		warnings = append(warnings, "the project auto-review settings are ignored until the project is trusted")
 	}
 
 	if len(project.Providers) > 0 {

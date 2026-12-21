@@ -687,8 +687,93 @@ the deciding reason (`rule "deny write_file"`, `agent rule "ask shell(git *)"`,
 `git guard`, `mode default`, ...), a refusal to the model names the reason
 in parentheses, and the approval modal shows the deciding rule above its
 keys. `/permissions` opens a read-only modal with the current mode, the
-global rules numbered in order and the allow/deny entry counts of the
-allowlists; it is allowed while a request is running.
+global rules numbered in order, the allow/deny entry counts of the
+allowlists and the auto-review section; it is allowed while a request is
+running.
+
+### Auto-review ("approve for me")
+
+Auto-review routes the routine mode-default permission prompts to a
+reviewer agent instead of interrupting you. The reviewer applies a written
+security policy and answers `allow`, `deny` or `ask`; it is opt-in and off
+by default:
+
+```json
+{
+  "permissions": {
+    "auto_review": {
+      "enabled": true,
+      "reviewer_model": "minimax/MiniMax-M3.1-Flash",
+      "categories": {
+        "shell": "review",
+        "write": "ask",
+        "mcp": "allow",
+        "web": "review",
+        "external": "ask",
+        "other": "review"
+      }
+    }
+  }
+}
+```
+
+Each category has one policy: `allow` (approve without asking), `deny`
+(refuse), `ask` (leave it to the human) or `review` (send it to the
+reviewer). Categories group the tools by what a review cares about:
+
+| Category | Tools | Default |
+|---|---|---|
+| `shell` | `shell`, `shell_output`, `shell_stop` (git writes excepted) | `review` |
+| `write` | `write_file`, `edit_file`, `apply_patch`, `memory_write` inside the project | `review` |
+| `external` | a write whose lexical target is outside the working directory | `review` |
+| `mcp` | every tool of an MCP server (`server/tool`) | `review` |
+| `web` | `web_fetch`, `web_search` | `review` |
+| `other` | any tool not covered above | `review` |
+
+An unknown category or policy fails the configuration load loudly. The
+reviewer model may be another model of the session's provider; empty means
+the session model. `reviewer_model` is resolved like a skill's model
+override: another provider is refused, and the failure escalates the call
+to you. Each reviewer call is a direct completion with no tools, so it
+spends tokens like a side question; `/permissions` shows the effective
+policy and the status bar carries an `auto-review` segment while it is on.
+
+**Fail-closed.** Auto-review only ever replaces a mode-default prompt. A
+category left unset defaults to `review`; the reviewer is told to answer
+`ask` when unsure; an `ask` verdict, a reviewer error or timeout, and a
+malformed or non-JSON answer all fall through to the human approval modal.
+An allow whose audit event cannot be written is not taken; it escalates to
+the human too. A denial whose audit event cannot be written still stands,
+because refusing is the safe direction.
+
+**What auto-review never touches.** Git write operations always prompt a
+human (the `git guard` prompt is not a mode-default prompt, so auto-review
+never approves or refuses one). An `ask` ordered rule, a session refusal,
+a pending plugin ask, plan mode and bypass mode are not replaced either:
+only the mode default is. The auto-review subsystem lives in the agent
+loop, on top of the permission layer, and does not change the
+`Decision`-order of the policy.
+
+**Audit.** Every auto-review decision appends a `permission_review` event
+to the transcript: the tool, the category, the outcome (`allowed`,
+`denied` or `escalated`) and the reason (the category policy or the
+reviewer's one-sentence reason). The event is redacted like the rest of
+the transcript, survives a rewind, is kept by the export, and is ignored
+by resume and the session summary counts. A call whose category policy is
+`ask` is not audited there: the human decided it normally.
+
+**The last word is yours.** When auto-review denies a call, `/approve-last`
+approves that call for the session and clears the denial, so asking benett
+to retry it runs without a second question:
+
+```
+/approve-last
+# approved shell for this session (auto-review denial overridden) — ask benett to retry it
+```
+
+The project `auto_review` block is ignored with a warning while the project
+is not trusted, like the project rules: approving calls without the user is
+power-expanding, so a repository may not switch it on.
 
 ### Session tabs
 

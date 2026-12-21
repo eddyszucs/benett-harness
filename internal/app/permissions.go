@@ -16,6 +16,8 @@ func (s *Session) PermissionsInfo() tui.PermissionsInfo {
 	if s.Mode != nil {
 		info.Mode = s.Mode()
 	}
+	info.AutoReviewEnabled, info.ReviewerModel, info.AutoReviewCategories =
+		resolveAutoReview(s.Config.Permissions.AutoReview)
 	policy, ok := s.Permission.(*permission.Policy)
 	if !ok || policy == nil {
 		return info

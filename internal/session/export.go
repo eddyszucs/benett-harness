@@ -268,6 +268,14 @@ func (e *Export) Markdown() string {
 				name = ev.Skill.Name
 			}
 			b.WriteString("\n*Skill invoked: " + singleLineText(name) + "*\n")
+		case EventPermissionReview:
+			if ev.PermissionReview != nil {
+				fmt.Fprintf(&b, "\n*Auto-review: %s %s (%s) — %s*\n",
+					singleLineText(ev.PermissionReview.Outcome),
+					singleLineText(ev.PermissionReview.Tool),
+					singleLineText(ev.PermissionReview.Category),
+					singleLineText(ev.PermissionReview.Reason))
+			}
 		}
 	}
 

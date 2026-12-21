@@ -47,6 +47,8 @@ type tab struct {
 	// last turn changed. It is read-only, so /diff is allowed while the
 	// tab runs.
 	diffFn func(scope DiffScope) (*DiffView, error)
+	// approveLastFn overrides the last auto-review denial of the tab.
+	approveLastFn func(ctx context.Context) (string, error)
 	// memoryFn reads the long-term memory of the session for /memory;
 	// toggleMemoryFn switches it off or on and wipeMemoryFn deletes the
 	// memory file of the session.
@@ -138,6 +140,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		redoFn:         opts.Redo,
 		rewindToFn:     opts.RewindTo,
 		diffFn:         opts.Diff,
+		approveLastFn:  opts.ApproveLast,
 		memoryFn:       opts.Memory,
 		toggleMemoryFn: opts.ToggleMemory,
 		wipeMemoryFn:   opts.WipeMemory,
@@ -189,6 +192,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		redoFn:         opened.Redo,
 		rewindToFn:     opened.RewindTo,
 		diffFn:         opened.Diff,
+		approveLastFn:  opened.ApproveLast,
 		memoryFn:       opened.Memory,
 		toggleMemoryFn: opened.ToggleMemory,
 		wipeMemoryFn:   opened.WipeMemory,

@@ -10,6 +10,14 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
+// ReasonModeDefault is the reason DecideWithReason reports when no earlier
+// check decided the call and the mode default did.
+//
+// The agent loop matches on it to find the prompt "approve for me" may
+// replace: auto-review only ever sees a mode-default prompt, never the git
+// guard, a rule ask or a pending plugin ask.
+const ReasonModeDefault = "mode default"
+
 // readOnlyTools never mutate anything, so they are auto-approved in every
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
@@ -285,7 +293,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 		return Allow, "allowlist allow"
 	}
 
-	return p.modeDefault(mode, call), "mode default"
+	return p.modeDefault(mode, call), ReasonModeDefault
 }
 
 // Rules returns the global ordered rules of the policy.

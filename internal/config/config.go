@@ -232,6 +232,34 @@ type PermissionConfig struct {
 	// is loaded; malformed rules fail the load loudly, and the rules of
 	// an untrusted project are ignored until the project is trusted.
 	Rules []string `json:"rules"`
+
+	// AutoReview holds the "approve for me" settings: a reviewer agent
+	// that applies a written security policy to the mode-default prompts
+	// and answers allow, deny or ask on the user's behalf.
+	AutoReview AutoReviewConfig `json:"auto_review"`
+}
+
+// AutoReviewConfig holds the "approve for me" auto-review settings.
+//
+// Enabled is a pointer on purpose: the zero value of the struct has to mean
+// "unset", not "false". Auto-review is off by default, so a plain bool could
+// not tell a lower layer that switched it on from a higher layer that simply
+// said nothing. With a pointer, nil means unset (off) and a non-nil value
+// wins in the merge — a layer can switch the feature on and a later layer
+// can switch it off again.
+type AutoReviewConfig struct {
+	// Enabled switches auto-review on or off. Nil means unset and off.
+	Enabled *bool `json:"enabled"`
+
+	// ReviewerModel is the model the reviewer answers with, as
+	// "provider/model" or a bare model name of the session's provider.
+	// Empty means the session model.
+	ReviewerModel string `json:"reviewer_model,omitempty"`
+
+	// Categories maps a category (shell, write, mcp, web, external,
+	// other) to its policy: allow, deny, ask or review. A category that
+	// is not named defaults to review.
+	Categories map[string]string `json:"categories,omitempty"`
 }
 
 // AgentConfig holds the agent loop settings.
@@ -416,6 +444,28 @@ func (c Config) merge(other Config, from fileScope) Config {
 		// like the list of switched-off plugins, a merge would make the
 		// order of the two lists depend on which layer spoke last.
 		out.Permissions.Rules = append([]string(nil), other.Permissions.Rules...)
+	}
+	if other.Permissions.AutoReview.Enabled != nil {
+		// The pointer is what lets an overlay switch auto-review on as
+		// well as off; a nil value leaves the lower layer's choice.
+		enabled := *other.Permissions.AutoReview.Enabled
+		out.Permissions.AutoReview.Enabled = &enabled
+	}
+	if other.Permissions.AutoReview.ReviewerModel != "" {
+		out.Permissions.AutoReview.ReviewerModel = other.Permissions.AutoReview.ReviewerModel
+	}
+	if len(other.Permissions.AutoReview.Categories) > 0 {
+		// The categories merge per key, like the provider map: a layer
+		// that names one category must not erase the others.
+		merged := make(map[string]string,
+			len(out.Permissions.AutoReview.Categories)+len(other.Permissions.AutoReview.Categories))
+		for category, policy := range out.Permissions.AutoReview.Categories {
+			merged[category] = policy
+		}
+		for category, policy := range other.Permissions.AutoReview.Categories {
+			merged[category] = policy
+		}
+		out.Permissions.AutoReview.Categories = merged
 	}
 	if other.Agent.MaxTurns != 0 {
 		out.Agent.MaxTurns = other.Agent.MaxTurns

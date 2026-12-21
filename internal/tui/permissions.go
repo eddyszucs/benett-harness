@@ -34,6 +34,18 @@ type PermissionsInfo struct {
 	// across the allowlists of the session.
 	AllowRules int
 	DenyRules  int
+
+	// AutoReviewEnabled reports whether "approve for me" is on for the
+	// session.
+	AutoReviewEnabled bool
+
+	// AutoReviewCategories is the effective policy of every auto-review
+	// category, defaults included.
+	AutoReviewCategories map[string]string
+
+	// ReviewerModel is the model the reviewer answers with. Empty means
+	// the session model.
+	ReviewerModel string
 }
 
 // permissionsState is what the modal of the permissions shows.
@@ -123,6 +135,26 @@ func (m *model) permissionsBox(width int) []string {
 	body = append(body, "")
 	body = append(body, m.theme.dim.Render(truncateEnd(
 		fmt.Sprintf("allowlist: %d allow, %d deny", state.info.AllowRules, state.info.DenyRules), contentWidth)))
+	body = append(body, "")
+	body = append(body, m.theme.boxTitle.Render(truncateEnd("Auto-review", contentWidth)))
+	enabled := "off"
+	if state.info.AutoReviewEnabled {
+		enabled = "on"
+	}
+	body = append(body, m.theme.dim.Render(truncateEnd("enabled: "+enabled, contentWidth)))
+	reviewer := stripControlSequences(state.info.ReviewerModel)
+	if reviewer == "" {
+		reviewer = "session model"
+	}
+	body = append(body, m.theme.dim.Render(truncateEnd("reviewer: "+reviewer, contentWidth)))
+	for _, category := range permission.AutoReviewCategories() {
+		policy := state.info.AutoReviewCategories[category]
+		if policy == "" {
+			policy = permission.AutoReviewReview
+		}
+		line := fmt.Sprintf("  %s: %s", category, stripControlSequences(policy))
+		body = append(body, m.theme.assistant.Render(truncateEnd(line, contentWidth)))
+	}
 
 	bodyHeight := m.permissionsBodyHeight()
 	if bodyHeight > len(body) {
