@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,15 @@ func TestHelperServer(t *testing.T) {
 		os.Exit(1)
 	case "legacy":
 		serveLegacy()
+	case "cwd":
+		// The server reports its working directory as a log line, which
+		// is where the transport keeps what is not a message.
+		wd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stdout, wd)
 	default:
 		serveModern()
 	}
@@ -174,6 +184,45 @@ func helperServer(t *testing.T, era string) Server {
 		Command: os.Args[0],
 		Args:    []string{"-test.run=TestHelperServer"},
 		Env:     map[string]string{envHelper: era},
+	}
+}
+
+// TestStdioTransportRunsTheServerInItsDir checks that a server with a
+// working directory of its own starts in it, not in the directory the
+// harness process happens to be in.
+func TestStdioTransportRunsTheServerInItsDir(t *testing.T) {
+	dir := t.TempDir()
+	server := helperServer(t, "cwd")
+	server.Dir = dir
+
+	transport, err := newStdioTransport(server)
+	if err != nil {
+		t.Fatalf("newStdioTransport: %v", err)
+	}
+	defer transport.close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	var logs []string
+	for time.Now().Before(deadline) {
+		logs = transport.logs()
+		if len(logs) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(logs) == 0 {
+		t.Fatal("the server reported no working directory")
+	}
+	got := strings.TrimSpace(logs[0])
+	want := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		want = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(got); err == nil {
+		got = resolved
+	}
+	if !strings.EqualFold(got, want) {
+		t.Errorf("the working directory of the server = %q, want %q", got, want)
 	}
 }
 

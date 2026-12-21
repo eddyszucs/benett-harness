@@ -33,6 +33,13 @@ type Server struct {
 	// Command is the program of a stdio server.
 	Command string
 
+	// Dir is the working directory of a stdio server. It is not read
+	// from the configuration file: the composition root sets it to the
+	// working directory of the session, because a server is started
+	// lazily and the process may have been moved into another tab's
+	// directory by the time it starts.
+	Dir string `json:"-"`
+
 	// Args are the arguments of the command.
 	Args []string
 

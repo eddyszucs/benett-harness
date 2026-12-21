@@ -223,8 +223,7 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 // reported the tool result as an error; an error says that the call could
 // not be made.
 func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
-	serverName, toolName, ok := strings.Cut(name, "/")
-	if !ok || serverName == "" || toolName == "" {
+	if !strings.Contains(name, "/") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
 		return "", false, fmt.Errorf("the MCP tool %q is not named server/tool", name)
 	}
 	if err := m.Start(ctx); err != nil {
@@ -232,22 +231,51 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 	}
 
 	m.mu.Lock()
-	var target *session
-	for _, s := range m.sessions {
-		if s.server.Name == serverName {
-			target = s
-			break
-		}
-	}
+	target, toolName := resolveTool(m.sessions, name)
 	m.mu.Unlock()
 
 	if target == nil {
+		serverName, _, _ := strings.Cut(name, "/")
+		for _, configured := range m.servers {
+			if strings.HasPrefix(name, configured.Name+"/") && len(configured.Name) > len(serverName) {
+				serverName = configured.Name
+			}
+		}
 		return "", false, fmt.Errorf("the MCP server %q is not running", serverName)
 	}
 	if !target.toolNames[toolName] {
-		return "", false, fmt.Errorf("the MCP server %q has no tool %q", serverName, toolName)
+		return "", false, fmt.Errorf("the MCP server %q has no tool %q", target.server.Name, toolName)
 	}
 	return target.client.callTool(ctx, toolName, args)
+}
+
+// resolveTool finds the running server and the tool of a "server/tool" name.
+//
+// A plugin server is named "<plugin>/<server>", so its tools are called
+// "<plugin>/<server>/<tool>": the longest server name whose "<name>/" prefix
+// matches the call wins, and the rest is the tool. Without a matching
+// server it returns nil.
+func resolveTool(sessions []*session, name string) (*session, string) {
+	var target *session
+	toolName := ""
+	for _, s := range sessions {
+		prefix := s.server.Name + "/"
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		candidate := strings.TrimPrefix(name, prefix)
+		if candidate == "" {
+			continue
+		}
+		if target == nil || len(s.server.Name) > len(target.server.Name) {
+			target = s
+			toolName = candidate
+		}
+	}
+	if target == nil {
+		return nil, ""
+	}
+	return target, toolName
 }
 
 // failure returns the error of a server that did not come up.
@@ -316,8 +344,10 @@ func notAuthenticatedError(server Server) error {
 //
 // A server without a stored sign-in sends no bearer token; when the server
 // declares an oauth block and has no static Authorization header to fall
-// back on, the error tells the user to authenticate. A token that is about
-// to expire is refreshed first.
+// back on, the error tells the user to authenticate. A stored token issued
+// for another server URL, or before tokens were bound to a URL, is refused
+// with the sign-in command instead of being sent. A token that is about to
+// expire is refreshed first.
 func tokenSource(store *TokenStore, server Server) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		ts, err := store.Load(server.Name)
@@ -329,6 +359,9 @@ func tokenSource(store *TokenStore, server Server) func(ctx context.Context) (st
 				return "", nil
 			}
 			return "", err
+		}
+		if ts.ServerURL == "" || ts.ServerURL != server.URL {
+			return "", tokenServerError(server, ts)
 		}
 		if ts.AccessToken == "" {
 			if server.OAuth != nil && !staticAuthorization(server) {
@@ -354,7 +387,8 @@ func tokenSource(store *TokenStore, server Server) func(ctx context.Context) (st
 //
 // It returns "" and no error when the server has no stored sign-in and no
 // oauth block: a plain HTTP server with a static header or no header keeps
-// the 401 it answered.
+// the 401 it answered. A token issued for another server URL (or unbound)
+// is refused instead of refreshed.
 func refreshTokenSource(store *TokenStore, server Server) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		ts, err := store.Load(server.Name)
@@ -366,6 +400,9 @@ func refreshTokenSource(store *TokenStore, server Server) func(ctx context.Conte
 				return "", nil
 			}
 			return "", err
+		}
+		if ts.ServerURL == "" || ts.ServerURL != server.URL {
+			return "", tokenServerError(server, ts)
 		}
 		if ts.RefreshToken == "" {
 			if server.OAuth == nil {

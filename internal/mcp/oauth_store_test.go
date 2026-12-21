@@ -23,6 +23,7 @@ func TestTokenStoreRoundTrip(t *testing.T) {
 		ClientID:      "client-id",
 		ClientSecret:  "client-secret-value",
 		TokenEndpoint: "https://auth.example/token",
+		ServerURL:     "https://docs.example/mcp",
 	}
 	if err := store.Save("docs", want); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -35,7 +36,8 @@ func TestTokenStoreRoundTrip(t *testing.T) {
 	if got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken ||
 		!got.ExpiresAt.Equal(want.ExpiresAt) || got.Scope != want.Scope ||
 		got.ClientID != want.ClientID || got.ClientSecret != want.ClientSecret ||
-		got.TokenType != want.TokenType || got.TokenEndpoint != want.TokenEndpoint {
+		got.TokenType != want.TokenType || got.TokenEndpoint != want.TokenEndpoint ||
+		got.ServerURL != want.ServerURL {
 		t.Errorf("Load = %+v, want %+v", got, want)
 	}
 
@@ -94,30 +96,106 @@ func TestTokenStoreNamesStayInTheDirectory(t *testing.T) {
 			if err := ValidateServerName(name); err == nil {
 				t.Errorf("ValidateServerName(%q) = nil, want an error", name)
 			}
-			if err := store.Save(name, TokenSet{AccessToken: "x"}); err == nil {
-				t.Errorf("Save(%q) succeeded", name)
+			if err := store.Save(name, TokenSet{AccessToken: "x"}); err != nil {
+				t.Fatalf("Save(%q): %v", name, err)
 			}
-			if _, err := store.Load(name); err == nil {
-				t.Errorf("Load(%q) succeeded", name)
+			got, err := store.Load(name)
+			if err != nil {
+				t.Fatalf("Load(%q): %v", name, err)
 			}
-			if err := store.Delete(name); err == nil {
-				t.Errorf("Delete(%q) succeeded", name)
+			if got.AccessToken != "x" {
+				t.Errorf("Load(%q) = %+v, want the saved token", name, got)
+			}
+			if err := store.Delete(name); err != nil {
+				t.Fatalf("Delete(%q): %v", name, err)
+			}
+			if _, err := store.Load(name); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("Load(%q) after Delete = %v, want os.ErrNotExist", name, err)
 			}
 		})
 	}
 
-	// Nothing escaped the directory.
-	if _, err := os.Stat(filepath.Join(parent, "evil.json")); !os.IsNotExist(err) {
-		t.Error("a token file was written outside the token directory")
+	// Nothing escaped the directory: every file is safely named inside it.
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "..json")); !os.IsNotExist(err) {
-		t.Error("a token file was written for the special name ..")
+	if len(entries) != 1 || entries[0].Name() != "mcp-auth" || !entries[0].IsDir() {
+		t.Errorf("the parent directory holds %v, want only mcp-auth", entries)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("the token directory still holds %v after Delete", files)
+	}
+
+	// Saving two different names again writes encoded files directly in dir.
+	for _, name := range []string{"a/b", ".."} {
+		if err := store.Save(name, TokenSet{AccessToken: "x"}); err != nil {
+			t.Fatalf("Save(%q): %v", name, err)
+		}
+	}
+	files, err = os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Errorf("the token directory holds %v, want two files", files)
+	}
+	for _, entry := range files {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "x-") || !strings.HasSuffix(name, ".json") || len(name) != 2+32+len(".json") {
+			t.Errorf("the token file %q is not an encoded file name", name)
+		}
+	}
+
+	// A server whose name is a single file name still uses its own name.
+	if err := store.Save("docs", TokenSet{AccessToken: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "docs.json")); err != nil {
+		t.Errorf("the token file is not %s: %v", filepath.Join(dir, "docs.json"), err)
 	}
 
 	for _, name := range []string{"docs", "my.server-1_a"} {
 		if err := ValidateServerName(name); err != nil {
 			t.Errorf("ValidateServerName(%q) = %v, want nil", name, err)
 		}
+	}
+}
+
+func TestTokenStoreRoundTripsSpecialServerNames(t *testing.T) {
+	dir := t.TempDir()
+	store := NewTokenStore(dir)
+
+	for _, name := range []string{"my-plugin/files", "GitHub Copilot"} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := store.Load(name); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("Load(%q) before Save = %v, want os.ErrNotExist", name, err)
+			}
+			want := TokenSet{
+				AccessToken: "access-" + name,
+				ServerURL:   "https://example.com/mcp",
+			}
+			if err := store.Save(name, want); err != nil {
+				t.Fatalf("Save(%q): %v", name, err)
+			}
+			got, err := store.Load(name)
+			if err != nil {
+				t.Fatalf("Load(%q): %v", name, err)
+			}
+			if got.AccessToken != want.AccessToken || got.ServerURL != want.ServerURL {
+				t.Errorf("Load(%q) = %+v, want %+v", name, got, want)
+			}
+			if err := store.Delete(name); err != nil {
+				t.Fatalf("Delete(%q): %v", name, err)
+			}
+			if _, err := store.Load(name); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("Load(%q) after Delete = %v, want os.ErrNotExist", name, err)
+			}
+		})
 	}
 }
 

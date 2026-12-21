@@ -509,6 +509,9 @@ func TestAuthorizeCompletesTheLoopbackFlow(t *testing.T) {
 	if ts.TokenEndpoint != a.srv.URL+"/token" {
 		t.Errorf("TokenEndpoint = %q, want %q", ts.TokenEndpoint, a.srv.URL+"/token")
 	}
+	if ts.ServerURL != server.URL {
+		t.Errorf("ServerURL = %q, want %q", ts.ServerURL, server.URL)
+	}
 	if remaining := time.Until(ts.ExpiresAt); remaining < 50*time.Minute || remaining > 61*time.Minute {
 		t.Errorf("ExpiresAt = %v (in %v), want about an hour from now", ts.ExpiresAt, remaining)
 	}
@@ -519,6 +522,30 @@ func TestAuthorizeCompletesTheLoopbackFlow(t *testing.T) {
 	}
 	if stored.AccessToken != "access-1" || stored.RefreshToken != "refresh-1" {
 		t.Errorf("the stored token = %+v, want the issued token", stored)
+	}
+}
+
+func TestAuthorizeAcceptsAPluginServerName(t *testing.T) {
+	a := newTestAuthServer(t, nil)
+	store := NewTokenStore(t.TempDir())
+	server := Server{Name: "my-plugin/files", Type: "http", URL: a.srv.URL + "/mcp"}
+
+	ts, err := Authorize(context.Background(), store, server, AuthorizeOptions{
+		OpenBrowser: func(string) error { return errors.New("no browser here") },
+		PasteCode:   func(string) (string, error) { return "the-code", nil },
+	})
+	if err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	if ts.ServerURL != server.URL {
+		t.Errorf("ServerURL = %q, want %q", ts.ServerURL, server.URL)
+	}
+	stored, err := store.Load(server.Name)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if stored.AccessToken != ts.AccessToken || stored.ServerURL != server.URL {
+		t.Errorf("the stored token = %+v, want %+v", stored, ts)
 	}
 }
 
@@ -747,6 +774,7 @@ func TestRefreshRotatesAndPreservesTokens(t *testing.T) {
 		ClientSecret:  "secret-1",
 		TokenEndpoint: a.srv.URL + "/token",
 		Scope:         "mcp",
+		ServerURL:     server.URL,
 	}
 	if err := store.Save("docs", original); err != nil {
 		t.Fatal(err)
@@ -813,6 +841,7 @@ func TestRefreshFailureDoesNotEchoOrReplaceTheToken(t *testing.T) {
 		AccessToken:   "access-1",
 		RefreshToken:  "refresh-1",
 		TokenEndpoint: a.srv.URL + "/token",
+		ServerURL:     server.URL,
 	}
 	if err := store.Save("docs", original); err != nil {
 		t.Fatal(err)
@@ -845,6 +874,227 @@ func TestRefreshWithoutRefreshToken(t *testing.T) {
 	}
 }
 
+func TestRefreshConcurrentCallersPresentOneRefreshToken(t *testing.T) {
+	var mu sync.Mutex
+	refreshes := 0
+	a := newTestAuthServer(t, func(a *testAuthServer) {
+		a.tokenFn = func(url.Values) (int, string) {
+			mu.Lock()
+			refreshes++
+			mu.Unlock()
+			return http.StatusOK, `{"access_token":"access-2","refresh_token":"refresh-2","token_type":"Bearer","expires_in":3600}`
+		}
+	})
+	store := NewTokenStore(t.TempDir())
+	server := Server{Name: "docs", Type: "http", URL: a.srv.URL + "/mcp"}
+	original := TokenSet{
+		AccessToken:   "access-1",
+		RefreshToken:  "refresh-1",
+		TokenType:     "Bearer",
+		TokenEndpoint: a.srv.URL + "/token",
+		ServerURL:     server.URL,
+	}
+	if err := store.Save("docs", original); err != nil {
+		t.Fatal(err)
+	}
+
+	const callers = 2
+	type result struct {
+		ts  TokenSet
+		err error
+	}
+	results := make(chan result, callers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ts, err := Refresh(context.Background(), store, server, original)
+			results <- result{ts: ts, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	for res := range results {
+		if res.err != nil {
+			t.Errorf("Refresh: %v", res.err)
+			continue
+		}
+		if res.ts.AccessToken != "access-2" || res.ts.RefreshToken != "refresh-2" {
+			t.Errorf("Refresh = %+v, want the rotated token", res.ts)
+		}
+	}
+	mu.Lock()
+	got := refreshes
+	mu.Unlock()
+	if got != 1 {
+		t.Errorf("the token endpoint got %d refresh requests, want 1", got)
+	}
+	forms := a.tokenFormList()
+	if len(forms) != 1 || forms[0].Get("refresh_token") != "refresh-1" {
+		t.Errorf("the token forms = %v, want one exchange of refresh-1", forms)
+	}
+	stored, err := store.Load("docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AccessToken != "access-2" || stored.RefreshToken != "refresh-2" {
+		t.Errorf("the stored token = %+v, want the rotated one", stored)
+	}
+}
+
+func TestTokenSourceRefusesATokenOfAnotherServer(t *testing.T) {
+	tests := []struct {
+		name    string
+		stored  TokenSet
+		wantErr string
+	}{
+		{
+			name: "another server url",
+			stored: TokenSet{
+				AccessToken:  "secret-access",
+				RefreshToken: "secret-refresh",
+				ServerURL:    "https://a.example/mcp",
+			},
+			wantErr: "issued for a different server",
+		},
+		{
+			name: "legacy token without a server url",
+			stored: TokenSet{
+				AccessToken:  "secret-access",
+				RefreshToken: "secret-refresh",
+			},
+			wantErr: "not bound to a server URL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := NewTokenStore(t.TempDir())
+			if err := store.Save("docs", tt.stored); err != nil {
+				t.Fatal(err)
+			}
+			server := Server{Name: "docs", Type: "http", URL: "https://b.example/mcp"}
+			for _, source := range []func(context.Context) (string, error){
+				tokenSource(store, server),
+				refreshTokenSource(store, server),
+			} {
+				token, err := source(context.Background())
+				if err == nil {
+					t.Fatalf("the source returned the token %q, want a refusal", token)
+				}
+				if token != "" {
+					t.Errorf("the source returned the token %q with the error", token)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "benett mcp auth docs") {
+					t.Errorf("the error = %q, want %q and the sign-in command", err, tt.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPTransportDoesNotSendATokenBoundToAnotherServer(t *testing.T) {
+	requests := 0
+	url := httpTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	})
+	store := NewTokenStore(t.TempDir())
+	if err := store.Save("docs", TokenSet{
+		AccessToken: "secret-access",
+		ServerURL:   "https://a.example/mcp",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	server := Server{Name: "docs", Type: "http", URL: url}
+	manager := NewManager([]Server{server}, newTestRegistry(), nil)
+	manager.SetTokenStore(store)
+	tr, err := manager.transport(server)
+	if err != nil {
+		t.Fatalf("transport: %v", err)
+	}
+	if _, err := tr.request(context.Background(), httpTestRequest(methodToolsList, nil)); err == nil ||
+		!strings.Contains(err.Error(), "different server") {
+		t.Errorf("the request error = %v, want the binding refusal", err)
+	}
+	if requests != 0 {
+		t.Errorf("the server got %d requests, want none", requests)
+	}
+}
+
+func TestTokenSourceForAPluginServerWithoutSignInReturnsNoBearer(t *testing.T) {
+	store := NewTokenStore(t.TempDir())
+	for _, name := range []string{"my-plugin/files", "GitHub Copilot"} {
+		t.Run(name, func(t *testing.T) {
+			server := Server{Name: name, Type: "http", URL: "https://example.com/mcp"}
+			token, err := tokenSource(store, server)(context.Background())
+			if err != nil || token != "" {
+				t.Errorf("tokenSource = (%q, %v), want (\"\", nil)", token, err)
+			}
+			refresh, err := refreshTokenSource(store, server)(context.Background())
+			if err != nil || refresh != "" {
+				t.Errorf("refreshTokenSource = (%q, %v), want (\"\", nil)", refresh, err)
+			}
+		})
+	}
+}
+
+func TestOAuthEndpointsRefusePlaintextRemoteHosts(t *testing.T) {
+	ctx := context.Background()
+	if _, err := buildAuthorizeURL("http://auth.example/authorize", Server{}, "client",
+		"http://127.0.0.1:1/callback", "mcp", "state", "challenge"); err == nil {
+		t.Error("buildAuthorizeURL accepted a plaintext remote endpoint")
+	}
+	if _, err := postToken(ctx, &http.Client{}, "http://auth.example/token", url.Values{}); err == nil {
+		t.Error("postToken accepted a plaintext remote endpoint")
+	}
+	var tried []string
+	if _, ok := fetchDiscovery(ctx, &http.Client{}, "http://auth.example", &tried); ok {
+		t.Error("fetchDiscovery accepted a plaintext remote issuer")
+	}
+	if len(tried) == 0 || !strings.Contains(tried[0], "http://auth.example") {
+		t.Errorf("the tried URLs = %v, want the refused issuer", tried)
+	}
+}
+
+func TestValidOAuthURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "https remote", raw: "https://auth.example/token", want: true},
+		{name: "https remote with port", raw: "https://auth.example:8443/token", want: true},
+		{name: "http loopback ip", raw: "http://127.0.0.1:8080/token", want: true},
+		{name: "http loopback range", raw: "http://127.0.0.5/token", want: true},
+		{name: "http localhost", raw: "http://localhost:3000/token", want: true},
+		{name: "http localhost upper case", raw: "http://LOCALHOST/token", want: true},
+		{name: "http ipv6 loopback", raw: "http://[::1]:8080/token", want: true},
+		{name: "http remote", raw: "http://auth.example/token", want: false},
+		{name: "http private ip", raw: "http://10.0.0.5/token", want: false},
+		{name: "http public ip", raw: "http://8.8.8.8/token", want: false},
+		{name: "http localhost lookalike", raw: "http://localhost.evil.example/token", want: false},
+		{name: "another scheme", raw: "ftp://auth.example/token", want: false},
+		{name: "garbage", raw: "not a url", want: false},
+		{name: "empty", raw: "", want: false},
+		{name: "https without a host", raw: "https:///token", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validOAuthURL(tt.raw); got != tt.want {
+				t.Errorf("validOAuthURL(%q) = %v, want %v", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestManagerTokenSourceRefreshesBeforeExpiry(t *testing.T) {
 	a := newTestAuthServer(t, func(a *testAuthServer) {
 		a.tokenBody = `{"access_token":"fresh","expires_in":3600}`
@@ -856,6 +1106,7 @@ func TestManagerTokenSourceRefreshesBeforeExpiry(t *testing.T) {
 		RefreshToken:  "refresh-1",
 		ExpiresAt:     time.Now().Add(10 * time.Second),
 		TokenEndpoint: a.srv.URL + "/token",
+		ServerURL:     server.URL,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -912,7 +1163,7 @@ func TestManagerReportsAServerThatNeedsSignIn(t *testing.T) {
 }
 
 func TestHTTPTransportAuthorizationHeaderPrecedence(t *testing.T) {
-	run := func(t *testing.T, store *TokenStore) string {
+	run := func(t *testing.T, stored *TokenSet) string {
 		t.Helper()
 		var gotAuth string
 		url := httpTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -927,6 +1178,14 @@ func TestHTTPTransportAuthorizationHeaderPrecedence(t *testing.T) {
 			Headers: map[string]string{"Authorization": "Bearer static"},
 			OAuth:   &OAuthConfig{},
 		}
+		store := NewTokenStore(t.TempDir())
+		if stored != nil {
+			ts := *stored
+			ts.ServerURL = server.URL
+			if err := store.Save("docs", ts); err != nil {
+				t.Fatal(err)
+			}
+		}
 		manager := NewManager([]Server{server}, newTestRegistry(), nil)
 		manager.SetTokenStore(store)
 		tr, err := manager.transport(server)
@@ -940,21 +1199,17 @@ func TestHTTPTransportAuthorizationHeaderPrecedence(t *testing.T) {
 	}
 
 	t.Run("the static header is used without a stored token", func(t *testing.T) {
-		got := run(t, NewTokenStore(t.TempDir()))
+		got := run(t, nil)
 		if got != "Bearer static" {
 			t.Errorf("Authorization = %q, want the static header", got)
 		}
 	})
 
 	t.Run("the stored token wins over the static header", func(t *testing.T) {
-		store := NewTokenStore(t.TempDir())
-		if err := store.Save("docs", TokenSet{
+		got := run(t, &TokenSet{
 			AccessToken: "oauth-token",
 			ExpiresAt:   time.Now().Add(time.Hour),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		got := run(t, store)
+		})
 		if got != "Bearer oauth-token" {
 			t.Errorf("Authorization = %q, want the OAuth token", got)
 		}
