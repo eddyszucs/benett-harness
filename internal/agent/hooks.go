@@ -62,6 +62,11 @@ func (l *Loop) StartSession(ctx context.Context) {
 	if l.runner != nil {
 		l.runner.SetSessionContext(ctx)
 	}
+	// The scheduled loops of the session start with it: the jobs that
+	// were saved are loaded and the tick goroutine is armed.
+	if l.scheduler != nil {
+		l.scheduler.Start(ctx)
+	}
 	l.fire(ctx, hooks.EventSessionStart, provider.Content{}, "")
 }
 

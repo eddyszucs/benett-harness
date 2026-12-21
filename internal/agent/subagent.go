@@ -614,6 +614,19 @@ var childAgentTools = map[string]bool{
 	"agent_list":  true,
 }
 
+// childScheduleTools are the schedule tools a subagent never receives.
+//
+// The schedule belongs to the session: a child that could create a loop
+// would schedule prompts that fire into the conversation of the parent after
+// the child is gone. The tools are not in the registry of the child at all:
+// a tool that is absent cannot be called.
+var childScheduleTools = map[string]bool{
+	"loop_create":    true,
+	"loop_list":      true,
+	"loop_delete":    true,
+	"loop_mark_done": true,
+}
+
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
@@ -653,7 +666,7 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool)
 		if tool.Name() == taskToolName {
 			continue
 		}
-		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] {
+		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] || childScheduleTools[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {

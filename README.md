@@ -719,6 +719,109 @@ thread, so N children can raise several approval requests at once; the
 dashboard's **Needs input** group is how you see which one is waiting.
 Background agents are canceled when the session closes.
 
+### Scheduled and looped tasks
+
+A prompt can re-enter the session on its own: repeat on a fixed interval,
+run on a cron expression, fire once as a reminder, or repeat self-paced
+until the model decides the work it watches is done. Schedules are listed,
+counted in the status bar and cancellable at any time.
+
+**In scope: in-session scheduling.** Loops fire only while benett is open.
+Cloud or external triggers — an API call or a GitHub event starting a task
+while your laptop is closed — are a **separate product decision** and are
+out of scope for this feature; nothing here does that.
+
+**From the prompt.**
+
+```
+/loop 5m check whether the pipeline finished
+/loop check the deployment          self-paced: repeats every 10s until done
+/loop cron:*/5 ping the service     one-token expression; loop_create takes the full five fields
+/loop once 2026-12-21T15:04:05Z stretch
+/loop list                          opens the /loops modal
+/loop stop 3                        cancels loop 3
+/loops                              list the loops, inspect next run/runs/expiry, [d] deletes one
+```
+
+The first token of `/loop` is a Go duration of at least `5s` (an interval
+loop); `once <RFC3339>` is a one-shot reminder; `cron:<expr>` is a cron
+schedule whose expression must be a single token without spaces in this
+form; anything else is the prompt of a self-paced loop. The `/loops` modal
+shows each loop's id, kind, next run relative to now (`in 4m` / `overdue`),
+runs against its cap, expiry and the first line of its prompt; `up`/`down`
+select, `d` deletes and `esc` closes. The modal refreshes when it opens and
+after a delete. While at least one loop exists the status bar carries
+`loops <n>`.
+
+**Tools.** The model manages the same list with four tools. They are
+self-approved because they only change the session's schedule; every
+scheduled run itself goes through the normal permission checks and
+approver, so an unattended scheduled prompt can never approve a write on
+its own (an unanswered prompt is a refusal). A subagent never receives
+these tools: the schedule belongs to the session, and they are filtered out
+of a child's registry like the agent tools.
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `loop_create` | `kind`, `prompt`, `interval?`, `cron?`, `at?`, `max_runs?`, `expires_in?` | Schedule a loop; answers `created loop <id> (<kind>, next <RFC3339>)` |
+| `loop_list` | — | One line per loop: `<id> <kind> next=<RFC3339> runs=<n>/<max> <first line of prompt>` or `no scheduled loops` |
+| `loop_delete` | `id` | Cancel a loop; answers `deleted <id>` |
+| `loop_mark_done` | `id` | End a loop because its work is finished; answers `loop <id> marked done` |
+
+`kind` is `interval` (needs `interval`, a Go duration of at least 5s),
+`cron` (needs `cron`, five fields: minute hour day-of-month month
+day-of-week; `*`, `*/n`, `a`, `a-b`, `a-b/n`, comma lists; day-of-month and
+day-of-week follow the standard OR rule when both are restricted; 0-6 with
+0 Sunday and 7 also Sunday; no names or macros), `once` (needs `at`, RFC3339
+in the future) or `selfpaced` (repeats every 10s from the end of the last
+run until `loop_mark_done` deletes it).
+
+**Hard caps — a loop is a token-burning machine with your credentials
+attached.**
+
+- `interval` at least `5s`; a self-paced loop waits at least `10s` between
+  runs.
+- `max_runs` defaults to `100` and is at most `1000`; reaching it deletes
+  the loop and reports `loop <id> finished after N runs`. A one-shot
+  reminder has a cap of 1 and is deleted after it fires.
+- Every loop expires: `expires_in` defaults to and is capped at `30 days`
+  (720h); an expired loop is dropped with a notice on the next tick.
+  A one-shot reminder must fall within that window.
+- At most 100 loops per session; creating another is an error.
+- **Busy skip.** Only one turn runs on a session at a time. When a loop
+  falls due while the loop is busy (a user turn or another loop), the fire
+  is **skipped, not queued**: its next slot is computed and the session
+  notes `scheduled <id> skipped: session busy` once per skip streak. A
+  skipped one-shot reminder is dropped. Missed slots never pile up into a
+  burst or a bill.
+- A scheduled turn and a user turn never interleave: the loop holds one
+  busy flag for the whole turn, and whoever loses the race gets a `loop
+  busy` error (the user sees it as a failed run note; the scheduler treats
+  it as a skip).
+
+**Persistence and resume.** Jobs are saved by the scheduler, per session, in
+`~/.benett/schedules/<session-id>.json` (user directory, mode 0600 where
+the OS has POSIX permissions), written atomically on every create, delete
+and completed run. A resumed session loads its loops when it starts:
+expired loops are dropped with a count, one-shot reminders whose time
+passed while the session was closed are dropped (firing a stale reminder on
+resume is wrong), and interval/cron loops continue with their next run
+computed from now and their stride anchored, so no missed slots fire in a
+burst. Loop ids continue after the loaded ones. `Session.Close` stops the
+scheduler and waits for a scheduled run in flight. Loops do not fire while
+benett is closed.
+
+**Scheduled turns** are ordinary turns: the prompt reaches the loop prefixed
+`[scheduled <id>] `, appears in the transcript as a `user_message`, may
+call tools under the same permission rules (in `plan` mode a scheduled turn
+cannot write either), and its spend counts toward the session. A scheduled
+run is recorded whether it succeeds or fails; a failed run counts toward
+`max_runs` so an always-failing loop still reaches its cap.
+
+**Watch the spend.** Each firing is a full model turn with the tools of the
+session. Five-minute loops over a long session add up; the caps and the
+`/loops` view exist so the bill is never a surprise.
+
 ### Permission rules
 
 Besides the four modes and the three-level allowlist, a session can carry an

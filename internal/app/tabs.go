@@ -134,6 +134,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 	o.mu.Unlock()
 
 	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, o.ctx)
+	loopsFn, createLoopFn, deleteLoopFn := sessionLoopWiring(sess.Scheduler)
 	return &tui.OpenedSession{
 		Loop:            sess.Loop,
 		SessionID:       sess.SessionID,
@@ -167,6 +168,9 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		SteerAgent:      steerAgentFn,
 		CloseAgent:      closeAgentFn,
 		SpawnAgent:      spawnAgentFn,
+		Loops:           loopsFn,
+		CreateLoop:      createLoopFn,
+		DeleteLoop:      deleteLoopFn,
 		ModelList:       sess.ModelList,
 		SetModel:        sess.SetModel,
 		SetEffort:       sess.SetEffort,

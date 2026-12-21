@@ -130,6 +130,15 @@ func (p Paths) SnapshotsDir() string {
 	return filepath.Join(p.UserDir, "snapshots")
 }
 
+// SchedulesDir returns the directory holding the scheduled loops of the
+// sessions.
+//
+// The schedules live in the user directory beside the transcripts: they
+// are state of the session, and a repository should not carry them.
+func (p Paths) SchedulesDir() string {
+	return filepath.Join(p.UserDir, "schedules")
+}
+
 // PromptsDir returns the directory holding the prompts the user replaced.
 //
 // A file in this directory replaces a built-in prompt: system.md replaces

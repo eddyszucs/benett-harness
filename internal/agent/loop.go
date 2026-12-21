@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -292,6 +293,11 @@ type Options struct {
 	// behalf. A nil value, or one that is disabled, leaves the loop
 	// unchanged: every prompt goes to the human approver.
 	AutoReview *AutoReviewConfig
+
+	// Scheduler runs the scheduled and looped prompts of the session.
+	// The loop starts it in StartSession and stops it in
+	// CloseScheduler. It may be nil, and then nothing is scheduled.
+	Scheduler *Scheduler
 }
 
 // Loop runs requests against a model.
@@ -371,6 +377,16 @@ type Loop struct {
 
 	// usageWarned says the unmeasured-usage remark was already reported.
 	usageWarned bool
+
+	// scheduler runs the scheduled and looped prompts of the session. It
+	// may be nil, and then nothing is scheduled.
+	scheduler *Scheduler
+
+	// running guards the conversation: Run acquires it at entry and
+	// releases it at exit, and a second concurrent Run returns
+	// errLoopBusy. Only one turn at a time touches the messages, whoever
+	// started it — the user, the interface or the scheduler.
+	running atomic.Bool
 }
 
 // New returns a Loop.
@@ -433,6 +449,11 @@ func New(opts Options) *Loop {
 		minGrowth:        opts.ContextWindow / 10,
 		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
+		scheduler:        opts.Scheduler,
+	}
+
+	if l.scheduler != nil {
+		l.scheduler.attach(l)
 	}
 
 	for _, name := range opts.HiddenTools {
@@ -897,7 +918,27 @@ func (l *Loop) drainSteer() error {
 // skill is added to the end of the system prompt of the turn, so its
 // instructions are nearer than the instructions of the project and win over
 // them.
+//
+// Only one request runs on a loop at a time. The scheduler of the session
+// fires a scheduled prompt through the same Run, and a user prompt that
+// arrives while a scheduled run is in flight gets errLoopBusy: two turns
+// never interleave on the conversation.
 func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, error) {
+	if !l.running.CompareAndSwap(false, true) {
+		return nil, errLoopBusy
+	}
+	defer l.running.Store(false)
+	return l.run(ctx, prompt)
+}
+
+// Busy reports whether a turn is in flight on the loop.
+func (l *Loop) Busy() bool {
+	return l.running.Load()
+}
+
+// run executes one request. Only Run calls it, and Run holds the busy flag
+// for the whole turn.
+func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, error) {
 	if l.provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
 	}

@@ -83,6 +83,7 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		"memory_write", "memory_read",
 		"factory_step", "factory_show", "factory_brief",
 		"agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list",
+		"loop_create", "loop_list", "loop_delete", "loop_mark_done",
 	}
 	if got := session.Tools.Names(); !slices.Equal(got, wantTools) {
 		t.Errorf("tool names = %v, want %v", got, wantTools)

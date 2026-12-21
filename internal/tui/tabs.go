@@ -79,6 +79,11 @@ type tab struct {
 	steerAgentFn func(handle, message string) error
 	closeAgentFn func(handle string) error
 	spawnAgentFn func(agent, brief string) (string, error)
+	// loopsFn reads the scheduled loops of the tab for /loops, and
+	// createLoopFn and deleteLoopFn schedule and cancel one.
+	loopsFn      func() []LoopView
+	createLoopFn func(spec LoopSpec) (string, error)
+	deleteLoopFn func(id string) error
 	// modelListFn, setModelFn, setEffortFn, effortFn, connectFn and
 	// providersFn drive /models, /model, /effort and /connect.
 	modelListFn func() []ModelInfo
@@ -199,6 +204,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		steerAgentFn:   opts.SteerAgent,
 		closeAgentFn:   opts.CloseAgent,
 		spawnAgentFn:   opts.SpawnAgent,
+		loopsFn:        opts.Loops,
+		createLoopFn:   opts.CreateLoop,
+		deleteLoopFn:   opts.DeleteLoop,
 		modelListFn:    opts.ModelList,
 		setModelFn:     opts.SetModel,
 		setEffortFn:    opts.SetEffort,
@@ -274,6 +282,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		steerAgentFn:   opened.SteerAgent,
 		closeAgentFn:   opened.CloseAgent,
 		spawnAgentFn:   opened.SpawnAgent,
+		loopsFn:        opened.Loops,
+		createLoopFn:   opened.CreateLoop,
+		deleteLoopFn:   opened.DeleteLoop,
 		modelListFn:    opened.ModelList,
 		setModelFn:     opened.SetModel,
 		setEffortFn:    opened.SetEffort,

@@ -40,6 +40,10 @@ func TestTheBuiltinToolsDeclareTheirContract(t *testing.T) {
 		{name: "agent_wait", tool: NewAgentWait(nil)},
 		{name: "agent_close", tool: NewAgentClose(nil)},
 		{name: "agent_list", tool: NewAgentList(nil)},
+		{name: "loop_create", tool: NewLoopCreate(nil, nil)},
+		{name: "loop_list", tool: NewLoopList(nil)},
+		{name: "loop_delete", tool: NewLoopDelete(nil)},
+		{name: "loop_mark_done", tool: NewLoopMarkDone(nil)},
 	}
 
 	for _, tc := range cases {
@@ -110,6 +114,10 @@ func TestTheBuiltinToolsHaveDistinctNames(t *testing.T) {
 		NewAgentWait(nil),
 		NewAgentClose(nil),
 		NewAgentList(nil),
+		NewLoopCreate(nil, nil),
+		NewLoopList(nil),
+		NewLoopDelete(nil),
+		NewLoopMarkDone(nil),
 	}
 
 	seen := map[string]bool{}

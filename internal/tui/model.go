@@ -306,6 +306,17 @@ type Options struct {
 	// returns its handle. It may be nil.
 	SpawnAgent func(agent, brief string) (string, error)
 
+	// Loops returns the scheduled loops of the session for the /loops
+	// modal. It may be nil, and then /loops says it is not available.
+	Loops func() []LoopView
+
+	// CreateLoop schedules a loop asked for with /loop and returns its
+	// id. It may be nil.
+	CreateLoop func(spec LoopSpec) (string, error)
+
+	// DeleteLoop cancels a scheduled loop. It may be nil.
+	DeleteLoop func(id string) error
+
 	// ModelList returns the models of the session for the /models picker.
 	// It may be nil, and then /models says it is not available.
 	ModelList func() []ModelInfo
@@ -481,6 +492,15 @@ type OpenedSession struct {
 
 	// SpawnAgent starts a background agent for /agent.
 	SpawnAgent func(agent, brief string) (string, error)
+
+	// Loops returns the scheduled loops of the session for /loops.
+	Loops func() []LoopView
+
+	// CreateLoop schedules a loop asked for with /loop.
+	CreateLoop func(spec LoopSpec) (string, error)
+
+	// DeleteLoop cancels a scheduled loop.
+	DeleteLoop func(id string) error
 
 	// ModelList returns the models of the session for /models.
 	ModelList func() []ModelInfo
@@ -859,6 +879,9 @@ type model struct {
 	// agents is the modal of the background agent dashboard opened with
 	// /agents.
 	agents *agentsState
+
+	// loops is the modal of the scheduled loops opened with /loops.
+	loops *loopsState
 
 	// models is the modal of the model picker opened with /models or
 	// /model.
@@ -1468,6 +1491,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleAgentsKey(msg)
 	}
 
+	// The loops modal owns the keyboard while it is open.
+	if m.loops != nil {
+		return m.handleLoopsKey(msg)
+	}
+
 	// The model picker owns the keyboard while it is open.
 	if m.models != nil {
 		return m.handleModelsKey(msg)
@@ -1786,6 +1814,15 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if agentName, brief, ok := parseAgentCommand(text); ok {
 		return m.runAgent(agentName, brief)
 	}
+	// /loops opens the modal of the scheduled loops; /loop asks for a
+	// scheduled or looped prompt or cancels one. None of them becomes a
+	// turn.
+	if parseLoopsCommand(text) {
+		return m.openLoops()
+	}
+	if cmd, ok := parseLoopCommand(text); ok {
+		return m.runLoop(cmd)
+	}
 	// /approve-last overrides the last auto-review denial for the session
 	// and never becomes a turn either.
 	if parseApproveLastCommand(text) {
@@ -1897,6 +1934,14 @@ func (m *model) todos() []todo.Item {
 		return nil
 	}
 	return m.todosFn()
+}
+
+// scheduledLoops returns the scheduled loops of the active tab.
+func (m *model) scheduledLoops() []LoopView {
+	if m.loopsFn == nil {
+		return nil
+	}
+	return m.loopsFn()
 }
 
 // planHeight is how many lines of the plan the modal shows.
@@ -2038,6 +2083,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.hooksBox(width))
 	case m.agents != nil:
 		lines = overlay(lines, m.agentsBox(width))
+	case m.loops != nil:
+		lines = overlay(lines, m.loopsBox(width))
 	case m.models != nil:
 		lines = overlay(lines, m.modelsBox(width))
 	case m.effortPicker != nil:
@@ -2068,7 +2115,7 @@ func (m *model) View() string {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
+	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2236,6 +2283,9 @@ func (m *model) statusLine(width int) string {
 	if summary := todoSummary(m.todos()); summary != "" {
 		optional = append(optional, "tasks "+summary)
 	}
+	if n := len(m.scheduledLoops()); n > 0 {
+		optional = append(optional, fmt.Sprintf("loops %d", n))
+	}
 	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
 		optional = append(optional, fmt.Sprintf("tokens %s/%s",
 			formatContextWindow(m.usage.InputTokens),
@@ -2385,6 +2435,15 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/agent <name> <brief>")+"  "+
 			m.theme.dim.Render("start a subagent in the background on the brief"))
+	content = append(content,
+		m.theme.accent.Render("/loop <interval> <prompt>")+"  "+
+			m.theme.dim.Render("repeat a prompt on an interval (min 5s); /loop <prompt> is self-paced, /loop once <RFC3339> <prompt> a reminder, /loop cron:<expr> <prompt> a cron"))
+	content = append(content,
+		m.theme.accent.Render("/loop list | stop <id>")+"  "+
+			m.theme.dim.Render("list the scheduled loops or cancel one (/loops opens the list too)"))
+	content = append(content,
+		m.theme.accent.Render("/loops")+"  "+
+			m.theme.dim.Render("scheduled loops: next run, runs and expiry; [d] deletes the selected loop"))
 	content = append(content,
 		m.theme.accent.Render("/connect")+"  "+
 			m.theme.dim.Render("save a provider's API key to the user config outside the project (restart benett to use it)"))

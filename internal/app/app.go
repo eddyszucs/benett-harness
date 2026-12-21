@@ -498,6 +498,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 	}
 	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, ctx)
+	loopsFn, createLoopFn, deleteLoopFn := sessionLoopWiring(sess.Scheduler)
 	themeName := sess.Config.UI.Theme
 	if themeName == "" {
 		themeName = "default"
@@ -555,6 +556,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		SteerAgent:         steerAgentFn,
 		CloseAgent:         closeAgentFn,
 		SpawnAgent:         spawnAgentFn,
+		Loops:              loopsFn,
+		CreateLoop:         createLoopFn,
+		DeleteLoop:         deleteLoopFn,
 		ModelList:          sess.ModelList,
 		SetModel:           sess.SetModel,
 		SetEffort:          sess.SetEffort,
@@ -879,6 +883,10 @@ type Session struct {
 	// block of an active one and checks the closing steps at turn end.
 	Factories *factories.Engine
 
+	// Scheduler runs the scheduled and looped prompts of the session. The
+	// loop starts and stops it with the session.
+	Scheduler *agent.Scheduler
+
 	// Mode returns the permission mode of the session.
 	//
 	// It is a function and not a value, because the mode changes while
@@ -978,6 +986,9 @@ func (s *Session) WorktreeReport() string {
 func (s *Session) Close(reason string) error {
 	var errs []error
 	if s.Loop != nil {
+		// The scheduled loops stop first: no new loop may fire into a
+		// session that is closing.
+		s.Loop.CloseScheduler()
 		// A background agent outlives the turn that spawned it, so the
 		// session ends it: a child still running would call the provider
 		// and touch tools that are about to close.
@@ -1458,6 +1469,12 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	// The scheduler of the session owns the scheduled loops. Its jobs are
+	// persisted to a file of the user directory keyed by the session id,
+	// so a resumed session loads its loops: the scheduler writes the file
+	// itself on every change and reads it in Start.
+	scheduler := agent.NewScheduler(filepath.Join(paths.SchedulesDir(), sessionID+".json"))
+
 	loop := agent.New(agent.Options{
 		Provider:            prov,
 		Providers:           providers,
@@ -1490,6 +1507,7 @@ func Build(opts Options) (result *Session, err error) {
 		Factories:           factoryEngine,
 		Checkpointer:        checkpointer,
 		AutoReview:          autoReviewOptions(cfg.Permissions.AutoReview),
+		Scheduler:           scheduler,
 	})
 
 	// The failures of asynchronous hooks are remarks of the session, and
@@ -1515,6 +1533,21 @@ func Build(opts Options) (result *Session, err error) {
 		tools.NewAgentWait(loop),
 		tools.NewAgentClose(loop),
 		tools.NewAgentList(loop),
+	} {
+		if err := registry.Register(tool); err != nil {
+			return nil, fmt.Errorf("register the %s tool: %w", tool.Name(), err)
+		}
+	}
+
+	// The schedule tools are always registered on the main session: they
+	// change the list of scheduled prompts and nothing else, and every
+	// scheduled run goes through the same permission checks as a turn. A
+	// child never receives them: the schedule belongs to the session.
+	for _, tool := range []tools.Tool{
+		tools.NewLoopCreate(scheduler, agent.ValidateCron),
+		tools.NewLoopList(scheduler),
+		tools.NewLoopDelete(scheduler),
+		tools.NewLoopMarkDone(scheduler),
 	} {
 		if err := registry.Register(tool); err != nil {
 			return nil, fmt.Errorf("register the %s tool: %w", tool.Name(), err)
@@ -1567,6 +1600,7 @@ func Build(opts Options) (result *Session, err error) {
 		Permission:      policy,
 		Todos:           taskList,
 		Factories:       factoryEngine,
+		Scheduler:       scheduler,
 		Mode:            func() string { return string(policy.Mode()) },
 		PlanApprover:    planApprover,
 		Warnings:        warnings,

@@ -116,6 +116,26 @@ func TestTheToolsRefuseACanceledCall(t *testing.T) {
 			tool: NewAgentList(&fakeAgentController{}),
 			args: map[string]any{},
 		},
+		{
+			name: "loop_create",
+			tool: NewLoopCreate(&fakeScheduleController{}, testCronValidator),
+			args: map[string]any{"kind": "selfpaced", "prompt": "wait for CI"},
+		},
+		{
+			name: "loop_list",
+			tool: NewLoopList(&fakeScheduleController{}),
+			args: map[string]any{},
+		},
+		{
+			name: "loop_delete",
+			tool: NewLoopDelete(&fakeScheduleController{}),
+			args: map[string]any{"id": "1"},
+		},
+		{
+			name: "loop_mark_done",
+			tool: NewLoopMarkDone(&fakeScheduleController{}),
+			args: map[string]any{"id": "1"},
+		},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -57,18 +57,29 @@ var editTools = map[string]bool{
 // The factory tools are in that class too: factory_step writes a note in
 // the ledger, factory_show and factory_brief return text the model already
 // has in its system prompt. None of them does anything on the machine.
+//
+// The schedule tools are session state as well: loop_create, loop_list,
+// loop_delete and loop_mark_done only change the list of scheduled prompts.
+// The prompts themselves fire through the loop like every other turn, so
+// each call a scheduled prompt makes is decided and approved on its own:
+// approving the schedule would approve every write a future run might ask
+// for, which is exactly what an unattended turn must not have.
 var selfApprovedTools = map[string]bool{
-	"task":          true,
-	"agent_spawn":   true,
-	"agent_steer":   true,
-	"agent_wait":    true,
-	"agent_close":   true,
-	"agent_list":    true,
-	"todo":          true,
-	"plan":          true,
-	"factory_step":  true,
-	"factory_show":  true,
-	"factory_brief": true,
+	"task":           true,
+	"agent_spawn":    true,
+	"agent_steer":    true,
+	"agent_wait":     true,
+	"agent_close":    true,
+	"agent_list":     true,
+	"todo":           true,
+	"plan":           true,
+	"factory_step":   true,
+	"factory_show":   true,
+	"factory_brief":  true,
+	"loop_create":    true,
+	"loop_list":      true,
+	"loop_delete":    true,
+	"loop_mark_done": true,
 }
 
 // planModeTools are the tools the plan mode allows besides the reads.
@@ -77,13 +88,20 @@ var selfApprovedTools = map[string]bool{
 // presents a plan and the user decides, so the call itself changes nothing
 // on the machine. The task list is the list of the steps of a plan, and it
 // is the one thing a session that plans needs to write. The factory tools
-// record and read a playbook, which is the same kind of state.
+// record and read a playbook, which is the same kind of state. The schedule
+// tools are the list of the commitments of the session; a scheduled turn
+// still obeys the plan mode, so a loop created while planning cannot write
+// either.
 var planModeTools = map[string]bool{
-	"todo":          true,
-	"plan":          true,
-	"factory_step":  true,
-	"factory_show":  true,
-	"factory_brief": true,
+	"todo":           true,
+	"plan":           true,
+	"factory_step":   true,
+	"factory_show":   true,
+	"factory_brief":  true,
+	"loop_create":    true,
+	"loop_list":      true,
+	"loop_delete":    true,
+	"loop_mark_done": true,
 }
 
 // unscopedApprovalTools have no target but are safe to approve as a whole

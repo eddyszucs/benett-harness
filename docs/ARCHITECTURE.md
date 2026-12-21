@@ -1981,6 +1981,130 @@ needs-input, done, failed, keeps the selection on the same handle across
 refreshes, and the peek view shows the last 15 activities, the result or
 error, and a steer line that calls `SteerAgent`.
 
+### Scheduled loops and the scheduler
+
+A scheduled loop is a prompt of the session that fires again later. The
+scheduler lives in `internal/agent/schedule.go`, beside the loop it drives:
+`Scheduler` owns the `Job` table of one session, a single tick goroutine and
+the file the jobs are persisted to. `JobKind` is `interval`, `once`, `cron`
+or `selfpaced`; `Job` carries the prompt, the kind's parameters, the next
+fire time, the run count and cap, the expiry and the creation time, with
+JSON tags for the saved file.
+
+**Lifecycle.** The composition root creates the scheduler with
+`agent.NewScheduler(filepath.Join(paths.SchedulesDir(), sessionID+".json"))`
+and passes it through `agent.Options.Scheduler`; `Loop.New` attaches the
+loop as its driver. `Loop.StartSession` starts the scheduler (loads the
+saved jobs, arms the tick goroutine on a context derived from the session's),
+and `Loop.CloseScheduler` — called by `Session.Close` before
+`Loop.CloseAgents` — cancels that context and waits on the scheduler's
+`sync.WaitGroup` for the ticker and any scheduled run in flight. `Stop` is
+idempotent. The goroutine discipline mirrors the background agents of
+feature 17: the session context, a wait group, and a `Close` seam that
+cancels before the transcript closes.
+
+**Ticking.** One goroutine ticks every 250ms (`scheduleTick`). The clock is
+`Scheduler.now`, injected for tests, so `tick` is the whole deterministic
+unit. A tick first drops every job whose expiry passed — expiry is a hard
+cap, due or not — with a notice (`scheduled <id> expired`). It then scans
+the jobs in creation order for a due one. When the loop is busy the fire is
+**skipped, not queued**: the next slot is computed (`interval` advances its
+anchored stride past now, `cron` asks `NextCron`, `selfpaced` waits the 10s
+refire delay, `once` is dropped) and the session notes
+`scheduled <id> skipped: session busy` once per skip streak
+(`Scheduler.skipped`). At most one job is fired per tick; the firing job is
+marked in flight and its slot is consumed before the run starts, so a run
+longer than its interval does not pile up missed slots. A notice
+`scheduled <id> running: <first line>` precedes the fired prompt.
+
+The prompt is prefixed `[scheduled <id>] ` and handed to `Loop.Run` through
+the same path as a user prompt, with the session context: the permission
+checks, the approver, the hooks, the transcript and the compaction are the
+ones of the session. The scheduler never approves anything, so a scheduled
+turn in an unattended session is refused where a user turn would be
+unanswered. On completion `run` settles the job under the scheduler mutex:
+if the job was deleted or marked done while it ran (pointer identity check)
+it is not resurrected; `Runs` increments; a `once` job is removed; a job
+that reached `MaxRuns` is removed with `loop <id> finished after N runs`; an
+`interval` job advances its anchored stride past the completion time, a
+`cron` job recomputes its next match from the completion time, and a
+`selfpaced` job waits 10s from the completion. A failed run still counts
+toward the cap. Every mutation saves the file.
+
+**The busy guard.** Only one turn runs on the conversation at a time.
+`Loop.Run` acquires an `atomic.Bool` (`running`) with a CAS at entry and
+releases it at exit; the body lives in the unexported `run`. A second
+concurrent `Run` returns `errLoopBusy` immediately instead of interleaving
+two turns on `l.messages`. The scheduler checks `Loop.Busy()` (a driver
+method) before firing, and treats an `errLoopBusy` returned from the race
+window as a skip. The TUI's `tab.running` stays a UI mirror; if the user
+sends a prompt while a scheduled run is in flight the user's goroutine loses
+the CAS and the failure is shown as a run error note ("loop busy") —
+documented, and safe: no concurrent Run body ever runs. Because the
+scheduler fires through the sink, a scheduled turn while the tab is idle
+appends its text and notices to the conversation; the spinner is driven by
+`tab.running`, so it may not spin for a scheduled turn (cosmetic).
+
+**Cron.** `internal/agent/cron.go` is a hand-rolled five-field parser
+(minute hour day-of-month month day-of-week) with `*`, `*/n`, `a`, `a-b`,
+`a-b/n` and comma lists; no names, macros or seconds. Day-of-month and
+day-of-week follow the standard OR rule when both are restricted (neither
+is `*`); 7 is accepted as Sunday. `NextCron(expr, after)` works at minute
+granularity in the location of `after`, skipping whole days and months that
+cannot match, and gives up after five years with an error (an expression
+such as `0 0 31 2 *` can never fire). Validation errors name the field.
+`ValidateCron` is the shared validator.
+
+**Tools and caps.** `internal/tools/schedule.go` holds `loop_create`,
+`loop_list`, `loop_delete` and `loop_mark_done` behind a consumer-side
+`ScheduleController` interface implemented by `*agent.Scheduler`
+(`CreateSchedule`, `ListSchedules`, `DeleteSchedule`, `MarkScheduleDone`).
+The caps live as exported constants in `tools` —
+`MinScheduleInterval` (5s), `DefaultScheduleMaxRuns` (100),
+`MaxScheduleMaxRuns` (1000), `DefaultScheduleExpiry` (30 days),
+`MaxScheduleExpiry` (30 days) — and both the tool validation and the
+scheduler enforce them; a one-shot reminder must fall within the expiry
+window, and one session holds at most 100 jobs. The tool parses arguments
+and validates kinds, durations and integer ranges; the cron parser cannot be
+imported by `tools` (which `agent` imports), so `NewLoopCreate` takes a cron
+validator function that `app` wires to `agent.ValidateCron`, with a
+field-count fallback and the scheduler re-validating on create. The four
+tools are in `selfApprovedTools` and `planModeTools` (they change session
+state only; scheduled turns still obey the plan mode's read-only rule), and
+`childScheduleTools` filters all four out of every subagent's registry.
+
+**Persistence.** The scheduler owns its file: `PersistPath` is set by `app`
+to `paths.SchedulesDir()/<session-id>.json` (`~/.benett/schedules/`), the
+document is `{"seq": n, "jobs": [...]}`, and every mutation writes the whole
+list via a temporary file and `os.Rename` (directory 0755, file 0600).
+`Start` loads the file: expired jobs and finished jobs are dropped with a
+count notice, a `once` job whose `at` passed while the session was closed
+is dropped with its own notice, interval jobs advance their anchored next
+run past now, cron jobs recompute from now, self-paced jobs wait the refire
+delay, and the id sequence continues after the loaded ids. An unreadable
+file is a notice, not a failed session.
+
+**Wiring and interface.** `app.Build` creates the scheduler after
+`openSession` mints the session id, passes it in `agent.Options.Scheduler`,
+registers the four loop tools after the loop is built (beside the task and
+agent tools) and stores it on `app.Session.Scheduler`. `app/loops.go`
+converts `tools.ScheduleInfo` to `tui.LoopView` and builds the
+`Loops`/`CreateLoop`/`DeleteLoop` callbacks for the initial `tui.Options`
+and for every `tui.OpenedSession` tab. `tui/loops.go` parses `/loop`
+(`<interval> <prompt>`, `once <RFC3339> <prompt>`, `cron:<expr> <prompt>`
+with a single-token expression, `<prompt>` self-paced, `list`,
+`stop <id>`), renders the `/loops` modal (id, kind, next run relative to
+now, runs/max, expiry, first prompt line; `up`/`down`, `d` deletes, `esc`
+closes; refreshed on open and after a delete, no polling) and shows
+`loops <n>` in the status bar while any loop exists. `loop` and `loops` are
+built-in command names, so they appear in the slash hint, shadow user skills
+of the same names, and are listed in the help overlay.
+
+**Out of scope.** Cloud or external triggers (an API call or a GitHub event
+starting a task while benett is closed) are a separate product decision.
+This feature schedules prompts inside a running session only; a job does not
+fire while benett is not open.
+
 ### The decisions of the skills
 
 A skill is a directory with a `SKILL.md` in it. The file carries a
