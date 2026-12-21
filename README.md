@@ -1525,6 +1525,111 @@ the user message expands them. Pasting or dragging a path into the terminal
 works as text (prefix it with `@`); clipboard-image paste is not supported,
 because terminals disagree on how it is delivered.
 
+### Make the TUI yours
+
+The interface takes its colors, its keys and the display of the model's
+reasoning from you. Vim mode, the external editor, the status-line script and
+notifications are a later slice; this one covers themes, custom keybindings
+and the thinking-display toggle.
+
+**Themes.** Seven palettes ship built in: `default`, `catppuccin-latte`,
+`catppuccin-mocha`, `dracula`, `tokyonight-night`, `nord` and `gruvbox-dark`.
+The palette is chosen in the configuration:
+
+```json
+{
+  "ui": {
+    "theme": "dracula",
+    "theme_mode": "dark",
+    "show_thinking": true
+  }
+}
+```
+
+- `theme` is a built-in name or a custom theme; the built-in default is
+  `default`. An unknown name falls back to `default` and says so in the
+  conversation.
+- `theme_mode` is `auto` (the terminal decides, the default), `dark` or
+  `light`. Any other value fails the configuration load. A one-sided
+  palette (dracula, tokyonight-night, gruvbox-dark, catppuccin-latte,
+  catppuccin-mocha) reuses its published colors on the other side rather
+  than inventing a second palette.
+- An untrusted project's `ui` settings are ignored with a warning: the
+  palette and the display preferences belong to the user.
+
+A custom theme is a JSON file in `~/.benett/themes/<name>.json` or, when the
+project is trusted, `<repo>/.benett/themes/<name>.json`. The name is the
+`name` field or the file name; a project theme shadows a user theme and a
+custom theme shadows a built-in of the same name. A missing side or field
+falls back to the same side or field of `default`:
+
+```json
+{
+  "name": "mine",
+  "light": { "accent": "#1e66f5", "muted": "#6c6f85" },
+  "dark":  { "accent": "#89b4fa", "success": "#a6e3a1", "failure": "#f38ba8",
+             "muted": "#7f849c", "tool": "#cba6f7", "cursor": "#313244" }
+}
+```
+
+A malformed theme file is reported at startup and skipped; it never takes
+the session down.
+
+`/theme` opens the palette picker: Up and Down move the selection and
+preview the palette across the whole interface, `t` cycles the mode
+`auto → dark → light` with the same preview, Enter applies and saves the
+choice to `~/.benett/config.json` (`ui.theme` and `ui.theme_mode`), and Esc
+restores the palette you had. `/theme <name>` applies and saves directly.
+The picker is view-only and works while a request runs.
+
+**Custom keybindings.** `~/.benett/keybindings.json` overlays the binding
+table. Project keybindings are not read: a repository must never be able to
+remap your quit or approval keys.
+
+```json
+{
+  "bindings": {
+    "send": ["enter", "ctrl+s"],
+    "quit-empty": [],
+    "next-tab": ["alt+right", "ctrl+tab"]
+  }
+}
+```
+
+- The action names are the ones `/keybindings` and the help list: `send`,
+  `history-previous`, `history-next`, `toggle-output`, `toggle-thinking`,
+  `clear`, `cancel`, `help`, `scroll-up`, `scroll-down`, `quit`,
+  `quit-empty`, `next-tab`, `previous-tab`, `select-tab`, `close-tab`.
+- Naming an action replaces its default keys with the list; an empty list
+  unbinds it. An unknown action is ignored and reported once.
+- A key claimed by two actions belongs to the first in table order, and the
+  clash is reported.
+- The file is checked on every keypress (one `stat`) and re-read when its
+  modification time or size changes, so edits apply without a restart. A
+  parse error keeps the previous map and is reported once per distinct
+  error.
+- Keys that belong to the prompt rather than the action table (`alt+enter`
+  / `ctrl+j` for a newline, `tab` for the `@`-file completion) stay fixed,
+  and the keys of the approval, plan and picker modals always do. The
+  `/keybindings` modal lists the effective keys; `r` forces a reload and
+  `Esc` closes it.
+
+**Thinking display.** Reasoning blocks are hidden by default. Set
+`ui.show_thinking` to `true` for a new session's default, and toggle the
+active tab at any time with `/thinking` or `ctrl+t` (which is itself a
+rebindable action). The switch is purely display: nothing the model computed
+changes, and entries already in the conversation appear or disappear with
+it. Shown blocks are dim with a `⋯ thinking:` prefix; a block the provider
+redacted shows `⋯ thinking (redacted by provider)`.
+
+The blocks are reported when the response arrives. For a non-streaming
+response they precede the text; for a streamed answer the text has already
+been shown, so in this revision the thinking lands after it (live-streamed
+reasoning is a later refinement). Reasoning of a subagent is forwarded as-is
+and appears as its own thinking entry, which may interleave with the parent's
+entries while the subagent runs. The toggle is per session; `ui.show_thinking`
+sets the starting state at launch.
+
 ## Security
 
 Credentials never belong in this repository. benett reads them from the

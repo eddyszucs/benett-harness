@@ -8,6 +8,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -1390,7 +1391,18 @@ func splitModel(model string) (provider, name string, qualified bool) {
 // call performs one model call, streaming when the provider supports it.
 func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Response, error) {
 	if streamer, ok := l.provider.(provider.Streamer); ok && l.sink != nil {
-		return streamer.Stream(ctx, req, l.sink)
+		resp, err := streamer.Stream(ctx, req, l.sink)
+		if err != nil {
+			return nil, err
+		}
+		// The reasoning blocks are reported once the response arrived:
+		// the stream client keeps the thinking deltas inside the opaque
+		// block instead of streaming them, so the completed response is
+		// the first time their text is whole. In a streamed answer the
+		// text has already been shown, so the thinking lands after it in
+		// v1; streaming the reasoning live is a later refinement.
+		l.emitThinking(resp)
+		return resp, nil
 	}
 
 	resp, err := l.provider.Complete(ctx, req)
@@ -1399,8 +1411,11 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 	}
 
 	// A provider that cannot stream still has to reach the sink, so the
-	// TUI renders both paths the same way.
+	// TUI renders both paths the same way. The thinking blocks precede the
+	// text in the content, and nothing has been emitted yet, so they go
+	// first.
 	if l.sink != nil {
+		l.emitThinking(resp)
 		if text := resp.Text(); text != "" {
 			l.sink.TextDelta(text)
 		}
@@ -1411,6 +1426,44 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 		l.sink.TokenUsage(resp.Usage)
 	}
 	return resp, nil
+}
+
+// emitThinking reports the reasoning blocks of a response to a sink that
+// displays them.
+//
+// The blocks are opaque on the provider contract: their JSON carries the
+// type ("thinking" or "redacted_thinking") and, for a thinking block, the
+// text. A block the provider redacted is reported as ThinkingRedacted: the
+// user sees that the model reasoned without seeing what it said.
+func (l *Loop) emitThinking(resp *provider.Response) {
+	if resp == nil || l.sink == nil {
+		return
+	}
+	sink, ok := l.sink.(ThinkingSink)
+	if !ok {
+		return
+	}
+	for _, block := range resp.Content {
+		if block.Type != provider.BlockOpaque {
+			continue
+		}
+		var decoded struct {
+			Type     string `json:"type"`
+			Thinking string `json:"thinking"`
+		}
+		if err := json.Unmarshal(block.Raw, &decoded); err != nil {
+			continue
+		}
+		switch decoded.Type {
+		case "thinking":
+			if strings.TrimSpace(decoded.Thinking) == "" {
+				continue
+			}
+			sink.ThinkingBlock(decoded.Thinking)
+		case "redacted_thinking":
+			sink.ThinkingBlock(ThinkingRedacted)
+		}
+	}
 }
 
 // runTools executes the tool calls of one response and returns the tool

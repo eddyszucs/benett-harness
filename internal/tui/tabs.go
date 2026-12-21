@@ -128,6 +128,11 @@ type tab struct {
 	// user while the tab is not active.
 	needsInput bool
 
+	// showThinking says whether the reasoning blocks of the tab are
+	// shown. It is a display switch of the tab: the configured default
+	// starts it, /thinking and the toggle key flip it.
+	showThinking bool
+
 	// The session-scoped values of the tab.
 	model          string
 	workDir        string
@@ -209,7 +214,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		modeFn:         opts.Mode,
 		runtimeNotices: opts.RuntimeNotices,
 		closeFn:        opts.Close,
+		showThinking:   opts.ShowThinking,
 	}
+	t.conv.showThinking = opts.ShowThinking
 	t.conv.restore(opts.History)
 	for _, notice := range opts.Notices {
 		t.conv.addNote(notice)
@@ -279,8 +286,10 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		modeFn:         opened.Mode,
 		runtimeNotices: opened.RuntimeNotices,
 		closeFn:        opened.Close,
+		showThinking:   m.opts.ShowThinking,
 	}
 	t.input.ta.Blur()
+	t.conv.showThinking = m.opts.ShowThinking
 	t.conv.restore(opened.History)
 	for _, notice := range opened.Notices {
 		t.conv.addNote(notice)

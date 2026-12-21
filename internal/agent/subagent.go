@@ -766,6 +766,17 @@ func (s *childSink) ToolResult(string, string, string, bool) {}
 // TokenUsage implements provider.EventSink.
 func (s *childSink) TokenUsage(provider.Usage) {}
 
+// ThinkingBlock implements agent.ThinkingSink.
+//
+// The reasoning of the child is forwarded as-is and reaches the
+// conversation as a thinking entry of its own: it may interleave with the
+// entries of the parent while the subagent runs.
+func (s *childSink) ThinkingBlock(text string) {
+	if forward, ok := s.sink.(ThinkingSink); ok {
+		forward.ThinkingBlock(text)
+	}
+}
+
 // Spawn runs a subagent and returns its result.
 //
 // The Loop is the spawner of the task tool: a subagent belongs to the

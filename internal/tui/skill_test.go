@@ -31,7 +31,7 @@ func TestThePromptSuggestsTheSkills(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 
 	// The width fits the builtin commands and the skills together.
-	hint := m.skillHint(240)
+	hint := m.skillHint(320)
 	if len(hint) != 1 {
 		t.Fatalf("the hint has %d lines, want one: %v", len(hint), hint)
 	}

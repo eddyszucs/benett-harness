@@ -36,47 +36,58 @@ func SaveAPIKey(providerName, key string) error {
 	}
 	userPath := paths.UserConfigFile()
 
-	doc, err := readConfigDoc(userPath)
+	return updateUserConfig(userPath, func(doc map[string]any) error {
+		providersMap, ok := doc["providers"].(map[string]any)
+		if !ok {
+			if existing, exists := doc["providers"]; exists && existing != nil {
+				return fmt.Errorf("the user config %s: providers must be an object", userPath)
+			}
+			providersMap = map[string]any{}
+			doc["providers"] = providersMap
+		}
+
+		existingRaw, declared := providersMap[providerName]
+		entry, ok := existingRaw.(map[string]any)
+		if !ok {
+			if existingRaw != nil {
+				return fmt.Errorf("the user config %s: providers.%s must be an object", userPath, providerName)
+			}
+			entry = map[string]any{}
+		}
+
+		if err := ensureKnownProvider(providerName, declared, paths); err != nil {
+			return err
+		}
+
+		if cat, ok := provider.CatalogProviderByName(providerName); ok {
+			setDefaultString(entry, "api_type", cat.APIType)
+			setDefaultString(entry, "base_url", cat.BaseURL)
+			setDefaultString(entry, "api_key_env", cat.KeyEnv)
+		}
+		entry["api_key"] = key
+		providersMap[providerName] = entry
+		return nil
+	})
+}
+
+// updateUserConfig reads the user configuration as a generic object, lets
+// mutate change it, and writes it back atomically with mode 0600. Unrelated
+// keys are preserved because the file is read as an object and not as a
+// Config: naming one setting must not drop the others.
+func updateUserConfig(path string, mutate func(doc map[string]any) error) error {
+	doc, err := readConfigDoc(path)
 	if err != nil {
 		return err
 	}
-
-	providersMap, ok := doc["providers"].(map[string]any)
-	if !ok {
-		if existing, exists := doc["providers"]; exists && existing != nil {
-			return fmt.Errorf("the user config %s: providers must be an object", userPath)
-		}
-		providersMap = map[string]any{}
-		doc["providers"] = providersMap
-	}
-
-	existingRaw, declared := providersMap[providerName]
-	entry, ok := existingRaw.(map[string]any)
-	if !ok {
-		if existingRaw != nil {
-			return fmt.Errorf("the user config %s: providers.%s must be an object", userPath, providerName)
-		}
-		entry = map[string]any{}
-	}
-
-	if err := ensureKnownProvider(providerName, declared, paths); err != nil {
+	if err := mutate(doc); err != nil {
 		return err
 	}
-
-	if cat, ok := provider.CatalogProviderByName(providerName); ok {
-		setDefaultString(entry, "api_type", cat.APIType)
-		setDefaultString(entry, "base_url", cat.BaseURL)
-		setDefaultString(entry, "api_key_env", cat.KeyEnv)
-	}
-	entry["api_key"] = key
-	providersMap[providerName] = entry
-
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode the user config: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := writeFileAtomic(userPath, encoded, 0o600); err != nil {
+	if err := writeFileAtomic(path, encoded, 0o600); err != nil {
 		return fmt.Errorf("write the user config: %w", err)
 	}
 	return nil

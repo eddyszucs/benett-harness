@@ -46,7 +46,20 @@ func newInputArea(width int, th theme) inputArea {
 		key.WithHelp("alt+enter", "insert newline"),
 	)
 
-	focused := textarea.Style{
+	focused := inputFocusedStyle(th)
+	blurred := inputBlurredStyle(focused, th)
+	ta.FocusedStyle = focused
+	ta.BlurredStyle = blurred
+
+	ta.SetWidth(width)
+	ta.SetHeight(1)
+
+	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1}
+}
+
+// inputFocusedStyle builds the styles of the focused prompt for a theme.
+func inputFocusedStyle(th theme) textarea.Style {
+	return textarea.Style{
 		Base:             lipgloss.NewStyle(),
 		CursorLine:       th.cursorBg,
 		CursorLineNumber: th.dim,
@@ -56,17 +69,23 @@ func newInputArea(width int, th theme) inputArea {
 		Prompt:           th.accent,
 		Text:             lipgloss.NewStyle(),
 	}
+}
+
+// inputBlurredStyle builds the styles of the blurred prompt for a theme.
+func inputBlurredStyle(focused textarea.Style, th theme) textarea.Style {
 	blurred := focused
 	blurred.CursorLine = lipgloss.NewStyle()
 	blurred.Prompt = th.dim
 	blurred.Text = th.dim
-	ta.FocusedStyle = focused
-	ta.BlurredStyle = blurred
+	return blurred
+}
 
-	ta.SetWidth(width)
-	ta.SetHeight(1)
-
-	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1}
+// setTheme swaps the colors of the prompt, so switching a theme recolors the
+// composer as well as the conversation.
+func (i *inputArea) setTheme(th theme) {
+	focused := inputFocusedStyle(th)
+	i.ta.FocusedStyle = focused
+	i.ta.BlurredStyle = inputBlurredStyle(focused, th)
 }
 
 // value returns the content of the prompt.

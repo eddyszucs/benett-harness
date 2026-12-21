@@ -55,7 +55,9 @@ benett-harness/
 │   │   ├── agents.go           # the background agent dashboard (/agents, /agent)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
-│   │   └── theme.go            # colors, symbols
+│   │   ├── keybindings.go      # effective key map, keybindings.json, /keybindings
+│   │   ├── theme.go            # palettes, built-in themes, resolution
+│   │   └── theme_picker.go     # /theme picker, live preview and save
 │   ├── config/
 │   │   ├── config.go           # Config struct, defaults, merge
 │   │   ├── paths.go            # ~/.benett, profiles, project .benett
@@ -1625,6 +1627,63 @@ Worktrees have their own section:
   by a higher layer when non-empty.
 - An untrusted project's worktree include list and hooks are ignored with a
   warning, like its other power-expanding settings.
+
+### Themes, keybindings and the thinking display
+
+The `ui` section of the configuration carries `theme`, `theme_mode`
+(`auto`, `dark` or `light`) and `show_thinking` (a `*bool`, so an unset value
+is distinct from `false`; the pointer wins in the merge, the same rule
+`auto_review.enabled` uses). Strings overlay when non-empty, `theme_mode` is
+validated on the final merged configuration, and an untrusted project's `ui`
+section is stripped with one warning in `safeProjectConfig`: display
+preferences belong to the user. The section is additive by design; later
+interface options extend the same struct.
+
+`internal/tui/theme.go` holds a `Palette` of six roles and a `ThemeSpec`
+with a light and a dark side. Seven built-in palettes live there and are
+resolved by `resolveTheme(name, mode, customs)`: custom themes shadow
+built-ins, an unknown name falls back to `default` and reports the fallback
+through the returned name, missing fields or sides fall back to the same
+side and field of `default`, and `auto` asks `lipgloss.HasDarkBackground()`
+(a renderer without a terminal background is light). Styles are built
+directly from the chosen palette hexes; the default palette keeps exactly
+the adaptive colors the interface used before. The app reads
+`~/.benett/themes/*.json` always and `<project>/.benett/themes/*.json` only
+when the project is trusted (`loadThemes` in `internal/app/ui.go`), reports
+a malformed file in the session warnings and skips it, and passes the map
+as `Options.ThemeCustoms`. `/theme` previews a candidate by recoloring the
+conversation, the prompt and the status bar of every tab, `t` cycles the
+mode, Enter calls `Options.SaveTheme` (`SaveUITheme`, which rewrites
+`~/.benett/config.json` through the shared read-modify-write helper without
+touching unrelated keys) and Esc restores the committed palette.
+
+`internal/tui/keymap.go` stays the one table of actions. The effective map
+is a `keymap` value owned by the model (not package state): the table is
+the floor, `~/.benett/keybindings.json` overlays it, and the model calls
+`km.refresh()` on every keypress, which stats the file and re-reads it only
+when its modification time or size changed. An action named in the file
+loses its default keys; an empty list unbinds it; an unknown action and a
+clashing key are reported (first in table order wins); a parse error keeps
+the previous map and reports once per distinct error. Project keybindings
+are never read. The prompt-only keys (`alt+enter`/`ctrl+j`, `tab`) and the
+modal-owned keys are not actions and stay fixed. The help overlay and
+`/keybindings` draw from the effective map.
+
+Reasoning blocks stay opaque in `provider.Content`, as they always did. The
+optional `agent.ThinkingSink` (`ThinkingBlock(text string)`) is implemented
+by the TUI's event sink; `Loop.call` reports opaque blocks whose JSON type
+is `thinking` with their text, and `redacted_thinking` as the placeholder
+`ThinkingRedacted`. The emission is post-call: on the non-streaming path
+the blocks are emitted before the text, on the streaming path after the
+text because the provider client deliberately drops the thinking deltas
+while assembling the opaque block (`provider/anthropic`'s `readStream`).
+`childSink.ThinkingBlock` forwards a subagent's reasoning as-is to the
+parent sink. The TUI stores each block as an `entryThinking` entry; the
+conversation has the raw text and `conversation.showThinking` decides at
+render time whether to draw it, so toggling with `/thinking` or the
+`toggle-thinking` action (`ctrl+t` by default) shows or hides entries that
+already exist. The flag starts from `Options.ShowThinking`, resolved from
+`ui.show_thinking` with `nil` meaning off, and lives per tab.
 
 ### Configuration layers and named profiles
 

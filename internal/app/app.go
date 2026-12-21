@@ -498,6 +498,15 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 	}
 	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, ctx)
+	themeName := sess.Config.UI.Theme
+	if themeName == "" {
+		themeName = "default"
+	}
+	themeMode := sess.Config.UI.ThemeMode
+	if themeMode == "" {
+		themeMode = "auto"
+	}
+	showThinking := sess.Config.UI.ShowThinking != nil && *sess.Config.UI.ShowThinking
 	return "", tui.Run(ctx, tui.Options{
 		Loop:             sess.Loop,
 		Model:            sess.Model,
@@ -520,6 +529,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Mode:             sess.Mode,
 		ProjectTrust:     projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
 		Profile:          sess.Config.Profile,
+		ThemeName:        themeName,
+		ThemeMode:        themeMode,
+		ThemeCustoms:     sess.ThemeCustoms,
+		SaveTheme:        SaveUITheme,
+		KeybindingsPath:  sess.Paths.UserKeybindingsFile(),
+		ShowThinking:     showThinking,
 		PlanApprover:     sess.PlanApprover,
 		History:          resumedHistory(sess.Transcript),
 		Notices:          warningTexts(sess.Warnings),
@@ -770,6 +785,7 @@ func projectNeedsTrust(paths config.Paths, warnings []string) bool {
 		paths.ProjectSkillsDir(),
 		paths.ProjectAgentsDir(),
 		paths.ProjectCommandsDir(),
+		paths.ProjectThemesDir(),
 	} {
 		if _, err := os.Stat(path); err == nil {
 			return true
@@ -939,6 +955,10 @@ type Session struct {
 	// providers is the registry of the providers configured when the
 	// session was built: what is in it is what can be switched to.
 	providers *provider.Registry
+
+	// ThemeCustoms are the custom themes read from the user directory and,
+	// when the project is trusted, from the project directory.
+	ThemeCustoms map[string]tui.ThemeSpec
 }
 
 // WorktreeReport returns what happened to the worktree of the session when
@@ -1121,6 +1141,7 @@ func Build(opts Options) (result *Session, err error) {
 	projectPluginsDir := paths.ProjectPluginsDir()
 	projectFactoriesDir := paths.ProjectFactoriesDir()
 	projectMCPDir := paths.ProjectDir
+	projectThemesDir := paths.ProjectThemesDir()
 	if !opts.TrustedProject {
 		projectSkillsDir = ""
 		projectCommandsDir = ""
@@ -1128,7 +1149,14 @@ func Build(opts Options) (result *Session, err error) {
 		projectPluginsDir = ""
 		projectFactoriesDir = ""
 		projectMCPDir = ""
+		projectThemesDir = ""
 	}
+
+	// The custom themes of the session are read here so a malformed theme
+	// is reported with the other startup warnings and skipped, not dropped
+	// in silence.
+	themeCustoms, themeWarnings := loadThemes(projectThemesDir, paths.UserThemesDir())
+	warnings = append(warnings, themeWarnings...)
 
 	// The plan tool asks the user in a modal of its own, and the answer
 	// leaves the plan mode. The decision is recorded by the policy, which
@@ -1555,6 +1583,7 @@ func Build(opts Options) (result *Session, err error) {
 		memory:          sessionMemory,
 		worktree:        opts.worktree,
 		worktreeManager: opts.worktreeManager,
+		ThemeCustoms:    themeCustoms,
 	}, nil
 }
 

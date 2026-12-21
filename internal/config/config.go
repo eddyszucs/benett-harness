@@ -53,9 +53,31 @@ type Config struct {
 	// Worktrees holds the settings of the isolated worktrees.
 	Worktrees WorktreesConfig `json:"worktrees"`
 
+	// UI holds the settings of the interactive interface.
+	UI UIConfig `json:"ui"`
+
 	// ProjectWarnings holds project settings that were ignored because the
 	// project is not trusted. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
+}
+
+// UIConfig holds the settings of the interactive interface.
+//
+// The section is additive: a later revision of the interface extends it
+// with its own fields (for example vim mode, the external editor, the
+// status-line script or notifications) without changing what is here.
+type UIConfig struct {
+	// Theme is the name of the palette: a built-in theme or a custom
+	// theme file. Empty means the built-in "default".
+	Theme string `json:"theme,omitempty"`
+
+	// ThemeMode chooses the side of the palette: "auto", "dark" or
+	// "light". Empty means "auto", where the terminal decides.
+	ThemeMode string `json:"theme_mode,omitempty"`
+
+	// ShowThinking turns the display of the model's reasoning blocks on
+	// or off. Nil means unset (off).
+	ShowThinking *bool `json:"show_thinking,omitempty"`
 }
 
 // WorktreesConfig holds the settings of the isolated worktrees.
@@ -595,6 +617,19 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if len(other.Worktrees.Hooks.Remove) > 0 {
 		out.Worktrees.Hooks.Remove = append([]string(nil), other.Worktrees.Hooks.Remove...)
+	}
+
+	if other.UI.Theme != "" {
+		out.UI.Theme = other.UI.Theme
+	}
+	if other.UI.ThemeMode != "" {
+		out.UI.ThemeMode = other.UI.ThemeMode
+	}
+	if other.UI.ShowThinking != nil {
+		// The pointer is what lets an overlay switch thinking display on
+		// as well as off; a nil value leaves the lower layer's choice.
+		showThinking := *other.UI.ShowThinking
+		out.UI.ShowThinking = &showThinking
 	}
 
 	// The two lists of the plugins that are switched off keep their scope.

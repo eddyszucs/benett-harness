@@ -26,6 +26,10 @@ const (
 	// ActionToggleOutput shows or hides the output of the last tool call.
 	ActionToggleOutput Action = "toggle-output"
 
+	// ActionToggleThinking shows or hides the reasoning blocks of the
+	// model. It changes the display only, never what the model computed.
+	ActionToggleThinking Action = "toggle-thinking"
+
 	// ActionClear clears the screen; it does not reset the model's
 	// context or the transcript.
 	ActionClear Action = "clear"
@@ -91,6 +95,7 @@ var bindings = []Binding{
 	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
 	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},
+	{Keys: []string{"ctrl+t"}, Action: ActionToggleThinking, Help: "show or hide the model's thinking"},
 	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the screen (the model keeps its context)"},
 	{Keys: []string{"esc"}, Action: ActionCancel, Help: "cancel the running request"},
 	{Keys: []string{"?"}, Action: ActionHelp, Help: "toggle this help"},
@@ -104,20 +109,6 @@ var bindings = []Binding{
 	{Keys: []string{"ctrl+w"}, Action: ActionCloseTab, Help: "close the tab"},
 }
 
-// actionOf returns what a key press does.
-//
-// The second value says whether the key is bound at all. A key that is not
-// bound belongs to the prompt.
-func actionOf(key string) (Action, bool) {
-	for _, binding := range bindings {
-		if binding.Action == "" {
-			continue
-		}
-		for _, candidate := range binding.Keys {
-			if candidate == key {
-				return binding.Action, true
-			}
-		}
-	}
-	return "", false
-}
+// The effective map the session asks is built from the table by the keymap
+// of the session, which overlays the bindings of the user's
+// keybindings.json. See keybindings.go.

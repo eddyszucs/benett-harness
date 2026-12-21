@@ -25,6 +25,20 @@ type NoticeSink interface {
 	Notice(text string)
 }
 
+// ThinkingRedacted is the placeholder of a reasoning block the provider
+// sent without its text.
+const ThinkingRedacted = "thinking (redacted by provider)"
+
+// ThinkingSink is an optional interface an event sink may implement.
+//
+// It is not part of provider.EventSink: reasoning blocks are optional
+// content of a response, and a sink that does not show them is not broken.
+type ThinkingSink interface {
+	// ThinkingBlock reports one reasoning block of the model: its text,
+	// or ThinkingRedacted for a block the provider redacted.
+	ThinkingBlock(text string)
+}
+
 // notice shows a remark of the session.
 //
 // The sink of the session is the one thing that renders the run, and a sink

@@ -145,7 +145,22 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	if err := validateAutoReview(cfg.Permissions.AutoReview); err != nil {
 		return Config{}, fmt.Errorf("permissions auto_review: %w", err)
 	}
+	if err := validateUI(cfg.UI); err != nil {
+		return Config{}, fmt.Errorf("ui: %w", err)
+	}
 	return cfg, nil
+}
+
+// validateUI checks the settings of the interface that the configuration
+// names. An unknown theme mode fails the load loudly instead of silently
+// falling back to auto.
+func validateUI(cfg UIConfig) error {
+	switch cfg.ThemeMode {
+	case "", "auto", "dark", "light":
+		return nil
+	default:
+		return fmt.Errorf("unknown theme_mode %q (want auto, dark or light)", cfg.ThemeMode)
+	}
 }
 
 // validateAutoReview checks the category policies of the configuration.
@@ -353,6 +368,12 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		// A worktree hook runs a command on the machine: a project
 		// cannot add one before it is trusted.
 		warnings = append(warnings, "the project worktree hooks are ignored until the project is trusted")
+	}
+	if project.UI != (UIConfig{}) {
+		// Display preferences belong to the user: a repository may not
+		// pick the palette, the mode or the thinking display of the
+		// terminal of whoever opens it.
+		warnings = append(warnings, "the project UI settings are ignored until the project is trusted")
 	}
 
 	return out, warnings

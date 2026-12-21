@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -26,6 +27,9 @@ const (
 	entryNote
 	// entrySubagent is a subagent and its outcome.
 	entrySubagent
+	// entryThinking is a reasoning block of the model. It is shown only
+	// while the thinking display of the tab is on.
+	entryThinking
 )
 
 // toolState is the state of a tool call in the stream.
@@ -78,6 +82,11 @@ type conversation struct {
 	entries  []entry
 	theme    theme
 	revision int
+
+	// showThinking says whether reasoning blocks are rendered. It is the
+	// display state of the tab and is checked at render time, so toggling
+	// it affects entries that are already in the stream.
+	showThinking bool
 }
 
 // touch marks the rendered view as stale.
@@ -186,6 +195,18 @@ func (c *conversation) addError(err error) {
 		return
 	}
 	c.entries = append(c.entries, entry{kind: entryError, text: err.Error()})
+	c.touch()
+}
+
+// addThinking appends a reasoning block of the model.
+//
+// The text is kept whether or not the display is on: the toggle is a view
+// switch and must show the blocks that already arrived.
+func (c *conversation) addThinking(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	c.entries = append(c.entries, entry{kind: entryThinking, text: text})
 	c.touch()
 }
 
@@ -317,6 +338,10 @@ func (c *conversation) render(width int, spinner string) []string {
 			out = append(out, c.renderNote(e.text, width)...)
 		case entrySubagent:
 			out = append(out, c.renderSubagent(e.sub, width, spinner)...)
+		case entryThinking:
+			if c.showThinking {
+				out = append(out, c.renderThinking(e.text, width)...)
+			}
 		}
 	}
 	return out
@@ -374,6 +399,32 @@ func (c *conversation) renderError(text string, width int) []string {
 	for i, line := range body {
 		if i == 0 {
 			out = append(out, c.theme.errText.Render(symFailure+" "+line))
+			continue
+		}
+		out = append(out, indent+line)
+	}
+	return out
+}
+
+// renderThinking renders a reasoning block of the model.
+//
+// The block is a remark of the assistant, not an answer: it is dim and
+// carries the symbol of the secondary content, so a reader without color
+// still tells it apart. A redacted block is a line of its own, because the
+// placeholder already says "thinking".
+func (c *conversation) renderThinking(text string, width int) []string {
+	text = stripControlSequences(text)
+	prefix := symPending + " "
+	if text != agent.ThinkingRedacted {
+		prefix += "thinking: "
+	}
+	indent := strings.Repeat(" ", lipgloss.Width(prefix))
+	body := wrapText(text, max(1, width-lipgloss.Width(prefix)))
+
+	out := make([]string, 0, len(body))
+	for i, line := range body {
+		if i == 0 {
+			out = append(out, c.theme.dim.Render(prefix+line))
 			continue
 		}
 		out = append(out, indent+line)

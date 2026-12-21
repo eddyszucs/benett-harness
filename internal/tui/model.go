@@ -68,6 +68,31 @@ type Options struct {
 	// active. Empty means no profile is selected.
 	Profile string
 
+	// ThemeName is the palette selected in the configuration: a built-in
+	// name or a custom theme. Empty means "default".
+	ThemeName string
+
+	// ThemeMode is the side of the palette: "auto", "dark" or "light".
+	// Empty means "auto", where the terminal decides.
+	ThemeMode string
+
+	// ThemeCustoms are the custom themes loaded from the user directory
+	// and, when the project is trusted, from the project directory.
+	ThemeCustoms map[string]ThemeSpec
+
+	// SaveTheme persists a palette choice to the user configuration. It
+	// may be nil, and then /theme changes the session only.
+	SaveTheme func(name, mode string) error
+
+	// KeybindingsPath is the path of the keybindings file of the user.
+	// Empty means the default table is used and no file is read.
+	KeybindingsPath string
+
+	// ShowThinking turns the display of the model's reasoning blocks on
+	// for a new tab. It is the configured default; /thinking and the
+	// toggle key change it for the session.
+	ShowThinking bool
+
 	// SessionID is the identifier of the session. It is what --resume
 	// takes, so the status bar shows it.
 	SessionID string
@@ -531,6 +556,9 @@ type (
 	// textDeltaMsg carries a fragment of the answer of the model.
 	textDeltaMsg struct{ text string }
 
+	// thinkingMsg carries one reasoning block of the model.
+	thinkingMsg struct{ text string }
+
 	// toolCallStartedMsg reports a tool call the model began.
 	toolCallStartedMsg struct {
 		id   string
@@ -666,6 +694,11 @@ func (s *eventSink) TextDelta(text string) {
 	s.push(textDeltaMsg{text: text})
 }
 
+// ThinkingBlock implements agent.ThinkingSink.
+func (s *eventSink) ThinkingBlock(text string) {
+	s.push(thinkingMsg{text: text})
+}
+
 // ToolCallStarted implements provider.EventSink.
 func (s *eventSink) ToolCallStarted(id, name string) {
 	s.push(toolCallStartedMsg{id: id, name: name})
@@ -752,6 +785,14 @@ type model struct {
 	theme theme
 	spin  spinner.Model
 
+	// themeName and themeMode are the palette and the mode in use: the
+	// committed choice, as distinct from the preview of /theme.
+	themeName string
+	themeMode string
+
+	// km holds the effective key bindings of the session.
+	km keymap
+
 	tabs   []*tab
 	active int
 
@@ -808,6 +849,13 @@ type model struct {
 	// connect is the modal of the provider picker opened with /connect.
 	connect *connectState
 
+	// themes is the modal of the palette picker opened with /theme.
+	themes *themeState
+
+	// keybindings is the modal of the effective keys opened with
+	// /keybindings.
+	keybindings *keybindingsState
+
 	// usageModal is the modal of the session usage opened with /usage,
 	// /cost or /stats.
 	usageModal *usageState
@@ -822,24 +870,40 @@ type model struct {
 
 // newModel builds the model of a session with its first tab.
 func newModel(ctx context.Context, opts Options) *model {
-	th := newTheme()
+	themeName := opts.ThemeName
+	if themeName == "" {
+		themeName = "default"
+	}
+	themeMode := normalizeThemeMode(opts.ThemeMode)
+	th, resolved := resolveTheme(themeName, themeMode, opts.ThemeCustoms)
 
 	spin := spinner.New(spinner.WithSpinner(spinner.Dot))
 	spin.Style = th.dim
 
+	km, kmNotice := newKeymap(opts.KeybindingsPath)
+
 	m := &model{
-		opts:     opts,
-		theme:    th,
-		spin:     spin,
-		ctx:      ctx,
-		width:    defaultWidth,
-		height:   defaultHeight,
-		copyText: copyToClipboard,
+		opts:      opts,
+		theme:     th,
+		themeName: resolved,
+		themeMode: themeMode,
+		km:        km,
+		spin:      spin,
+		ctx:       ctx,
+		width:     defaultWidth,
+		height:    defaultHeight,
+		copyText:  copyToClipboard,
 	}
 	first := newTabFromOptions(th, opts)
 	m.tabs = []*tab{first}
 	m.active = 0
 	m.tab = first
+	if resolved != themeName {
+		first.conv.addNote(fmt.Sprintf("theme %q not found; using default", themeName))
+	}
+	if kmNotice != "" {
+		first.conv.addNote(kmNotice)
+	}
 
 	// The prompt holds the keyboard from the start.
 	m.input.ta.Focus()
@@ -1010,7 +1074,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyPlanRequest(m.tab, msg)
 		return m, nil
 
-	case textDeltaMsg, toolCallStartedMsg, toolCallDeltaMsg, toolCallCompletedMsg,
+	case textDeltaMsg, thinkingMsg, toolCallStartedMsg, toolCallDeltaMsg, toolCallCompletedMsg,
 		toolResultMsg, tokenUsageMsg, errorMsg, compactedMsg, noticeMsg,
 		runFinishedMsg, subagentStartedMsg, subagentActivityMsg,
 		subagentFinishedMsg, subagentFailedMsg:
@@ -1044,6 +1108,10 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case textDeltaMsg:
 		t.conv.appendAssistant(msg.text)
+		t.scroll = 0
+
+	case thinkingMsg:
+		t.conv.addThinking(msg.text)
 		t.scroll = 0
 
 	case toolCallStartedMsg:
@@ -1223,6 +1291,13 @@ func (m *model) anyRunning() bool {
 
 // handleKey handles one key press.
 func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// The keybindings file is checked on every keypress: one stat is far
+	// cheaper than a render, and a change takes effect without a restart.
+	if notice := m.km.refresh(); notice != "" {
+		m.conv.addNote(notice)
+		m.scroll = 0
+	}
+
 	// The modal owns the keyboard while it is open: every key is an
 	// answer, and escape refuses the call instead of quitting.
 	if m.approval != nil {
@@ -1311,6 +1386,16 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleConnectKey(msg)
 	}
 
+	// The palette picker owns the keyboard while it is open.
+	if m.themes != nil {
+		return m.handleThemeKey(msg)
+	}
+
+	// The keybindings modal owns the keyboard while it is open.
+	if m.keybindings != nil {
+		return m.handleKeybindingsKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -1356,7 +1441,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// The table of the keys decides what a key does. A key that is not in
 	// the table belongs to the prompt.
-	action, bound := actionOf(msg.String())
+	action, bound := m.km.actionOf(msg.String())
 	if bound {
 		switch action {
 		case ActionSend:
@@ -1383,6 +1468,10 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		case ActionToggleOutput:
 			m.conv.toggleLastOutput()
+			return m, nil
+
+		case ActionToggleThinking:
+			m.toggleThinking()
 			return m, nil
 
 		case ActionClear:
@@ -1574,6 +1663,24 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		}
 		return m.setEffortDirect(strings.TrimSpace(arg))
 	}
+	// /theme picks a palette; /keybindings shows and reloads the keys;
+	// /thinking toggles the display of reasoning blocks. All three are
+	// view settings, so they are available while a request runs.
+	if arg, ok := parseThemeCommand(text); ok {
+		if strings.TrimSpace(arg) == "" {
+			return m.openTheme()
+		}
+		return m.setThemeDirect(arg)
+	}
+	if parseKeybindingsCommand(text) {
+		return m.openKeybindings()
+	}
+	if _, ok := parseNamedCommand(text, "thinking"); ok {
+		m.input.pushHistory(m.input.value())
+		m.input.reset()
+		m.toggleThinking()
+		return m, nil
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1607,6 +1714,22 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	}()
 
 	return m, tea.Batch(m.waitForEvent(t), m.spin.Tick)
+}
+
+// toggleThinking flips the display of the reasoning blocks of the active
+// tab and says so. It is purely a view switch: nothing the model computed
+// changes, and the blocks already in the stream appear or disappear with
+// the toggle.
+func (m *model) toggleThinking() {
+	m.showThinking = !m.showThinking
+	m.conv.showThinking = m.showThinking
+	m.conv.touch()
+	if m.showThinking {
+		m.conv.addNote("thinking display on")
+	} else {
+		m.conv.addNote("thinking display off")
+	}
+	m.scroll = 0
 }
 
 // todos returns the task list of the model.
@@ -1754,6 +1877,10 @@ func (m *model) View() string {
 		lines = overlay(lines, m.effortBox(width))
 	case m.connect != nil:
 		lines = overlay(lines, m.connectBox(width))
+	case m.themes != nil:
+		lines = overlay(lines, m.themeBox(width))
+	case m.keybindings != nil:
+		lines = overlay(lines, m.keybindingsBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -1773,7 +1900,7 @@ func (m *model) View() string {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"}
+	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort", "theme", "keybindings", "thinking"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2022,7 +2149,11 @@ const maxHelpCommands = 20
 // table does not exist, and a binding in the table is documented.
 func (m *model) helpBox(width int) []string {
 	content := []string{m.theme.boxTitle.Render("Keys")}
-	for _, binding := range bindings {
+	for _, binding := range m.km.effectiveBindings() {
+		if len(binding.Keys) == 0 {
+			// An action the user unbound has no key to document.
+			continue
+		}
 		content = append(content,
 			m.theme.accent.Render(strings.Join(binding.Keys, " / "))+"  "+
 				m.theme.dim.Render(binding.Help))
@@ -2092,6 +2223,15 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/effort [off|low|medium|high]")+"  "+
 			m.theme.dim.Render("set reasoning effort where the model supports it"))
+	content = append(content,
+		m.theme.accent.Render("/theme [name]")+"  "+
+			m.theme.dim.Render("pick a palette with live preview and save it; [t] cycles auto, dark and light"))
+	content = append(content,
+		m.theme.accent.Render("/keybindings")+"  "+
+			m.theme.dim.Render("show the effective keys and reload keybindings.json; [r] reloads"))
+	content = append(content,
+		m.theme.accent.Render("/thinking")+"  "+
+			m.theme.dim.Render("show or hide the model's reasoning blocks (config: ui.show_thinking)"))
 
 	// The custom commands of the session are what the user can type in the
 	// prompt, so they belong in the Commands section beside the built-ins.

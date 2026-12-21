@@ -260,3 +260,28 @@ func (p Paths) ProjectHooksFile() string {
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")
 }
+
+// UserThemesDir returns the directory holding the custom themes of the
+// user.
+//
+// The themes of the user are available in every project.
+func (p Paths) UserThemesDir() string {
+	return filepath.Join(p.UserDir, "themes")
+}
+
+// ProjectThemesDir returns the directory holding the custom themes of the
+// project.
+//
+// A theme of the project shadows a theme of the user with the same name,
+// and it is loaded only when the project is trusted.
+func (p Paths) ProjectThemesDir() string {
+	return filepath.Join(p.ProjectDir, "themes")
+}
+
+// UserKeybindingsFile returns the path of the keybindings of the user.
+//
+// Keybindings live in the user directory only: a repository may never
+// remap the keys of the user, such as quit or the approval keys.
+func (p Paths) UserKeybindingsFile() string {
+	return filepath.Join(p.UserDir, "keybindings.json")
+}
