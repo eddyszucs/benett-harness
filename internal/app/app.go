@@ -104,6 +104,20 @@ type Options struct {
 	// changes.
 	Fork *string
 
+	// Worktree runs the session in a fresh git worktree of the working
+	// directory, on a branch of its own. A nil value runs in the working
+	// directory as usual; an empty string names the worktree "session".
+	// The worktree is created from the working directory, so it cannot be
+	// combined with an explicit --workdir. The project must be a git
+	// repository with at least one commit.
+	Worktree *string
+
+	// worktree and worktreeManager carry the worktree that Run created
+	// for this session to Build and Session.Close. They are not part of
+	// the public options.
+	worktree        *Worktree
+	worktreeManager *WorktreeManager
+
 	// MCPEager starts the MCP servers at the startup of the session
 	// instead of when the session first needs their tools.
 	MCPEager bool
@@ -127,6 +141,9 @@ type Options struct {
 func Run(stdout, stderr io.Writer, opts Options) error {
 	if opts.Fork != nil && opts.Resume != nil {
 		return fmt.Errorf("--fork and --resume cannot be used together")
+	}
+	if opts.Worktree != nil && opts.WorkDir != "" {
+		return fmt.Errorf("--worktree and --workdir cannot be used together: the worktree is created from the working directory")
 	}
 
 	format := opts.Format
@@ -227,7 +244,39 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 				opts.TrustedProject = true
 			}
 		}
+
+		// A session that asked for a worktree is created before the
+		// configuration probe of the working directory: the checkout is
+		// based on the project the user pointed at, and the configuration
+		// of the session is then the configuration of the worktree
+		// itself, read from its own .benett directory.
+		if opts.Worktree != nil {
+			label := *opts.Worktree
+			if strings.TrimSpace(label) == "" {
+				label = "session"
+			}
+			baseCfg, err := loadConfig(dirs, opts.TrustedProject, opts.Profile)
+			if err != nil {
+				return err
+			}
+			manager := newWorktreeManager(baseCfg, dirs)
+			wt, err := manager.Create(ctx, dirs.WorkDir, label)
+			if err != nil {
+				return fmt.Errorf("create the worktree: %w", err)
+			}
+			opts.worktree = wt
+			opts.worktreeManager = manager
+			opts.WorkDir = wt.Dir
+		}
 		if err := enterWorkDir(opts); err != nil {
+			if opts.worktree != nil {
+				_, finishErr := opts.worktreeManager.Finish(opts.worktree)
+				opts.worktree = nil
+				opts.worktreeManager = nil
+				if finishErr != nil {
+					return fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
+				}
+			}
 			return err
 		}
 
@@ -268,8 +317,11 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		fallbackDir = initialDir
 	}
 	opener := newSessionOpener(ctx, opts, stderr, trustStore, fallbackDir)
-	runErr := runSession(ctx, stdout, stderr, opts, format, opener)
+	worktreeReport, runErr := runSession(ctx, stdout, stderr, opts, format, opener)
 	opener.closeAll()
+	if worktreeReport != "" {
+		fmt.Fprintf(stderr, "benett: %s\n", worktreeReport)
+	}
 	return runErr
 }
 
@@ -277,10 +329,26 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 //
 // The first session is the initial one; any other session the user opens
 // from the picker is built by the opener and lives as long as its tab.
-func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string, opener *sessionOpener) (err error) {
+//
+// The report of the worktree of the session, when it has one, is returned
+// after the session was closed: the caller shows it once the run is over,
+// when the alternate screen of the TUI is gone.
+func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string, opener *sessionOpener) (worktreeReport string, err error) {
 	sess, err := Build(opts)
 	if err != nil {
-		return err
+		// The worktree was created by Run before Build saw the options;
+		// a session that could not be built does not own it yet, so it
+		// is cleaned up here.
+		if opts.worktree != nil && opts.worktreeManager != nil {
+			report, finishErr := opts.worktreeManager.Finish(opts.worktree)
+			opts.worktree = nil
+			opts.worktreeManager = nil
+			if finishErr != nil {
+				return report, fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
+			}
+			return report, err
+		}
+		return "", err
 	}
 
 	// The session is closed once: a tab closed by the user releases it
@@ -304,6 +372,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		if closeErr := closeSession(reason); closeErr != nil {
 			fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 		}
+		worktreeReport = sess.WorktreeReport()
 	}()
 	defer func() {
 		if closeErr := sess.MCP.Close(); closeErr != nil {
@@ -403,17 +472,17 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	// so their tools are there from the first one.
 	if opts.MCPEager {
 		if err := sess.MCP.Start(ctx); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	if opts.Print != "" {
 		if format == formatJSON {
-			return runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+			return "", runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 		}
-		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
-	return tui.Run(ctx, tui.Options{
+	return "", tui.Run(ctx, tui.Options{
 		Loop:             sess.Loop,
 		Model:            sess.Model,
 		WorkDir:          sess.WorkDir,
@@ -813,6 +882,19 @@ type Session struct {
 	// memory is the long-term memory of the session: the store file of
 	// the project and the switch /memory toggles.
 	memory *memorySession
+
+	// worktree is the isolated checkout of the session when it was
+	// started with --worktree, and worktreeManager removes it on close.
+	// worktreeReport is what Finish said about it.
+	worktree        *Worktree
+	worktreeManager *WorktreeManager
+	worktreeReport  string
+}
+
+// WorktreeReport returns what happened to the worktree of the session when
+// it closed, or "" when the session had no worktree.
+func (s *Session) WorktreeReport() string {
+	return s.worktreeReport
 }
 
 // Close ends the session, stops the processes it owns, and writes the
@@ -830,6 +912,18 @@ func (s *Session) Close(reason string) error {
 		// the record of the factories it ran, which is what /factory
 		// report reads.
 		errs = append(errs, s.Factories.Close())
+	}
+	if s.worktree != nil && s.worktreeManager != nil {
+		// The worktree of the session is finished on close: removed when
+		// it is clean, kept when it is dirty, and its branch kept when
+		// it has commits. The report is kept for the caller to show.
+		wt := s.worktree
+		s.worktree = nil
+		report, err := s.worktreeManager.Finish(wt)
+		if report != "" {
+			s.worktreeReport = report
+		}
+		errs = append(errs, err)
 	}
 	if s.writer != nil {
 		errs = append(errs, s.writer.Close(reason))
@@ -892,6 +986,13 @@ func Build(opts Options) (result *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// The manager of the worktrees of the session and the isolator of its
+	// subagents. The manager is built from the configuration of the
+	// session; the isolator builds the tools and the policy of a child
+	// confined to the checkout it creates.
+	worktreeManager := newWorktreeManager(cfg, paths)
+	isolator := newWorktreeIsolator(paths, cfg, opts.TrustedProject, worktreeManager)
 
 	// The snapshot hook has to exist when the edit tools are built, but
 	// the checkpoint store is bound to the session id, which is only known
@@ -1230,6 +1331,7 @@ func Build(opts Options) (result *Session, err error) {
 		SystemBlocks:        systemBlocks,
 		MemoryBlock:         sessionMemory.mainBlock,
 		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
+		Isolator:            isolator,
 		Model:               modelName,
 		MaxTurns:            cfg.Agent.MaxTurns,
 		ContextWindow:       contextWindow,
@@ -1288,39 +1390,41 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	return &Session{
-		Loop:           loop,
-		Provider:       prov,
-		Tools:          registry,
-		Shell:          shellTool,
-		Skills:         skillRegistry,
-		Subagents:      agentRegistry,
-		Plugins:        pluginSet,
-		Hooks:          hookExecutor,
-		HookWarnings:   hookWarnings,
-		MCP:            mcpManager,
-		MCPWarnings:    mcpWarnings,
-		Permission:     policy,
-		Todos:          taskList,
-		Factories:      factoryEngine,
-		Mode:           func() string { return string(policy.Mode()) },
-		PlanApprover:   planApprover,
-		Warnings:       warnings,
-		SystemPrompt:   systemPrompt.Text(),
-		ModelName:      modelName,
-		ContextWindow:  contextWindow,
-		MaxTurns:       cfg.Agent.MaxTurns,
-		Model:          cfg.Model,
-		WorkDir:        paths.WorkDir,
-		Branch:         environment.Branch,
-		Config:         cfg,
-		Paths:          paths,
-		ProjectTrusted: opts.TrustedProject,
-		SessionID:      sessionID,
-		Store:          store,
-		Transcript:     transcript,
-		writer:         writer,
-		checkpointer:   checkpointer,
-		memory:         sessionMemory,
+		Loop:            loop,
+		Provider:        prov,
+		Tools:           registry,
+		Shell:           shellTool,
+		Skills:          skillRegistry,
+		Subagents:       agentRegistry,
+		Plugins:         pluginSet,
+		Hooks:           hookExecutor,
+		HookWarnings:    hookWarnings,
+		MCP:             mcpManager,
+		MCPWarnings:     mcpWarnings,
+		Permission:      policy,
+		Todos:           taskList,
+		Factories:       factoryEngine,
+		Mode:            func() string { return string(policy.Mode()) },
+		PlanApprover:    planApprover,
+		Warnings:        warnings,
+		SystemPrompt:    systemPrompt.Text(),
+		ModelName:       modelName,
+		ContextWindow:   contextWindow,
+		MaxTurns:        cfg.Agent.MaxTurns,
+		Model:           cfg.Model,
+		WorkDir:         paths.WorkDir,
+		Branch:          environment.Branch,
+		Config:          cfg,
+		Paths:           paths,
+		ProjectTrusted:  opts.TrustedProject,
+		SessionID:       sessionID,
+		Store:           store,
+		Transcript:      transcript,
+		writer:          writer,
+		checkpointer:    checkpointer,
+		memory:          sessionMemory,
+		worktree:        opts.worktree,
+		worktreeManager: opts.worktreeManager,
 	}, nil
 }
 
@@ -1595,6 +1699,18 @@ func (d *planDecider) PlanDecided(approved bool) {
 // The personal project file wins over the committed policy, which wins over
 // the global file.
 func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, permissions config.PermissionConfig, trustedProject bool) (*permission.Policy, error) {
+	return buildPolicyAt(paths, mode, resolver, paths.WorkDir, permissions, trustedProject, paths.LocalAllowlistFile())
+}
+
+// buildPolicyAt loads the allowlists and returns a permission policy for a
+// working directory and a resolver.
+//
+// The session policy uses the working directory and the personal allowlist
+// of the project. The policy of an isolated subagent uses the directory of
+// its worktree and an empty localPath, so "allow always" degrades to a
+// session approval instead of writing a project allowlist from a subagent's
+// prompt; the allowlists it reads are the same.
+func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
 	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
 	if err != nil {
 		return nil, err
@@ -1620,13 +1736,13 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 
 	return permission.NewPolicy(permission.PolicyOptions{
 		Mode:           mode,
-		WorkDir:        paths.WorkDir,
+		WorkDir:        workDir,
 		Workspace:      resolver,
 		SensitivePaths: defaultSensitivePaths(paths),
 		SensitiveAllow: canonicalPaths(permissions.SensitivePathsAllow),
 		Lists:          []permission.Allowlist{local, project, global},
 		Rules:          rules,
-		LocalPath:      paths.LocalAllowlistFile(),
+		LocalPath:      localPath,
 	}), nil
 }
 

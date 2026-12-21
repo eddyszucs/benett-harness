@@ -38,6 +38,7 @@ benett-harness/
 ├── internal/
 │   ├── app/                    # composition root, startup/shutdown, wiring
 │   │   ├── app.go              # Build, Run, the session, the print mode
+│   │   ├── worktree.go         # worktree manager, worktree hooks, the subagent isolator
 │   │   ├── sessions.go         # the `benett sessions` subcommand
 │   │   └── ...
 │   ├── tui/                    # Bubble Tea models, views, keymap, theme
@@ -281,6 +282,28 @@ A directory that cannot be entered is an error the user sees: a session that
 runs somewhere else than it says is worse than a session that does not start.
 The move is not undone — the session owns the directory for as long as it
 lives.
+
+`--worktree` builds on that flow: after the working directory and its trust
+decision are resolved and before `enterWorkDir` probes the configuration, the
+harness creates a git worktree of the directory, makes the worktree directory
+the effective working directory of the session, and continues as usual. The
+session therefore reads the configuration of the checkout itself, moves into
+it, and records it as its working directory. `--worktree` and an explicit
+`--workdir` are refused together because the worktree is created from the
+working directory. The `--worktree` value is the label of the branch
+(`session` when bare). `WorktreeManager.Create` checks the directory is a git
+repository with a commit, creates `benett/<slug>-<hex>` under
+`~/.benett/worktrees/<project-key>/`, runs the create hooks with
+`BENNETT_WORKTREE_DIR`, `BENNETT_WORKTREE_BRANCH` and `BENNETT_WORKTREE_ROOT`,
+and copies the untracked files matched by the include list (ignored files
+included, because the list is read with `git ls-files --others -z` and no
+`--exclude-standard`). Any failure of a hook or of the copy aborts the
+creation and removes the worktree and its branch. `Finish` keeps a dirty
+worktree and does not run the remove hooks; a clean worktree runs the remove
+hooks (a failure becomes a warning in the report), is removed, keeps its
+branch when commits are ahead of the base commit, and deletes the branch when
+there are none. The `Session` carries the worktree and calls `Finish` in
+`Close`; `Run` prints the report on stderr after the session ends.
 
 ### Context management
 
@@ -1445,6 +1468,32 @@ the search of this harness, and an empty value lets the session decide: the
 search of the provider when the provider has one — the Anthropic API and
 MiniMax do — and the search of the harness otherwise.
 
+Worktrees have their own section:
+
+```json
+{
+  "worktrees": {
+    "include": [".env", "config/"],
+    "hooks": {
+      "create": ["npm ci"],
+      "remove": ["scripts/cleanup"]
+    }
+  }
+}
+```
+
+- `include` names the untracked files of the main checkout copied into a
+  fresh worktree: exact relative paths, directories or globs. Ignored files
+  (`.env`, local config) are matched; untracked files that do not match do
+  not follow. A layer that gives a list replaces the list below it.
+- `hooks.create` and `hooks.remove` are command lines run in the platform
+  shell in the repository root. Create hooks run after the checkout exists
+  (a failure aborts and cleans up); remove hooks run before a clean worktree
+  is removed (a failure is a warning in the report). Each list is replaced
+  by a higher layer when non-empty.
+- An untrusted project's worktree include list and hooks are ignored with a
+  warning, like its other power-expanding settings.
+
 ### Configuration layers and named profiles
 
 Precedence, lowest to highest: defaults, user configuration, selected
@@ -1677,11 +1726,32 @@ rule the instruction chain follows. A subagent that preloads a skill which
 does not exist is skipped and reported too: the skill is the body the
 subagent runs with, and a body that is not there is not a body.
 
-**What `isolation:` does.** Nothing — it is refused. The field is read, and
-a definition that carries it is skipped with a message that says the
-isolation is not implemented in this build. A field that is parsed and
-ignored is a trap: the author believes in a worktree and gets the working
-tree of the parent.
+**What `isolation:` does.** `isolation: worktree` runs the subagent in a
+fresh git worktree on a branch of its own; any other value is refused when
+the definition is parsed. The agent package knows nothing about git: it
+defines the consumer interface `agent.Isolator` (`Create(ctx, label,
+parentMode) (*Isolated, error)`) and `agent.Isolated` (`Dir`, `Tools`,
+`Permission`, `Finish`). The composition root implements it in
+`internal/app/worktree.go`: the isolator creates the worktree through the
+`WorktreeManager`, builds a `workspace.Resolver` and a tool registry rooted
+at the worktree directory (the snapshot hook is nil because the session's
+checkpointer is confined to the parent working directory, so isolated edits
+are not rewind-snapshotted), and builds a permission policy with the parent
+mode at spawn, the same allowlists and global rules, the worktree directory
+and workspace, and an empty `LocalPath` so "allow always" from a subagent's
+prompt degrades to a session approval instead of writing a project allowlist.
+That policy refuses writes into the main checkout as outside the allowed
+area. `SubagentRunner.runChild` filters the isolated tools through the same
+allowlist/denylist filter as the parent's tools, swaps the child's loop
+working directory, permission and tools, and calls `Finish` after the loop.
+The report is appended after truncation as `[worktree: ...]`; a cleanup
+failure is appended as `[worktree cleanup failed: ...]` and does not fail the
+spawn. A runner without an isolator fails to spawn a subagent that asks for
+a worktree; a definition without the field takes the unchanged parent path.
+The worktree lifecycle configuration (`worktrees.include`,
+`worktrees.hooks.create`, `worktrees.hooks.remove`) is read by the manager; a project
+configuration may not supply the include list or the hooks until the project
+is trusted, with a warning for each.
 
 **What the model sees.** The name and the description of every subagent, and
 nothing else, in the static half of the system prompt — the same

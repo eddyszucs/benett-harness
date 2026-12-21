@@ -124,7 +124,8 @@ session/UI correctness.
 | **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
 | **Permissions** | Four modes, a three-level allowlist, an approval modal, path confinement, and a git-write guard |
 | **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
-| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool |
+| **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool; `isolation: worktree` runs one in its own git checkout |
+| **Worktrees** | `--worktree` runs a session in a fresh git worktree on a branch of its own, with fenced edits, include-copied untracked files, create/remove hooks and automatic cleanup (git-only) |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
 | **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
 | **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool` |
@@ -198,6 +199,8 @@ benett --profile careful-review # layer ~/.benett/profiles/careful-review.json o
 benett -p careful-review      # the short spelling of --profile
 benett --permission-mode acceptEdits
 benett --workdir <project>
+benett --worktree           # run this session in a fresh git worktree on its own branch
+benett --worktree fix-auth  # the same, labelled fix-auth (branch benett/fix-auth-<hex>)
 benett --trust-project      # explicitly enable this project's components
 benett --resume             # continue this project's most recent session
 benett --resume <id>        # continue that one
@@ -572,6 +575,83 @@ rules and project instructions and before the current skill or factory
 playbook, and it says that a note never outranks the project instructions
 or the user's request. Writes are shown in the approval modal, redacted,
 reviewable in `/memory` and easy to wipe.
+
+### Worktree isolation
+
+Two parallel tasks (or an experimenting subagent) can each work on their own
+copy of the repository. A session started with `--worktree` and a subagent
+defined with `isolation: worktree` run in a fresh git worktree checked out on
+a branch of its own (`benett/<label>-<hex>`). Worktrees live in the user
+directory, keyed by the project, never inside the main checkout:
+
+```
+~/.benett/worktrees/<project>-<hash>/benett-<label>-<hex>/
+```
+
+**It is git-only.** A directory that is not a git repository, or a repository
+with no commits yet, fails loudly: nothing here helps a non-git project.
+`--worktree` cannot be combined with an explicit `--workdir`; the worktree is
+created from the working directory (the current one when no `--workdir` is
+given). The session's configuration is read from the worktree's own
+`.benett/config.json` after the checkout exists.
+
+**Fenced edits.** The session or subagent in a worktree has its own working
+directory, its own workspace resolver, its own tools and its own permission
+policy confined to the checkout. A write into the main checkout is refused
+as outside the allowed area, in both directions. A subagent's "allow always"
+degrades to a session approval and is never written to the project allowlist.
+
+**Untracked files.** Untracked files do not follow into a fresh worktree
+unless the include list names them. The list is matched against the untracked
+files of the main checkout, **ignored files included** (an ignored `.env` is
+the usual case): an exact relative path, a directory (`config/` or `config`)
+or a glob. Only matching files are copied, up to 64 MiB in total; symlinks
+are skipped.
+
+**Lifecycle hooks.** Commands in `worktrees.hooks.create` run after the
+checkout exists (a failure aborts the creation and removes the worktree and
+its branch); commands in `worktrees.hooks.remove` run before a clean worktree
+is removed (a failure is reported as a warning and the removal proceeds).
+Both run in the platform shell with the repository root as the working
+directory and `BENNETT_WORKTREE_DIR`, `BENNETT_WORKTREE_BRANCH` and
+`BENNETT_WORKTREE_ROOT` in the environment.
+
+```json
+{
+  "worktrees": {
+    "include": [".env", "config/"],
+    "hooks": {
+      "create": ["npm ci"],
+      "remove": ["scripts/cleanup"]
+    }
+  }
+}
+```
+
+The project configuration may not supply the include list or the hooks until
+the project is trusted; both are reported and ignored while untrusted.
+
+**Cleanup.** When the work merges or is abandoned the worktree does not
+accumulate:
+
+- a **dirty** worktree is kept: remove hooks do not run and the report names
+  the directory (`worktree kept at <dir> (uncommitted changes) on branch <branch>`);
+- a **clean** worktree is removed; a branch with commits ahead of its base
+  is kept (`branch <branch> kept (N commits)`), and a branch with no commits
+  is deleted (`worktree <dir> removed; branch <branch> deleted (no commits)`).
+
+For a session the report is printed on stderr after the session ends (after
+the TUI exits, in interactive mode). For a subagent the report is appended
+to its result as a `[worktree: ...]` line, and a cleanup failure as
+`[worktree cleanup failed: ...]`; the spawn still succeeds because the work
+of the child is safe on disk.
+
+**Subagent format.** A definition opts in with `isolation: worktree`; any
+other value is refused when the file is parsed. Without the field the
+subagent shares the working tree of its parent. The child's edits in a
+worktree are **not** rewind-snapshotted: the checkpointer of the session is
+confined to the working directory of the parent, and the worktree lives
+outside it. Use the kept branch and the git diff to review or merge the work.
 
 ### Permission rules
 

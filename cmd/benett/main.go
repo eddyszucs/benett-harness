@@ -80,6 +80,8 @@ func main() {
 	fs.Var(resumeMode, "resume", "resume a session by id; without an id, the most recent one")
 	forkMode := &optionalString{}
 	fs.Var(forkMode, "fork", "fork a session by id (copies the conversation only, not files on disk); without an id, the most recent one")
+	worktreeMode := &optionalString{}
+	fs.Var(worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
@@ -265,6 +267,14 @@ func main() {
 		os.Exit(2)
 	}
 
+	// A worktree is created from the working directory, so naming both the
+	// directory and the worktree would leave the root of the checkout
+	// ambiguous.
+	if worktreeMode.set && *workDir != "" {
+		fmt.Fprintf(os.Stderr, "%s: --worktree and --workdir cannot be used together: the worktree is created from the working directory\n", appName)
+		os.Exit(2)
+	}
+
 	// The task comes from the positional argument or from --print. The
 	// positional form wins, because it is the more explicit of the two.
 	task := printMode.value
@@ -313,6 +323,13 @@ func main() {
 	if forkMode.set {
 		id := forkMode.value
 		opts.Fork = &id
+	}
+
+	// The worktree is optional too: without a value the worktree is
+	// labeled "session", and with one the label names its branch.
+	if worktreeMode.set {
+		label := worktreeMode.value
+		opts.Worktree = &label
 	}
 
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {

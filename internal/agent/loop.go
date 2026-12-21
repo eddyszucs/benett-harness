@@ -193,6 +193,11 @@ type Options struct {
 	// keeps a memory of its own.
 	SubagentMemory *SubagentMemory
 
+	// Isolator creates the isolated checkout of a subagent whose
+	// definition asks for "isolation: worktree". It may be nil, and then
+	// such a subagent fails to spawn with a message that says so.
+	Isolator Isolator
+
 	// PrepareTools is called before the tool definitions of a request
 	// are built, once per session.
 	//
@@ -419,6 +424,7 @@ func New(opts Options) *Loop {
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
 		subagentMemory:   opts.SubagentMemory,
+		isolator:         opts.Isolator,
 	}
 
 	return l

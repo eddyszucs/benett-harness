@@ -50,9 +50,42 @@ type Config struct {
 	// Memory holds the settings of the agent's long-term memory.
 	Memory MemoryConfig `json:"memory"`
 
+	// Worktrees holds the settings of the isolated worktrees.
+	Worktrees WorktreesConfig `json:"worktrees"`
+
 	// ProjectWarnings holds project settings that were ignored because the
 	// project is not trusted. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
+}
+
+// WorktreesConfig holds the settings of the isolated worktrees.
+//
+// A worktree is a git checkout of the repository on a branch of its own.
+// The include list names the untracked files of the main checkout that are
+// copied into the fresh worktree (an ignored .env, a local config); the
+// hooks customize the creation and the removal.
+type WorktreesConfig struct {
+	// Include are the untracked files and directories of the repository
+	// that are copied into a fresh worktree: an exact relative path, a
+	// directory ("dir/" or "dir"), or a glob. The list is matched against
+	// the untracked files of the main checkout, ignored files included.
+	Include []string `json:"include"`
+
+	// Hooks are the commands around the life of a worktree.
+	Hooks WorktreeHooks `json:"hooks"`
+}
+
+// WorktreeHooks holds the commands that customize a worktree.
+type WorktreeHooks struct {
+	// Create are the commands run after the worktree was checked out and
+	// before the untracked files are copied. A failure aborts the
+	// creation and removes the worktree and its branch.
+	Create []string `json:"create"`
+
+	// Remove are the commands run before a clean worktree is removed. A
+	// failure is reported in the result of the removal, and the removal
+	// proceeds.
+	Remove []string `json:"remove"`
 }
 
 // FactoriesConfig holds the settings of the factory playbooks.
@@ -544,6 +577,16 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if len(other.Factories.SamplePrompts) > 0 {
 		out.Factories.SamplePrompts = append([]string(nil), other.Factories.SamplePrompts...)
+	}
+
+	if len(other.Worktrees.Include) > 0 {
+		out.Worktrees.Include = append([]string(nil), other.Worktrees.Include...)
+	}
+	if len(other.Worktrees.Hooks.Create) > 0 {
+		out.Worktrees.Hooks.Create = append([]string(nil), other.Worktrees.Hooks.Create...)
+	}
+	if len(other.Worktrees.Hooks.Remove) > 0 {
+		out.Worktrees.Hooks.Remove = append([]string(nil), other.Worktrees.Hooks.Remove...)
 	}
 
 	// The two lists of the plugins that are switched off keep their scope.

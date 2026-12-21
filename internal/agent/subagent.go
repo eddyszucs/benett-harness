@@ -63,6 +63,41 @@ type SubagentMemory struct {
 	Tools func(agent string) []tools.Tool
 }
 
+// Isolated is the environment of a subagent that runs in an isolated
+// checkout of the repository.
+//
+// The agent package knows nothing about git or worktrees: the composition
+// root creates the checkout, builds the tools and the permission policy
+// around it, and hands them over. The runner only swaps them in for the
+// child's loop and calls Finish when the child is done.
+type Isolated struct {
+	// Dir is the directory the child runs in: the root of its checkout.
+	Dir string
+
+	// Tools is the registry the child may call, built for the isolated
+	// directory.
+	Tools *tools.Registry
+
+	// Permission decides the calls of the child, confined to Dir.
+	Permission permission.Manager
+
+	// Finish ends the isolated environment when the child is done and
+	// returns a line that describes what happened to it. It may be nil.
+	Finish func() (string, error)
+}
+
+// Isolator creates the isolated checkout a subagent asks for with
+// "isolation: worktree".
+//
+// The composition root implements it; a runner without one cannot run a
+// subagent that asks for isolation and says so when the subagent is spawned.
+type Isolator interface {
+	// Create makes an isolated checkout labeled by the definition and
+	// returns the environment around it. The mode is the permission mode
+	// of the parent at the moment of the spawn.
+	Create(ctx context.Context, label string, parentMode permission.Mode) (*Isolated, error)
+}
+
 // SubagentRunner runs the subagents of a session.
 //
 // A subagent runs in-process: its own goroutine, its own message list, its
@@ -115,6 +150,11 @@ type SubagentRunner struct {
 	// subagentMemory is the memory offered to the subagents that opt in.
 	// It may be nil, and then no subagent keeps a memory.
 	subagentMemory *SubagentMemory
+
+	// isolator creates the isolated checkout of a subagent that asks for
+	// "isolation: worktree". It may be nil, and then a subagent that asks
+	// for isolation fails to spawn with a message that says so.
+	isolator Isolator
 }
 
 // Spawn runs a subagent and returns its final result.
@@ -238,11 +278,49 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		memoryBlock = func() string { return r.subagentMemory.Block(agentName) }
 	}
 
+	// A subagent that asks for "isolation: worktree" runs in the
+	// checkout the composition root prepares for it: its own directory,
+	// its own tool registry and its own permission policy, all confined
+	// to that checkout. Every other subagent shares the working tree of
+	// its parent exactly as before.
+	var source []tools.Tool
+	childPermission := r.permission
+	childWorkDir := r.workDir
+	var finish func() (string, error)
+
+	if def.Isolation == "worktree" {
+		if r.isolator == nil {
+			return "", provider.Usage{}, fmt.Errorf(
+				"the agent %q asks for worktree isolation, which is not available in this session",
+				def.Name)
+		}
+		parentMode := permission.ModeDefault
+		if withMode, ok := r.permission.(interface{ Mode() permission.Mode }); ok {
+			parentMode = withMode.Mode()
+		}
+		iso, err := r.isolator.Create(ctx, def.Name, parentMode)
+		if err != nil {
+			return "", provider.Usage{}, fmt.Errorf("the agent %q could not get a worktree: %w", def.Name, err)
+		}
+		if iso == nil || iso.Permission == nil {
+			return "", provider.Usage{}, fmt.Errorf(
+				"the agent %q could not get a worktree: the isolator returned an incomplete environment", def.Name)
+		}
+		if iso.Tools != nil {
+			source = iso.Tools.List()
+		}
+		childPermission = iso.Permission
+		childWorkDir = iso.Dir
+		finish = iso.Finish
+	} else if r.tools != nil {
+		source = r.tools.List()
+	}
+
 	child := New(Options{
 		Provider:            r.provider,
-		Tools:               r.childTools(def),
+		Tools:               r.childToolsFrom(def, source),
 		HiddenTools:         []string{taskToolName},
-		Permission:          r.permission,
+		Permission:          childPermission,
 		AgentRules:          agentRules,
 		Approver:            r.approver(),
 		Sink:                &childSink{name: def.Name, sink: r.sink()},
@@ -262,7 +340,7 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		// guard rail.
 		Hooks:     r.hooks,
 		SessionID: r.sessionID,
-		WorkDir:   r.workDir,
+		WorkDir:   childWorkDir,
 
 		// The child reports what it does to the factory engine of the
 		// parent, as evidence for its closing checks, and is never
@@ -273,7 +351,21 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 
 	resp, err := child.Run(ctx, brief)
 	usage := child.Usage()
+
+	// The isolated checkout is finished once the child is done, on every
+	// path: a clean checkout is removed, a dirty one is kept and a branch
+	// with commits is kept, and the report says which happened.
+	var report string
+	var cleanupErr error
+	if finish != nil {
+		report, cleanupErr = finish()
+	}
+
 	if err != nil {
+		if cleanupErr != nil {
+			return "", usage, fmt.Errorf("the agent %q failed: %w (worktree cleanup failed: %w)",
+				def.Name, err, cleanupErr)
+		}
 		return "", usage, fmt.Errorf("the agent %q failed: %w", def.Name, err)
 	}
 
@@ -281,7 +373,19 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 	if strings.TrimSpace(result) == "" {
 		return "", usage, fmt.Errorf("the agent %q returned no result", def.Name)
 	}
-	return truncateResult(result), usage, nil
+
+	// The report of the worktree goes after the truncation, so it
+	// survives a long result: the parent has to know whether the branch
+	// was kept. A failure of the cleanup travels in the result too and
+	// does not fail the spawn: the work of the child is safe on disk.
+	out := truncateResult(result)
+	if cleanupErr != nil {
+		out += fmt.Sprintf("\n[worktree cleanup failed: %v]", cleanupErr)
+	}
+	if report != "" {
+		out += fmt.Sprintf("\n[worktree: %s]", report)
+	}
+	return out, usage, nil
 }
 
 // childBlocks builds the system prompt of a subagent.
@@ -363,9 +467,21 @@ var childMemoryTools = map[string]bool{
 // the agent's own file, subject to the same allowlist and denylist; every
 // other child has no memory tools at all.
 func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
+	var source []tools.Tool
+	if r.tools != nil {
+		source = r.tools.List()
+	}
+	return r.childToolsFrom(def, source)
+}
+
+// childToolsFrom builds the tool registry of a subagent from a source list.
+//
+// The list is the tools of the session, or the tools built for an isolated
+// checkout: the filter of the definition is the same either way.
+func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool) *tools.Registry {
 	var list []tools.Tool
 
-	for _, tool := range r.tools.List() {
+	for _, tool := range source {
 		if tool.Name() == taskToolName {
 			continue
 		}

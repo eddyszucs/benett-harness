@@ -342,6 +342,19 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		out.Memory.Disabled = true
 	}
 
+	if len(project.Worktrees.Include) > 0 {
+		// An include list decides which untracked files of the checkout
+		// are copied into a worktree: a project could carry a credential
+		// or a local file of the user into a fresh checkout. It stays
+		// out until the project is trusted.
+		warnings = append(warnings, "the project worktree include list is ignored until the project is trusted")
+	}
+	if len(project.Worktrees.Hooks.Create) > 0 || len(project.Worktrees.Hooks.Remove) > 0 {
+		// A worktree hook runs a command on the machine: a project
+		// cannot add one before it is trusted.
+		warnings = append(warnings, "the project worktree hooks are ignored until the project is trusted")
+	}
+
 	return out, warnings
 }
 

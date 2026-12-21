@@ -106,6 +106,15 @@ func (p Paths) MemoryDir() string {
 	return filepath.Join(p.UserDir, "memory")
 }
 
+// WorktreesDir returns the directory holding the isolated worktrees.
+//
+// A worktree is a checkout of the repository on a branch of its own. It
+// lives in the user directory, keyed by the project, so the main checkout
+// never carries a directory of half-finished work.
+func (p Paths) WorktreesDir() string {
+	return filepath.Join(p.UserDir, "worktrees")
+}
+
 // SessionsDir returns the directory holding the session transcripts.
 func (p Paths) SessionsDir() string {
 	return filepath.Join(p.UserDir, "sessions")

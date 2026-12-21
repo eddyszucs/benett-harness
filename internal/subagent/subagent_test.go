@@ -26,6 +26,7 @@ func TestParse(t *testing.T) {
 				"disallowed-tools: [write_file]\n" +
 				"skills: [review]\n" +
 				"memory: project\n" +
+				"isolation: worktree\n" +
 				"---\n\n" +
 				"You review code.\n",
 			want: Agent{
@@ -36,6 +37,7 @@ func TestParse(t *testing.T) {
 				DisallowedTools: []string{"write_file"},
 				Skills:          []string{"review"},
 				Memory:          "project",
+				Isolation:       "worktree",
 				Body:            "You review code.\n",
 			},
 		},
@@ -80,8 +82,17 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:    "an isolation this build does not implement",
-			content: "---\nname: reviewer\ndescription: d\nisolation: worktree\n---\n",
+			content: "---\nname: reviewer\ndescription: d\nisolation: container\n---\n",
 			wantErr: "isolation",
+		},
+		{
+			name:    "an accepted worktree isolation",
+			content: "---\nname: reviewer\ndescription: d\nisolation: worktree\n---\n",
+			want: Agent{
+				Name:        "reviewer",
+				Description: "d",
+				Isolation:   "worktree",
+			},
 		},
 		{
 			name:    "a memory scope this build does not support",
@@ -130,6 +141,9 @@ func TestParse(t *testing.T) {
 			}
 			if got.Memory != tt.want.Memory {
 				t.Errorf("memory = %q, want %q", got.Memory, tt.want.Memory)
+			}
+			if got.Isolation != tt.want.Isolation {
+				t.Errorf("isolation = %q, want %q", got.Isolation, tt.want.Isolation)
 			}
 		})
 	}
