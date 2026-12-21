@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/limit"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -470,7 +471,7 @@ type requestPayload struct {
 // The plugin is the plugin of the hook, not of the request: a hook of the
 // user has no plugin, and the field is left out.
 func newRequestPayload(req Request, hook Hook) requestPayload {
-	return requestPayload{
+	payload := requestPayload{
 		SessionID:  req.SessionID,
 		Event:      req.Event,
 		ToolName:   req.ToolName,
@@ -486,6 +487,73 @@ func newRequestPayload(req Request, hook Hook) requestPayload {
 		Trigger:    req.Trigger,
 		Kind:       req.Kind,
 		Result:     req.Result,
+	}
+
+	// A hook of the user and a hook of the project are the configuration
+	// of the user, so they see the call as it is. A hook of a plugin is a
+	// third party: its environment already drops the credentials, and the
+	// payload may not hand them back through the arguments, the output or
+	// any free text of the event.
+	if hook.Plugin != "" {
+		payload = redactPayload(payload)
+	}
+	return payload
+}
+
+// redactPayload returns a copy of the payload with every credential-shaped
+// string replaced.
+//
+// The copy matters: the request belongs to the caller and the transcript
+// keeps the real text; only the third party sees the marker.
+func redactPayload(p requestPayload) requestPayload {
+	if p.ToolInput != nil {
+		p.ToolInput, _ = redactValue(p.ToolInput).(map[string]any)
+	}
+	p.ToolOutput = session.Redact(p.ToolOutput)
+	p.Prompt = session.Redact(p.Prompt)
+	p.AgentName = session.Redact(p.AgentName)
+	p.Brief = session.Redact(p.Brief)
+	p.Category = session.Redact(p.Category)
+	p.Reason = session.Redact(p.Reason)
+	p.Trigger = session.Redact(p.Trigger)
+	p.Kind = session.Redact(p.Kind)
+	p.Result = session.Redact(p.Result)
+	return p
+}
+
+// redactValue returns a copy of a value with every string in it redacted.
+//
+// It mirrors the unexported redactValue of the session package: the
+// transcript and the payload of a third-party hook must agree on what a
+// credential is, and session.Redact is that rule.
+func redactValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return session.Redact(v)
+
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = redactValue(item)
+		}
+		return out
+
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = redactValue(item)
+		}
+		return out
+
+	case []string:
+		out := make([]string, len(v))
+		for i, item := range v {
+			out[i] = session.Redact(item)
+		}
+		return out
+
+	default:
+		return value
 	}
 }
 

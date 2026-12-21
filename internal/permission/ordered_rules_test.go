@@ -206,6 +206,96 @@ func TestGlobMatch(t *testing.T) {
 	}
 }
 
+func TestGlobMatchFold(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		value   string
+		fold    bool
+		want    bool
+	}{
+		{
+			name:    "upper case segment matches when folded",
+			pattern: "**/secrets/**",
+			value:   "SECRETS/token.txt",
+			fold:    true,
+			want:    true,
+		},
+		{
+			name:    "upper case segment misses without folding",
+			pattern: "**/secrets/**",
+			value:   "SECRETS/token.txt",
+			fold:    false,
+			want:    false,
+		},
+		{
+			name:    "literal segment matches normally without folding",
+			pattern: "**/secrets/**",
+			value:   "/work/project/secrets/token.txt",
+			fold:    false,
+			want:    true,
+		},
+		{
+			name:    "literal segment matches folded too",
+			pattern: "**/secrets/**",
+			value:   "/work/project/SECRETS/token.txt",
+			fold:    true,
+			want:    true,
+		},
+		{
+			name:    "character class folds with the lowercased value",
+			pattern: "tool[A-Z]",
+			value:   "TOOLq",
+			fold:    true,
+			want:    true,
+		},
+		{
+			name:    "character class stays case sensitive without folding",
+			pattern: "tool[A-Z]",
+			value:   "toolq",
+			fold:    false,
+			want:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := globMatchFold(tt.pattern, tt.value, tt.fold); got != tt.want {
+				t.Errorf("globMatchFold(%q, %q, %v) = %v, want %v",
+					tt.pattern, tt.value, tt.fold, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestEvalOrderedSegmentFoldsPathScopes(t *testing.T) {
+	rules := mustRules(t, "allow write_file(**/*); deny write_file(**/secrets/**)")
+
+	effect, rule := evalOrderedSegmentFold(rules, "write_file", []string{"SECRETS/token.txt"}, false, true)
+	if effect != EffectDeny || rule == nil || rule.Raw != "deny write_file(**/secrets/**)" {
+		t.Errorf("folded = %q (%+v), want the deny rule to beat the broad allow", effect, rule)
+	}
+
+	effect, rule = evalOrderedSegmentFold(rules, "write_file", []string{"SECRETS/token.txt"}, false, false)
+	if effect != EffectAllow || rule == nil || rule.Raw != "allow write_file(**/*)" {
+		t.Errorf("unfolded = %q (%+v), want the allow rule to match", effect, rule)
+	}
+}
+
+func TestEvalOrderedSegmentFoldsCommandScopes(t *testing.T) {
+	rules := mustRules(t, "allow shell(*); deny shell(*secrets*)")
+
+	effect, rule := evalOrderedSegmentFold(rules, "shell", []string{"cat SECRETS/token.txt"}, true, true)
+	if effect != EffectDeny || rule == nil {
+		t.Errorf("folded = %q (%+v), want the deny rule", effect, rule)
+	}
+
+	effect, rule = evalOrderedSegmentFold(rules, "shell", []string{"cat SECRETS/token.txt"}, true, false)
+	if effect != EffectAllow || rule == nil {
+		t.Errorf("unfolded = %q (%+v), want the allow rule", effect, rule)
+	}
+}
+
 func TestEvalOrderedLastMatchWins(t *testing.T) {
 	rules := []OrderedRule{
 		{Effect: EffectAllow, Tool: "read_file", Raw: "allow read_file"},

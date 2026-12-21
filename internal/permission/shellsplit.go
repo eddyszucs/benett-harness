@@ -5,9 +5,16 @@ import "strings"
 // SplitShellSegments splits a shell command into the commands it would run
 // one after another.
 //
-// The separators are "&&", "||", ";" and "|", plus a newline. A separator
-// inside single or double quotes does not split, and a backslash escapes
-// the next character outside single quotes.
+// The separators are "&&", "||", ";", "|", a single "&" and a newline. A
+// separator inside single or double quotes does not split, and a backslash
+// escapes the next character outside single quotes.
+//
+// The single "&" is a separator because cmd.exe ends a command at it and a
+// POSIX shell uses it to run the command before it in the background: the
+// second command of "echo ok & rm -rf /" must be its own segment, not part
+// of the first command's scope. That also splits shell redirections such as
+// "2>&1" into two segments; the split pieces then match no scoped allow
+// rule and the call prompts, which is the fail-safe direction.
 //
 // The split is textual: it is not a shell parser and not a sandbox. A
 // separator produced by a substitution (a ";" inside "$(...)" or a
@@ -67,10 +74,8 @@ func SplitShellSegments(command string) []string {
 		case '&':
 			if i+1 < len(command) && command[i+1] == '&' {
 				i++
-				flush()
-				continue
 			}
-			current.WriteByte(c)
+			flush()
 		default:
 			current.WriteByte(c)
 		}

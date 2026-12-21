@@ -155,6 +155,13 @@ func (s *Session) RewindTo(userIndex int, scope string) (tui.RewindResult, error
 		return tui.RewindResult{}, fmt.Errorf("unknown rewind scope %q (want %s, %s or %s)",
 			scope, session.ScopeBoth, session.ScopeConversation, session.ScopeCode)
 	}
+	// A scheduled run bypasses the running guard of the interface, and a
+	// rewind during a turn would race the checkpointer and the loop. The
+	// loop methods guard themselves too; this is defense in depth at the
+	// app layer, before any checkpoint work.
+	if s.Loop != nil && s.Loop.Busy() {
+		return tui.RewindResult{}, errors.New("session is busy")
+	}
 
 	raw, err := s.Store.Open(s.SessionID)
 	if err != nil {
@@ -167,8 +174,9 @@ func (s *Session) RewindTo(userIndex int, scope string) (tui.RewindResult, error
 	}
 
 	redoKey := ""
+	var checkpointer *session.Checkpointer
 	if scopeTouchesCode(scope) {
-		checkpointer, err := s.checkpointerFor(s.SessionID, s.WorkDir)
+		checkpointer, err = s.checkpointerFor(s.SessionID, s.WorkDir)
 		if err != nil {
 			return tui.RewindResult{}, err
 		}
@@ -183,7 +191,7 @@ func (s *Session) RewindTo(userIndex int, scope string) (tui.RewindResult, error
 			return tui.RewindResult{}, fmt.Errorf("capture the redo state: %w", err)
 		}
 		if _, _, err := checkpointer.RestoreTo(userIndex - 1); err != nil {
-			return tui.RewindResult{}, fmt.Errorf("restore the files: %w", err)
+			return tui.RewindResult{}, rollbackFailedRewind(checkpointer, redoKey, fmt.Errorf("restore the files: %w", err))
 		}
 	}
 
@@ -196,10 +204,30 @@ func (s *Session) RewindTo(userIndex int, scope string) (tui.RewindResult, error
 			RedoCheckpoint:  redoKey,
 		},
 	}); err != nil {
-		return tui.RewindResult{}, fmt.Errorf("record the rewind: %w", err)
+		recordErr := fmt.Errorf("record the rewind: %w", err)
+		if checkpointer != nil {
+			return tui.RewindResult{}, rollbackFailedRewind(checkpointer, redoKey, recordErr)
+		}
+		return tui.RewindResult{}, recordErr
 	}
 
 	return s.finishRewind(prompt, scope, scopeTouchesConversation(scope))
+}
+
+// rollbackFailedRewind restores the files from the redo checkpoint a failed
+// rewind captured before it changed anything, and joins the error of that
+// rollback with the error that caused it.
+//
+// Without the rollback a partial restore leaves the files half changed with
+// no rewind event in the transcript, and a retry computes the same redo
+// key and overwrites the checkpoint with the already-restored state. With
+// it the files are back to the pre-rewind state and the retry captures that
+// state again.
+func rollbackFailedRewind(checkpointer *session.Checkpointer, key string, cause error) error {
+	if _, _, err := checkpointer.RestoreRedo(key); err != nil {
+		return errors.Join(cause, fmt.Errorf("roll back the files: %w", err))
+	}
+	return cause
 }
 
 // finishRewind reloads the live events after a rewind event was recorded
@@ -222,6 +250,7 @@ func (s *Session) finishRewind(prompt, scope string, rebuild bool) (tui.RewindRe
 		s.Loop.Restore(agent.History{
 			Messages:      transcript.Messages(),
 			Usage:         transcript.Usage(),
+			UsageByModel:  transcript.UsageByModel(),
 			ContextTokens: transcript.ContextTokens(),
 		})
 		s.Loop.SetUserTurns(liveUserTurns(live))
@@ -269,12 +298,13 @@ func offlineRewind(store *session.Store, paths config.Paths, id string, userInde
 	}
 
 	redoKey := ""
+	var checkpointer *session.Checkpointer
 	if scopeTouchesCode(scope) {
 		workDir := raw.WorkDir()
 		if workDir == "" {
 			return "", fmt.Errorf("session %s has no recorded working directory", id)
 		}
-		checkpointer := session.NewCheckpointer(paths.SnapshotsDir(), id, workDir)
+		checkpointer = session.NewCheckpointer(paths.SnapshotsDir(), id, workDir)
 		redoKey = strconv.Itoa(raw.LastSeq() + 1)
 		affected, err := checkpointer.AffectedPaths(userIndex - 1)
 		if err != nil {
@@ -284,7 +314,7 @@ func offlineRewind(store *session.Store, paths config.Paths, id string, userInde
 			return "", fmt.Errorf("capture the redo state: %w", err)
 		}
 		if _, _, err := checkpointer.RestoreTo(userIndex - 1); err != nil {
-			return "", fmt.Errorf("restore the files: %w", err)
+			return "", rollbackFailedRewind(checkpointer, redoKey, fmt.Errorf("restore the files: %w", err))
 		}
 	}
 
@@ -297,6 +327,9 @@ func offlineRewind(store *session.Store, paths config.Paths, id string, userInde
 			RedoCheckpoint:  redoKey,
 		},
 	}); err != nil {
+		if checkpointer != nil {
+			return "", rollbackFailedRewind(checkpointer, redoKey, err)
+		}
 		return "", err
 	}
 	return prompt, nil

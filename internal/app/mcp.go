@@ -52,7 +52,17 @@ func loadMCPServers(paths config.Paths, trusted bool) ([]mcp.Server, []error, er
 	if trusted {
 		projectDir = paths.ProjectDir
 	}
-	return mcp.Load(projectDir, paths.UserDir)
+	servers, warnings, err := mcp.Load(projectDir, paths.UserDir)
+	if err != nil {
+		return servers, warnings, err
+	}
+	// A stdio server starts lazily, when the model first calls it, and
+	// the process may have been moved into another tab's directory by
+	// then: every server runs in the working directory of the session.
+	for i := range servers {
+		servers[i].Dir = paths.WorkDir
+	}
+	return servers, warnings, nil
 }
 
 // mcpServerRow is one row of `benett mcp list` and the /mcp modal.
@@ -256,8 +266,11 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 			return mcpUsage("usage: benett mcp add <name> <url>")
 		}
 		name, rawURL := rest[0], rest[1]
-		if err := mcp.ValidateServerName(name); err != nil {
-			return mcpUsage("%v", err)
+		// The token store encodes any server name safely, so a slash or
+		// another character is not a path escape; only a blank name is
+		// not a server.
+		if strings.TrimSpace(name) == "" {
+			return mcpUsage("no server name")
 		}
 		parsed, err := url.Parse(rawURL)
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -319,8 +332,8 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 			return mcpUsage("usage: benett mcp logout <name>")
 		}
 		name := rest[0]
-		if err := mcp.ValidateServerName(name); err != nil {
-			return mcpUsage("%v", err)
+		if strings.TrimSpace(name) == "" {
+			return mcpUsage("no server name")
 		}
 		if err := store.Delete(name); err != nil {
 			return err

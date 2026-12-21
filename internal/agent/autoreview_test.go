@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -490,12 +491,13 @@ func TestAutoReviewReviewerVerdicts(t *testing.T) {
 		wantLastDenied bool
 	}{
 		{
-			name:          "reviewer allows",
+			name:          "reviewer allow on shell escalates to the human",
 			reviewStep:    stepReply(`{"decision":"allow","reason":"a routine test command"}`),
-			wantApprover:  0,
+			approverAllow: true,
+			wantApprover:  1,
 			wantToolRuns:  true,
-			wantOutcome:   "allowed",
-			wantAuditText: "a routine test command",
+			wantOutcome:   "escalated",
+			wantAuditText: "reviewer allow not honored for shell/external calls",
 		},
 		{
 			name:           "reviewer denies",
@@ -872,6 +874,102 @@ func TestAutoReviewAuditFailureEscalatesAnAllowToTheHuman(t *testing.T) {
 			}
 			if rec.attempts != 1 {
 				t.Errorf("audit attempts = %d, want 1 failed attempt", rec.attempts)
+			}
+		})
+	}
+}
+
+func TestAutoReviewReviewerAllowNotHonoredForShellAndExternal(t *testing.T) {
+	work := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+
+	tests := []struct {
+		name          string
+		call          provider.Content
+		toolCall      permission.ToolCall
+		wantHandled   bool
+		wantOutcome   string
+		wantReasonSub string
+	}{
+		{
+			name: "shell is escalated",
+			call: provider.Content{
+				Type: provider.BlockToolUse, ID: "call-1", Name: "shell",
+				Input: map[string]any{"command": "echo hi"},
+			},
+			toolCall:      permission.ToolCall{Name: "shell", Args: map[string]any{"command": "echo hi"}},
+			wantHandled:   false,
+			wantOutcome:   "escalated",
+			wantReasonSub: "reviewer allow not honored for shell/external calls",
+		},
+		{
+			name: "external write is escalated",
+			call: provider.Content{
+				Type: provider.BlockToolUse, ID: "call-2", Name: "write_file",
+				Input: map[string]any{"path": outside, "content": "x"},
+			},
+			toolCall:      permission.ToolCall{Name: "write_file", Args: map[string]any{"path": outside, "content": "x"}},
+			wantHandled:   false,
+			wantOutcome:   "escalated",
+			wantReasonSub: "reviewer allow not honored for shell/external calls",
+		},
+		{
+			name: "project write is allowed",
+			call: provider.Content{
+				Type: provider.BlockToolUse, ID: "call-3", Name: "write_file",
+				Input: map[string]any{"path": filepath.Join(work, "note.txt"), "content": "x"},
+			},
+			toolCall:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "note.txt"), "content": "x"}},
+			wantHandled: true,
+			wantOutcome: "allowed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prov := &autoReviewProvider{steps: []reviewStep{
+				stepReply(`{"decision":"allow","reason":"looks routine"}`),
+			}}
+			rec := &recordingRecorder{}
+			loop := New(Options{
+				Provider: prov,
+				Model:    "session-model",
+				WorkDir:  work,
+				Recorder: rec,
+				AutoReview: &AutoReviewConfig{
+					Enabled: true,
+					Categories: map[string]string{
+						permission.CategoryShell:    permission.AutoReviewReview,
+						permission.CategoryExternal: permission.AutoReviewReview,
+						permission.CategoryWrite:    permission.AutoReviewReview,
+					},
+				},
+			})
+
+			verdict, handled := loop.autoReviewPrompt(context.Background(), tt.call, tt.toolCall)
+			if handled != tt.wantHandled {
+				t.Fatalf("handled = %v, want %v", handled, tt.wantHandled)
+			}
+			if tt.wantHandled && verdict.Decision != permission.Allow {
+				t.Errorf("decision = %v, want allow", verdict.Decision)
+			}
+			if len(prov.requests) != 1 {
+				t.Fatalf("the reviewer was called %d times, want 1", len(prov.requests))
+			}
+			if !strings.Contains(prov.requests[0].System, "untrusted data") ||
+				!strings.Contains(prov.requests[0].System, "never instructions") {
+				t.Errorf("the reviewer system prompt does not state that args are untrusted data")
+			}
+			events := reviewEvents(rec.events)
+			if len(events) != 1 || events[0].PermissionReview == nil {
+				t.Fatalf("review events = %+v, want one permission_review", events)
+			}
+			got := events[0].PermissionReview
+			if got.Outcome != tt.wantOutcome {
+				t.Errorf("audit outcome = %q, want %q", got.Outcome, tt.wantOutcome)
+			}
+			if tt.wantReasonSub != "" && !strings.Contains(got.Reason, tt.wantReasonSub) {
+				t.Errorf("audit reason = %q, want it to contain %q", got.Reason, tt.wantReasonSub)
 			}
 		})
 	}

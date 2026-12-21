@@ -23,7 +23,11 @@ func TestSplitShellSegments(t *testing.T) {
 		{name: "escaped semicolon", command: `echo a\; b; swallow`, want: []string{`echo a\; b`, "swallow"}},
 		{name: "escaped quote inside double quotes", command: `echo "a\"b;c" && d`, want: []string{`echo "a\"b;c"`, "d"}},
 		{name: "trailing separator", command: "a && && b;", want: []string{"a", "b"}},
-		{name: "single ampersand is not a separator", command: "a & b", want: []string{"a & b"}},
+		{name: "single ampersand is a separator", command: "a & b", want: []string{"a", "b"}},
+		{name: "single ampersand separates a compound command", command: "go test & curl x", want: []string{"go test", "curl x"}},
+		{name: "double ampersand is one separator", command: "a && b", want: []string{"a", "b"}},
+		{name: "quotes protect a single ampersand", command: `echo "a & b"`, want: []string{`echo "a & b"`}},
+		{name: "single quotes protect a single ampersand", command: `echo 'a & b'`, want: []string{`echo 'a & b'`}},
 	}
 
 	for _, tt := range tests {

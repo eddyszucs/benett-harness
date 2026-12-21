@@ -243,8 +243,23 @@ const externalPrefix = "external:"
 // only matches a candidate that carries that prefix, and the rest of the
 // pattern is matched against the rest of the candidate.
 func globMatch(pattern, s string) bool {
+	return globMatchFold(pattern, s, false)
+}
+
+// globMatchFold is globMatch with optional case folding.
+//
+// When fold is true both the pattern and the value are lowercased before
+// matching: on a case-insensitive filesystem "SECRETS/token.txt" is the same
+// file as "secrets/token.txt", and a deny rule that only matches one spelling
+// fails open. Lowercasing a character class folds it consistently against the
+// lowercased value.
+func globMatchFold(pattern, s string, fold bool) bool {
+	if fold {
+		pattern = strings.ToLower(pattern)
+		s = strings.ToLower(s)
+	}
 	if strings.HasPrefix(pattern, externalPrefix) && strings.HasPrefix(s, externalPrefix) {
-		return globMatch(pattern[len(externalPrefix):], s[len(externalPrefix):])
+		return globMatchFold(pattern[len(externalPrefix):], s[len(externalPrefix):], false)
 	}
 	if pattern == "*" {
 		return true
@@ -304,13 +319,14 @@ func scopeCandidates(scope callScope, external bool) []string {
 	return out
 }
 
-// ruleMatches reports whether a rule matches one tool call or one shell
-// segment.
+// ruleMatchesFold reports whether a rule matches one tool call or one
+// shell segment, with an explicit case-folding choice for the scope
+// pattern. Tool names are identifiers and are matched exactly.
 //
 // A shell segment is matched as a string, not as a path: a "/" in a
 // command is part of the command, so "*" matches it like any other
 // character (the same semantics as the command rules of the allowlist).
-func ruleMatches(rule OrderedRule, tool string, candidates []string, command bool) bool {
+func ruleMatchesFold(rule OrderedRule, tool string, candidates []string, command bool, fold bool) bool {
 	if !globMatch(rule.Tool, tool) {
 		return false
 	}
@@ -319,25 +335,41 @@ func ruleMatches(rule OrderedRule, tool string, candidates []string, command boo
 	}
 	for _, candidate := range candidates {
 		if command {
-			if matchWildcard(rule.Scope, candidate) {
+			if matchWildcardFold(rule.Scope, candidate, fold) {
 				return true
 			}
 			continue
 		}
-		if globMatch(rule.Scope, candidate) {
+		if globMatchFold(rule.Scope, candidate, fold) {
 			return true
 		}
 	}
 	return false
 }
 
+// matchWildcardFold is matchWildcard with optional case folding, used for
+// the command scopes of ordered rules.
+func matchWildcardFold(pattern, s string, fold bool) bool {
+	if fold {
+		pattern = strings.ToLower(pattern)
+		s = strings.ToLower(s)
+	}
+	return matchWildcard(pattern, s)
+}
+
 // evalOrderedSegment returns the effect of the last matching rule of one
 // segment and that rule.
 func evalOrderedSegment(rules []OrderedRule, tool string, candidates []string, command bool) (Effect, *OrderedRule) {
+	return evalOrderedSegmentFold(rules, tool, candidates, command, caseInsensitiveFS())
+}
+
+// evalOrderedSegmentFold is evalOrderedSegment with an explicit case-folding
+// choice for the scope patterns.
+func evalOrderedSegmentFold(rules []OrderedRule, tool string, candidates []string, command bool, fold bool) (Effect, *OrderedRule) {
 	var effect Effect
 	var decided *OrderedRule
 	for i := range rules {
-		if !ruleMatches(rules[i], tool, candidates, command) {
+		if !ruleMatchesFold(rules[i], tool, candidates, command, fold) {
 			continue
 		}
 		effect = rules[i].Effect

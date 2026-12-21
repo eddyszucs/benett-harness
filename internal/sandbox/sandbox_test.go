@@ -109,6 +109,9 @@ func TestResolveWorkspaceWriteWritableSet(t *testing.T) {
 }
 
 func TestResolveReadOnlyWritableSetIsTempOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows sandbox cannot enforce the read-only level")
+	}
 	base, _ := sandboxScratch(t)
 	t.Setenv("GOCACHE", filepath.Join(base, "gocache"))
 	workDir := filepath.Join(base, "work")

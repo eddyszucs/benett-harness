@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -209,6 +210,31 @@ func TestSetEffortValidationAndSupportMatrix(t *testing.T) {
 	}
 	if got := loop.Effort(); got != "low" {
 		t.Errorf("effort = %q, want low", got)
+	}
+}
+
+// TestSetModelAndSetEffortRefuseWhileBusy checks that the two setters do not
+// rewrite the fields of a turn that is in flight.
+func TestSetModelAndSetEffortRefuseWhileBusy(t *testing.T) {
+	loop := New(Options{
+		Provider:     &fakeProvider{},
+		Model:        "session-model",
+		ProviderName: "provider",
+	})
+	loop.running.Store(true)
+	defer loop.running.Store(false)
+
+	if _, _, err := loop.SetModel("other-model"); !errors.Is(err, errLoopBusy) {
+		t.Errorf("SetModel error = %v, want errLoopBusy", err)
+	}
+	if got := loop.Model(); got != "provider/session-model" {
+		t.Errorf("Model = %q, want the model unchanged while busy", got)
+	}
+	if _, err := loop.SetEffort("high"); !errors.Is(err, errLoopBusy) {
+		t.Errorf("SetEffort error = %v, want errLoopBusy", err)
+	}
+	if got := loop.Effort(); got != "" {
+		t.Errorf("Effort = %q, want it unchanged while busy", got)
 	}
 }
 

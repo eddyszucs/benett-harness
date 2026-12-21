@@ -94,7 +94,7 @@ func TestExportFiltersAndCarriesMetadata(t *testing.T) {
 	}
 	src := all.Source
 	if src.ID != forkSourceID || src.Name != "Orders Grid" || src.Model != "test/model" ||
-		src.WorkDir != "/work/project" || src.Version != "v0.1.0-dev" || src.ForkedFrom != "20261121-100000-ffff" {
+		src.WorkDir != "project" || src.Version != "v0.1.0-dev" || src.ForkedFrom != "20261121-100000-ffff" {
 		t.Errorf("source = %+v, want the effective metadata of the session", src)
 	}
 	if src.ExportedAt.IsZero() || src.ExportedAt.Location() != time.UTC {
@@ -278,7 +278,7 @@ func TestExportMarkdownStructure(t *testing.T) {
 			ID:         forkSourceID,
 			Name:       "Orders Grid",
 			Model:      "test/model",
-			WorkDir:    "/work/project",
+			WorkDir:    "project",
 			ExportedAt: time.Date(2026, 11, 22, 15, 30, 0, 0, time.UTC),
 		},
 		Events: []Event{
@@ -311,7 +311,7 @@ func TestExportMarkdownStructure(t *testing.T) {
 		"# Orders Grid\n",
 		"- Session: " + forkSourceID,
 		"- Model: test/model",
-		"- Workdir: /work/project",
+		"- Workdir: project",
 		"- Exported: 2026-11-22",
 		"Scrubbed for known credential patterns (best-effort redaction).",
 		"## User\n\nfirst block\n\nsecond block\n",
@@ -460,7 +460,7 @@ func TestImportRoundTrip(t *testing.T) {
 		t.Errorf("imported session_start = %+v, want the new id and the source model and version", info)
 	}
 	if info.WorkDir != fallbackWorkDir {
-		t.Errorf("imported workdir = %q, want the fallback %q when the recorded dir does not exist", info.WorkDir, fallbackWorkDir)
+		t.Errorf("imported workdir = %q, want the importer's directory %q", info.WorkDir, fallbackWorkDir)
 	}
 	if info.Resumed || info.ForkedFrom != "" || info.ForkedAtUserMessage != 0 {
 		t.Errorf("imported session_start = %+v, want a fresh session", info)
@@ -506,18 +506,23 @@ func TestImportRoundTrip(t *testing.T) {
 	}
 }
 
-func TestImportUsesTheRecordedWorkDirWhenItExists(t *testing.T) {
-	sourceStore := testStore(t)
-	existing := t.TempDir()
-	seedTranscript(t, sourceStore, forkSourceID, SessionInfo{
-		Model:   "test/model",
-		WorkDir: existing,
-	}, []Event{
-		{Type: EventUserMessage, Message: &MessageInfo{Blocks: []string{"hello"}}},
-	})
-	exported, err := sourceStore.Export(forkSourceID, ExportOptions{IncludeTools: true})
-	if err != nil {
-		t.Fatal(err)
+func TestImportIgnoresTheRecordedWorkDir(t *testing.T) {
+	// The workdir of an export is untrusted input: even when it names a
+	// directory that exists on this machine, the import keeps the
+	// importer's directory.
+	other := t.TempDir()
+	exported := Export{
+		Format:  ExportFormat,
+		Version: 1,
+		Source: ExportSource{
+			ID:         forkSourceID,
+			Model:      "test/model",
+			WorkDir:    other,
+			ExportedAt: time.Date(2026, 11, 22, 15, 30, 0, 0, time.UTC),
+		},
+		Events: []Event{
+			{Type: EventUserMessage, Message: &MessageInfo{Blocks: []string{"hello"}}},
+		},
 	}
 	data, err := exported.JSON()
 	if err != nil {
@@ -525,8 +530,8 @@ func TestImportUsesTheRecordedWorkDirWhenItExists(t *testing.T) {
 	}
 
 	targetStore := testStore(t)
-	fallback := t.TempDir()
-	newID, err := targetStore.Import(data, fallback)
+	importerDir := t.TempDir()
+	newID, err := targetStore.Import(data, importerDir)
 	if err != nil {
 		t.Fatalf("Import: %v", err)
 	}
@@ -534,8 +539,43 @@ func TestImportUsesTheRecordedWorkDirWhenItExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := imported.Events[0].Session.WorkDir; got != existing {
-		t.Errorf("imported workdir = %q, want the existing recorded directory %q", got, existing)
+	if got := imported.Events[0].Session.WorkDir; got != importerDir {
+		t.Errorf("imported workdir = %q, want the importer's directory %q", got, importerDir)
+	}
+	if _, err := os.Stat(targetStore.lastSessionFor(other)); !os.IsNotExist(err) {
+		t.Errorf("the import was remembered for the exported directory %q", other)
+	}
+}
+
+func TestExportPublishesOnlyTheBaseNameOfWorkDir(t *testing.T) {
+	full := filepath.Join(t.TempDir(), "secret-project-dir")
+	store := testStore(t)
+	seedTranscript(t, store, forkSourceID, SessionInfo{
+		Model:   "test/model",
+		WorkDir: full,
+	}, []Event{
+		{Type: EventUserMessage, Message: &MessageInfo{Blocks: []string{"hello"}}},
+	})
+
+	exported, err := store.Export(forkSourceID, ExportOptions{IncludeTools: true})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if got, want := exported.Source.WorkDir, "secret-project-dir"; got != want {
+		t.Errorf("exported workdir = %q, want the base name %q", got, want)
+	}
+	data := string(exportDoc(t, exported))
+	markdown := exported.Markdown()
+	if !strings.Contains(markdown, "- Workdir: secret-project-dir") {
+		t.Errorf("the Markdown export lost the workdir base name:\n%s", markdown)
+	}
+	for label, text := range map[string]string{"JSON": data, "Markdown": markdown} {
+		if strings.Contains(text, full) {
+			t.Errorf("the %s export holds the full path %q", label, full)
+		}
+		if strings.Contains(text, filepath.Dir(full)) {
+			t.Errorf("the %s export holds the parent directory of the workdir", label)
+		}
 	}
 }
 

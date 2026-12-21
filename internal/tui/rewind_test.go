@@ -175,6 +175,33 @@ func TestRewindCommandsRefuseARunningRequest(t *testing.T) {
 	}
 }
 
+// A turn of a scheduled loop does not raise the running flag, but it still
+// owns the conversation: /undo and /redo must refuse it as they refuse a
+// request of the interface.
+func TestRewindCommandsRefuseABusyLoop(t *testing.T) {
+	for _, command := range []string{"/undo", "/redo"} {
+		t.Run(command, func(t *testing.T) {
+			m := newTestModel(t)
+			m.loop = busyTestLoop(t)
+			if m.running || !m.loopBusy() {
+				t.Fatalf("running = %v busy = %v, want an idle model over a busy loop", m.running, m.loopBusy())
+			}
+			called := false
+			m.undoFn = func() (RewindResult, error) { called = true; return RewindResult{}, nil }
+			m.redoFn = func() (RewindResult, error) { called = true; return RewindResult{}, nil }
+
+			sendPrompt(t, m, command)
+
+			if called {
+				t.Errorf("%s ran while the loop had a turn in flight", command)
+			}
+			if view := m.View(); !strings.Contains(view, "a request is running") {
+				t.Errorf("the guard note is missing:\n%s", view)
+			}
+		})
+	}
+}
+
 func TestRewindPickerOpensAndShowsTheShellCaveat(t *testing.T) {
 	store := tuiSessionStore(t)
 	seedForkTUISession(t, store, forkTUISource, "first prompt", "second prompt", "third prompt")

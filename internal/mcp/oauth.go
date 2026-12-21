@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -140,15 +141,22 @@ func Discover(ctx context.Context, server Server) (string, Discovery, error) {
 }
 
 // fetchDiscovery tries the well-known metadata URLs of an issuer in order.
+//
+// A candidate that would send credentials over plaintext to a remote host is
+// skipped before any request is made, and so is a metadata document whose
+// authorization or token endpoint fails the same rule.
 func fetchDiscovery(ctx context.Context, client *http.Client, issuer string, tried *[]string) (Discovery, bool) {
 	base := strings.TrimRight(issuer, "/")
-	if !validHTTPURL(base) {
+	if !validOAuthURL(base) {
 		*tried = append(*tried, issuer)
 		return Discovery{}, false
 	}
 	for _, suffix := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
 		candidate := base + suffix
 		*tried = append(*tried, candidate)
+		if !validOAuthURL(candidate) {
+			continue
+		}
 		data, err := getJSON(ctx, client, candidate)
 		if err != nil {
 			continue
@@ -157,12 +165,17 @@ func fetchDiscovery(ctx context.Context, client *http.Client, issuer string, tri
 		if err := json.Unmarshal(data, &doc); err != nil {
 			continue
 		}
-		if strings.TrimSpace(doc.AuthorizationEndpoint) == "" || strings.TrimSpace(doc.TokenEndpoint) == "" {
+		authorizationEndpoint := strings.TrimSpace(doc.AuthorizationEndpoint)
+		tokenEndpoint := strings.TrimSpace(doc.TokenEndpoint)
+		if authorizationEndpoint == "" || tokenEndpoint == "" {
+			continue
+		}
+		if !validOAuthURL(authorizationEndpoint) || !validOAuthURL(tokenEndpoint) {
 			continue
 		}
 		return Discovery{
-			AuthorizationEndpoint: strings.TrimSpace(doc.AuthorizationEndpoint),
-			TokenEndpoint:         strings.TrimSpace(doc.TokenEndpoint),
+			AuthorizationEndpoint: authorizationEndpoint,
+			TokenEndpoint:         tokenEndpoint,
 			RegistrationEndpoint:  strings.TrimSpace(doc.RegistrationEndpoint),
 			ScopesSupported:       doc.ScopesSupported,
 			CodeChallengeMethods:  doc.CodeChallengeMethodsSupported,
@@ -210,6 +223,37 @@ func validHTTPURL(raw string) bool {
 		return false
 	}
 	return parsed.Scheme == "http" || parsed.Scheme == "https"
+}
+
+// validOAuthURL reports whether raw is a URL an OAuth credential may be sent
+// to.
+//
+// https is accepted for any host. Plain http is accepted only for a loopback
+// host (localhost, 127.0.0.0/8 or ::1): the authorization code, its verifier,
+// the client secret and the refresh token must not cross the network in the
+// clear, while a loopback authorization server is a local server the user
+// runs and its traffic never leaves the machine.
+func validOAuthURL(raw string) bool {
+	if !validHTTPURL(raw) {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+		return true
+	case "http":
+	default:
+		return false
+	}
+	host := parsed.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // resolveScopes returns the scope string to request: the configured scopes,
@@ -338,9 +382,6 @@ func registerClient(ctx context.Context, client *http.Client, server Server, dis
 func Authorize(ctx context.Context, store *TokenStore, server Server, opts AuthorizeOptions) (TokenSet, error) {
 	if store == nil {
 		return TokenSet{}, fmt.Errorf("sign in to the MCP server %q: no token store is configured", server.Name)
-	}
-	if err := ValidateServerName(server.Name); err != nil {
-		return TokenSet{}, fmt.Errorf("sign in to the MCP server %q: %w", server.Name, err)
 	}
 
 	client := &http.Client{Timeout: discoveryTimeout}
@@ -495,6 +536,7 @@ func Authorize(ctx context.Context, store *TokenStore, server Server, opts Autho
 		ClientSecret:  clientSecret,
 		TokenEndpoint: disc.TokenEndpoint,
 		Scope:         scope,
+		ServerURL:     server.URL,
 	}
 	ts := tokenSetFromResponse(answer, time.Now(), base)
 	if err := store.Save(server.Name, ts); err != nil {
@@ -521,9 +563,12 @@ type AuthorizeOptions struct {
 
 // buildAuthorizeURL builds the authorization request of the code flow.
 func buildAuthorizeURL(endpoint string, server Server, clientID, redirectURI, scope, state, challenge string) (string, error) {
+	if !validOAuthURL(endpoint) {
+		return "", fmt.Errorf("the authorization endpoint %q is not an https URL or a loopback http URL", endpoint)
+	}
 	parsed, err := url.Parse(endpoint)
-	if err != nil || !validHTTPURL(endpoint) {
-		return "", fmt.Errorf("the authorization endpoint %q is not an http URL", endpoint)
+	if err != nil {
+		return "", fmt.Errorf("the authorization endpoint %q is not an https URL or a loopback http URL", endpoint)
 	}
 	query := parsed.Query()
 	query.Set("response_type", "code")
@@ -567,16 +612,54 @@ func codeFromPasted(pasted string) (string, error) {
 	return pasted, nil
 }
 
+// tokenServerError explains that a stored sign-in cannot be used for server.
+//
+// A token without a server URL predates the binding: one re-authentication
+// binds it, and refusing it is the safe default because it is not known
+// which server it was issued for.
+func tokenServerError(server Server, ts TokenSet) error {
+	if ts.ServerURL == "" {
+		return fmt.Errorf("the sign-in of the MCP server %q is not bound to a server URL (it may have been issued for a different server); run benett mcp auth %s", server.Name, server.Name)
+	}
+	return fmt.Errorf("the sign-in of the MCP server %q was issued for a different server; run benett mcp auth %s", server.Name, server.Name)
+}
+
 // Refresh exchanges the refresh token of a sign-in for a fresh access token.
 //
 // A refresh token the answer omits is kept: a server may rotate refresh
 // tokens or may not. The new token set is saved before it is returned.
+//
+// The exchange is serialized on the token store. Under the lock the stored
+// set is reloaded: when another caller already rotated the refresh token,
+// the stored set is returned without calling the endpoint again. A set
+// without a token store is still refreshed but is not reloaded or saved.
 func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet) (TokenSet, error) {
 	if strings.TrimSpace(ts.RefreshToken) == "" {
 		return TokenSet{}, fmt.Errorf("the MCP server %q has no refresh token: run benett mcp auth %s", server.Name, server.Name)
 	}
+	if ts.ServerURL != "" && ts.ServerURL != server.URL {
+		return TokenSet{}, tokenServerError(server, ts)
+	}
+
+	if store != nil {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+
+		current, err := store.Load(server.Name)
+		switch {
+		case err == nil:
+			if current.RefreshToken != "" && current.RefreshToken != ts.RefreshToken {
+				return current, nil
+			}
+		case errors.Is(err, os.ErrNotExist):
+			// No stored set yet: the caller's set is the one to refresh.
+		default:
+			return TokenSet{}, err
+		}
+	}
+
 	endpoint := strings.TrimSpace(ts.TokenEndpoint)
-	if endpoint == "" || !validHTTPURL(endpoint) {
+	if endpoint == "" || !validOAuthURL(endpoint) {
 		_, disc, err := Discover(ctx, server)
 		if err != nil {
 			return TokenSet{}, err
@@ -606,6 +689,7 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 
 	next := tokenSetFromResponse(answer, time.Now(), ts)
 	next.TokenEndpoint = endpoint
+	next.ServerURL = server.URL
 	if store != nil {
 		if err := store.Save(server.Name, next); err != nil {
 			return TokenSet{}, err
@@ -620,8 +704,8 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 // body of the answer is never echoed, so a server that reflects a secret
 // into its error page cannot leak it into a log line.
 func postToken(ctx context.Context, client *http.Client, endpoint string, form url.Values) (tokenResponse, error) {
-	if !validHTTPURL(endpoint) {
-		return tokenResponse{}, fmt.Errorf("the token endpoint %q is not an http URL", endpoint)
+	if !validOAuthURL(endpoint) {
+		return tokenResponse{}, fmt.Errorf("the token endpoint %q is not an https URL or a loopback http URL", endpoint)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {

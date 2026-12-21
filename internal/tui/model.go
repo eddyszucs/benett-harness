@@ -1297,8 +1297,7 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 
 	case errorMsg:
 		t.running = false
-		t.approval = nil
-		t.needsInput = false
+		drainApprovals(t)
 		t.conv.addError(msg.err)
 		if t != m.tab {
 			t.unread = true
@@ -1322,8 +1321,7 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 
 	case runFinishedMsg:
 		t.running = false
-		t.approval = nil
-		t.needsInput = false
+		drainApprovals(t)
 		if t != m.tab {
 			t.unread = true
 			if t.hookNotifyFn != nil {
@@ -1397,12 +1395,21 @@ func (m *model) tabHasLiveWork(t *tab) bool {
 
 // applyApprovalRequest opens the approval modal of a tab, or refuses a
 // question whose work is already over.
+//
+// A question that arrives while the modal of the tab is showing another one
+// waits in the queue instead of replacing it: the replaced caller would block
+// on its respond channel forever. Only the request that takes the modal
+// notifies; a queued one is already behind a question the user is looking at.
 func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) tea.Cmd {
 	if !m.tabHasLiveWork(t) {
 		// No run and no background agent is alive, so the question is
 		// stale: it is refused instead of opening a modal nobody waits
 		// for.
 		msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
+		return nil
+	}
+	if t.approval != nil {
+		t.approvals = append(t.approvals, msg)
 		return nil
 	}
 	t.approval = &msg
@@ -1413,6 +1420,26 @@ func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) tea.Cmd {
 	}
 	return m.notify(notifyKindApproval, "benett",
 		"approval needed: "+stripControlSequences(msg.call.Name))
+}
+
+// drainApprovals refuses every approval still pending on a tab and clears the
+// modal: the run is over, so nobody can use an answer any more, and a caller
+// left waiting on its respond channel would be stranded forever. The channels
+// are buffered, so the refusal never blocks.
+func drainApprovals(t *tab) {
+	if t == nil {
+		return
+	}
+	if t.approval != nil {
+		t.approval.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
+		t.approval = nil
+		t.approvalPreview = ""
+	}
+	for _, pending := range t.approvals {
+		pending.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
+	}
+	t.approvals = nil
+	t.needsInput = false
 }
 
 // applyPlanRequest opens the plan modal of a tab, or refuses a question
@@ -1462,6 +1489,18 @@ func (m *model) anyRunning() bool {
 		}
 	}
 	return false
+}
+
+// loopBusy reports whether the active tab's loop has a turn in flight.
+//
+// A scheduled loop runs Loop.Run without raising the running flag of the
+// interface, so a handler that mutates the session must ask the loop itself
+// as well as the flag.
+func (m *model) loopBusy() bool {
+	if m.tab == nil {
+		return false
+	}
+	return m.loop != nil && m.loop.Busy()
 }
 
 // handleKey handles one key press.
@@ -1791,6 +1830,10 @@ func (m *model) handleApprovalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.stop()
 		return m, tea.Quit
 	default:
+		return m, nil
+	}
+	if m.approval != nil {
+		// The next queued question took the modal; the prompt stays blurred.
 		return m, nil
 	}
 	return m, m.input.focus()

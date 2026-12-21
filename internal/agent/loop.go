@@ -9,6 +9,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
@@ -298,6 +300,12 @@ type Options struct {
 	// The loop starts it in StartSession and stops it in
 	// CloseScheduler. It may be nil, and then nothing is scheduled.
 	Scheduler *Scheduler
+
+	// Sandbox confines the shell blocks of custom commands the same way it
+	// confines the shell tool: an approved command still runs inside the
+	// fence of the session. It may be nil, and then a shell block runs
+	// unsandboxed as the shell tool does without one.
+	Sandbox *sandbox.Sandbox
 }
 
 // Loop runs requests against a model.
@@ -312,6 +320,7 @@ type Loop struct {
 	commands   *commands.Registry
 	runner     *SubagentRunner
 	hooks      *hooks.Executor
+	sandbox    *sandbox.Sandbox
 	sessionID  string
 	workDir    string
 	factories  *factories.Engine
@@ -424,6 +433,7 @@ func New(opts Options) *Loop {
 		skills:           opts.Skills,
 		commands:         opts.Commands,
 		hooks:            opts.Hooks,
+		sandbox:          opts.Sandbox,
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
@@ -725,6 +735,9 @@ func normalizeEffort(level string) string {
 // setting is kept for a later switch and the wire layer sends nothing for
 // the current model.
 func (l *Loop) SetEffort(level string) (bool, error) {
+	if l.Busy() {
+		return false, errLoopBusy
+	}
 	normalized := normalizeEffort(level)
 	switch normalized {
 	case "", "low", "medium", "high":
@@ -766,6 +779,9 @@ func (l *Loop) ContextWindow() int {
 // The conversation is not touched: only the model and the context budget
 // of the calls that follow change.
 func (l *Loop) SetModel(model string) (prev string, window int, err error) {
+	if l.Busy() {
+		return "", 0, errLoopBusy
+	}
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return "", 0, fmt.Errorf("no model given")
@@ -924,11 +940,19 @@ func (l *Loop) drainSteer() error {
 // arrives while a scheduled run is in flight gets errLoopBusy: two turns
 // never interleave on the conversation.
 func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, error) {
+	return l.runAs(ctx, prompt, "user")
+}
+
+// runAs acquires the running slot and runs a prompt with its origin. Public
+// Run is the "user" origin; the scheduler runs with "scheduled". The origin
+// gates the expansion of @-references, so only a prompt the user typed at the
+// top level attaches files.
+func (l *Loop) runAs(ctx context.Context, prompt, origin string) (*provider.Response, error) {
 	if !l.running.CompareAndSwap(false, true) {
 		return nil, errLoopBusy
 	}
 	defer l.running.Store(false)
-	return l.run(ctx, prompt)
+	return l.run(ctx, prompt, origin)
 }
 
 // Busy reports whether a turn is in flight on the loop.
@@ -936,9 +960,9 @@ func (l *Loop) Busy() bool {
 	return l.running.Load()
 }
 
-// run executes one request. Only Run calls it, and Run holds the busy flag
-// for the whole turn.
-func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, error) {
+// run executes one request. Only runAs calls it, and runAs holds the busy
+// flag for the whole turn.
+func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Response, error) {
 	if l.provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
@@ -947,7 +971,10 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 	// not a request for the model. The command either answers (the ledger
 	// is the record of it) or turns into the prompt of a run, which is how
 	// an explicit load, the interview and the mining reach the model.
-	promptOrigin := "user"
+	promptOrigin := origin
+	if promptOrigin == "" {
+		promptOrigin = "user"
+	}
 	if l.factories != nil && !l.delegated && factories.IsCommand(prompt) {
 		result, err := l.factories.Command(prompt)
 		if err != nil {
@@ -965,7 +992,7 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 	// shadows a user skill named btw: the aside is a promise of the
 	// harness, and a skill may not take it away.
 	if question, ok := parseSideQuestion(prompt); ok {
-		answer, err := l.SideQuestion(ctx, question)
+		answer, err := l.sideQuestion(ctx, question)
 		if err != nil {
 			return nil, err
 		}
@@ -1014,7 +1041,7 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 					return nil, fmt.Errorf("command /%s runs shell blocks, which plan mode forbids", cmd.Name)
 				}
 
-				expanded, err := Expand(ctx, l.workDir, cmd, args)
+				expanded, err := l.expandCommand(ctx, cmd, args)
 				if err != nil {
 					return nil, err
 				}
@@ -1037,6 +1064,7 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 				// the transcript records the expanded text for the same
 				// reason, not the command line the user typed.
 				prompt = expanded
+				promptOrigin = "command"
 				commandModel = cmd.Model
 				commandPath = true
 			}
@@ -1132,7 +1160,7 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 		}
 	}
 
-	userContent, err := l.userContent(ctx, prompt)
+	userContent, err := l.userContent(ctx, prompt, promptOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -1309,18 +1337,58 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 	return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
 }
 
+// expandCommand expands a custom command, running its shell blocks through
+// the permission layer and the sandbox. A shell block is shell execution, so
+// it obeys the same decision path and the same fence as the shell tool: the
+// plan mode refuses it, the git guard prompts it, and an unanswered or denied
+// check fails the block. If no permission manager is configured the check is
+// skipped, as it is for the shell tool.
+func (l *Loop) expandCommand(ctx context.Context, cmd commands.Command, args string) (string, error) {
+	return expandWith(ctx, l.workDir, cmd, args, func(ctx context.Context, workDir, commandLine string) (string, error) {
+		if l.permission != nil {
+			call := provider.Content{
+				Type:  provider.BlockToolUse,
+				ID:    "command-shell-block",
+				Name:  "shell",
+				Input: map[string]any{"command": commandLine},
+			}
+			verdict, err := l.decide(ctx, call, ask{})
+			if err != nil {
+				return "", err
+			}
+			if verdict.Decision != permission.Allow {
+				reason := verdict.Reason
+				if reason == "" {
+					reason = denialMessage("shell", "")
+				}
+				return "", errors.New(reason)
+			}
+		}
+		return runShellBlockSandbox(ctx, workDir, commandLine, l.sandbox)
+	})
+}
+
 // userContent builds the content blocks of a user message: the prompt text
 // with its @-references intact, followed by the attachment blocks the
 // references expand to.
 //
 // Expansion runs immediately before the message is appended and recorded, on
-// the final user-message text. The body of a skill and its arguments go to
-// the system block and keep their @tokens; a custom command has already
-// expanded its shell blocks into the text, so a @reference those emitted
-// expands with the rest; a /btw aside returns before this point and is never
-// expanded.
-func (l *Loop) userContent(ctx context.Context, prompt string) ([]provider.Content, error) {
-	attachments, _, err := ExpandAttachments(ctx, l.workDir, prompt)
+// the final user-message text, and only for a prompt the user typed at the top
+// level: a delegated child brief, a scheduled run, a factory command and a
+// command-internal prompt are plain text and never attach a file. The body of
+// a skill and its arguments go to the system block and keep their @tokens; a
+// /btw aside returns before this point and is never expanded.
+func (l *Loop) userContent(ctx context.Context, prompt, origin string) ([]provider.Content, error) {
+	if l.delegated || origin != "user" {
+		return []provider.Content{{Type: provider.BlockText, Text: prompt}}, nil
+	}
+
+	var denySensitive func(string) bool
+	if reader, ok := l.permission.(interface{ SensitiveReadPath(string) bool }); ok && reader != nil {
+		denySensitive = reader.SensitiveReadPath
+	}
+
+	attachments, _, err := ExpandAttachments(ctx, l.workDir, prompt, denySensitive)
 	if err != nil {
 		return nil, err
 	}
@@ -1390,11 +1458,10 @@ func (l *Loop) runCommandAgent(ctx context.Context, cmd commands.Command, expand
 	}
 
 	// The user message is recorded before the agent runs: the transcript
-	// says what the agent was asked for, even when the agent fails. Its
-	// @-references expand the same way they do in a turn of the loop; the
-	// brief handed to the agent keeps the tokens, and the child expands
-	// them for itself.
-	userContent, err := l.userContent(ctx, expanded)
+	// says what the agent was asked for, even when the agent fails. The
+	// expanded body is command-internal, so its @-references are left as
+	// plain text; the brief handed to the agent keeps the tokens too.
+	userContent, err := l.userContent(ctx, expanded, "command")
 	if err != nil {
 		return nil, err
 	}

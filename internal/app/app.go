@@ -393,6 +393,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	// Every session-owned resource is closed on every path, including a
 	// failure after Build. The defers are registered before the first
 	// operation that can fail.
+	//
+	// Session.Close is the one teardown of the session: it ends the agents
+	// and fires the SessionEnd hooks while the shell jobs and the MCP
+	// servers still exist, then closes both itself. Closing them in a
+	// defer of this function would run before Close (LIFO) and break that
+	// contract.
 	defer func() {
 		reason := "completed"
 		if err != nil {
@@ -402,16 +408,6 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 			fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 		}
 		worktreeReport = sess.WorktreeReport()
-	}()
-	defer func() {
-		if closeErr := sess.MCP.Close(); closeErr != nil {
-			fmt.Fprintf(stderr, "benett: close the MCP servers: %v\n", closeErr)
-		}
-	}()
-	defer func() {
-		if closeErr := sess.Shell.Close(); closeErr != nil {
-			fmt.Fprintf(stderr, "benett: close the shell jobs: %v\n", closeErr)
-		}
 	}()
 
 	// The transcripts of the old sessions are removed here, and the
@@ -1022,10 +1018,14 @@ func (s *Session) Close(reason string) error {
 		})
 	}
 	if s.Shell != nil {
-		errs = append(errs, s.Shell.Close())
+		if err := s.Shell.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close the shell jobs: %w", err))
+		}
 	}
 	if s.MCP != nil {
-		errs = append(errs, s.MCP.Close())
+		if err := s.MCP.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close the MCP servers: %w", err))
+		}
 	}
 	if s.Factories != nil {
 		// The ledger is written one last time: a session that ends keeps
@@ -1168,7 +1168,7 @@ func Build(opts Options) (result *Session, err error) {
 	// configuration; /memory toggles it while the session runs.
 	memoryStore := memory.NewStore(paths.MemoryDir())
 	memoryKey := memory.ProjectKey(paths.WorkDir)
-	sessionMemory := newMemorySession(memoryStore, memoryKey, paths.WorkDir, cfg.Memory.Disabled)
+	sessionMemory := newMemorySession(memoryStore, memoryKey, paths.WorkDir, cfg.Memory.Disabled, opts.TrustedProject)
 
 	// The warnings of the session are shown before the first request: a
 	// tool the model may ask for and that is not there is a tool the user
@@ -1357,8 +1357,14 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	// The servers of the plugins join them, under the namespace of their
-	// plugin.
-	mcpServers = append(mcpServers, pluginSet.Servers()...)
+	// plugin. They run in the working directory of the session like the
+	// user and project servers: they are started lazily, after a tab may
+	// have moved the process.
+	pluginServers := pluginSet.Servers()
+	for i := range pluginServers {
+		pluginServers[i].Dir = paths.WorkDir
+	}
+	mcpServers = append(mcpServers, pluginServers...)
 
 	mcpManager := mcp.NewManager(mcpServers, registry, nil)
 	mcpManager.SetTokenStore(mcp.NewTokenStore(paths.MCPAuthDir()))
@@ -1515,6 +1521,7 @@ func Build(opts Options) (result *Session, err error) {
 		MemoryBlock:         sessionMemory.mainBlock,
 		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Isolator:            isolator,
+		Sandbox:             sandboxEnv,
 		Model:               modelName,
 		Effort:              effort,
 		MaxTurns:            cfg.Agent.MaxTurns,
@@ -2101,9 +2108,7 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 		}
 		// The text of a child is not streamed to the session sink, so the
 		// result is printed here when the subagent returned one.
-		if !sink.wrote && result != "" {
-			fmt.Fprintln(stdout, result)
-		}
+		sink.writeFinal(result)
 		return nil
 	}
 
@@ -2114,9 +2119,7 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 
 	// The sink already streamed the text as it arrived. Only a provider
 	// that produced nothing printable needs the final answer here.
-	if !sink.wrote && resp.Text() != "" {
-		fmt.Fprintln(stdout, resp.Text())
-	}
+	sink.writeFinal(resp.Text())
 	return nil
 }
 
@@ -2141,18 +2144,26 @@ func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, 
 	if agent != "" {
 		result, err := sess.Loop.RunAgent(ctx, agent, task)
 		if err != nil {
+			// A background agent outlives the turn that spawned it: it
+			// is stopped before the terminator, so nothing follows it.
+			sess.Loop.CloseAgents()
 			sink.Failure(err)
 			return err
 		}
 		if result != "" {
 			sink.TextDelta(result)
 		}
+		sess.Loop.CloseAgents()
 		sink.RunFinished()
 		return nil
 	}
 
 	resp, err := sess.Loop.Run(ctx, task)
 	if err != nil {
+		// A background agent outlives the turn that spawned it: it is
+		// stopped and waited for before the terminator, so nothing is
+		// emitted after it.
+		sess.Loop.CloseAgents()
 		sink.Failure(err)
 		return err
 	}
@@ -2164,6 +2175,7 @@ func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, 
 	if !sink.SawText() && resp.Text() != "" {
 		sink.TextDelta(resp.Text())
 	}
+	sess.Loop.CloseAgents()
 	sink.RunFinished()
 	return nil
 }
@@ -2176,6 +2188,10 @@ type printSink struct {
 	// the answer of the model, so they do not go to the same writer.
 	notes io.Writer
 
+	// mu serializes the writes and wrote: a background agent reports to
+	// the sink on a goroutine of its own while the turn is writing.
+	mu sync.Mutex
+
 	// wrote records that something was written, so the final response
 	// is not printed a second time.
 	wrote bool
@@ -2187,8 +2203,27 @@ type printSink struct {
 
 // TextDelta implements provider.EventSink.
 func (s *printSink) TextDelta(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.wrote = true
 	fmt.Fprint(s.out, text)
+}
+
+// writeFinal prints the fallback answer when nothing was written yet.
+//
+// The check and the write happen under the lock of the sink, so a
+// background agent cannot interleave a line between them.
+func (s *printSink) writeFinal(text string) {
+	if text == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wrote {
+		return
+	}
+	s.wrote = true
+	fmt.Fprintln(s.out, text)
 }
 
 // ToolCallStarted implements provider.EventSink.
@@ -2205,6 +2240,8 @@ func (s *printSink) ToolResult(id, name, output string, isError bool) {
 	if s.quiet {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.wrote = true
 	if isError {
 		fmt.Fprintf(s.out, "\n[%s failed] %s\n", name, output)
@@ -2225,6 +2262,8 @@ func (s *printSink) TokenUsage(provider.Usage) {}
 // The remark goes to the error output: stdout carries the answer of the
 // model, and a remark is not part of it.
 func (s *printSink) Notice(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := s.notes
 	if out == nil {
 		out = s.out
@@ -2237,21 +2276,29 @@ func (s *printSink) Notice(text string) {
 // A running subagent is reported, so the log of a headless run says that
 // one ran and which one it was.
 func (s *printSink) SubagentStarted(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "\n[subagent %s] running\n", name)
 }
 
 // SubagentActivity implements agent.SubagentSink.
 func (s *printSink) SubagentActivity(name, activity string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "[subagent %s] %s\n", name, activity)
 }
 
 // SubagentFinished implements agent.SubagentSink.
 func (s *printSink) SubagentFinished(name string, usage provider.Usage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "[subagent %s] finished: %d tokens in, %d tokens out\n",
 		name, usage.InputTokens, usage.OutputTokens)
 }
 
 // SubagentFailed implements agent.SubagentSink.
 func (s *printSink) SubagentFailed(name string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "[subagent %s] failed: %v\n", name, err)
 }

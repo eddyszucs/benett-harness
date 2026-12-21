@@ -1,12 +1,15 @@
 package mcp
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,6 +27,10 @@ const tokenDirMode os.FileMode = 0o755
 // that asked for it. The client credentials are kept beside the token so a
 // refresh happens without another registration, and the token endpoint is
 // kept so a refresh happens without another discovery.
+//
+// ServerURL is the URL of the MCP server the token was issued for. A stored
+// token is bound to that URL: a server that keeps its name but now points at
+// another URL does not receive the bearer token.
 type TokenSet struct {
 	AccessToken   string    `json:"access_token"`
 	RefreshToken  string    `json:"refresh_token,omitempty"`
@@ -33,12 +40,18 @@ type TokenSet struct {
 	ClientID      string    `json:"client_id,omitempty"`
 	ClientSecret  string    `json:"client_secret,omitempty"`
 	TokenEndpoint string    `json:"token_endpoint,omitempty"`
+	ServerURL     string    `json:"server_url,omitempty"`
 }
 
 // TokenStore holds the sign-in of every remote MCP server, one file per
 // server in the directory of the user.
 type TokenStore struct {
 	dir string
+
+	// mu serializes a refresh against the store: a refresh reads the stored
+	// set, exchanges the refresh token and writes the answer, and two
+	// concurrent refreshes must not present the same refresh token twice.
+	mu sync.Mutex
 }
 
 // NewTokenStore returns a store whose files live in dir.
@@ -71,15 +84,27 @@ func ValidateServerName(name string) error {
 	return nil
 }
 
+// tokenFileName returns the file name of a server in the token directory.
+//
+// A name that is a single file name keeps the historical <name>.json name,
+// so an existing sign-in keeps working. A plugin server (<plugin>/<server>)
+// or a user-given name with spaces or other characters cannot be a file
+// name; it is mapped to a hash that lives directly in the directory and
+// cannot escape it.
+func tokenFileName(server string) string {
+	if ValidateServerName(server) == nil {
+		return server + ".json"
+	}
+	sum := sha256.Sum256([]byte(server))
+	return "x-" + hex.EncodeToString(sum[:16]) + ".json"
+}
+
 // path returns the file of a server.
 func (s *TokenStore) path(server string) (string, error) {
 	if s == nil || strings.TrimSpace(s.dir) == "" {
 		return "", fmt.Errorf("the token directory of the MCP servers is not configured")
 	}
-	if err := ValidateServerName(server); err != nil {
-		return "", err
-	}
-	return filepath.Join(s.dir, server+".json"), nil
+	return filepath.Join(s.dir, tokenFileName(server)), nil
 }
 
 // Load reads the sign-in of a server.

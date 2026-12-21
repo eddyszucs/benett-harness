@@ -203,6 +203,27 @@ func TestWorktreeIncludeCopy(t *testing.T) {
 	}
 }
 
+func TestWorktreeHookEnvDropsCredentialsAndKeepsTheWorktreeVariables(t *testing.T) {
+	t.Setenv("MINIMAX_API_KEY", "sentinel-value")
+
+	wt := &Worktree{Dir: "/tmp/wt", Branch: "benett/task-abc123"}
+	env := buildWorktreeEnv(wt, "/tmp/root")
+
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "sentinel-value") {
+		t.Errorf("the hook environment carries the credential of the user:\n%s", joined)
+	}
+	for _, want := range []string{
+		"BENNETT_WORKTREE_DIR=/tmp/wt",
+		"BENNETT_WORKTREE_BRANCH=benett/task-abc123",
+		"BENNETT_WORKTREE_ROOT=/tmp/root",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the hook environment does not carry %q:\n%s", want, joined)
+		}
+	}
+}
+
 func TestWorktreeCreateHookSeesTheEnvironment(t *testing.T) {
 	repo := initWorktreeRepo(t)
 	manager := testManager(t)

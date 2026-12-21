@@ -408,6 +408,115 @@ func TestTheApproverGivesUpWhenTheRunIsCanceled(t *testing.T) {
 	}
 }
 
+// A second approval request waits behind the one on screen: answering the
+// first shows the second, and both callers get the answer meant for them.
+func TestApprovalRequestsQueueBehindTheModal(t *testing.T) {
+	m := newTestModel(t)
+	m.running = true
+
+	first := make(chan approvalResponse, 1)
+	second := make(chan approvalResponse, 1)
+	m.Update(approvalRequestMsg{
+		call:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}},
+		respond: first,
+	})
+	m.Update(approvalRequestMsg{
+		call:    permission.ToolCall{Name: "shell", Args: map[string]any{"command": "git status"}},
+		respond: second,
+	})
+
+	if m.approval == nil || m.approval.call.Name != "write_file" {
+		t.Fatal("the first request is not the one on screen")
+	}
+	if len(m.approvals) != 1 {
+		t.Fatalf("queued requests = %d, want 1", len(m.approvals))
+	}
+	if len(first) != 0 || len(second) != 0 {
+		t.Fatal("a request was answered before the user decided")
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m.approval == nil || m.approval.call.Name != "shell" {
+		t.Fatal("answering the first request did not show the second")
+	}
+	select {
+	case resp := <-first:
+		if !resp.allow || resp.scope != permission.ScopeOnce {
+			t.Fatalf("first answer = %+v, want allow once", resp)
+		}
+	default:
+		t.Fatal("the first caller did not receive its answer")
+	}
+	select {
+	case resp := <-second:
+		t.Fatalf("the second caller was answered before its question was shown: %+v", resp)
+	default:
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m.approval != nil || len(m.approvals) != 0 {
+		t.Fatal("the modal or the queue stayed after the last answer")
+	}
+	select {
+	case resp := <-second:
+		if resp.allow {
+			t.Fatal("the second request was allowed after a deny")
+		}
+	default:
+		t.Fatal("the second caller did not receive its answer")
+	}
+}
+
+// A run that ends refuses every approval still pending on its tab, the one on
+// screen and the queued ones, instead of stranding their callers.
+func TestPendingApprovalsAreRefusedWhenTheRunEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  tea.Msg
+	}{
+		{name: "finished", end: runFinishedMsg{}},
+		{name: "error", end: errorMsg{err: errPreview}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.running = true
+
+			first := make(chan approvalResponse, 1)
+			second := make(chan approvalResponse, 1)
+			m.Update(approvalRequestMsg{
+				call:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}},
+				respond: first,
+			})
+			m.Update(approvalRequestMsg{
+				call:    permission.ToolCall{Name: "shell", Args: map[string]any{"command": "git status"}},
+				respond: second,
+			})
+			if m.approval == nil || len(m.approvals) != 1 {
+				t.Fatal("the two requests were not queued as expected")
+			}
+
+			m.Update(tc.end)
+
+			if m.approval != nil || len(m.approvals) != 0 {
+				t.Fatal("a pending approval survived the end of the run")
+			}
+			for i, respond := range []chan approvalResponse{first, second} {
+				select {
+				case resp := <-respond:
+					if resp.allow {
+						t.Errorf("request %d was allowed after the run ended", i+1)
+					}
+					if resp.scope != permission.ScopeOnce {
+						t.Errorf("request %d scope = %v, want once", i+1, resp.scope)
+					}
+				default:
+					t.Errorf("request %d was left unanswered", i+1)
+				}
+			}
+		})
+	}
+}
+
 // errPreview is the failure of a preview that cannot be rendered.
 var errPreview = errPreviewType{}
 

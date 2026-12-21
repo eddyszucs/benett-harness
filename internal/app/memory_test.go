@@ -273,6 +273,26 @@ func TestProjectMemoryLayerIsReadOnlyAndDistinct(t *testing.T) {
 	}
 }
 
+func TestProjectMemoryIsInjectedOnlyForATrustedProject(t *testing.T) {
+	home, work := appTestEnv(t)
+	layerDir := filepath.Join(work, config.DirName)
+	writeFileIn(t, filepath.Join(layerDir, "memory.md"), "## Rules\n\nuse tabs in this repo\n")
+
+	store := memory.NewStore(filepath.Join(home, config.DirName, "memory"))
+	key := memory.ProjectKey(work)
+
+	trusted := newMemorySession(store, key, work, false, true)
+	if block := trusted.mainBlock(); !strings.Contains(block, "use tabs in this repo") {
+		t.Errorf("the trusted project block = %q, want the project layer", block)
+	}
+
+	untrusted := newMemorySession(store, key, work, false, false)
+	block := untrusted.mainBlock()
+	if strings.Contains(block, "use tabs in this repo") || strings.Contains(block, "Project memory") {
+		t.Errorf("the untrusted project block = %q, want no project layer", block)
+	}
+}
+
 func TestMemoryWritePreviewIsVisibleAndWipeable(t *testing.T) {
 	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")

@@ -131,6 +131,50 @@ func TestModelsPickerSwitchingWhileRunningIsRefused(t *testing.T) {
 	}
 }
 
+// A turn of a scheduled loop runs on the loop without raising the running
+// flag of the interface: the model and effort commands still refuse to race
+// it. The loop guards its setters too, but the handlers must refuse before
+// they open a modal or mutate the tab.
+func TestModelCommandsRefuseABusyLoop(t *testing.T) {
+	called := false
+	m := featureModel(t, Options{
+		Loop:      busyTestLoop(t),
+		ModelList: sampleModels,
+		SetModel: func(string) (string, int, error) {
+			called = true
+			return "", 0, nil
+		},
+		SetEffort: func(string) (bool, error) {
+			called = true
+			return true, nil
+		},
+		Effort: func() string { return "" },
+	})
+	if m.running || !m.loopBusy() {
+		t.Fatalf("running = %v busy = %v, want an idle model over a busy loop", m.running, m.loopBusy())
+	}
+
+	for _, command := range []string{"/models", "/model anthropic/claude-sonnet-4-5", "/effort", "/effort high"} {
+		t.Run(command, func(t *testing.T) {
+			m.input.reset()
+			enterCommand(t, m, command)
+
+			if m.models != nil {
+				t.Error("the model picker opened while the loop had a turn in flight")
+			}
+			if m.effortPicker != nil {
+				t.Error("the effort picker opened while the loop had a turn in flight")
+			}
+			if called {
+				t.Error("a model or effort setter ran while the loop had a turn in flight")
+			}
+			if view := m.View(); !strings.Contains(view, "finish the current request first") {
+				t.Errorf("the guard note is missing:\n%s", view)
+			}
+		})
+	}
+}
+
 func TestModelsPickerBlocksAnUnconfiguredProvider(t *testing.T) {
 	called := false
 	m := featureModel(t, Options{

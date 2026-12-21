@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -199,6 +200,9 @@ func TestLiveUndoRedoRoundTrip(t *testing.T) {
 	if sess.Loop.UserTurns() != 1 {
 		t.Errorf("user turns after undo = %d, want 1", sess.Loop.UserTurns())
 	}
+	if usage := sess.Loop.UsageByModel()["stub/model"]; usage.InputTokens == 0 && usage.OutputTokens == 0 {
+		t.Errorf("usage by model after undo = %+v, want the remaining turn attributed to stub/model", sess.Loop.UsageByModel())
+	}
 
 	// Redo brings the turn back.
 	redone, err := sess.Redo()
@@ -328,6 +332,65 @@ func TestLiveRewindScopes(t *testing.T) {
 	}
 }
 
+// TestLiveRewindRefusesABusySession checks that a rewind during a running
+// turn is refused before it touches the files or the transcript.
+func TestLiveRewindRefusesABusySession(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+	restoreWorkDir(t)
+
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		<-release
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(sseText("done")))
+	}))
+	t.Cleanup(server.Close)
+
+	writeProjectConfig(t, work, fmt.Sprintf(
+		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+		server.URL))
+	sess, err := Build(Options{
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		PermissionMode: "bypass",
+		TrustedProject: true,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	sess.Loop.SetSink(noopSink{})
+	t.Cleanup(func() { _ = sess.Close("test") })
+
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := sess.Loop.Run(context.Background(), "the task")
+		done <- runErr
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("the turn never reached the provider")
+	}
+
+	_, err = sess.RewindTo(1, session.ScopeBoth)
+	if err == nil || !strings.Contains(err.Error(), "session is busy") {
+		t.Errorf("RewindTo while busy = %v, want a session is busy error", err)
+	}
+
+	close(release)
+	if runErr := <-done; runErr != nil {
+		t.Fatalf("Run: %v", runErr)
+	}
+}
+
 // TestLiveRewindRejectsUnknownPrompt checks the bounds of the prompt index.
 func TestLiveRewindRejectsUnknownPrompt(t *testing.T) {
 	_, work := appTestEnv(t)
@@ -385,6 +448,175 @@ func TestLiveRewindCapturesSubagentEdit(t *testing.T) {
 	}
 	if _, err := os.Stat(xPath); !os.IsNotExist(err) {
 		t.Errorf("x.txt exists after undoing the parent turn: %v", err)
+	}
+}
+
+// deleteCheckpointBlob removes the blob of one file from a numbered turn
+// checkpoint so the restore of that entry fails.
+func deleteCheckpointBlob(t *testing.T, snaps, sessionID string, turn int, path string) {
+	t.Helper()
+	cpPath := filepath.Join(snaps, "sessions", sessionID, "cp-"+fmt.Sprint(turn)+".json")
+	data, err := os.ReadFile(cpPath)
+	if err != nil {
+		t.Fatalf("read checkpoint: %v", err)
+	}
+	var stored session.Checkpoint
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatalf("parse checkpoint: %v", err)
+	}
+	for _, entry := range stored.Files {
+		if entry.Path != path {
+			continue
+		}
+		if entry.Blob == "" {
+			t.Fatalf("the checkpoint has no blob for %s", path)
+		}
+		if err := os.Remove(filepath.Join(snaps, "blobs", entry.Blob)); err != nil {
+			t.Fatalf("remove blob: %v", err)
+		}
+		return
+	}
+	t.Fatalf("the checkpoint does not name %s", path)
+}
+
+// TestLiveRewindRollsBackFilesWhenRestoreFails checks that a live rewind
+// whose restore fails partway puts the files back to their pre-rewind
+// state and records no rewind event.
+func TestLiveRewindRollsBackFilesWhenRestoreFails(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+	restoreWorkDir(t)
+
+	srv := newScriptedServer(t,
+		sseTool("call-1", "write_file", map[string]any{"path": "a.txt", "content": "one"}),
+		sseTool("call-2", "write_file", map[string]any{"path": "b.txt", "content": "b1"}),
+		sseText("wrote a.txt and b.txt"),
+		sseTool("call-3", "edit_file", map[string]any{"path": "a.txt", "old_string": "one", "new_string": "two"}),
+		sseTool("call-4", "edit_file", map[string]any{"path": "b.txt", "old_string": "b1", "new_string": "b2"}),
+		sseText("edited a.txt and b.txt"),
+	)
+	sess := buildRewindSession(t, work, srv)
+	runTurn(t, sess, "make a.txt and b.txt")
+	runTurn(t, sess, "edit a.txt and b.txt")
+
+	paths, err := config.ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("resolve paths: %v", err)
+	}
+	deleteCheckpointBlob(t, paths.SnapshotsDir(), sess.SessionID, 2, filepath.Join(work, "b.txt"))
+	messagesBefore := len(sess.Loop.Messages())
+
+	_, err = sess.RewindTo(2, session.ScopeBoth)
+	if err == nil {
+		t.Fatal("RewindTo returned no error although a blob is missing")
+	}
+	if !strings.Contains(err.Error(), "b.txt") {
+		t.Errorf("the error = %q, want it to name b.txt", err)
+	}
+	if got := readFileContent(t, filepath.Join(work, "a.txt")); got != "two" {
+		t.Errorf("a.txt after the failed rewind = %q, want two (rolled back)", got)
+	}
+	if got := readFileContent(t, filepath.Join(work, "b.txt")); got != "b2" {
+		t.Errorf("b.txt after the failed rewind = %q, want b2 (rolled back)", got)
+	}
+	if got := len(sess.Loop.Messages()); got != messagesBefore {
+		t.Errorf("messages after the failed rewind = %d, want %d (unchanged)", got, messagesBefore)
+	}
+	raw, err := sess.Store.Open(sess.SessionID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, ev := range raw.Events {
+		if ev.Type == session.EventRewind {
+			t.Errorf("a failed rewind was recorded in the transcript: %+v", ev)
+		}
+	}
+	if _, ok := session.CanRedo(raw.Events); ok {
+		t.Error("a failed rewind left a redo available")
+	}
+}
+
+// TestOfflineRewindRollsBackFilesWhenRestoreFails checks the same rollback
+// on the offline rewind path.
+func TestOfflineRewindRollsBackFilesWhenRestoreFails(t *testing.T) {
+	home, work := appTestEnv(t)
+	store := sessionsStore(t, home)
+	id := "20261122-153000-a3f1"
+	paths, err := config.ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("resolve paths: %v", err)
+	}
+	snaps := paths.SnapshotsDir()
+
+	writer, err := store.Create(id, session.SessionInfo{Model: "stub/model", WorkDir: work})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, ev := range []session.Event{
+		{Type: session.EventUserMessage, Message: &session.MessageInfo{Blocks: []string{"make files"}}},
+		{Type: session.EventAssistantMessage, Message: &session.MessageInfo{Blocks: []string{"made them"}}},
+		{Type: session.EventUserMessage, Message: &session.MessageInfo{Blocks: []string{"change files"}}},
+		{Type: session.EventAssistantMessage, Message: &session.MessageInfo{Blocks: []string{"changed them"}}},
+	} {
+		if err := writer.Record(ev); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	a := filepath.Join(work, "a.txt")
+	b := filepath.Join(work, "b.txt")
+	writeFileContent(t, work, "a.txt", "a-one")
+	writeFileContent(t, work, "b.txt", "b-one")
+
+	cp := session.NewCheckpointer(snaps, id, work)
+	cp.BeginTurn(1)
+	if err := cp.SnapshotPaths([]string{a, b}); err != nil {
+		t.Fatalf("SnapshotPaths turn 1: %v", err)
+	}
+	cp.EndTurn()
+	writeFileContent(t, work, "a.txt", "a-two")
+	writeFileContent(t, work, "b.txt", "b-two")
+
+	cp.BeginTurn(2)
+	if err := cp.SnapshotPaths([]string{a, b}); err != nil {
+		t.Fatalf("SnapshotPaths turn 2: %v", err)
+	}
+	cp.EndTurn()
+	writeFileContent(t, work, "a.txt", "a-three")
+	writeFileContent(t, work, "b.txt", "b-three")
+
+	deleteCheckpointBlob(t, snaps, id, 2, b)
+
+	before, err := store.Open(id)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	beforeCount := len(before.Events)
+
+	if _, err := offlineRewind(store, paths, id, 2, session.ScopeBoth); err == nil {
+		t.Fatal("offlineRewind returned no error although a blob is missing")
+	} else if !strings.Contains(err.Error(), b) {
+		t.Errorf("the error = %q, want it to name %s", err, b)
+	}
+	if got := readFileContent(t, a); got != "a-three" {
+		t.Errorf("a.txt after the failed rewind = %q, want a-three (rolled back)", got)
+	}
+	if got := readFileContent(t, b); got != "b-three" {
+		t.Errorf("b.txt after the failed rewind = %q, want b-three (rolled back)", got)
+	}
+
+	after, err := store.Open(id)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(after.Events) != beforeCount {
+		t.Errorf("events after the failed rewind = %d, want %d (no rewind event)", len(after.Events), beforeCount)
+	}
+	if _, ok := session.CanRedo(after.Events); ok {
+		t.Error("a failed rewind left a redo available")
 	}
 }
 

@@ -40,3 +40,14 @@ func TestWindowsRestrictedTokenSmoke(t *testing.T) {
 		t.Errorf("output = %q, want the echo output", out.String())
 	}
 }
+
+func TestWindowsRejectsUnenforceableRequests(t *testing.T) {
+	workDir := t.TempDir()
+	sb, err := Resolve(Config{Level: LevelReadOnly, Network: true}, workDir)
+	if err == nil {
+		t.Fatalf("Resolve(read-only) succeeded with capability %q, want an error", sb.Capability())
+	}
+	if !strings.Contains(err.Error(), "--sandbox full") {
+		t.Errorf("error = %q, want a suggestion to pass --sandbox full", err)
+	}
+}

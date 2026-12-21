@@ -58,6 +58,12 @@ func newStdioTransport(server Server) (*stdioTransport, error) {
 	cmd := serverCommand(server)
 	shell.Configure(cmd)
 	cmd.Env = serverEnv(server)
+	// A server started lazily must not inherit the directory the process
+	// happens to be in when the model first calls it: the session names
+	// the working directory of its servers.
+	if server.Dir != "" {
+		cmd.Dir = server.Dir
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

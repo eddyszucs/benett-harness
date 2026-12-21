@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -248,7 +249,7 @@ func TestExpandAttachmentsText(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			blocks, reports, err := ExpandAttachments(context.Background(), dir, "read "+tc.ref)
+			blocks, reports, err := ExpandAttachments(context.Background(), dir, "read "+tc.ref, nil)
 			if err != nil {
 				t.Fatalf("ExpandAttachments: %v", err)
 			}
@@ -285,7 +286,7 @@ func TestExpandAttachmentsStripsTrailingPunctuation(t *testing.T) {
 	writeAttachmentFile(t, dir, "x.go", []byte("one\ntwo\nthree\n"))
 
 	prompt := "Look at @shot.png. See @notes.txt, and @x.go#2-3."
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, prompt)
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, prompt, nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -316,7 +317,7 @@ func TestExpandAttachmentsMissingAndBinary(t *testing.T) {
 	dir := t.TempDir()
 	writeAttachmentFile(t, dir, "bin.dat", []byte("abc\x00def"))
 
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@missing.txt and @bin.dat")
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@missing.txt and @bin.dat", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -342,7 +343,7 @@ func TestExpandAttachmentsTruncatesAtALineBoundary(t *testing.T) {
 	}
 	writeAttachmentFile(t, dir, "big.txt", []byte(b.String()))
 
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@big.txt")
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@big.txt", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -374,7 +375,7 @@ func TestExpandAttachmentsDirectoryListing(t *testing.T) {
 	writeAttachmentFile(t, dir, "pkg/b.txt", []byte("b"))
 	writeAttachmentFile(t, dir, "pkg/a.txt", []byte("a"))
 
-	blocks, _, err := ExpandAttachments(context.Background(), dir, "@pkg")
+	blocks, _, err := ExpandAttachments(context.Background(), dir, "@pkg", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -393,7 +394,7 @@ func TestExpandAttachmentsDirectoryListing(t *testing.T) {
 	for i := 0; i < maxDirectoryEntries+5; i++ {
 		writeAttachmentFile(t, dir, fmt.Sprintf("many/f%03d.txt", i), []byte("x"))
 	}
-	blocks, _, err = ExpandAttachments(context.Background(), dir, "@many")
+	blocks, _, err = ExpandAttachments(context.Background(), dir, "@many", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -413,7 +414,7 @@ func TestExpandAttachmentsImages(t *testing.T) {
 	writeAttachmentFile(t, dir, "anim.gif", []byte("gif"))
 	writeAttachmentFile(t, dir, "pic.webp", []byte("webp"))
 
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@shot.png")
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@shot.png", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -439,13 +440,70 @@ func TestExpandAttachmentsImages(t *testing.T) {
 		"@pic.webp": "image/webp",
 	}
 	for ref, want := range cases {
-		blocks, _, err := ExpandAttachments(context.Background(), dir, ref)
+		blocks, _, err := ExpandAttachments(context.Background(), dir, ref, nil)
 		if err != nil {
 			t.Fatalf("ExpandAttachments(%s): %v", ref, err)
 		}
 		if len(blocks) != 1 || blocks[0].MediaType != want {
 			t.Errorf("%s: blocks = %+v, want media type %s", ref, blocks, want)
 		}
+	}
+}
+
+func TestExpandAttachmentsDeniesASensitivePath(t *testing.T) {
+	dir := t.TempDir()
+	writeAttachmentFile(t, dir, "id_rsa", []byte("private credential material\n"))
+
+	var asked []string
+	deny := func(path string) bool {
+		asked = append(asked, path)
+		return strings.HasSuffix(path, "id_rsa")
+	}
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "read @id_rsa", deny)
+	if err != nil {
+		t.Fatalf("ExpandAttachments: %v", err)
+	}
+	if len(blocks) != 0 {
+		t.Fatalf("got %d blocks, want none for a sensitive path", len(blocks))
+	}
+	if len(reports) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reports))
+	}
+	if reports[0].Problem != "sensitive path" {
+		t.Errorf("problem = %q, want sensitive path", reports[0].Problem)
+	}
+	if len(asked) != 1 || !strings.HasSuffix(asked[0], "id_rsa") {
+		t.Errorf("denySensitive was asked with %v, want the resolved path", asked)
+	}
+}
+
+func TestExpandAttachmentsRejectsAnOversizedTextFile(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "huge.txt")
+	f, err := os.Create(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxAttachmentReadBytes + 1); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@huge.txt", nil)
+	if err != nil {
+		t.Fatalf("ExpandAttachments: %v", err)
+	}
+	if len(blocks) != 0 {
+		t.Fatalf("got %d blocks, want none", len(blocks))
+	}
+	if len(reports) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reports))
+	}
+	if !strings.Contains(reports[0].Problem, "file too large") || !strings.Contains(reports[0].Problem, "cap 16 MiB") {
+		t.Errorf("problem = %q, want the text size cap problem", reports[0].Problem)
 	}
 }
 
@@ -464,7 +522,7 @@ func TestExpandAttachmentsRejectsAnOversizedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@huge.png")
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, "@huge.png", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -488,7 +546,7 @@ func TestExpandAttachmentsTotalBudget(t *testing.T) {
 	for _, name := range names {
 		prompt += "@" + name + " "
 	}
-	blocks, reports, err := ExpandAttachments(context.Background(), dir, prompt)
+	blocks, reports, err := ExpandAttachments(context.Background(), dir, prompt, nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -509,7 +567,7 @@ func TestExpandAttachmentsRedactsCredentials(t *testing.T) {
 	secret := "sk-" + "proj-" + strings.Repeat("Ab3", 8)
 	writeAttachmentFile(t, dir, "config.txt", []byte("key="+secret+"\nname=demo\n"))
 
-	blocks, _, err := ExpandAttachments(context.Background(), dir, "@config.txt")
+	blocks, _, err := ExpandAttachments(context.Background(), dir, "@config.txt", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -574,7 +632,7 @@ func TestExpandAttachmentsExpandsHome(t *testing.T) {
 	writeAttachmentFile(t, home, "note.txt", []byte("from home\n"))
 
 	work := t.TempDir()
-	blocks, reports, err := ExpandAttachments(context.Background(), work, "@~/note.txt")
+	blocks, reports, err := ExpandAttachments(context.Background(), work, "@~/note.txt", nil)
 	if err != nil {
 		t.Fatalf("ExpandAttachments: %v", err)
 	}
@@ -752,7 +810,7 @@ func TestSkillPromptExpandsReferences(t *testing.T) {
 	}
 }
 
-func TestCommandPromptExpandsReferences(t *testing.T) {
+func TestCommandPromptDoesNotExpandReferences(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
 	loop, _, _ := attachmentLoop(t, prov, nil)
 	loop.commands = commandRegistry(t, "check", "---\nname: check\ndescription: Check\n---\n\ninspect @a.txt#2\n")
@@ -761,15 +819,103 @@ func TestCommandPromptExpandsReferences(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
+	// The expanded body of a command is command-internal: its @-references
+	// stay plain text and never attach a file.
 	content := prov.requests[0].Messages[0].Content
-	if len(content) != 2 {
-		t.Fatalf("the user message has %d blocks, want 2: %+v", len(content), content)
+	if len(content) != 1 {
+		t.Fatalf("the user message has %d blocks, want 1: %+v", len(content), content)
 	}
-	if content[0].Text != "inspect @a.txt#2" {
-		t.Errorf("the expanded prompt = %q, want the command body", content[0].Text)
+	if content[0].Type != provider.BlockText || content[0].Text != "inspect @a.txt#2" {
+		t.Errorf("the user message = %+v, want the command body as plain text", content[0])
 	}
-	if !strings.Contains(content[1].Text, `<file path="a.txt" lines="2-2">`) {
-		t.Errorf("the attachment block = %+v, want line 2 of a.txt", content[1])
+}
+
+// sensitiveManager is a permission manager that also refuses a sensitive
+// read path, like the policy of the session.
+type sensitiveManager struct {
+	fixedManager
+	sensitive func(path string) bool
+}
+
+func (m sensitiveManager) SensitiveReadPath(path string) bool {
+	return m.sensitive != nil && m.sensitive(path)
+}
+
+func TestLoopAttachmentExpansionRespectsSensitivePaths(t *testing.T) {
+	dir := t.TempDir()
+	writeAttachmentFile(t, dir, "secret.txt", []byte("credential material\n"))
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	loop := New(Options{
+		Provider: prov,
+		Tools:    tools.NewRegistry(),
+		Permission: sensitiveManager{
+			fixedManager: fixedManager{decision: permission.Allow},
+			sensitive:    func(path string) bool { return strings.HasSuffix(path, "secret.txt") },
+		},
+		WorkDir: dir,
+	})
+
+	if _, err := loop.Run(context.Background(), "read @secret.txt"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	content := prov.requests[0].Messages[0].Content
+	if len(content) != 1 || content[0].Text != "read @secret.txt" {
+		t.Fatalf("the user message = %+v, want only the prompt text for a sensitive path", content)
+	}
+}
+
+func TestDelegatedLoopDoesNotExpandAttachments(t *testing.T) {
+	dir := t.TempDir()
+	writeAttachmentFile(t, dir, "a.txt", []byte("child-readable\n"))
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		WorkDir:    dir,
+		Delegated:  true,
+	})
+
+	if _, err := loop.Run(context.Background(), "read @a.txt"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	content := prov.requests[0].Messages[0].Content
+	if len(content) != 1 || content[0].Type != provider.BlockText || content[0].Text != "read @a.txt" {
+		t.Fatalf("the child brief = %+v, want plain text without attachments", content)
+	}
+}
+
+func TestScheduledRunDoesNotExpandAttachments(t *testing.T) {
+	dir := t.TempDir()
+	writeAttachmentFile(t, dir, "a.txt", []byte("scheduled-readable\n"))
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	sched := newManualScheduler(&now)
+	New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		WorkDir:    dir,
+		Scheduler:  sched,
+	})
+	if _, err := sched.CreateSchedule(tools.ScheduleSpec{
+		Kind:     "interval",
+		Prompt:   "look at @a.txt",
+		Interval: 5 * time.Minute,
+	}); err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	now = now.Add(5 * time.Minute)
+	sched.tick()
+	sched.Stop()
+
+	if len(prov.requests) != 1 {
+		t.Fatalf("the provider was called %d times, want 1", len(prov.requests))
+	}
+	content := prov.requests[0].Messages[0].Content
+	if len(content) != 1 || content[0].Type != provider.BlockText || content[0].Text != "[scheduled 1] look at @a.txt" {
+		t.Fatalf("the scheduled prompt = %+v, want plain text without attachments", content)
 	}
 }
 

@@ -468,6 +468,49 @@ func TestMCPListHonoursProjectTrust(t *testing.T) {
 	}
 }
 
+func TestMCPAddAndLogoutAcceptNamesWithSlashes(t *testing.T) {
+	_, work := appTestEnv(t)
+
+	var out bytes.Buffer
+	if err := RunMCPCommand(&out, strings.NewReader(""), work, []string{"add", "plugin/server", "https://docs.example/mcp"}, false); err != nil {
+		t.Fatalf("add plugin/server: %v", err)
+	}
+	out.Reset()
+	if err := RunMCPCommand(&out, strings.NewReader(""), work, []string{"logout", "plugin/server"}, false); err != nil {
+		t.Fatalf("logout plugin/server: %v", err)
+	}
+	if got := out.String(); got != "logged out plugin/server\n" {
+		t.Errorf("the output = %q, want logged out plugin/server", got)
+	}
+}
+
+func TestLoadMCPServersRunsInTheSessionDirectory(t *testing.T) {
+	home, work := appTestEnv(t)
+	writeFileIn(t, filepath.Join(home, config.DirName, ".mcp.json"), `{
+		"mcpServers": {
+			"local": {"command": "node", "args": ["server.js"]}
+		}
+	}`)
+	paths, err := config.ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+
+	servers, _, err := loadMCPServers(paths, false)
+	if err != nil {
+		t.Fatalf("loadMCPServers: %v", err)
+	}
+	if len(servers) != 1 {
+		t.Fatalf("the servers = %v, want one", servers)
+	}
+	if servers[0].Dir != paths.WorkDir {
+		t.Errorf("the server dir = %q, want %q", servers[0].Dir, paths.WorkDir)
+	}
+	if servers[0].Dir != work {
+		t.Errorf("the server dir = %q, want the session directory %q", servers[0].Dir, work)
+	}
+}
+
 func TestMCPUsageErrors(t *testing.T) {
 	_, work := appTestEnv(t)
 
@@ -478,14 +521,14 @@ func TestMCPUsageErrors(t *testing.T) {
 		{"add"},
 		{"add", "docs"},
 		{"add", "docs", "https://x/mcp", "extra"},
-		{"add", "../evil", "https://x/mcp"},
+		{"add", "", "https://x/mcp"},
 		{"add", "docs", "not-a-url"},
 		{"add", "docs", "ftp://x/mcp"},
 		{"auth"},
 		{"auth", "docs", "extra"},
 		{"logout"},
 		{"logout", "docs", "extra"},
-		{"logout", "../evil"},
+		{"logout", ""},
 	}
 	for _, args := range usage {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

@@ -502,6 +502,27 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	})
 }
 
+func TestOrderedRulesFoldCaseOnCaseInsensitiveFilesystem(t *testing.T) {
+	work := t.TempDir()
+	p := NewPolicy(PolicyOptions{
+		Mode:    ModeDefault,
+		WorkDir: work,
+		Rules:   mustRules(t, "allow write_file(**/*); deny write_file(**/secrets/**)"),
+	})
+	call := writeInside(work, "SECRETS/token.txt")
+	got, reason := decideWithReason(t, p, nil, call)
+
+	if caseInsensitiveFS() {
+		if got != Deny || reason != `rule "deny write_file(**/secrets/**)"` {
+			t.Errorf("uppercase sensitive write = %v (%q), want the folded deny rule", got, reason)
+		}
+		return
+	}
+	if got != Allow || reason != `rule "allow write_file(**/*)"` {
+		t.Errorf("uppercase path on a case-sensitive filesystem = %v (%q), want the broad allow", got, reason)
+	}
+}
+
 func TestOrderedRulesDoNotPreapproveMemoryWrites(t *testing.T) {
 	work := t.TempDir()
 	p := NewPolicy(PolicyOptions{

@@ -12,11 +12,15 @@
 //   - macOS runs the command under sandbox-exec with a Seatbelt profile.
 //   - Windows restricts the token of the process (DISABLE_MAX_PRIVILEGE).
 //     This is degraded: it strips privileges, it does not fence the
-//     filesystem and it does not fence the network.
+//     filesystem and it does not fence the network. Only workspace-write is
+//     accepted (reported via Capability); read-only is an error because the
+//     platform cannot enforce it.
 //
 // A level below full that the platform cannot enforce is an error at session
-// build, never a silent run without a sandbox. Full is the explicit escape
-// hatch and leaves the command untouched.
+// build, never a silent run without a sandbox. The one documented exception
+// is named above: on Windows workspace-write is accepted degraded, stripping
+// privileges without fencing writes outside the workspace or the network.
+// Full is the explicit escape hatch and leaves the command untouched.
 package sandbox
 
 import (

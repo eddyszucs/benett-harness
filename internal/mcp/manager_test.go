@@ -133,3 +133,39 @@ func TestManagerStartsTheServersOnlyOnce(t *testing.T) {
 
 	_ = manager.Close()
 }
+
+func TestManagerCallToolResolvesANamespacedServerName(t *testing.T) {
+	server := helperServer(t, "modern")
+	server.Name = "my-plugin/helper"
+
+	manager := NewManager([]Server{server}, newTestRegistry(), nil)
+	defer manager.Close()
+
+	out, failed, err := manager.CallTool(context.Background(), "my-plugin/helper/echo", map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if failed {
+		t.Errorf("CallTool reported an error result: %s", out)
+	}
+	if !strings.Contains(out, "echo: hi") {
+		t.Errorf("the result = %q, want the echo of the helper", out)
+	}
+}
+
+func TestResolveToolPrefersTheLongestServerName(t *testing.T) {
+	short := &session{server: Server{Name: "my-plugin"}}
+	long := &session{server: Server{Name: "my-plugin/helper"}}
+
+	target, tool := resolveTool([]*session{short, long}, "my-plugin/helper/echo")
+	if target != long || tool != "echo" {
+		t.Errorf("resolveTool = (%v, %q), want the long server and echo", target, tool)
+	}
+	target, tool = resolveTool([]*session{long, short}, "my-plugin/echo")
+	if target != short || tool != "echo" {
+		t.Errorf("resolveTool = (%v, %q), want the short server and echo", target, tool)
+	}
+	if target, _ := resolveTool([]*session{short}, "other/echo"); target != nil {
+		t.Errorf("resolveTool matched %v, want nil", target)
+	}
+}

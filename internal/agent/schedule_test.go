@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -564,6 +565,99 @@ func TestSchedulerStopIsIdempotentAndEndsTheTicker(t *testing.T) {
 		t.Error("the scheduler still reports running after Stop")
 	}
 	s.Stop() // idempotent
+}
+
+func TestSchedulerLoadDropsTamperedJobs(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "schedules.json")
+	base := func(id string) *Job {
+		return &Job{
+			ID:        id,
+			Kind:      JobKindInterval,
+			Prompt:    "poll",
+			Interval:  5 * time.Minute,
+			Next:      now.Add(5 * time.Minute),
+			MaxRuns:   100,
+			ExpiresAt: now.Add(time.Hour),
+			CreatedAt: now,
+		}
+	}
+	hugeRuns := base("1")
+	hugeRuns.MaxRuns = tools.MaxScheduleMaxRuns + 1
+	tinyInterval := base("2")
+	tinyInterval.Interval = time.Nanosecond
+	farExpiry := base("3")
+	farExpiry.ExpiresAt = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	negativeRuns := base("4")
+	negativeRuns.Runs = -1
+	noExpiry := base("5")
+	noExpiry.ExpiresAt = time.Time{}
+
+	data, err := json.MarshalIndent(scheduleFile{
+		Seq:  5,
+		Jobs: []*Job{hugeRuns, tinyInterval, farExpiry, negativeRuns, noExpiry},
+	}, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal the tampered schedules: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write the tampered schedules: %v", err)
+	}
+
+	driver := &fakeScheduleDriver{}
+	s := &Scheduler{PersistPath: path, driver: driver, now: func() time.Time { return now }}
+	s.Start(context.Background())
+	s.Stop()
+
+	if infos := s.ListSchedules(); len(infos) != 0 {
+		t.Errorf("loaded %d tampered loops, want none: %+v", len(infos), infos)
+	}
+	if !hasNotice(driver.noticeTexts(), "dropped 5 unreadable loops") {
+		t.Errorf("notices = %v, want the 5 broken loops counted", driver.noticeTexts())
+	}
+}
+
+func TestSchedulerLoadAdvancesAnOldIntervalArithmetically(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "schedules.json")
+	oldNext := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	data, err := json.MarshalIndent(scheduleFile{
+		Seq: 1,
+		Jobs: []*Job{{
+			ID:        "1",
+			Kind:      JobKindInterval,
+			Prompt:    "old loop",
+			Interval:  tools.MinScheduleInterval,
+			Next:      oldNext,
+			MaxRuns:   10,
+			ExpiresAt: now.Add(time.Hour),
+			CreatedAt: oldNext,
+		}},
+	}, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal the old schedules: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write the old schedules: %v", err)
+	}
+
+	driver := &fakeScheduleDriver{}
+	s := &Scheduler{PersistPath: path, driver: driver, now: func() time.Time { return now }}
+	start := time.Now()
+	s.Start(context.Background())
+	s.Stop()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("loading an old interval took %s, want it to complete instantly", elapsed)
+	}
+
+	job, ok := findJob(s, "1")
+	if !ok {
+		t.Fatal("the interval loop did not load")
+	}
+	if !job.Next.After(now) || job.Next.After(now.Add(tools.MinScheduleInterval)) {
+		t.Errorf("next = %s, want it in (now, now+interval]", job.Next)
+	}
 }
 
 func TestSchedulerLoadKeepsAFileItCannotReadOutOfTheWay(t *testing.T) {

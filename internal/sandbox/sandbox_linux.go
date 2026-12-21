@@ -39,21 +39,38 @@ func landlockABI() int {
 
 // probePlatform checks that the kernel can enforce the requested level.
 //
-// A non-full level needs Landlock ABI 1; turning the network off needs ABI 4
-// (Linux 6.7+), which is where the TCP bind/connect rules arrived. If either
-// requirement is missing the session fails to build rather than run
-// unsandboxed.
+// A non-full level needs Landlock ABI 3 (Linux 6.2+), where TRUNCATE can be
+// fenced; an older ABI could truncate files outside the writable roots.
+// Turning the network off needs ABI 4 (Linux 6.7+), which is where the TCP
+// bind/connect rules arrived. If either requirement is missing the session
+// fails to build rather than run unsandboxed.
 func probePlatform(level Level, network bool) (string, *platformState, error) {
 	abi := landlockABI()
-	if abi < 1 {
-		return "", nil, errors.New(
-			"the OS sandbox needs Landlock, which this kernel does not provide (Linux 5.13+ with CONFIG_SECURITY_LANDLOCK); pass --sandbox full to run without a sandbox")
-	}
-	if !network && abi < 4 {
-		return "", nil, fmt.Errorf(
-			"the network is off but Landlock ABI %d has no network rules (they need ABI 4, Linux 6.7+); set sandbox.network true or pass --sandbox full", abi)
+	if err := probeABI(level, network, abi); err != nil {
+		return "", nil, err
 	}
 	return fmt.Sprintf("landlock abi %d", abi), &platformState{abi: abi}, nil
+}
+
+// probeABI decides whether a Landlock ABI can enforce the requested level
+// and network switch. It is pure so the decision is testable on any kernel.
+func probeABI(level Level, network bool, abi int) error {
+	if level == LevelFull {
+		return nil
+	}
+	if abi < 1 {
+		return errors.New(
+			"the OS sandbox needs Landlock, which this kernel does not provide (Linux 5.13+ with CONFIG_SECURITY_LANDLOCK); pass --sandbox full to run without a sandbox")
+	}
+	if abi < 3 {
+		return fmt.Errorf(
+			"landlock ABI %d cannot fence truncate(2) writes (they need ABI 3, Linux 6.2+); pass --sandbox full to run without a sandbox", abi)
+	}
+	if !network && abi < 4 {
+		return fmt.Errorf(
+			"the network is off but Landlock ABI %d has no network rules (they need ABI 4, Linux 6.7+); set sandbox.network true or pass --sandbox full", abi)
+	}
+	return nil
 }
 
 // wrapPlatform rewrites the command to the hidden launcher subcommand of this

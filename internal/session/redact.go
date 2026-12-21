@@ -31,6 +31,18 @@ var credentialPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(aws_secret_access_key\s*[=:]\s*)[A-Za-z0-9/+=]{30,}`),
 	regexp.MustCompile(`Bearer [A-Za-z0-9._~+/=-]{24,}`),
 
+	// A password or token assigned to a name. The whole assignment is
+	// replaced, including the name, so neither the key nor the value is
+	// kept. The value needs a sign of being a secret (at least four
+	// non-space characters after = or :) and prose such as "the password
+	// policy" has no assignment and is left alone.
+	regexp.MustCompile(`(?i)[A-Za-z0-9_.-]*(?:password|passwd|client_secret|access_token|refresh_token|auth_token|api_secret)\s*[=:]\s*[^\s"']{4,}`),
+
+	// An HTTP Basic credential and the npm registry auth token, the two
+	// shapes a shell command or a config file leaks most often.
+	regexp.MustCompile(`(?i)authorization:\s*basic\s+[A-Za-z0-9+/=]{8,}`),
+	regexp.MustCompile(`(?i)_authtoken\s*=\s*[^\s"']{8,}`),
+
 	// The key of the harness itself. The configuration of a provider may
 	// hold the key in the file, and a tool that reads the configuration
 	// hands it to the model.

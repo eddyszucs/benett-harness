@@ -180,6 +180,10 @@ type SubagentRunner struct {
 	seq           int
 	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
+
+	// bgWg tracks the goroutines of the background agents. CloseAll waits
+	// on it so no child emits a sink event after the session has closed.
+	bgWg sync.WaitGroup
 }
 
 // fireRequest runs the hooks of a subagent event with the identity of the
@@ -415,6 +419,12 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		return nil, nil, fmt.Errorf(
 			"the agent %q has malformed permission rules: %w", def.Name, err)
 	}
+	if def.Plugin != "" {
+		// A plugin is a third party: its definition does not override the
+		// rules of the session. An allow rule would widen access beyond
+		// the policy of the session, so only deny and ask rules survive.
+		agentRules = pluginAgentRules(agentRules)
+	}
 
 	// A child that opted into memory of its own gets the bounded index
 	// of its own file as a recollection block, rendered on every call of
@@ -498,6 +508,21 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 	})
 
 	return child, finish, nil
+}
+
+// pluginAgentRules filters the ordered rules of an agent of a plugin:
+// allow rules are dropped because a plugin definition does not override the
+// rules of the session, and a third party may not widen them. Deny and ask
+// rules remain, since they only restrict the plugin's own agent.
+func pluginAgentRules(rules []permission.OrderedRule) []permission.OrderedRule {
+	out := make([]permission.OrderedRule, 0, len(rules))
+	for _, rule := range rules {
+		if rule.Effect == permission.EffectAllow {
+			continue
+		}
+		out = append(out, rule)
+	}
+	return out
 }
 
 // completeChild finishes a subagent: it collects the usage, cleans up the
@@ -833,6 +858,11 @@ const (
 // and a list that grows without bound is a leak of the session.
 const maxAgentActivities = 50
 
+// maxBackgroundAgents is the cap on background agents running at once. It
+// mirrors the cap on background shell jobs (32): the table is a convenience,
+// not a queue, and a session that starts more than this has forgotten them.
+const maxBackgroundAgents = 32
+
 // HandleView is the snapshot of one background agent handle.
 type HandleView struct {
 	// ID is the handle the model and the user use to reach the agent.
@@ -993,6 +1023,15 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		return "", fmt.Errorf("the agent %q was given no brief", name)
 	}
 
+	r.mu.Lock()
+	active := r.activeBackgroundLocked()
+	r.mu.Unlock()
+	if active >= maxBackgroundAgents {
+		return "", fmt.Errorf(
+			"cannot spawn %s: %d background agents are already running (cap %d)",
+			name, active, maxBackgroundAgents)
+	}
+
 	model, window, err := r.modelFor(def, "")
 	if err != nil {
 		return "", err
@@ -1041,7 +1080,9 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		parent.SubagentStarted(def.Name)
 	}
 
+	r.bgWg.Add(1)
 	go func() {
+		defer r.bgWg.Done()
 		resp, runErr := child.Run(runCtx, brief)
 		result, usage, finalErr := r.completeChild(def, child, finish, resp, runErr)
 		if r.usage != nil {
@@ -1059,6 +1100,20 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 	}()
 
 	return h.id, nil
+}
+
+// activeBackgroundLocked counts the handles whose background agent has not
+// finished. The caller holds r.mu.
+func (r *SubagentRunner) activeBackgroundLocked() int {
+	active := 0
+	for _, h := range r.handles {
+		select {
+		case <-h.done:
+		default:
+			active++
+		}
+	}
+	return active
 }
 
 // lookupHandle returns the handle named by id.
@@ -1217,6 +1272,10 @@ func (r *SubagentRunner) CloseAll() {
 	if cancel != nil {
 		cancel()
 	}
+	// The children derive from the canceled context, so they return
+	// promptly; waiting here guarantees no child emits a sink event after
+	// the session has closed its transcript and its sink.
+	r.bgWg.Wait()
 }
 
 // firstLine returns the first non-empty line of a text, trimmed.

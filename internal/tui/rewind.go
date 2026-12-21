@@ -63,7 +63,7 @@ func parseRewindCommand(text string) bool {
 
 // runUndo rolls back the last turn of the active tab.
 func (m *model) runUndo() (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("undo was not run: a request is running")
 		m.scroll = 0
 		return m, nil
@@ -93,7 +93,7 @@ func (m *model) runUndo() (tea.Model, tea.Cmd) {
 
 // runRedo brings back the turn the last undo rolled back.
 func (m *model) runRedo() (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("redo was not run: a request is running")
 		m.scroll = 0
 		return m, nil
