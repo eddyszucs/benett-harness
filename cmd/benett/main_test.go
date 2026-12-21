@@ -18,6 +18,7 @@ type testFlags struct {
 	print   *optionalString
 	model   *string
 	profile *string
+	format  *string
 	eager   *bool
 }
 
@@ -31,6 +32,7 @@ func newFlagSet() *testFlags {
 	f.model = fs.String("model", "", "model to use")
 	f.profile = fs.String("profile", "", "configuration profile to layer over the user config")
 	fs.StringVar(f.profile, "p", "", "alias for --profile")
+	f.format = fs.String("format", "text", "with --print, the output format: text or json")
 	f.eager = fs.Bool("mcp-eager", false, "start the MCP servers at startup")
 
 	fs.Var(f.resume, "resume", "resume a session by id")
@@ -267,6 +269,36 @@ func TestTheProfileFlagsSetTheSameDestination(t *testing.T) {
 	}
 }
 
+func TestTheFormatFlagSetsTheDestination(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "the default is text", args: []string{"--print", "hi"}, want: "text"},
+		{name: "json", args: []string{"--format", "json", "--print", "hi"}, want: "json"},
+		{name: "json with an inline value", args: []string{"--format=json", "--print", "hi"}, want: "json"},
+		{name: "text spelled out", args: []string{"--format", "text", "--print", "hi"}, want: "text"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFlagSet()
+
+			flags, positional := splitArgs(fs.fs, tt.args)
+			if err := fs.fs.Parse(flags); err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if len(positional) != 0 {
+				t.Errorf("the positional arguments = %v, want none", positional)
+			}
+			if got := *fs.format; got != tt.want {
+				t.Errorf("the format = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // captureStdout runs fn and returns what it wrote to the standard output.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
@@ -384,6 +416,16 @@ func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
 			name:    "the print flag without a task",
 			args:    []string{"--print"},
 			wantErr: "--print needs a task",
+		},
+		{
+			name:    "a format that does not exist",
+			args:    []string{"--format", "yaml", "--print", "write the file"},
+			wantErr: "unknown --format",
+		},
+		{
+			name:    "the json format without a print task",
+			args:    []string{"--format", "json"},
+			wantErr: "--format json requires --print",
 		},
 	}
 

@@ -1,0 +1,649 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/provider"
+)
+
+// parseEvents decodes an NDJSON stream into one map per line.
+func parseEvents(t *testing.T, data string) []map[string]any {
+	t.Helper()
+
+	data = strings.TrimSuffix(data, "\n")
+	if data == "" {
+		return nil
+	}
+	var events []map[string]any
+	for i, line := range strings.Split(data, "\n") {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("line %d is not JSON (%q): %v", i+1, line, err)
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
+// eventTypes returns the type of each event.
+func eventTypes(events []map[string]any) []string {
+	out := make([]string, len(events))
+	for i, event := range events {
+		out[i], _ = event["type"].(string)
+	}
+	return out
+}
+
+// assertVersionOne checks that every event carries v == 1.
+func assertVersionOne(t *testing.T, events []map[string]any) {
+	t.Helper()
+	for i, event := range events {
+		if got := event["v"]; got != float64(jsonEventVersion) {
+			t.Errorf("event %d (%v) has v = %v, want %d", i, event["type"], got, jsonEventVersion)
+		}
+	}
+}
+
+// TestJSONSinkWritesTheEventSequence checks the order and pairing of the
+// events of a run with two steps and a tool call between them.
+func TestJSONSinkWritesTheEventSequence(t *testing.T) {
+	var out bytes.Buffer
+	sink := newJSONSink(&out, "20260101-120000-abc", false)
+
+	sink.Session()
+	sink.TextDelta("hel")
+	sink.ToolCallStarted("call-1", "write_file")
+	sink.ToolCallDelta("call-1", `{"path":"a.txt"`)
+	sink.ToolCallCompleted("call-1", "write_file", map[string]any{
+		"path": "a.txt",
+		"options": map[string]any{
+			"overwrite": true,
+			"count":     float64(2),
+		},
+	})
+	sink.TokenUsage(provider.Usage{
+		InputTokens:         5,
+		OutputTokens:        3,
+		CacheReadTokens:     10,
+		CacheCreationTokens: 2,
+	})
+	sink.ToolResult("call-1", "write_file", "wrote 3 bytes", false)
+	sink.TextDelta("lo")
+	sink.TokenUsage(provider.Usage{Unmeasured: true})
+	sink.RunFinished()
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+
+	wantTypes := []string{
+		"session",
+		"step_start", "text", "tool_started", "tool_completed", "step_finish",
+		"tool_result",
+		"step_start", "text", "step_finish",
+		"run_finished",
+	}
+	gotTypes := eventTypes(events)
+	if len(gotTypes) != len(wantTypes) {
+		t.Fatalf("the event types = %v, want %v", gotTypes, wantTypes)
+	}
+	for i, want := range wantTypes {
+		if gotTypes[i] != want {
+			t.Errorf("event %d = %q, want %q", i, gotTypes[i], want)
+		}
+	}
+
+	if got := events[0]["id"]; got != "20260101-120000-abc" {
+		t.Errorf("the session id = %v, want the session id", got)
+	}
+	if got := events[10]["id"]; got != "20260101-120000-abc" {
+		t.Errorf("the run_finished id = %v, want the session id", got)
+	}
+	if got := events[2]["text"]; got != "hel" {
+		t.Errorf("the first text = %v, want hel", got)
+	}
+	if got := events[8]["text"]; got != "lo" {
+		t.Errorf("the second text = %v, want lo", got)
+	}
+	if got := events[3]["id"]; got != "call-1" {
+		t.Errorf("the tool_started id = %v, want call-1", got)
+	}
+	if got := events[3]["name"]; got != "write_file" {
+		t.Errorf("the tool_started name = %v, want write_file", got)
+	}
+
+	completed := events[4]
+	if got := completed["id"]; got != "call-1" {
+		t.Errorf("the tool_completed id = %v, want call-1", got)
+	}
+	args, ok := completed["args"].(map[string]any)
+	if !ok {
+		t.Fatalf("the tool_completed args = %v, want an object", completed["args"])
+	}
+	if args["path"] != "a.txt" {
+		t.Errorf("the path argument = %v, want a.txt", args["path"])
+	}
+	options, ok := args["options"].(map[string]any)
+	if !ok {
+		t.Fatalf("the nested options = %v, want an object", args["options"])
+	}
+	if options["overwrite"] != true || options["count"] != float64(2) {
+		t.Errorf("the nested options = %v, want overwrite true and count 2", options)
+	}
+
+	result := events[6]
+	if result["id"] != "call-1" || result["name"] != "write_file" ||
+		result["output"] != "wrote 3 bytes" || result["error"] != false {
+		t.Errorf("the tool_result = %v, want the output of the tool", result)
+	}
+
+	if got := events[9]["usage"].(map[string]any)["unmeasured"]; got != true {
+		t.Errorf("the second step is unmeasured = %v, want true", got)
+	}
+}
+
+// TestJSONSinkQuietSuppressesOnlyToolResults checks the meaning of quiet in
+// JSON mode: only tool_result events are left out.
+func TestJSONSinkQuietSuppressesOnlyToolResults(t *testing.T) {
+	script := func(s *jsonSink) {
+		s.Session()
+		s.TextDelta("answer")
+		s.ToolCallStarted("call-1", "shell")
+		s.ToolCallCompleted("call-1", "shell", map[string]any{"command": "true"})
+		s.ToolResult("call-1", "shell", "ok", false)
+		s.ToolResult("call-1", "shell", "permission denied", true)
+		s.TokenUsage(provider.Usage{InputTokens: 1})
+		s.Notice("a remark")
+		s.SubagentStarted("reviewer")
+		s.SubagentActivity("reviewer", "read a file")
+		s.SubagentFinished("reviewer", provider.Usage{OutputTokens: 4})
+		s.SubagentFailed("reviewer", fmt.Errorf("it died"))
+		s.RunFinished()
+	}
+
+	tests := []struct {
+		name  string
+		quiet bool
+		want  []string
+	}{
+		{
+			name:  "the full stream",
+			quiet: false,
+			want: []string{
+				"session", "step_start", "text", "tool_started", "tool_completed",
+				"tool_result", "tool_result", "step_finish", "notice",
+				"subagent_started", "subagent_activity", "subagent_finished",
+				"subagent_failed", "run_finished",
+			},
+		},
+		{
+			name:  "quiet drops only the tool results",
+			quiet: true,
+			want: []string{
+				"session", "step_start", "text", "tool_started", "tool_completed",
+				"step_finish", "notice",
+				"subagent_started", "subagent_activity", "subagent_finished",
+				"subagent_failed", "run_finished",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sink := newJSONSink(&out, "sess-1", tt.quiet)
+			script(sink)
+
+			events := parseEvents(t, out.String())
+			assertVersionOne(t, events)
+
+			got := eventTypes(events)
+			if len(got) != len(tt.want) {
+				t.Fatalf("the event types = %v, want %v", got, tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("event %d = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// TestJSONSinkUsageFields checks the usage object of step_finish.
+//
+// Every number is the raw count of the provider Usage, and the whole input
+// is the sum of input_tokens, cache_read_tokens and cache_creation_tokens.
+func TestJSONSinkUsageFields(t *testing.T) {
+	tests := []struct {
+		name  string
+		usage provider.Usage
+		want  map[string]any
+	}{
+		{
+			name: "measured with cache",
+			usage: provider.Usage{
+				InputTokens:         5,
+				OutputTokens:        7,
+				CacheReadTokens:     10,
+				CacheCreationTokens: 3,
+			},
+			want: map[string]any{
+				"input_tokens":          float64(5),
+				"output_tokens":         float64(7),
+				"cache_read_tokens":     float64(10),
+				"cache_creation_tokens": float64(3),
+				"unmeasured":            false,
+			},
+		},
+		{
+			name:  "unmeasured",
+			usage: provider.Usage{Unmeasured: true},
+			want: map[string]any{
+				"input_tokens":          float64(0),
+				"output_tokens":         float64(0),
+				"cache_read_tokens":     float64(0),
+				"cache_creation_tokens": float64(0),
+				"unmeasured":            true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sink := newJSONSink(&out, "sess-1", false)
+			sink.TokenUsage(tt.usage)
+
+			events := parseEvents(t, out.String())
+			assertVersionOne(t, events)
+			if len(events) != 2 {
+				t.Fatalf("the events = %v, want step_start and step_finish", eventTypes(events))
+			}
+			if events[0]["type"] != "step_start" || events[1]["type"] != "step_finish" {
+				t.Fatalf("the events = %v, want step_start and step_finish", eventTypes(events))
+			}
+
+			usage, ok := events[1]["usage"].(map[string]any)
+			if !ok {
+				t.Fatalf("the usage = %v, want an object", events[1]["usage"])
+			}
+			if len(usage) != len(tt.want) {
+				t.Errorf("the usage fields = %v, want %v", usage, tt.want)
+			}
+			for key, want := range tt.want {
+				if got := usage[key]; got != want {
+					t.Errorf("usage.%s = %v, want %v", key, got, want)
+				}
+			}
+
+			// The subagent usage is the same shape.
+			out.Reset()
+			sink.SubagentFinished("reviewer", tt.usage)
+			events = parseEvents(t, out.String())
+			subUsage, ok := events[0]["usage"].(map[string]any)
+			if !ok {
+				t.Fatalf("the subagent usage = %v, want an object", events[0]["usage"])
+			}
+			for key, want := range tt.want {
+				if got := subUsage[key]; got != want {
+					t.Errorf("subagent usage.%s = %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestJSONSinkNoticeAndSubagentEvents checks the mapping of the session
+// remarks and the life of a subagent.
+func TestJSONSinkNoticeAndSubagentEvents(t *testing.T) {
+	tests := []struct {
+		name     string
+		write    func(*jsonSink)
+		wantType string
+		want     map[string]any
+	}{
+		{
+			name:     "notice",
+			write:    func(s *jsonSink) { s.Notice("the server did not come up") },
+			wantType: "notice",
+			want:     map[string]any{"text": "the server did not come up"},
+		},
+		{
+			name:     "tool result failure",
+			write:    func(s *jsonSink) { s.ToolResult("call-1", "shell", "permission denied", true) },
+			wantType: "tool_result",
+			want: map[string]any{
+				"id": "call-1", "name": "shell", "output": "permission denied", "error": true,
+			},
+		},
+		{
+			name:     "subagent started",
+			write:    func(s *jsonSink) { s.SubagentStarted("reviewer") },
+			wantType: "subagent_started",
+			want:     map[string]any{"name": "reviewer"},
+		},
+		{
+			name:     "subagent activity",
+			write:    func(s *jsonSink) { s.SubagentActivity("reviewer", "read a file") },
+			wantType: "subagent_activity",
+			want:     map[string]any{"name": "reviewer", "activity": "read a file"},
+		},
+		{
+			name:     "subagent failed",
+			write:    func(s *jsonSink) { s.SubagentFailed("reviewer", fmt.Errorf("it died")) },
+			wantType: "subagent_failed",
+			want:     map[string]any{"name": "reviewer", "error": "it died"},
+		},
+		{
+			name:     "run failure",
+			write:    func(s *jsonSink) { s.Failure(fmt.Errorf("the model is down")) },
+			wantType: "error",
+			want:     map[string]any{"error": "the model is down"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sink := newJSONSink(&out, "sess-1", false)
+			tt.write(sink)
+
+			events := parseEvents(t, out.String())
+			assertVersionOne(t, events)
+			if len(events) != 1 {
+				t.Fatalf("the events = %v, want one", eventTypes(events))
+			}
+			if got := events[0]["type"]; got != tt.wantType {
+				t.Fatalf("the event type = %v, want %s", got, tt.wantType)
+			}
+			for key, want := range tt.want {
+				if got := events[0][key]; got != want {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestJSONSinkToolArgs checks how the arguments of a completed call are
+// emitted.
+func TestJSONSinkToolArgs(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         map[string]any
+		wantArgsErr  bool
+		wantEmptyObj bool
+	}{
+		{
+			name: "a nested object round-trips",
+			args: map[string]any{"path": "a.txt", "options": map[string]any{"recursive": true}},
+		},
+		{
+			name:         "nil arguments are an empty object",
+			args:         nil,
+			wantEmptyObj: true,
+		},
+		{
+			name:        "arguments that cannot be marshaled report args_error",
+			args:        map[string]any{"value": math.NaN()},
+			wantArgsErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sink := newJSONSink(&out, "sess-1", false)
+			sink.ToolCallCompleted("call-1", "write_file", tt.args)
+
+			events := parseEvents(t, out.String())
+			assertVersionOne(t, events)
+			if len(events) != 1 || events[0]["type"] != "tool_completed" {
+				t.Fatalf("the events = %v, want one tool_completed", eventTypes(events))
+			}
+			event := events[0]
+
+			if tt.wantArgsErr {
+				if _, ok := event["args"]; ok {
+					t.Errorf("the event carries args = %v, want none", event["args"])
+				}
+				if msg, ok := event["args_error"].(string); !ok || msg == "" {
+					t.Errorf("the event args_error = %v, want a non-empty string", event["args_error"])
+				}
+				return
+			}
+
+			if _, ok := event["args_error"]; ok {
+				t.Errorf("the event carries args_error = %v, want none", event["args_error"])
+			}
+			args, ok := event["args"].(map[string]any)
+			if !ok {
+				t.Fatalf("the args = %v, want an object", event["args"])
+			}
+			if tt.wantEmptyObj {
+				if len(args) != 0 {
+					t.Errorf("the args = %v, want an empty object", args)
+				}
+				return
+			}
+			if args["path"] != "a.txt" {
+				t.Errorf("the path = %v, want a.txt", args["path"])
+			}
+			options, ok := args["options"].(map[string]any)
+			if !ok || options["recursive"] != true {
+				t.Errorf("the nested options = %v, want recursive true", args["options"])
+			}
+		})
+	}
+}
+
+// TestRunPrintJSONWritesTheStream checks the headless run in JSON mode from
+// runPrintJSON: the stream on stdout and the session id on stderr.
+func TestRunPrintJSONWritesTheStream(t *testing.T) {
+	prov := &stubProvider{response: &provider.Response{
+		Model:   "stub-model",
+		Content: []provider.Content{{Type: provider.BlockText, Text: "the answer"}},
+	}}
+
+	var out, errOut bytes.Buffer
+	sess := stubSession(t, prov, "20260101-120000-abc")
+
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+	want := []string{"session", "step_start", "text", "step_finish", "run_finished"}
+	got := eventTypes(events)
+	if len(got) != len(want) {
+		t.Fatalf("the event types = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("event %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if got := events[2]["text"]; got != "the answer" {
+		t.Errorf("the text = %v, want the answer", got)
+	}
+	if got := errOut.String(); got != "session 20260101-120000-abc\n" {
+		t.Errorf("the log = %q, want the identifier of the session", got)
+	}
+}
+
+// TestRunPrintJSONEmitsTheFinalAnswerOfAProviderThatStreamsNothing checks
+// the fallback of a provider that returned its text without a stream event,
+// which is also the path of a command of the session.
+func TestRunPrintJSONEmitsTheFinalAnswerOfAProviderThatStreamsNothing(t *testing.T) {
+	prov := &streamingProvider{stubProvider{response: &provider.Response{
+		Model:   "stub-model",
+		Content: []provider.Content{{Type: provider.BlockText, Text: "the answer"}},
+	}}}
+
+	var out, errOut bytes.Buffer
+	sess := stubSession(t, prov, "20260101-120000-abc")
+
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+	want := []string{"session", "step_start", "text", "run_finished"}
+	got := eventTypes(events)
+	if len(got) != len(want) {
+		t.Fatalf("the event types = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("event %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if got := events[2]["text"]; got != "the answer" {
+		t.Errorf("the text = %v, want the answer", got)
+	}
+}
+
+// TestRunPrintJSONEndsAFailedRunWithAnError checks that a failed run ends
+// its stream with one error event and no run_finished.
+func TestRunPrintJSONEndsAFailedRunWithAnError(t *testing.T) {
+	prov := &stubProvider{err: fmt.Errorf("the model is down")}
+
+	var out, errOut bytes.Buffer
+	sess := stubSession(t, prov, "20260101-120000-abc")
+
+	err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false)
+	if err == nil {
+		t.Fatal("the run returned no error")
+	}
+	if !strings.Contains(err.Error(), "the model is down") {
+		t.Errorf("the error %q does not carry the failure of the model", err)
+	}
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+	want := []string{"session", "error"}
+	got := eventTypes(events)
+	if len(got) != len(want) {
+		t.Fatalf("the event types = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("event %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if msg, _ := events[1]["error"].(string); !strings.Contains(msg, "the model is down") {
+		t.Errorf("the error event = %v, want it to carry the failure of the model", events[1]["error"])
+	}
+	if !strings.Contains(errOut.String(), "session 20260101-120000-abc") {
+		t.Errorf("the log does not name the session: %q", errOut.String())
+	}
+}
+
+// TestRunRefusesAnInvalidFormat checks the defense of the API surface: an
+// unknown format and JSON without a print task are both refused before the
+// session is built.
+func TestRunRefusesAnInvalidFormat(t *testing.T) {
+	tests := []struct {
+		name    string
+		opts    Options
+		wantErr string
+	}{
+		{
+			name:    "an unknown format",
+			opts:    Options{Format: "yaml", Print: "the task"},
+			wantErr: "unknown output format",
+		},
+		{
+			name:    "json without a print task",
+			opts:    Options{Format: "json"},
+			wantErr: "requires a print task",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			err := Run(&out, &errOut, tt.opts)
+			if err == nil {
+				t.Fatal("the run returned no error")
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("the error = %q, want it to contain %q", err, tt.wantErr)
+			}
+			if out.Len() != 0 || errOut.Len() != 0 {
+				t.Errorf("the run wrote output (%q, %q) although it refused the format", out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+// TestRunWritesTheJSONStreamToStdout checks the JSON mode from the top: the
+// configuration, the provider, the session and the event stream.
+func TestRunWritesTheJSONStreamToStdout(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+	restoreWorkDir(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []string{
+			`{"type":"message_start","message":{"model":"stub-model","usage":{"input_tokens":11}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the answer"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`,
+		} {
+			fmt.Fprintf(w, "data: %s\n\n", event)
+		}
+	}))
+	defer server.Close()
+
+	writeProjectConfig(t, work, fmt.Sprintf(
+		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+		server.URL))
+
+	var out, errOut bytes.Buffer
+	if err := Run(&out, &errOut, Options{
+		Version:        "test",
+		Model:          "stub/model",
+		WorkDir:        work,
+		TrustedProject: true,
+		Print:          "the task",
+		Format:         "json",
+	}); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+	if len(events) < 4 {
+		t.Fatalf("the events = %v, want a full stream", eventTypes(events))
+	}
+	if events[0]["type"] != "session" || events[len(events)-1]["type"] != "run_finished" {
+		t.Errorf("the stream starts with %v and ends with %v, want session and run_finished",
+			events[0]["type"], events[len(events)-1]["type"])
+	}
+
+	var text strings.Builder
+	for _, event := range events {
+		if event["type"] == "text" {
+			text.WriteString(event["text"].(string))
+		}
+	}
+	if text.String() != "the answer" {
+		t.Errorf("the text events spell %q, want %q", text.String(), "the answer")
+	}
+	if !strings.HasPrefix(errOut.String(), "session ") {
+		t.Errorf("the log does not name the session: %q", errOut.String())
+	}
+}

@@ -80,6 +80,7 @@ func main() {
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
+	format := fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)")
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
@@ -138,12 +139,22 @@ func main() {
 		os.Exit(2)
 	}
 
+	if *format != "text" && *format != "json" {
+		fmt.Fprintf(os.Stderr, "%s: unknown --format %q (want text or json)\n", appName, *format)
+		os.Exit(2)
+	}
+	if *format == "json" && task == "" {
+		fmt.Fprintf(os.Stderr, "%s: --format %s requires --print\n", appName, *format)
+		os.Exit(2)
+	}
+
 	opts := app.Options{
 		Version:        version,
 		Model:          *model,
 		Profile:        *profile,
 		WorkDir:        *workDir,
 		Print:          task,
+		Format:         *format,
 		PermissionMode: *permissionMode,
 		Prompt:         *promptFile,
 		MCPEager:       *mcpEager,

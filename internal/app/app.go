@@ -43,6 +43,15 @@ import (
 // configuration does not set one.
 const DefaultShellTimeout = 120 * time.Second
 
+// Headless output formats.
+const (
+	// formatText writes the plain answer on stdout. It is the default.
+	formatText = "text"
+
+	// formatJSON writes one JSON event per line on stdout.
+	formatJSON = "json"
+)
+
 // Options configures a run.
 type Options struct {
 	// Version is the version string shown in the UI.
@@ -63,6 +72,12 @@ type Options struct {
 	// Print runs one task non-interactively and writes the answer to
 	// stdout. Empty means the interactive session.
 	Print string
+
+	// Format selects the output format of a headless run: formatText
+	// ("text", the default when empty) writes the answer of the model,
+	// and formatJSON ("json") writes one JSON event per line. Any other
+	// value, or JSON without Print, is an error.
+	Format string
 
 	// PermissionMode overrides the configured permission mode. It is one
 	// of default, acceptEdits, plan or bypass.
@@ -96,6 +111,21 @@ type Options struct {
 
 // Run executes a benett session.
 func Run(stdout, stderr io.Writer, opts Options) (err error) {
+	format := opts.Format
+	if format == "" {
+		format = formatText
+	}
+	switch format {
+	case formatText:
+	case formatJSON:
+		if opts.Print == "" {
+			return fmt.Errorf("the %s format requires a print task", formatJSON)
+		}
+	default:
+		return fmt.Errorf("unknown output format %q (want %s or %s)",
+			opts.Format, formatText, formatJSON)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -251,6 +281,9 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	}
 
 	if opts.Print != "" {
+		if format == formatJSON {
+			return runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		}
 		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
 	return tui.Run(ctx, tui.Options{
@@ -1367,6 +1400,37 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 	if !sink.wrote && resp.Text() != "" {
 		fmt.Fprintln(stdout, resp.Text())
 	}
+	return nil
+}
+
+// runPrintJSON runs one task non-interactively and writes its events to
+// stdout as JSON lines.
+//
+// The session identifier still goes to stderr, as in text mode, and stdout
+// carries only the event stream. A run that fails ends its stream with an
+// error event and still returns the error; a run that succeeds ends it
+// with run_finished, and nothing follows either terminator.
+func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet bool) error {
+	sink := newJSONSink(stdout, sess.SessionID, quiet)
+	sess.Loop.SetSink(sink)
+	sink.Session()
+
+	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
+
+	resp, err := sess.Loop.Run(ctx, task)
+	if err != nil {
+		sink.Failure(err)
+		return err
+	}
+
+	// A command of the session (/factory, /btw) or a provider that
+	// streams nothing returns its text without a stream event. The step
+	// stays open because no usage closed it: run_finished terminates the
+	// stream after the text event.
+	if !sink.SawText() && resp.Text() != "" {
+		sink.TextDelta(resp.Text())
+	}
+	sink.RunFinished()
 	return nil
 }
 

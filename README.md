@@ -36,6 +36,7 @@ What works today:
 - `benett` — the interactive session: a streaming conversation, tool calls
   with live status, and the approval modal.
 - `benett --print "…"` — one task, non-interactive, for scripts and CI.
+  `--format json` emits the run as one JSON event per line (NDJSON).
 - The built-in tools: `read_file`, `read_files`, `write_file`, `edit_file`,
   `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`,
   `web_fetch`, `todo` and `plan`.
@@ -186,6 +187,7 @@ benett                      # interactive TUI
 benett "add a test"         # one-shot, non-interactive
 benett --print "add a test" # the same, spelled out
 benett --print "add a test" --quiet # the answer only, no tool results
+benett --print "add a test" --format json # the run as one JSON event per line
 benett --model minimax/MiniMax-M3.1-Flash
 benett --profile careful-review # layer ~/.benett/profiles/careful-review.json over the user config
 benett -p careful-review      # the short spelling of --profile
@@ -199,6 +201,49 @@ benett --factory-check <dir># the same for another library
 ```
 
 The flags may come in any order, before or after the task.
+
+### Headless event stream (v1)
+
+`benett --print "<task>" --format json` writes one JSON object per line
+(NDJSON) to stdout, flushed as each event happens. Every object carries
+`"v":1` and `"type"`; the version is the compatibility promise, so a change
+that breaks a reader ships as a new version. Text mode stays the default and
+its output is unchanged. `--quiet` suppresses only `tool_result` events;
+everything else is always emitted. The format is independent of resume and
+model flags, and future capabilities such as a fork or file attachments do
+not change these events.
+
+| `type` | Fields | When |
+|---|---|---|
+| `session` | `id` | First event of the stream |
+| `step_start` | — | Lazily before the first text or tool call of a step (and before a `step_finish` of an empty step) |
+| `text` | `text` | A streamed fragment of assistant text; concatenate the fragments |
+| `tool_started` | `id`, `name` | The model began a tool call |
+| `tool_completed` | `id`, `name`, `args` | The arguments are complete; `args` is always an object (`{}` when nil). If the arguments cannot be marshalled, `args_error` (a string) replaces `args` and the run continues |
+| `tool_result` | `id`, `name`, `output`, `error` (bool) | A tool finished; suppressed by `--quiet` |
+| `step_finish` | `usage` | The model call finished and reported its usage |
+| `notice` | `text` | A remark of the session |
+| `subagent_started` | `name` | A subagent began to run |
+| `subagent_activity` | `name`, `activity` | A subagent reported what it is doing |
+| `subagent_finished` | `name`, `usage` | A subagent returned its result |
+| `subagent_failed` | `name`, `error` | A subagent failed |
+| `error` | `error` | The run failed; this is the terminator of a failed run (exit code 1) |
+| `run_finished` | `id` | The last event of a successful run |
+
+`usage` is `{input_tokens, output_tokens, cache_read_tokens,
+cache_creation_tokens, unmeasured}`. Each number is the raw count of the
+provider: `input_tokens` is the input that was neither read from nor written
+to the cache, so the whole size of the input is `input_tokens +
+cache_read_tokens + cache_creation_tokens`. `unmeasured: true` means the
+provider reported no usage, which is not the same as a measured zero.
+
+`tool_delta` fragments are not emitted: `tool_completed` carries the
+complete arguments. A response that produced no stream event (a command of
+the session such as `/factory` or `/btw`, or a provider that does not
+stream) emits `step_start` and `text` before the terminator, with no
+`step_finish` because no usage closed the step. Nothing follows `error` or
+`run_finished`. The output of a tool is emitted verbatim — the same exposure
+as text mode; redaction of secrets is a separate concern.
 
 A session is a JSONL transcript under `~/.benett/sessions/`. The identifier
 of a session is in the status bar of the interactive session, and the
