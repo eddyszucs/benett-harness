@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 )
@@ -341,6 +342,60 @@ func TestProjectFileText(t *testing.T) {
 	}
 	if !strings.Contains(text, "use tabs") {
 		t.Errorf("project layer = %q", text)
+	}
+}
+
+func TestProjectFileTextIsBounded(t *testing.T) {
+	work := t.TempDir()
+	dir := filepath.Join(work, ".benett")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	big := strings.Repeat("a", MaxFileBytes+100)
+	if err := os.WriteFile(filepath.Join(dir, "memory.md"), []byte(big), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	text, ok, err := ProjectFileText(work)
+	if err != nil || !ok {
+		t.Fatalf("ProjectFileText = ok %v, err %v; want true, nil", ok, err)
+	}
+	if len(text) > MaxFileBytes {
+		t.Errorf("ProjectFileText returned %d bytes, want at most %d", len(text), MaxFileBytes)
+	}
+	if len(text) == 0 {
+		t.Error("ProjectFileText returned nothing for a non-empty file")
+	}
+}
+
+func TestWriteSectionConcurrentWritersKeepEveryNote(t *testing.T) {
+	store := testStore(t)
+	headings := []string{"Alpha", "Beta", "Gamma", "Delta"}
+	var wg sync.WaitGroup
+	for _, heading := range headings {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				if err := store.WriteSection("proj-abc123", heading, "note of "+heading, false); err != nil {
+					t.Errorf("WriteSection(%s): %v", heading, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	text, ok, err := store.Read("proj-abc123")
+	if err != nil || !ok {
+		t.Fatalf("Read = ok %v, err %v; want true, nil", ok, err)
+	}
+	for _, heading := range headings {
+		if !strings.Contains(text, "## "+heading) {
+			t.Errorf("the memory file lost the section %q:\n%s", heading, text)
+		}
+		if !strings.Contains(text, "note of "+heading) {
+			t.Errorf("the memory file lost the note of %q:\n%s", heading, text)
+		}
 	}
 }
 

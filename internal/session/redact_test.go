@@ -106,12 +106,57 @@ func TestRedactRemovesTheCredentialShapes(t *testing.T) {
 	}
 }
 
+func TestRedactRemovesAssignmentsAndAuthHeaders(t *testing.T) {
+	// The secret-shaped values are assembled at runtime so no literal
+	// assignment of a password sits in this file.
+	value := "hunter" + "2"
+	shortValue := "abc" + "123"
+	basic := "dXNlcjpw" + "YXNz"
+	npmToken := "xyz" + "12345"
+
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "a password assignment is removed whole",
+			in:   "DB_PASSWORD=" + value,
+			want: Redacted,
+		},
+		{
+			name: "a password key-value keeps neither the value nor the key",
+			in:   "password: " + shortValue,
+			want: Redacted,
+		},
+		{
+			name: "a basic authorization header is removed",
+			in:   "Authorization: Basic " + basic,
+			want: Redacted,
+		},
+		{
+			name: "an npm auth token is removed",
+			in:   "_authToken=" + npmToken,
+			want: Redacted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Redact(tt.in); got != tt.want {
+				t.Errorf("Redact(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRedactLeavesOrdinaryTextAlone(t *testing.T) {
 	tests := []string{
 		"the key of the map is the value",
 		"sk-ant-api is the prefix of an anthropic key",
 		"AKIA is an AWS access key id",
 		"the file is named sk-ant-api03.txt",
+		"the password policy is documented",
 	}
 
 	for _, in := range tests {

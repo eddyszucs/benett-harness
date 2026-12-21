@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -58,9 +59,10 @@ type ExportSource struct {
 	// Model is the model the source session talks to.
 	Model string `json:"model"`
 
-	// WorkDir is the working directory the source session recorded. It
-	// is a local path and may not exist on the machine that imports the
-	// export.
+	// WorkDir is the base name of the working directory the source
+	// session recorded, for display only. It is never a full local path
+	// and is ignored on import: an export must not publish the layout of
+	// the source machine, and an imported document is untrusted input.
 	WorkDir string `json:"workdir"`
 
 	// Version is the harness version the source session was written
@@ -151,7 +153,9 @@ func (s *Store) Export(id string, opts ExportOptions) (*Export, error) {
 
 	if haveInfo {
 		exported.Source.Model = info.Model
-		exported.Source.WorkDir = info.WorkDir
+		if info.WorkDir != "" {
+			exported.Source.WorkDir = filepath.Base(filepath.Clean(info.WorkDir))
+		}
 		exported.Source.Version = info.Version
 		exported.Source.ForkedFrom = info.ForkedFrom
 	}
@@ -356,11 +360,12 @@ func singleLineText(text string) string {
 // are renumbered from 2 behind the new session_start event, the session
 // events of the document are skipped defensively, and every event is
 // redacted again: an imported file is untrusted input. The working
-// directory of the new session is the source's recorded directory when it
-// exists on this machine, and workDir (the importer's directory) when it
-// does not. The name of the source, when it has one, is applied to the new
-// session as a metadata event, like a fork starting with the library entry
-// it was exported with.
+// directory of the new session is workDir (the importer's directory); the
+// workdir of the export is a display name and is ignored, so an untrusted
+// document can never point the new session at a directory of this machine.
+// The name of the source, when it has one, is applied to the new session as
+// a metadata event, like a fork starting with the library entry it was
+// exported with.
 //
 // The write is atomic in the same sense as a fork: a new identifier is
 // drawn, the transcript is created and synced through the writer, and any
@@ -384,11 +389,6 @@ func (s *Store) Import(data []byte, workDir string) (string, error) {
 	}
 
 	resolvedWorkDir := strings.TrimSpace(workDir)
-	if exported.Source.WorkDir != "" {
-		if info, err := os.Stat(exported.Source.WorkDir); err == nil && info.IsDir() {
-			resolvedWorkDir = exported.Source.WorkDir
-		}
-	}
 
 	copied := make([]Event, 0, len(exported.Events))
 	for _, ev := range exported.Events {

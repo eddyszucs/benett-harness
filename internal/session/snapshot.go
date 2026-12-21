@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // Snapshot storage.
@@ -69,6 +71,12 @@ type SnapshotEntry struct {
 	// Skipped marks a file that was not captured (too large, or not a
 	// regular file). A restore reports it and leaves it alone.
 	Skipped bool `json:"skipped,omitempty"`
+
+	// Mode is the permission bits the file had when it was captured. A
+	// restore writes the file back with this mode. It is zero for an entry
+	// written by a build before the mode was recorded, and the restore
+	// falls back to 0o644 for it.
+	Mode uint32 `json:"mode,omitempty"`
 }
 
 // Checkpoint is the captured state of the files one turn was about to
@@ -95,20 +103,26 @@ type Checkpointer struct {
 	sessionID string
 	workDir   string
 
-	turn   int
-	active bool
-	files  map[string]SnapshotEntry
-	order  []string
+	turn     int
+	lastTurn int
+	active   bool
+	implicit bool
+	files    map[string]SnapshotEntry
+	order    []string
 }
 
 // NewCheckpointer returns a checkpointer over a snapshots directory, bound
 // to a session and its working directory.
+//
+// The working directory is canonicalized through the symlinks of its
+// existing ancestors. The edit tools hand over paths the workspace resolver
+// has already resolved, so a workdir kept in a symlinked or junctioned
+// spelling would fail the confinement of every canonical path and the
+// snapshots would silently vanish.
 func NewCheckpointer(snapshotsDir, sessionID, workDir string) *Checkpointer {
-	canonical := workDir
+	canonical := ""
 	if workDir != "" {
-		if abs, err := filepath.Abs(workDir); err == nil {
-			canonical = filepath.Clean(abs)
-		}
+		canonical = resolveAncestors(workDir)
 	}
 	return &Checkpointer{
 		dir:       snapshotsDir,
@@ -119,11 +133,24 @@ func NewCheckpointer(snapshotsDir, sessionID, workDir string) *Checkpointer {
 
 // BeginTurn starts a new turn: snapshots are attached to this 1-based user
 // prompt until EndTurn.
+//
+// A real turn that starts with the number of an implicit turn opened by an
+// edit between turns adopts the captures of that implicit turn: the state
+// before the background edit is the state before this turn, so rewinding
+// to before the turn restores it too.
 func (c *Checkpointer) BeginTurn(turn int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if turn > c.lastTurn {
+		c.lastTurn = turn
+	}
+	if c.implicit && c.active && c.turn == turn {
+		c.implicit = false
+		return
+	}
 	c.turn = turn
 	c.active = true
+	c.implicit = false
 	c.files = map[string]SnapshotEntry{}
 	c.order = nil
 }
@@ -135,6 +162,7 @@ func (c *Checkpointer) EndTurn() {
 	defer c.mu.Unlock()
 	written := len(c.order) > 0
 	c.active = false
+	c.implicit = false
 	c.turn = 0
 	c.files = nil
 	c.order = nil
@@ -152,12 +180,27 @@ func (c *Checkpointer) EndTurn() {
 // snapshot of a path in a turn wins: the bytes are the state before the
 // first change of the turn. The checkpoint file is rewritten after every
 // call, so a crash mid-turn keeps what was captured so far.
+//
+// A call made between turns — when no turn is active — opens an implicit
+// turn numbered one past the last real turn, so an edit a background agent
+// makes after the parent turn ended is not dropped. Edits between turns are
+// attributed to the next turn: a real turn that starts with the same number
+// adopts the captures as its own instead of resetting them. The implicit
+// checkpoint is numbered like any other, so a rewind to before it restores
+// the state it captured.
 func (c *Checkpointer) SnapshotPaths(paths []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if !c.active {
-		return nil
+		if len(paths) == 0 {
+			return nil
+		}
+		c.turn = c.lastTurn + 1
+		c.active = true
+		c.implicit = true
+		c.files = map[string]SnapshotEntry{}
+		c.order = nil
 	}
 
 	changed := false
@@ -224,10 +267,12 @@ func (c *Checkpointer) AffectedPaths(targetTurn int) ([]string, error) {
 // (Turn > targetTurn), newest checkpoint first.
 //
 // A file that did not exist when it was snapshotted is removed; one that
-// did is written back from its blob with mode 0o644 (the original mode is
-// not preserved). A path outside the working directory and a skipped entry
-// are reported and left alone. A missing blob is an error naming the path;
-// the other entries still restore, and the errors are joined.
+// did is written back from its blob with the mode it had when captured
+// (0o644 for an entry written before the mode was recorded). A path outside
+// the working directory — including one whose ancestors were replaced by a
+// symlink pointing outside after the capture — and a skipped entry are
+// reported and left alone. A missing blob is an error naming the path; the
+// other entries still restore, and the errors are joined.
 func (c *Checkpointer) RestoreTo(targetTurn int) (restored, skipped []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -394,7 +439,63 @@ func (c *Checkpointer) pruneLocked(keep int) error {
 			}
 		}
 	}
+	if err := c.pruneRedoLocked(keep); err != nil {
+		return err
+	}
 	return c.garbageCollectBlobsLocked()
+}
+
+// pruneRedoLocked keeps the newest keep redo checkpoints of the session and
+// removes the older ones. The caller holds the lock.
+//
+// A redo checkpoint is named by a sequence number, so the keys are ordered
+// numerically when they parse as integers and lexically otherwise; the
+// order only has to be stable and prefer newer keys, because a redo key is
+// the sequence of the rewind event that wrote it.
+func (c *Checkpointer) pruneRedoLocked(keep int) error {
+	dir, err := c.sessionDirLocked()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("snapshot: list the redo checkpoints of %s: %w", c.sessionID, err)
+	}
+	var keys []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, redoPrefix) || !strings.HasSuffix(name, checkpointSuffix) {
+			continue
+		}
+		keys = append(keys, strings.TrimSuffix(strings.TrimPrefix(name, redoPrefix), checkpointSuffix))
+	}
+	if len(keys) <= keep {
+		return nil
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		ai, aErr := strconv.Atoi(keys[i])
+		aj, bErr := strconv.Atoi(keys[j])
+		switch {
+		case aErr == nil && bErr == nil:
+			return ai > aj
+		case aErr == nil:
+			return true
+		case bErr == nil:
+			return false
+		default:
+			return keys[i] > keys[j]
+		}
+	})
+	for _, key := range keys[keep:] {
+		path := c.redoPathLocked(key)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("snapshot: remove the redo checkpoint %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // garbageCollectBlobsLocked removes the blobs no checkpoint refers to.
@@ -479,6 +580,7 @@ func (c *Checkpointer) capture(abs string) (SnapshotEntry, error) {
 		entry.Skipped = true
 		return entry, nil
 	}
+	entry.Mode = uint32(info.Mode().Perm())
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -504,10 +606,13 @@ func (c *Checkpointer) writeBlobLocked(hash string, data []byte) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(blobDir, 0o755); err != nil {
+	// The blobs hold the content of files that may be private (a 0600
+	// credential) and are shared by every session of the snapshots
+	// directory, so they are kept owner-only.
+	if err := os.MkdirAll(blobDir, 0o700); err != nil {
 		return fmt.Errorf("create the blob directory: %w", err)
 	}
-	if err := writeFileAtomic(path, data, 0o644); err != nil {
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
 		return fmt.Errorf("write the blob %s: %w", hash, err)
 	}
 	return nil
@@ -524,6 +629,18 @@ func (c *Checkpointer) restoreEntriesLocked(files []SnapshotEntry, restored, ski
 		}
 		if entry.Skipped {
 			*skipped = append(*skipped, abs)
+			continue
+		}
+		// The lexical confinement above is not enough: a directory on the
+		// path may have been swapped for a symlink pointing outside the
+		// working directory after the capture, and os.Remove, MkdirAll and
+		// writeFileAtomic would follow it. Resolve the deepest existing
+		// ancestor and refuse the entry when the target has left the
+		// working directory. The final component itself is not resolved:
+		// a symlink there is replaced or removed as a link, never followed.
+		if !c.ancestorConfined(abs) {
+			*skipped = append(*skipped, abs)
+			*errs = append(*errs, fmt.Errorf("snapshot: %s resolves outside the working directory", abs))
 			continue
 		}
 		if !entry.Existed {
@@ -547,7 +664,11 @@ func (c *Checkpointer) restoreEntriesLocked(files []SnapshotEntry, restored, ski
 			*errs = append(*errs, fmt.Errorf("snapshot: create the directory of %s: %w", abs, err))
 			continue
 		}
-		if err := writeFileAtomic(abs, data, 0o644); err != nil {
+		mode := fs.FileMode(entry.Mode).Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := writeFileAtomic(abs, data, mode); err != nil {
 			*errs = append(*errs, fmt.Errorf("snapshot: restore %s: %w", abs, err))
 			continue
 		}
@@ -670,6 +791,55 @@ func (c *Checkpointer) confine(path string) (string, bool) {
 		return "", false
 	}
 	return abs, true
+}
+
+// ancestorConfined reports whether path is still inside the working
+// directory after the symlinks of its existing ancestors are resolved. The
+// final component is not resolved, so a symlink at the path itself is not
+// treated as an escape: removing or replacing it touches only the link.
+func (c *Checkpointer) ancestorConfined(path string) bool {
+	resolved := filepath.Join(resolveAncestors(filepath.Dir(path)), filepath.Base(path))
+	_, ok := c.confine(resolved)
+	return ok
+}
+
+// resolveAncestors returns an absolute, cleaned path with the deepest
+// existing ancestor resolved through the workspace resolver, and the
+// segments below it re-joined lexically. It falls back to the absolute
+// cleaned path when no ancestor can be resolved.
+//
+// The workspace resolver and not filepath.EvalSymlinks is the authority
+// because on Windows EvalSymlinks leaves a directory junction alone, and a
+// junctioned workdir is the same case as a symlinked one.
+func resolveAncestors(path string) string {
+	if path == "" {
+		return ""
+	}
+	abs := path
+	if !filepath.IsAbs(abs) {
+		if resolved, err := filepath.Abs(abs); err == nil {
+			abs = resolved
+		}
+	}
+	abs = filepath.Clean(abs)
+
+	current := abs
+	var suffix []string
+	for {
+		if resolver, err := workspace.New(current, nil); err == nil {
+			resolved := resolver.Root()
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return abs
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
 }
 
 // validRedoKey reports whether a redo key is safe to use as a file name.

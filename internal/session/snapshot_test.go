@@ -3,11 +3,27 @@ package session
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// createDirLink links one directory to another. On Windows, where a
+// symbolic link needs a privilege the test may not have, it falls back to a
+// directory junction, which needs none.
+func createDirLink(link, target string) error {
+	err := os.Symlink(target, link)
+	if err == nil {
+		return nil
+	}
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+}
 
 const snapshotTestSession = "20261122-153000-a3f1"
 
@@ -526,6 +542,282 @@ func TestCheckpointerPruneAndBlobGC(t *testing.T) {
 	if !contains(names, turn1Blob) {
 		t.Errorf("the blob of turn 1, referenced by another session, was collected")
 	}
+}
+
+// TestCheckpointerCanonicalizesSymlinkedWorkDir checks that a workdir kept
+// in a symlinked spelling still captures and restores the canonical paths
+// the edit tools hand over.
+func TestCheckpointerCanonicalizesSymlinkedWorkDir(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	if err := createDirLink(link, realDir); err != nil {
+		t.Skipf("directory links are not available: %v", err)
+	}
+	canonicalReal, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+
+	snaps := t.TempDir()
+	cp := NewCheckpointer(snaps, snapshotTestSession, link)
+	path := filepath.Join(canonicalReal, "a.txt")
+	writeTestFile(t, path, "one")
+
+	cp.BeginTurn(1)
+	if err := cp.SnapshotPaths([]string{path}); err != nil {
+		t.Fatalf("SnapshotPaths: %v", err)
+	}
+	cp.EndTurn()
+	if _, err := os.Stat(checkpointFile(snaps, snapshotTestSession, 1)); err != nil {
+		t.Fatalf("a canonical path under a symlinked workdir was not snapshotted: %v", err)
+	}
+
+	writeTestFile(t, path, "two")
+	restored, skipped, err := cp.RestoreTo(0)
+	if err != nil {
+		t.Fatalf("RestoreTo: %v", err)
+	}
+	if len(skipped) != 0 {
+		t.Errorf("skipped = %v, want none", skipped)
+	}
+	if len(restored) != 1 || restored[0] != path {
+		t.Errorf("restored = %v, want [%s]", restored, path)
+	}
+	if got := readTestFile(t, path); got != "one" {
+		t.Errorf("a.txt = %q, want one", got)
+	}
+}
+
+// TestCheckpointerRefusesSymlinkEscapeAtRestore checks that a directory
+// swapped for a symlink to the outside after the capture is not followed by
+// a restore.
+func TestCheckpointerRefusesSymlinkEscapeAtRestore(t *testing.T) {
+	work, snaps := snapshotEnv(t)
+	outside := t.TempDir()
+	insideDir := filepath.Join(work, "d")
+	path := filepath.Join(insideDir, "f.txt")
+	writeTestFile(t, path, "inside")
+
+	cp := NewCheckpointer(snaps, snapshotTestSession, work)
+	cp.BeginTurn(1)
+	if err := cp.SnapshotPaths([]string{path}); err != nil {
+		t.Fatalf("SnapshotPaths: %v", err)
+	}
+	cp.EndTurn()
+
+	if err := os.RemoveAll(insideDir); err != nil {
+		t.Fatalf("remove d: %v", err)
+	}
+	if err := createDirLink(insideDir, outside); err != nil {
+		t.Skipf("directory links are not available: %v", err)
+	}
+	outsideFile := filepath.Join(outside, "f.txt")
+	writeTestFile(t, outsideFile, "outside")
+
+	restored, skipped, err := cp.RestoreTo(0)
+	if err == nil {
+		t.Fatal("RestoreTo returned no error for a path that escaped through a symlink")
+	}
+	if !strings.Contains(err.Error(), path) {
+		t.Errorf("the error = %q, want it to name %s", err, path)
+	}
+	if len(restored) != 0 {
+		t.Errorf("restored = %v, want none", restored)
+	}
+	if len(skipped) != 1 || skipped[0] != path {
+		t.Errorf("skipped = %v, want [%s]", skipped, path)
+	}
+	if got := readTestFile(t, outsideFile); got != "outside" {
+		t.Errorf("the file outside the working directory was touched: %q", got)
+	}
+}
+
+// TestCheckpointerPreservesFileMode checks that a 0600 file keeps its mode
+// across a restore and that the blob itself is owner-only.
+func TestCheckpointerPreservesFileMode(t *testing.T) {
+	work, snaps := snapshotEnv(t)
+	cp := NewCheckpointer(snaps, snapshotTestSession, work)
+	path := filepath.Join(work, "secret.txt")
+	writeTestFile(t, path, "secret")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	cp.BeginTurn(1)
+	if err := cp.SnapshotPaths([]string{path}); err != nil {
+		t.Fatalf("SnapshotPaths: %v", err)
+	}
+	cp.EndTurn()
+
+	data, err := os.ReadFile(checkpointFile(snaps, snapshotTestSession, 1))
+	if err != nil {
+		t.Fatalf("read checkpoint: %v", err)
+	}
+	var stored Checkpoint
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatalf("parse checkpoint: %v", err)
+	}
+	if len(stored.Files) != 1 || stored.Files[0].Blob == "" {
+		t.Fatalf("checkpoint = %+v, want one entry with a blob", stored)
+	}
+	blobInfo, err := os.Stat(filepath.Join(snaps, snapshotBlobDir, stored.Files[0].Blob))
+	if err != nil {
+		t.Fatalf("stat blob: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if stored.Files[0].Mode != 0o600 {
+			t.Errorf("captured mode = %o, want 600", stored.Files[0].Mode)
+		}
+		if blobInfo.Mode().Perm() != 0o600 {
+			t.Errorf("blob mode = %v, want 0600", blobInfo.Mode().Perm())
+		}
+	}
+
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0o644); err != nil {
+		t.Fatalf("modify: %v", err)
+	}
+	if _, _, err := cp.RestoreTo(0); err != nil {
+		t.Fatalf("RestoreTo: %v", err)
+	}
+	if got := readTestFile(t, path); got != "secret" {
+		t.Errorf("secret.txt = %q, want secret", got)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat restored file: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("restored mode = %v, want 0600", info.Mode().Perm())
+		}
+	}
+}
+
+// TestCheckpointerPrunePrunesRedoCheckpointsAndTheirBlobs checks that the
+// retention limit applies to redo checkpoints as well as numbered ones, and
+// that a blob referenced only by a pruned redo checkpoint is collected.
+func TestCheckpointerPrunePrunesRedoCheckpointsAndTheirBlobs(t *testing.T) {
+	work, snaps := snapshotEnv(t)
+	cp := NewCheckpointer(snaps, snapshotTestSession, work)
+	path := filepath.Join(work, "a.txt")
+
+	blobs := map[string]string{}
+	for i := 1; i <= 4; i++ {
+		writeTestFile(t, path, "state-"+strconv.Itoa(i))
+		key := strconv.Itoa(i)
+		if err := cp.CaptureRedoState([]string{path}, key); err != nil {
+			t.Fatalf("CaptureRedoState(%s): %v", key, err)
+		}
+		data, err := os.ReadFile(filepath.Join(snaps, snapshotSessionsDir, snapshotTestSession, redoPrefix+key+checkpointSuffix))
+		if err != nil {
+			t.Fatalf("read redo checkpoint %s: %v", key, err)
+		}
+		var stored Checkpoint
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatalf("parse redo checkpoint %s: %v", key, err)
+		}
+		if len(stored.Files) != 1 || stored.Files[0].Blob == "" {
+			t.Fatalf("redo checkpoint %s = %+v, want one entry with a blob", key, stored)
+		}
+		blobs[key] = stored.Files[0].Blob
+	}
+
+	if err := cp.PruneCheckpoints(2); err != nil {
+		t.Fatalf("PruneCheckpoints: %v", err)
+	}
+
+	for i := 1; i <= 4; i++ {
+		key := strconv.Itoa(i)
+		redoPath := filepath.Join(snaps, snapshotSessionsDir, snapshotTestSession, redoPrefix+key+checkpointSuffix)
+		_, err := os.Stat(redoPath)
+		exists := err == nil
+		want := i >= 3
+		if exists != want {
+			t.Errorf("redo checkpoint %s exists = %v, want %v", key, exists, want)
+		}
+		_, err = os.Stat(filepath.Join(snaps, snapshotBlobDir, blobs[key]))
+		exists = err == nil
+		if exists != want {
+			t.Errorf("blob of redo checkpoint %s exists = %v, want %v", key, exists, want)
+		}
+	}
+}
+
+// TestCheckpointerCapturesBetweenTurnsAndIsAdoptedByNextTurn checks that an
+// edit made while no turn is active is captured into an implicit turn, that
+// a rewind to before it restores it, and that a real turn with the same
+// number adopts the captures instead of resetting them.
+func TestCheckpointerCapturesBetweenTurnsAndIsAdoptedByNextTurn(t *testing.T) {
+	t.Run("an implicit turn is restored by a rewind to before it", func(t *testing.T) {
+		work, snaps := snapshotEnv(t)
+		cp := NewCheckpointer(snaps, snapshotTestSession, work)
+		path := filepath.Join(work, "a.txt")
+		writeTestFile(t, path, "v1")
+
+		cp.BeginTurn(1)
+		if err := cp.SnapshotPaths([]string{path}); err != nil {
+			t.Fatalf("SnapshotPaths turn 1: %v", err)
+		}
+		cp.EndTurn()
+		writeTestFile(t, path, "v2")
+
+		if err := cp.SnapshotPaths([]string{path}); err != nil {
+			t.Fatalf("SnapshotPaths between turns: %v", err)
+		}
+		if _, err := os.Stat(checkpointFile(snaps, snapshotTestSession, 2)); err != nil {
+			t.Fatalf("an edit between turns wrote no checkpoint: %v", err)
+		}
+		writeTestFile(t, path, "v3")
+
+		if _, _, err := cp.RestoreTo(1); err != nil {
+			t.Fatalf("RestoreTo(1): %v", err)
+		}
+		if got := readTestFile(t, path); got != "v2" {
+			t.Errorf("a.txt after RestoreTo(1) = %q, want v2", got)
+		}
+	})
+
+	t.Run("a real turn adopts the implicit captures", func(t *testing.T) {
+		work, snaps := snapshotEnv(t)
+		cp := NewCheckpointer(snaps, snapshotTestSession, work)
+		path := filepath.Join(work, "a.txt")
+		writeTestFile(t, path, "v1")
+
+		cp.BeginTurn(1)
+		if err := cp.SnapshotPaths([]string{path}); err != nil {
+			t.Fatalf("SnapshotPaths turn 1: %v", err)
+		}
+		cp.EndTurn()
+		writeTestFile(t, path, "v2")
+
+		if err := cp.SnapshotPaths([]string{path}); err != nil {
+			t.Fatalf("SnapshotPaths between turns: %v", err)
+		}
+		writeTestFile(t, path, "v3")
+
+		// The real turn 2 adopts the capture of turn 2 (v2) and does not
+		// reset it to the current v3.
+		cp.BeginTurn(2)
+		if err := cp.SnapshotPaths([]string{path}); err != nil {
+			t.Fatalf("SnapshotPaths turn 2: %v", err)
+		}
+		cp.EndTurn()
+		writeTestFile(t, path, "v4")
+
+		if _, _, err := cp.RestoreTo(1); err != nil {
+			t.Fatalf("RestoreTo(1): %v", err)
+		}
+		if got := readTestFile(t, path); got != "v2" {
+			t.Errorf("a.txt after RestoreTo(1) = %q, want v2", got)
+		}
+	})
 }
 
 // contains reports whether values holds want.

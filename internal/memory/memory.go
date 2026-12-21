@@ -21,9 +21,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -59,6 +61,10 @@ const (
 type Store struct {
 	// Dir is the memory directory (~/.benett/memory).
 	Dir string
+
+	// mu serializes the read-modify-write of a section write and the wipe,
+	// so two concurrent writes cannot lose each other's note.
+	mu sync.Mutex
 }
 
 // NewStore returns a store rooted at dir.
@@ -175,15 +181,30 @@ func (s *Store) ReadAgent(key, agent string) (string, bool, error) {
 }
 
 // readFile reads one memory file. A missing file is not an error.
+//
+// The read is bounded at MaxFileBytes. The harness caps every file it
+// writes, and the index only needs the first MaxIndexBytes of a file, so a
+// hand-written project memory larger than the cap is cut instead of being
+// read whole into memory on every model call.
 func readFile(path string) (string, bool, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("memory: read %s: %w", path, err)
 	}
-	return string(data), true, nil
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, MaxFileBytes+1))
+	if err != nil {
+		return "", false, fmt.Errorf("memory: read %s: %w", path, err)
+	}
+	text := string(data)
+	if len(text) > MaxFileBytes {
+		text = validPrefix(text, MaxFileBytes)
+	}
+	return text, true, nil
 }
 
 // ProjectFileText returns the committed project memory layer
@@ -205,6 +226,8 @@ func (s *Store) Wipe(key string) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	path := s.Path(key)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("memory: delete %s: %w", path, err)
@@ -287,6 +310,9 @@ func (s *Store) WriteAgentSection(key, agent, heading, text string, replace bool
 }
 
 // writeSectionAt performs the upsert and the atomic write of one file.
+//
+// The lock is held across the read, the upsert and the rename, so the
+// read-modify-write of two writers cannot drop one note.
 func (s *Store) writeSectionAt(path, heading, text string, replace bool) error {
 	h, err := NormalizeHeading(heading)
 	if err != nil {
@@ -296,6 +322,9 @@ func (s *Store) writeSectionAt(path, heading, text string, replace bool) error {
 	if err != nil {
 		return err
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	existing, _, err := readFile(path)
 	if err != nil {
