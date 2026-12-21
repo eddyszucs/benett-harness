@@ -24,6 +24,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/plugins"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/todo"
@@ -69,6 +70,15 @@ type Options struct {
 	// SessionID is the identifier of the session. It is what --resume
 	// takes, so the status bar shows it.
 	SessionID string
+
+	// CurrentSessionID is the identifier of the session this interface
+	// is running. The session picker marks it and does not resume it
+	// again: it is already the session on screen.
+	CurrentSessionID string
+
+	// Sessions is the store the session picker reads and edits. It may
+	// be nil, and then /sessions says that the list is not available.
+	Sessions *session.Store
 
 	// Usage is the token accounting of the session so far. A resumed
 	// session starts with what the previous part of it cost.
@@ -139,10 +149,21 @@ type Options struct {
 	PlanApprover *PlanApprover
 }
 
+// Result is what the interactive session asks the caller to do once it has
+// closed.
+type Result struct {
+	// ResumeID names the session the user chose to resume from the
+	// session picker. Empty means the user simply quit.
+	ResumeID string
+}
+
 // Run starts the interactive session and blocks until the user quits.
-func Run(ctx context.Context, opts Options) error {
+//
+// The result says whether the user asked to resume another session from
+// the picker; the caller builds that session and runs the interface again.
+func Run(ctx context.Context, opts Options) (*Result, error) {
 	if opts.Loop == nil {
-		return fmt.Errorf("tui: no agent loop configured")
+		return nil, fmt.Errorf("tui: no agent loop configured")
 	}
 
 	m := newModel(ctx, opts)
@@ -162,12 +183,12 @@ func Run(ctx context.Context, opts Options) error {
 	_, runErr := p.Run()
 	m.stop()
 	if !m.waitForRun(5 * time.Second) {
-		return fmt.Errorf("tui: the run did not stop after the session ended")
+		return nil, fmt.Errorf("tui: the run did not stop after the session ended")
 	}
 	if runErr != nil {
-		return fmt.Errorf("tui: %w", runErr)
+		return nil, fmt.Errorf("tui: %w", runErr)
 	}
-	return nil
+	return m.result, nil
 }
 
 // waitForRun waits for the agent goroutine to return after cancellation.
@@ -419,6 +440,12 @@ type model struct {
 
 	// side is the modal of a side question asked with /btw.
 	side *sideState
+
+	// sessions is the modal of the session picker opened with /sessions.
+	sessions *sessionsState
+
+	// result is what the session asks the caller to do after it closes.
+	result *Result
 
 	// sideSeq numbers the side questions of the session, so a result of
 	// a dismissed modal is not mistaken for the result of the next one.
@@ -682,6 +709,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleSideKey(msg)
 	}
 
+	// The session picker owns the keyboard while it is open.
+	if m.sessions != nil {
+		return m.handleSessionsKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -815,6 +847,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	// in a modal and never becomes a turn of the conversation.
 	if question, ok := parseSideQuestion(text); ok {
 		return m.askSide(question)
+	}
+	// A /sessions prompt opens the session picker: it browses, searches
+	// and resumes past sessions and never becomes a turn either.
+	if query, ok := parseSessionsCommand(text); ok {
+		return m.openSessions(query)
 	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
@@ -958,6 +995,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.planBox(width))
 	case m.side != nil:
 		lines = overlay(lines, m.sideBox(width))
+	case m.sessions != nil:
+		lines = overlay(lines, m.sessionsBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -986,14 +1025,15 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw"} {
+	for _, builtin := range []string{"btw", "sessions"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
 	}
 	for _, skill := range m.opts.Skills {
-		// The builtin /btw shadows a skill of the same name.
-		if skill.Name == "btw" {
+		// The builtins /btw and /sessions shadow a skill of the same
+		// name.
+		if skill.Name == "btw" || skill.Name == "sessions" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1170,6 +1210,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/btw <question>")+"  "+
 			m.theme.dim.Render("side question answered from context, not kept in the thread"))
+	content = append(content,
+		m.theme.accent.Render("/sessions [query]")+"  "+
+			m.theme.dim.Render("browse, search and resume past sessions"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

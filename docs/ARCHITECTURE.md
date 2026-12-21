@@ -38,6 +38,7 @@ benett-harness/
 ├── internal/
 │   ├── app/                    # composition root, startup/shutdown, wiring
 │   │   ├── app.go              # Build, Run, the session, the print mode
+│   │   ├── sessions.go         # the `benett sessions` subcommand
 │   │   └── ...
 │   ├── tui/                    # Bubble Tea models, views, keymap, theme
 │   │   ├── model.go            # root tea.Model, the status bar, the help
@@ -46,6 +47,7 @@ benett-harness/
 │   │   ├── approval.go         # permission dialog
 │   │   ├── plan.go             # the modal of a plan
 │   │   ├── side.go             # the modal of a side question (/btw)
+│   │   ├── sessions.go         # the modal of the session picker (/sessions)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
 │   │   └── theme.go            # colors, symbols
@@ -97,6 +99,7 @@ benett-harness/
 │   ├── session/
 │   │   ├── session.go          # Session model, events, identifiers
 │   │   ├── store.go            # JSONL transcript store
+│   │   ├── library.go          # summaries, metadata, search, name resolution
 │   │   ├── resume.go           # rebuild context from a transcript
 │   │   └── redact.go           # best-effort credential redaction
 │   ├── frontmatter/
@@ -757,8 +760,28 @@ normalize default ports before matching. A rule with an empty target
 
 - One JSONL transcript per session under `~/.benett/sessions/<id>.jsonl`.
 - Events: `session_start`, `user_message`, `assistant_message`, `tool_call`,
-  `tool_result`, `compaction`, `session_end`.
-- Resume: `benett --resume <id>` rebuilds the context from the transcript.
+  `tool_result`, `compaction`, `session_end`, and `session_metadata`
+  (`internal/session/library.go`). `session_metadata` carries the library
+  state of a session — its name, whether it is archived, whether it is
+  pinned — and the resume rebuild (`Transcript.Messages`, `Transcript.Usage`)
+  ignores it: it changes the library entry and not what the model saw.
+- Resume: `benett --resume <id-or-name>` rebuilds the context from the
+  transcript. A value that is not a session id is resolved as a case-
+  insensitive session name (`Store.FindByNameOrID`); an unknown or ambiguous
+  name fails the run loudly.
+- The library (`Store.ListSummaries`, `GetSummary`, `Rename`, `SetArchived`,
+  `SetPinned`, `Delete`) reads each transcript in one streaming scan and
+  collects a `Summary`: effective name, title (the first block of the first
+  user message, cut at 80 runes), last recorded model and working directory,
+  transcript modification time, message count, archived and pinned. Search
+  matches the name, the title and every user block, case-insensitively. A
+  corrupt tail stops the scan and keeps the readable prefix; a transcript
+  that cannot be read is skipped in a listing and is an error when asked for
+  by name. Mutations append a metadata event with the next sequence number
+  and never rewrite the transcript; they are refused while the session is
+  live (its `.lock` file exists). Deleting removes the transcript only; the
+  remembered markers (`last-session`, per-directory) self-heal because they
+  check that the transcript still exists.
 - Compaction rewrites the transcript with a summary event so a resumed session
   has the same context as a live one.
 - Transcript writes are redacted on a best-effort basis: the high-signal
@@ -833,6 +856,39 @@ A negative value keeps every transcript. The session that is open is never
 removed, and the number of removed transcripts is reported on the standard
 error output: deleting the memory of a session is not something that
 happens quietly.
+
+Archived and pinned sessions are exempt from the prune. They are never
+removed and they do not take one of the slots that `max_count` keeps, so
+archiving a session cannot cost it its transcript and pinning it keeps it
+out of the oldest-first order entirely. A transcript that cannot be scanned
+is not deleted either: broken and forgotten are different facts.
+
+### The session library and the picker
+
+`benett sessions [list|search|show|rename|archive|unarchive|pin|unpin|delete]`
+(`internal/app/sessions.go`) is the library on the command line, over the
+same store. `--all` includes archived sessions in a listing and `--json`
+prints the summaries as JSON; both belong to the subcommand only. Usage
+errors wrap `app.ErrSessionsUsage` and the command exits 2; operational
+errors (a live session that cannot be deleted, an unknown name) exit 1.
+The subcommand is dispatched only when the first positional argument is
+`sessions` and `--print` is not set: `--print "sessions list"` stays a task.
+
+`/sessions [query]` in the TUI (`internal/tui/sessions.go`) opens a modal
+that lists the recent sessions newest first across projects, marks the
+current one `(current)`, pins `[pin]` and archived `[archived]` (dimmed, so
+they can be unarchived), and filters live as the query is typed. Printable
+keys edit the filter; the actions use ctrl keys (`ctrl+r` rename, `ctrl+a`
+archive, `ctrl+p` pin, `ctrl+d` delete with a y/n confirmation); `enter`
+resumes and `esc` closes. The picker does not run the agent loop and adds
+nothing to the conversation or the transcript. Resuming closes the modal
+and returns `tui.Result{ResumeID}` from `tui.Run`; `app.Run` closes the
+current session, resolves the resumed session's working directory and
+trust (the explicit `--trust-project` decision is applied once, to the
+directory named on the command line), builds the session for it and runs
+the interface again. The loop runs one session at a time: multi-session
+tabs are a follow-up round and are not built here, and `Run`'s result is
+the seam they will widen.
 
 ### The rebuild is exact
 
@@ -1725,6 +1781,11 @@ Views:
 - **Side question** — a modal over the conversation for `/btw <question>`:
   the answer comes from the context and the model of the session, is not
   kept in the conversation or the transcript, and can be copied or dismissed.
+- **Session picker** — a modal over the conversation for `/sessions
+  [query]`: recent sessions across projects newest first, live filter over
+  names, titles and prompts, resume, rename, archive, pin and delete. Tabs
+  are a follow-up round; the picker resumes by closing the session and
+  returning `tui.Result{ResumeID}` to `app.Run`, which builds the next one.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, working directory, mode, context usage, branch,

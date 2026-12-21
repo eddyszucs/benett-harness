@@ -140,4 +140,13 @@ func redactEvent(ev *Event) {
 		compaction.Summary = Redact(compaction.Summary)
 		ev.Compaction = &compaction
 	}
+
+	if ev.Metadata != nil {
+		metadata := *ev.Metadata
+		if metadata.Name != nil {
+			name := Redact(*metadata.Name)
+			metadata.Name = &name
+		}
+		ev.Metadata = &metadata
+	}
 }

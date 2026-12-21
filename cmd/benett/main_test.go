@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
 // testFlags holds the flags of the command and the flag set they live in.
@@ -365,6 +370,11 @@ func TestMainInAChildProcess(t *testing.T) {
 	os.Args = append([]string{"benett"}, strings.Split(os.Getenv(envRunMainArgs), "\n")...)
 
 	main()
+
+	// The command returned normally, so the exit code is 0. The child ends
+	// here rather than letting the test framework print its PASS line on
+	// the standard output the command is being checked on.
+	os.Exit(0)
 }
 
 // runMain runs the command in a child process and returns its exit code
@@ -463,5 +473,195 @@ func TestTheProfileFlagReachesTheSession(t *testing.T) {
 				t.Errorf("the standard error = %q, want it to refuse the invalid profile name", stderr)
 			}
 		})
+	}
+}
+
+// runMainOutput runs the command in a child process and returns its exit
+// code, standard output and standard error.
+func runMainOutput(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainInAChildProcess$")
+	cmd.Env = append(os.Environ(),
+		envRunMain+"=1",
+		envRunMainArgs+"="+strings.Join(args, "\n"),
+	)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, stdout.String(), stderr.String()
+	case errors.As(err, &exitErr):
+		return exitErr.ExitCode(), stdout.String(), stderr.String()
+	default:
+		t.Fatalf("run the command: %v", err)
+		return 0, "", ""
+	}
+}
+
+// TestIsSessionsCommand pins the dispatch rule: the subcommand is only the
+// positional "sessions" when --print is not set.
+func TestIsSessionsCommand(t *testing.T) {
+	tests := []struct {
+		name       string
+		positional []string
+		printMode  bool
+		want       bool
+	}{
+		{name: "sessions list", positional: []string{"sessions", "list"}, want: true},
+		{name: "sessions alone", positional: []string{"sessions"}, want: true},
+		{name: "with --print it is a task", positional: []string{"sessions"}, printMode: true, want: false},
+		{name: "another task", positional: []string{"write the file"}, want: false},
+		{name: "no positional arguments", positional: nil, want: false},
+		{name: "a different case is a task", positional: []string{"Sessions"}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isSessionsCommand(tt.positional, tt.printMode); got != tt.want {
+				t.Errorf("isSessionsCommand(%v, %v) = %v, want %v", tt.positional, tt.printMode, got, tt.want)
+			}
+		})
+	}
+}
+
+// seedMainSession writes one transcript into the sessions of a throwaway
+// home.
+func seedMainSession(t *testing.T, home, id, prompt string) {
+	t.Helper()
+
+	store := session.NewStore(filepath.Join(home, ".benett", "sessions"))
+	writer, err := store.Create(id, session.SessionInfo{Model: "minimax/MiniMax-M3.1-Flash"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := writer.Record(session.Event{
+		Type:    session.EventUserMessage,
+		Message: &session.MessageInfo{Blocks: []string{prompt}},
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := os.Chtimes(store.Path(id), time.Now(), time.Now()); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+}
+
+func TestTheSessionsCommandListsTheLibrary(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+	seedMainSession(t, home, "20261122-153000-a3f1", "debug the flaky test")
+
+	for _, args := range [][]string{
+		{"sessions"},
+		{"sessions", "list"},
+		{"sessions", "search", "flaky"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, stdout, stderr := runMainOutput(t, args...)
+			if code != 0 {
+				t.Fatalf("the exit code = %d, want 0 (stderr %q)", code, stderr)
+			}
+			if !strings.Contains(stdout, "20261122-153000-a3f1") {
+				t.Errorf("stdout = %q, want the session listed", stdout)
+			}
+		})
+	}
+
+	t.Run("json", func(t *testing.T) {
+		code, stdout, stderr := runMainOutput(t, "sessions", "list", "--json")
+		if code != 0 {
+			t.Fatalf("the exit code = %d, want 0 (stderr %q)", code, stderr)
+		}
+		var summaries []session.Summary
+		if err := json.Unmarshal([]byte(stdout), &summaries); err != nil {
+			t.Fatalf("stdout is not a JSON array: %v\n%s", err, stdout)
+		}
+		if len(summaries) != 1 || summaries[0].ID != "20261122-153000-a3f1" {
+			t.Errorf("summaries = %+v, want the one session", summaries)
+		}
+	})
+}
+
+func TestTheSessionsCommandUsageErrorsExitTwo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	for _, args := range [][]string{
+		{"sessions", "no-such-command"},
+		{"sessions", "archive"},
+		{"sessions", "search"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, _, stderr := runMainOutput(t, args...)
+			if code != 2 {
+				t.Fatalf("the exit code = %d, want 2 (stderr %q)", code, stderr)
+			}
+			if !strings.Contains(stderr, "usage") {
+				t.Errorf("stderr = %q, want a usage error", stderr)
+			}
+		})
+	}
+}
+
+func TestTheSessionsFlagsOnlyApplyToTheSessionsCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "--all alone", args: []string{"--all"}, wantErr: "--all is only for the sessions command"},
+		{name: "--json alone", args: []string{"--json"}, wantErr: "--json is only for the sessions command"},
+		{name: "--all with --print", args: []string{"--all", "--print", "hi"}, wantErr: "--all is only for the sessions command"},
+		{name: "--format with sessions", args: []string{"--format", "json", "sessions"}, wantErr: "--format is only for --print"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, stderr := runMainOutput(t, tc.args...)
+			if code != 2 {
+				t.Fatalf("the exit code = %d, want 2 (stderr %q)", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.wantErr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestPrintSessionsStaysATask checks that --print "sessions list" is a task
+// for the model and not the subcommand.
+//
+// The run stops at the bad profile before any model call: a wrong route
+// would treat the text as the subcommand, ignore the profile and exit 0.
+func TestPrintSessionsStaysATask(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	code, stdout, stderr := runMainOutput(t, "--print", "sessions list", "--profile", "../escape")
+	if code != 1 {
+		t.Fatalf("the exit code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "invalid profile name") {
+		t.Errorf("stderr = %q, want the profile refusal of the session path", stderr)
 	}
 }

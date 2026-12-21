@@ -110,7 +110,7 @@ type Options struct {
 }
 
 // Run executes a benett session.
-func Run(stdout, stderr io.Writer, opts Options) (err error) {
+func Run(stdout, stderr io.Writer, opts Options) error {
 	format := opts.Format
 	if format == "" {
 		format = formatText
@@ -129,6 +129,26 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	// The working directory named on the command line is the one the
+	// command line's trust decision applies to. A session resumed from the
+	// picker may belong to another directory, and it is trusted only when
+	// the user trusted that project before.
+	originalWorkDir := opts.WorkDir
+	explicitTrust := opts.TrustedProject
+
+	// The directory the process starts in is remembered before the first
+	// session moves the process: a later session that records no working
+	// directory falls back to where the user started, not to where the
+	// previous session happened to run.
+	initialDir := ""
+	if opts.WorkDir == "" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		initialDir = dir
+	}
+
 	// Trust is a user decision. The project cannot create or alter its own
 	// trust entry, and an explicit flag only ever grants trust for the
 	// directory that was named on the command line.
@@ -136,34 +156,79 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("resolve paths: %w", err)
 	}
-	if err := restoreResumeWorkDir(&opts, paths); err != nil {
-		return err
-	}
-	paths, err = config.ResolvePaths(opts.WorkDir)
-	if err != nil {
-		return fmt.Errorf("resolve paths: %w", err)
-	}
 	trustStore := trust.NewStore(paths.UserDir)
-	opts.TrustedProject = opts.TrustedProject || trustStore.IsTrusted(paths.WorkDir)
-	if opts.TrustProject {
-		if err := trustStore.Trust(paths.WorkDir); err != nil {
-			return fmt.Errorf("trust the project: %w", err)
-		}
-		opts.TrustedProject = true
-	}
 
 	// The session runs in the directory it declares. The tools resolve a
 	// relative path against the working directory of the process and the
 	// permission policy resolves the same path against the working
 	// directory of the session: without the move, a write is approved in
 	// one directory and lands in another.
-	if err := enterWorkDir(opts); err != nil {
+	//
+	// The trust decision is made once, before the loop: the session picker
+	// resumes another session by rebuilding the session for it, and it
+	// does not ask the trust question again.
+	prepare := func(applyUserDecision bool) error {
+		opts.WorkDir = originalWorkDir
+		dirs, err := config.ResolvePaths(opts.WorkDir)
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		if err := restoreResumeWorkDir(&opts, dirs); err != nil {
+			return err
+		}
+		if opts.WorkDir == "" {
+			opts.WorkDir = initialDir
+		}
+		dirs, err = config.ResolvePaths(opts.WorkDir)
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		opts.TrustedProject = trustStore.IsTrusted(dirs.WorkDir)
+		if applyUserDecision {
+			opts.TrustedProject = opts.TrustedProject || explicitTrust
+			if opts.TrustProject {
+				if err := trustStore.Trust(dirs.WorkDir); err != nil {
+					return fmt.Errorf("trust the project: %w", err)
+				}
+				opts.TrustedProject = true
+			}
+		}
+		return enterWorkDir(opts)
+	}
+	if err := prepare(true); err != nil {
 		return err
 	}
 
+	// The session picker can ask for another session to resume. The
+	// current session is built, run and closed before the next one is
+	// built, so its transcript lock and its shell jobs are released
+	// first. Multi-session tabs are a later round: the loop here runs one
+	// session at a time, and Result.ResumeID is the seam tabs will widen.
+	for {
+		result, runErr := runSession(ctx, stdout, stderr, opts, format)
+		if runErr != nil {
+			return runErr
+		}
+		if result == nil || result.ResumeID == "" {
+			return nil
+		}
+		id := result.ResumeID
+		opts.Resume = &id
+		if err := prepare(false); err != nil {
+			return err
+		}
+	}
+}
+
+// runSession builds one session, runs it and closes it before returning.
+//
+// It returns the result of the interactive interface: a ResumeID asks Run
+// to build the session the user picked from the session list. A print run
+// returns no result.
+func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string) (result *tui.Result, err error) {
 	sess, err := Build(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Every session-owned resource is closed on every path, including a
@@ -276,37 +341,39 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	// so their tools are there from the first one.
 	if opts.MCPEager {
 		if err := sess.MCP.Start(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if opts.Print != "" {
 		if format == formatJSON {
-			return runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+			return nil, runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 		}
-		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		return nil, runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
 	return tui.Run(ctx, tui.Options{
-		Loop:           sess.Loop,
-		Model:          sess.Model,
-		WorkDir:        sess.WorkDir,
-		Branch:         sess.Branch,
-		ContextWindow:  sess.ContextWindow,
-		SessionID:      sess.SessionID,
-		Usage:          sess.Loop.Usage(),
-		Preview:        toolPreview(sess.Tools),
-		Skills:         sess.Skills.List(),
-		Subagents:      sess.Subagents.List(),
-		Plugins:        sess.Plugins.List(),
-		MCPSessions:    sess.MCP.Sessions,
-		Todos:          sess.Todos.Items,
-		Mode:           sess.Mode,
-		ProjectTrust:   projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
-		Profile:        sess.Config.Profile,
-		PlanApprover:   sess.PlanApprover,
-		History:        resumedHistory(sess.Transcript),
-		Notices:        warningTexts(sess.Warnings),
-		RuntimeNotices: runtimeNotices,
+		Loop:             sess.Loop,
+		Model:            sess.Model,
+		WorkDir:          sess.WorkDir,
+		Branch:           sess.Branch,
+		ContextWindow:    sess.ContextWindow,
+		SessionID:        sess.SessionID,
+		Sessions:         sess.Store,
+		CurrentSessionID: sess.SessionID,
+		Usage:            sess.Loop.Usage(),
+		Preview:          toolPreview(sess.Tools),
+		Skills:           sess.Skills.List(),
+		Subagents:        sess.Subagents.List(),
+		Plugins:          sess.Plugins.List(),
+		MCPSessions:      sess.MCP.Sessions,
+		Todos:            sess.Todos.Items,
+		Mode:             sess.Mode,
+		ProjectTrust:     projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
+		Profile:          sess.Config.Profile,
+		PlanApprover:     sess.PlanApprover,
+		History:          resumedHistory(sess.Transcript),
+		Notices:          warningTexts(sess.Warnings),
+		RuntimeNotices:   runtimeNotices,
 	})
 }
 
@@ -349,12 +416,24 @@ func enterWorkDir(opts Options) error {
 // restoreResumeWorkDir gives an explicitly resumed session its recorded
 // working directory when the user did not name one. An explicit different
 // directory is refused rather than silently mixing two projects.
+//
+// The resume value may be an id or a session name: a name is resolved to
+// the id of the session it names before the transcript is opened.
 func restoreResumeWorkDir(opts *Options, paths config.Paths) error {
 	if opts.Resume == nil || *opts.Resume == "" {
 		return nil
 	}
 	store := session.NewStore(paths.SessionsDir())
-	transcript, err := store.Open(*opts.Resume)
+	resume := *opts.Resume
+	if !session.ValidID(resume) {
+		id, err := store.FindByNameOrID(resume)
+		if err != nil {
+			return err
+		}
+		resume = id
+		*opts.Resume = id
+	}
+	transcript, err := store.Open(resume)
 	if err != nil {
 		return err
 	}
@@ -1105,6 +1184,14 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 			return nil, nil, "", err
 		}
 		id = latest
+	} else if !session.ValidID(id) {
+		// A resume value that is not an id names a session; the store
+		// resolves the name against the names of the sessions.
+		resolved, err := store.FindByNameOrID(id)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		id = resolved
 	}
 
 	transcript, err := store.Open(id)

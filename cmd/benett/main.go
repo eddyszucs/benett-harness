@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -90,6 +91,8 @@ func main() {
 	factoryCheck := &optionalString{}
 	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
 	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
+	sessionsAll := fs.Bool("all", false, "with the sessions command, include archived sessions")
+	sessionsJSON := fs.Bool("json", false, "with the sessions command, print the result as JSON")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -121,6 +124,41 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// The sessions command is a subcommand only when the first positional
+	// argument is "sessions" and --print is not set: `--print "sessions
+	// list"` is a task for the model, and so is `benett "sessions"`.
+	if isSessionsCommand(positional, printMode.set) {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the sessions command\n", appName)
+			os.Exit(2)
+		}
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		if err := app.RunSessions(os.Stdout, workDir, positional[1:], *sessionsAll, *sessionsJSON); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			if errors.Is(err, app.ErrSessionsUsage) {
+				os.Exit(2)
+			}
+			os.Exit(1)
+		}
+		return
+	}
+	if *sessionsAll {
+		fmt.Fprintf(os.Stderr, "%s: --all is only for the sessions command\n", appName)
+		os.Exit(2)
+	}
+	if *sessionsJSON {
+		fmt.Fprintf(os.Stderr, "%s: --json is only for the sessions command\n", appName)
+		os.Exit(2)
 	}
 
 	if len(positional) > 1 {
@@ -174,6 +212,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 		os.Exit(1)
 	}
+}
+
+// isSessionsCommand reports whether the command line asks for the sessions
+// subcommand.
+//
+// The positional form wins only when --print is not set: `benett sessions
+// list` is the subcommand, while `benett --print "sessions list"` is a task
+// for the model, the same way a positional task and --print already relate.
+func isSessionsCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "sessions"
 }
 
 // splitArgs separates the flags from the positional arguments.

@@ -99,7 +99,7 @@ func TestTheSinkPushesTheEventsOfTheSession(t *testing.T) {
 
 // The session needs a loop: without one there is nothing to drive.
 func TestRunWithoutALoopFails(t *testing.T) {
-	err := Run(context.Background(), Options{})
+	_, err := Run(context.Background(), Options{})
 	if err == nil {
 		t.Fatal("the session started without a loop")
 	}

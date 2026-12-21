@@ -61,6 +61,16 @@ const (
 
 	// EventSessionEnd closes a session.
 	EventSessionEnd EventType = "session_end"
+
+	// EventSessionMetadata records a change to the library entry of a
+	// session: its name, whether it is archived and whether it is pinned.
+	//
+	// The metadata is an event and not a header of the file, because the
+	// transcript is append-only and a session that is resumed keeps its
+	// file. A reader that rebuilds the conversation (Transcript.Messages,
+	// Transcript.Usage) ignores the event: it changes how the library
+	// lists the session and not what the model saw.
+	EventSessionMetadata EventType = "session_metadata"
 )
 
 // Event is one line of a transcript.
@@ -93,6 +103,10 @@ type Event struct {
 
 	// Skill carries the name of a skill that was invoked.
 	Skill *SkillInfo `json:"skill,omitempty"`
+
+	// Metadata carries a change to the library entry of the session: its
+	// name, whether it is archived and whether it is pinned.
+	Metadata *MetadataInfo `json:"metadata,omitempty"`
 }
 
 // SkillInfo is the name of a skill that was invoked.

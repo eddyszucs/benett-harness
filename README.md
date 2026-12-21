@@ -102,7 +102,10 @@ What works today:
   credential can still exist in a tool result before it is written, so the
   harness does not claim that a secret can never enter its context. The
   hundred most recent transcripts are kept; the count is a setting
-  (`sessions.max_count`).
+  (`sessions.max_count`). The session library adds `benett sessions`
+  (list, search, show, rename, archive, pin, delete) and the `/sessions`
+  picker (search, resume, rename, archive, pin, delete); archived and
+  pinned sessions are never pruned. A session can be resumed by name.
 - Compaction: the context is measured when the provider reports usage, and
   the oldest messages are summarized when the window fills up. The task, the
   decisions, the paths and the plan survive the summary.
@@ -248,6 +251,57 @@ as text mode; redaction of secrets is a separate concern.
 A session is a JSONL transcript under `~/.benett/sessions/`. The identifier
 of a session is in the status bar of the interactive session, and the
 non-interactive mode prints it on the standard error output.
+
+### Session library
+
+The library lists, searches, names, archives, pins, deletes and resumes
+the sessions of `~/.benett/sessions/`:
+
+```bash
+benett sessions                        # list recent sessions, newest first
+benett sessions list                   # the same, spelled out
+benett sessions list --all             # include archived sessions
+benett sessions list --json            # summaries as a JSON array
+benett sessions search "flaky test"    # names, titles and the prompts sent
+benett sessions show <id-or-name>      # one entry; --json for the object
+benett sessions rename <id-or-name> "orders grid refactor"
+benett sessions archive <id-or-name>   # hide without deleting
+benett sessions unarchive <id-or-name>
+benett sessions pin <id-or-name>       # never pruned
+benett sessions unpin <id-or-name>
+benett sessions delete <id-or-name>    # remove for good
+```
+
+Search is a case-insensitive substring over the session name, its title (the
+first block of the first user message) and every prompt the user sent. A
+target may be a session id or a name; an ambiguous name is refused with the
+matching ids. `--all` and `--json` belong to the sessions command only, and
+`--print "sessions list"` is still a task for the model, not the subcommand.
+
+In the TUI, `/sessions` (or `/sessions <query>`) opens the picker:
+
+| Key | Action |
+|---|---|
+| typing / backspace | edit the live filter |
+| up / down, pgup / pgdn | move the selection |
+| enter | resume the selected session; on the current one, just close |
+| esc | close the picker without quitting |
+| ctrl+r | rename the selected session |
+| ctrl+a | archive / unarchive |
+| ctrl+p | pin / unpin |
+| ctrl+d, then y / n | delete after confirmation |
+
+The current session is marked `(current)`, pinned rows `[pin]` and archived
+rows `[archived]` dimmed (archived sessions stay in the picker so they can be
+unarchived). Every mutation is refused while a session is live. Choosing
+another session closes the current session and opens the chosen one.
+
+`benett --resume <name-or-id>` also accepts a name.
+
+Archived and pinned sessions are exempt from the automatic prune to
+`sessions.max_count`: they are never removed and do not take one of the kept
+slots, so archiving work cannot cost it its transcript. Multi-session tabs
+are a follow-up and are not built yet.
 
 Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 `OPENROUTER_API_KEY`) or from `~/.benett/config.json`:
