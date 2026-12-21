@@ -45,6 +45,7 @@ benett-harness/
 │   │   ├── input.go            # prompt editor, history
 │   │   ├── approval.go         # permission dialog
 │   │   ├── plan.go             # the modal of a plan
+│   │   ├── side.go             # the modal of a side question (/btw)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
 │   │   └── theme.go            # colors, symbols
@@ -64,6 +65,7 @@ benett-harness/
 │   │       └── wire.go
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
+│   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── compact.go          # context compaction / summarization
 │   │   ├── subagent.go         # subagent runner (in-process)
 │   │   └── hooks.go            # the hooks around the calls of the model
@@ -1113,10 +1115,15 @@ the provider of the session: a skill that asks for the model of another
 provider is refused, because the session is wired to a single backend and
 the model of another one cannot be reached from here.
 
-**What a command that is not a skill does.** Nothing reaches the model. A
-message that starts with a slash names a command; a command that names no
-skill is an error, and the error is shown to the user. The text of such a
-message is not sent to the model as if it were a request: a command the
+**What a command that is not a skill does.** A message that starts with a slash
+names a command. `/factory` (the commands of the factory engine are listed in
+§9a) and `/btw <question>` are built into the harness and shadow a skill of the
+same name. `/btw` answers a side question from the context of the session with
+the model of the session, in a modal of its own: the model is offered no tools,
+nothing of the exchange enters the conversation or the transcript, and an empty
+question is a usage error with no model call. Any other slash command that
+names no skill is an error, and the error is shown to the user. The text of
+such a message is not sent to the model as if it were a request: a command the
 harness cannot do is not something the model should answer.
 
 The catalog of the skills — the name and the description of every skill and
@@ -1686,6 +1693,9 @@ Views:
 - **Plan** — a modal over the conversation: the plan, wrapped and scrollable,
   and the two answers. Long plans are shortened only with an explicit marker;
   the user decides about the text that is on the screen.
+- **Side question** — a modal over the conversation for `/btw <question>`:
+  the answer comes from the context and the model of the session, is not
+  kept in the conversation or the transcript, and can be copied or dismissed.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, working directory, mode, context usage, branch,

@@ -83,6 +83,11 @@ What works today:
 - The plan mode: the model presents a plan with the `plan` tool, the user
   reads it in a modal and decides, and the session continues with the
   writes. The decisions are in `docs/ARCHITECTURE.md` §5.
+- Side questions: `/btw <question>` in the prompt answers a throwaway
+  question from the full context of the session with the session model, in a
+  dismissible modal you can copy from. Nothing of the exchange enters the
+  main conversation or the transcript, and the model is offered no tools for
+  it. The decisions are in `docs/ARCHITECTURE.md` §9.
 - Factories: a Markdown playbook for a repeatable job, reached explicitly
   (`/factory <id>`), by intent (a phrase in the prompt) or by state (the
   first edit of a source file, a git command, a failing check). The playbook
@@ -121,6 +126,7 @@ session/UI correctness.
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
 | **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
 | **Plan mode** | The `plan` tool presents a plan, the user reads it in a modal and decides, and the session continues with the writes |
+| **Side questions** | `/btw <question>` answers from context in a modal; never kept in the conversation or the transcript |
 | **Factories** | Playbooks for repeatable jobs, triggered by the prompt, a tool call or the VCS state, injected into the system prompt, with a stop check of their closing steps and a trust gate for the ones a repository ships |
 
 File formats are deliberately compatible with Claude Code, so skills, agents,

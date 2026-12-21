@@ -529,6 +529,18 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		promptOrigin = "factory"
 	}
 
+	// A message that starts with /btw is a side question: it is answered
+	// from the context and never joins the conversation. The builtin
+	// shadows a user skill named btw: the aside is a promise of the
+	// harness, and a skill may not take it away.
+	if question, ok := parseSideQuestion(prompt); ok {
+		answer, err := l.SideQuestion(ctx, question)
+		if err != nil {
+			return nil, err
+		}
+		return commandResponse(answer), nil
+	}
+
 	// A session without skills has no commands: a message that starts
 	// with a slash is a request like any other. A subagent has no
 	// skills, so the brief of a subagent is never a command.

@@ -411,6 +411,17 @@ type model struct {
 
 	// planRequest is the question the plan tool is waiting for.
 	planRequest *planRequestMsg
+
+	// side is the modal of a side question asked with /btw.
+	side *sideState
+
+	// sideSeq numbers the side questions of the session, so a result of
+	// a dismissed modal is not mistaken for the result of the next one.
+	sideSeq int
+
+	// copyText copies text to the clipboard. The session installs the
+	// clipboard of the platform here; a test installs its own.
+	copyText func(string) error
 }
 
 // newModel builds the model of a session.
@@ -434,6 +445,7 @@ func newModel(ctx context.Context, opts Options) *model {
 		usage:    opts.Usage,
 		width:    defaultWidth,
 		height:   defaultHeight,
+		copyText: copyToClipboard,
 	}
 
 	m.conv.restore(opts.History)
@@ -616,6 +628,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.blur()
 		return m, nil
 
+	case sideResultMsg:
+		if m.side == nil || !m.side.loading || msg.id != m.side.id {
+			// The modal was dismissed (or replaced) while the call was in
+			// flight.
+			return m, nil
+		}
+		if m.side.cancel != nil {
+			m.side.cancel()
+			m.side.cancel = nil
+		}
+		if msg.err != nil {
+			m.side.setError(msg.err)
+			return m, nil
+		}
+		m.side.setAnswer(msg.answer, max(1, m.width-4))
+		return m, nil
+
 	case spinner.TickMsg:
 		if !m.running {
 			return m, nil
@@ -640,6 +669,12 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// before it is answered.
 	if m.plan != nil {
 		return m.handlePlanKey(msg)
+	}
+
+	// The modal of a side question owns the keyboard too: the aside is
+	// read or dismissed before the prompt gets the keys back.
+	if m.side != nil {
+		return m.handleSideKey(msg)
 	}
 
 	if m.help {
@@ -770,6 +805,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	text := m.input.value()
 	if text == "" {
 		return m, nil
+	}
+	// A /btw prompt is a side question: it is answered from the context
+	// in a modal and never becomes a turn of the conversation.
+	if question, ok := parseSideQuestion(text); ok {
+		return m.askSide(question)
 	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
@@ -911,6 +951,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.approvalBox(width))
 	case m.plan != nil:
 		lines = overlay(lines, m.planBox(width))
+	case m.side != nil:
+		lines = overlay(lines, m.sideBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -939,7 +981,16 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
+	for _, builtin := range []string{"btw"} {
+		if strings.HasPrefix(builtin, name) {
+			names = append(names, "/"+builtin)
+		}
+	}
 	for _, skill := range m.opts.Skills {
+		// The builtin /btw shadows a skill of the same name.
+		if skill.Name == "btw" {
+			continue
+		}
 		if strings.HasPrefix(skill.Name, name) {
 			names = append(names, "/"+stripControlSequences(skill.Name))
 		}
@@ -1100,6 +1151,14 @@ func (m *model) helpBox(width int) []string {
 			m.theme.accent.Render(strings.Join(binding.Keys, " / "))+"  "+
 				m.theme.dim.Render(binding.Help))
 	}
+
+	// The commands of the harness are what the user can type in the
+	// prompt, so they belong in the help next to the keys.
+	content = append(content, "")
+	content = append(content, m.theme.boxTitle.Render("Commands"))
+	content = append(content,
+		m.theme.accent.Render("/btw <question>")+"  "+
+			m.theme.dim.Render("side question answered from context, not kept in the thread"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.
