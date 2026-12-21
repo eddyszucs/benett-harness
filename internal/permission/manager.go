@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -141,12 +142,20 @@ var unscopedApprovalTools = map[string]bool{
 // rule may name the file, but the file still has to be somewhere the
 // session is allowed to write.
 type Policy struct {
-	// mu guards the mode, which can change while the session runs.
+	// mu guards the mode and the session approval maps, which can change
+	// while the session runs.
 	//
-	// The mode is the one field of the policy that two goroutines touch:
-	// the loop reads it when it decides, and the interface reads it when
-	// it shows the status bar.
+	// The mode and the session maps are the fields of the policy that
+	// several goroutines touch: the loop reads them when it decides and
+	// remembers, the interface reads the mode when it shows the status
+	// bar, and background subagents share one policy with the session.
+	// The lock is never held across allowlist file I/O, an approver call
+	// or rule evaluation: sync.RWMutex is not reentrant.
 	mu sync.RWMutex
+
+	// persistMu serializes the read-modify-write of the "allow always"
+	// allowlist file, so two concurrent approvals cannot lose an entry.
+	persistMu sync.Mutex
 
 	mode      Mode
 	workDir   string
@@ -231,6 +240,34 @@ func (p *Policy) SetMode(mode Mode) {
 	p.mode = mode
 }
 
+// sessionAllowed reports whether the session already approved the call key.
+func (p *Policy) sessionAllowed(key string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.sessionAllow[key]
+}
+
+// sessionDenied reports whether the session refused the call key.
+func (p *Policy) sessionDenied(key string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.sessionDeny[key]
+}
+
+// rememberSessionAllow records a session approval for the call key.
+func (p *Policy) rememberSessionAllow(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sessionAllow[key] = true
+}
+
+// rememberSessionDeny records a session refusal for the call key.
+func (p *Policy) rememberSessionDeny(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sessionDeny[key] = true
+}
+
 // Decide reports what to do with a tool call.
 func (p *Policy) Decide(ctx context.Context, call ToolCall) (Decision, error) {
 	decision, _ := p.decide(ctx, call)
@@ -294,7 +331,8 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 		return Prompt, "git guard"
 	}
 
-	if p.sessionDeny[p.callKey(call)] {
+	key := p.callKey(call)
+	if p.sessionDenied(key) {
 		return Deny, "session denial"
 	}
 
@@ -307,7 +345,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 		}
 	}
 
-	if p.sessionAllow[p.callKey(call)] {
+	if p.sessionAllowed(key) {
 		return Allow, "session approval"
 	}
 
@@ -417,7 +455,7 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 	if !allow {
 		// A refusal applies to this session only; it is never written
 		// to disk, because the user may change their mind.
-		p.sessionDeny[key] = true
+		p.rememberSessionDeny(key)
 		return nil
 	}
 
@@ -425,11 +463,11 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 	case ScopeOnce:
 		return nil
 	case ScopeSession:
-		p.sessionAllow[key] = true
+		p.rememberSessionAllow(key)
 		return nil
 	case ScopeAlways:
 		if p.localPath == "" {
-			p.sessionAllow[key] = true
+			p.rememberSessionAllow(key)
 			return nil
 		}
 		rules := p.rulesFor(call)
@@ -439,7 +477,7 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 				// an unscoped rule would approve every future note
 				// unseen. "Allow always" is honored for this session
 				// only.
-				p.sessionAllow[key] = true
+				p.rememberSessionAllow(key)
 				return nil
 			}
 			// The call has no target to scope the rule to, and an
@@ -450,15 +488,21 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 				"permission: cannot persist the approval for %s: the call has no target to scope the rule to",
 				call.Name)
 		}
+		// Serialize the read-modify-write so two concurrent "allow
+		// always" decisions cannot lose each other's entry.
+		p.persistMu.Lock()
 		list, err := LoadAllowlist(p.localPath)
 		if err != nil {
+			p.persistMu.Unlock()
 			return err
 		}
 		list.Allow = append(list.Allow, rules...)
-		if err := SaveAllowlist(p.localPath, list); err != nil {
+		err = SaveAllowlist(p.localPath, list)
+		p.persistMu.Unlock()
+		if err != nil {
 			return err
 		}
-		p.sessionAllow[key] = true
+		p.rememberSessionAllow(key)
 		return nil
 	default:
 		return fmt.Errorf("permission: unknown scope %d", scope)
@@ -624,6 +668,99 @@ func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
 		return true
 	}
 	return false
+}
+
+// SensitiveReadPath reports whether reading path is refused as a sensitive
+// path: the path lies in one of the sensitive directories or is one of the
+// sensitive files, and no explicit user exception covers it.
+//
+// The path is canonicalized before it is compared, so a relative spelling,
+// a ".." and a symbolic link cannot smuggle a sensitive file past the check.
+// A nil receiver has no policy and considers nothing sensitive.
+func (p *Policy) SensitiveReadPath(path string) bool {
+	if p == nil || len(p.sensitive) == 0 || strings.TrimSpace(path) == "" {
+		return false
+	}
+	canon := p.canonicalPath(path)
+	if canon == "" {
+		return false
+	}
+	sensitive := withinAny(p.sensitive, canon) || p.withinAnyCanonical(p.sensitive, canon)
+	if !sensitive {
+		return false
+	}
+	if withinAny(p.sensitiveAllow, canon) || p.withinAnyCanonical(p.sensitiveAllow, canon) {
+		return false
+	}
+	return true
+}
+
+// withinAnyCanonical reports whether canon is inside a configured directory
+// after canonicalizing the entries too.
+//
+// A configured directory may itself be reached through a link (the temp
+// directory of macOS lives under /var, a link to /private/var), so the raw
+// spelling of the entry does not always match the canonical path.
+func (p *Policy) withinAnyCanonical(dirs []string, canon string) bool {
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		resolved := p.canonicalPath(dir)
+		if resolved == "" {
+			continue
+		}
+		if canon == resolved || workspace.Within(resolved, canon) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalPath returns the absolute, cleaned form of path with the
+// symlinks of its deepest existing ancestor resolved and the missing tail
+// re-joined lexically.
+func (p *Policy) canonicalPath(path string) string {
+	if p.workspace != nil {
+		if resolved, err := p.workspace.Resolve(path); err == nil {
+			return resolved
+		}
+	}
+
+	abs := path
+	if !filepath.IsAbs(abs) && p.workDir != "" {
+		abs = filepath.Join(p.workDir, abs)
+	}
+	abs, err := filepath.Abs(abs)
+	if err != nil {
+		return ""
+	}
+	abs = filepath.Clean(abs)
+	return resolveExistingPrefix(abs)
+}
+
+// resolveExistingPrefix resolves the symlinks of the deepest existing
+// ancestor of abs and re-joins the part that does not exist yet.
+func resolveExistingPrefix(abs string) string {
+	existing := abs
+	var tail []string
+	for {
+		if _, err := os.Lstat(existing); err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return abs
+		}
+		tail = append([]string{filepath.Base(existing)}, tail...)
+		existing = parent
+	}
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		resolved = existing
+	}
+	parts := append([]string{resolved}, tail...)
+	return filepath.Clean(filepath.Join(parts...))
 }
 
 // withinAny reports whether path is inside one of the directories or is one
