@@ -63,6 +63,24 @@ func (p Paths) ProjectConfigFile() string {
 	return filepath.Join(p.ProjectDir, "config.json")
 }
 
+// ProfilesDir returns the directory holding the named configuration
+// profiles of the user.
+//
+// Profiles live only in the user directory: a project may name one, but
+// can never supply its contents.
+func (p Paths) ProfilesDir() string {
+	return filepath.Join(p.UserDir, "profiles")
+}
+
+// ProfileFile returns the path of a named configuration profile of the
+// user.
+//
+// The name is validated before it reaches this method: a name that is not
+// a single file name must not be passed here.
+func (p Paths) ProfileFile(name string) string {
+	return filepath.Join(p.ProfilesDir(), name+".json")
+}
+
 // UserAllowlistFile returns the path of the global allowlist.
 func (p Paths) UserAllowlistFile() string {
 	return filepath.Join(p.UserDir, "permissions.json")

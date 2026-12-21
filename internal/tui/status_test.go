@@ -91,6 +91,19 @@ func TestTheStatusBarDropsTheLeastImportantPartsFirst(t *testing.T) {
 	}
 }
 
+func TestStatusBarShowsTheActiveProfileOnlyWhenSet(t *testing.T) {
+	m := newTestModel(t)
+
+	if line := m.statusLine(120); strings.Contains(line, "profile ") {
+		t.Errorf("the status bar shows a profile when none is selected: %q", line)
+	}
+
+	m.opts.Profile = "careful-review"
+	if line := m.statusLine(120); !strings.Contains(line, "profile careful-review") {
+		t.Errorf("the status bar = %q, want it to show the active profile", line)
+	}
+}
+
 func TestTheCompactionIsShownAsANote(t *testing.T) {
 	m := newTestModel(t)
 

@@ -67,6 +67,7 @@ func TestPathsFileNames(t *testing.T) {
 	}{
 		{name: "the user configuration", got: paths.UserConfigFile(), want: filepath.Join(paths.UserDir, "config.json")},
 		{name: "the project configuration", got: paths.ProjectConfigFile(), want: filepath.Join(paths.ProjectDir, "config.json")},
+		{name: "the configuration profiles", got: paths.ProfilesDir(), want: filepath.Join(paths.UserDir, "profiles")},
 		{name: "the global allowlist", got: paths.UserAllowlistFile(), want: filepath.Join(paths.UserDir, "permissions.json")},
 		{name: "the committed project policy", got: paths.ProjectAllowlistFile(), want: filepath.Join(paths.ProjectDir, "permissions.json")},
 		{name: "the personal project allowlist", got: paths.LocalAllowlistFile(), want: filepath.Join(paths.ProjectDir, "permissions.local.json")},
@@ -135,6 +136,20 @@ func TestResolvePathsWithoutAHomeDirectory(t *testing.T) {
 
 	if _, err := ResolvePaths(t.TempDir()); err == nil {
 		t.Fatal("ResolvePaths without a home directory returned no error")
+	}
+}
+
+func TestPathsProfileFile(t *testing.T) {
+	paths := Paths{
+		UserDir:    filepath.Join("home", "user", DirName),
+		ProjectDir: filepath.Join("work", DirName),
+		WorkDir:    "work",
+	}
+
+	got := paths.ProfileFile("careful-review")
+	want := filepath.Join(paths.UserDir, "profiles", "careful-review.json")
+	if got != want {
+		t.Errorf("profile file = %q, want %q", got, want)
 	}
 }
 

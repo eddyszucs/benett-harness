@@ -2,12 +2,14 @@
 //
 // Precedence, highest first:
 //
-//	environment > project config > user config > defaults
+//	flags > environment > project config > profile > user config > defaults
 //
-// The user configuration lives in ~/.benett/config.json and the project
-// configuration in <workdir>/.benett/config.json. Both are outside the
-// checkout's tracked files; the user one additionally holds credentials and
-// is git-ignored by convention.
+// The user configuration lives in ~/.benett/config.json, a selected profile
+// in ~/.benett/profiles/<name>.json and the project configuration in
+// <workdir>/.benett/config.json. All are outside the checkout's tracked
+// files; the user one and the profile one additionally hold credentials and
+// are git-ignored by convention. Profiles live only in the user directory:
+// a project can at most name one, and only when it is trusted.
 package config
 
 import "strings"
@@ -17,6 +19,12 @@ type Config struct {
 	// Model is the default model, as "provider/model". An empty value
 	// means the built-in default.
 	Model string `json:"model"`
+
+	// Profile names the configuration profile to layer over the user
+	// configuration. The loader sets it to the name that was actually
+	// selected; a profile file's own profile field is never honored for
+	// chaining.
+	Profile string `json:"profile,omitempty"`
 
 	// Providers maps a routing name to its backend configuration.
 	Providers map[string]ProviderConfig `json:"providers"`
@@ -362,6 +370,9 @@ func (c Config) merge(other Config, from fileScope) Config {
 
 	if other.Model != "" {
 		out.Model = other.Model
+	}
+	if other.Profile != "" {
+		out.Profile = other.Profile
 	}
 	if other.Permissions.Mode != "" {
 		out.Permissions.Mode = other.Permissions.Mode

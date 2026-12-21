@@ -187,6 +187,8 @@ benett "add a test"         # one-shot, non-interactive
 benett --print "add a test" # the same, spelled out
 benett --print "add a test" --quiet # the answer only, no tool results
 benett --model minimax/MiniMax-M3.1-Flash
+benett --profile careful-review # layer ~/.benett/profiles/careful-review.json over the user config
+benett -p careful-review      # the short spelling of --profile
 benett --permission-mode acceptEdits
 benett --workdir <project>
 benett --trust-project      # explicitly enable this project's components
@@ -239,6 +241,38 @@ The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely. A trusted project can override
 the non-secret settings in `.benett/config.json`; an untrusted project cannot.
 The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+### Named configuration profiles
+
+A named profile is a small override file in `~/.benett/profiles/<name>.json`
+layered over the user configuration. It can carry anything the user
+configuration can — model, permission mode, providers, limits, and
+credentials. Profiles live only in the user directory: a project can at
+most name one (and only when it is trusted), never supply its contents.
+
+Select a profile for one run with `benett --profile <name>` or `-p <name>`.
+Profiles can also be selected by `BENNETT_PROFILE`, by a `"profile"` field
+in `~/.benett/config.json`, or by a `"profile"` field in a trusted project
+configuration:
+
+```json
+{ "profile": "careful-review" }
+```
+
+Selection order is the flag, then `BENNETT_PROFILE`, then the user
+configuration, then a trusted project configuration. A project's profile
+field is ignored with a warning while the project is untrusted. A profile
+name must be a single file name: path separators, `:`, control characters,
+and the names `.` and `..` are refused. An empty value means no profile is
+selected.
+
+Precedence, lowest to highest: defaults, user configuration, selected
+profile, project configuration, environment, flags. Flags win over the
+environment, the environment wins over the profile, and the profile wins
+over the base user configuration. A selected profile that is missing or
+not valid JSON is an error; there is no silent fallback to the base
+configuration. A `profile` field inside a profile file is ignored and
+never chains to another profile.
 
 A few user-only settings worth knowing:
 

@@ -51,8 +51,8 @@ benett-harness/
 │   │   └── theme.go            # colors, symbols
 │   ├── config/
 │   │   ├── config.go           # Config struct, defaults, merge
-│   │   ├── paths.go            # ~/.benett, project .benett, XDG/AppData
-│   │   ├── load.go             # env > trusted project > user > defaults
+│   │   ├── paths.go            # ~/.benett, profiles, project .benett
+│   │   ├── load.go             # flags > env > trusted project > profile > user > defaults
 │   │   └── errors.go
 │   ├── provider/
 │   │   ├── provider.go         # Provider, Request, Response, EventSink
@@ -947,6 +947,35 @@ Which search a session uses is decided per provider:
 the search of this harness, and an empty value lets the session decide: the
 search of the provider when the provider has one — the Anthropic API and
 MiniMax do — and the search of the harness otherwise.
+
+### Configuration layers and named profiles
+
+Precedence, lowest to highest: defaults, user configuration, selected
+profile, project configuration, environment, flags. In other words flags
+win over the environment, the environment wins over the profile, the
+profile wins over the base user configuration, and a trusted project keeps
+its slot above the profile.
+
+A named profile is a complete override file in
+`~/.benett/profiles/<name>.json` applied over `~/.benett/config.json` with
+the user scope. It can carry any setting the user configuration can,
+including provider credentials, because profiles live only in the user
+directory and can never be contributed by a project. A project can at most
+name one profile in its `profile` field, and only when it is trusted; while
+the project is untrusted that field is ignored and reported in
+`ProjectWarnings`.
+
+Profile selection order, highest first: `--profile` / `-p`, then
+`BENNETT_PROFILE`, then the `profile` field of the user configuration, then
+the `profile` field of a trusted project configuration. A name must be a
+single file name (no `/`, `\`, `:`, control characters, `.` or `..`). An
+invalid name from any source is a load error, and so is a selected profile
+whose file is missing or malformed, or a profile file that fails to parse.
+There is no silent fallback to the base configuration. A `profile` field
+inside a profile file is cleared and never chains to another profile.
+`LoadSafe` filters the project after the profile has been merged, so the
+mode it tightens against is the post-profile mode, and it strips the
+project's `profile` field with a warning.
 
 
 

@@ -13,11 +13,12 @@ import (
 
 // testFlags holds the flags of the command and the flag set they live in.
 type testFlags struct {
-	fs     *flag.FlagSet
-	resume *optionalString
-	print  *optionalString
-	model  *string
-	eager  *bool
+	fs      *flag.FlagSet
+	resume  *optionalString
+	print   *optionalString
+	model   *string
+	profile *string
+	eager   *bool
 }
 
 // newFlagSet returns the flag set of the command.
@@ -28,6 +29,8 @@ func newFlagSet() *testFlags {
 	f.resume = &optionalString{}
 	f.print = &optionalString{}
 	f.model = fs.String("model", "", "model to use")
+	f.profile = fs.String("profile", "", "configuration profile to layer over the user config")
+	fs.StringVar(f.profile, "p", "", "alias for --profile")
 	f.eager = fs.Bool("mcp-eager", false, "start the MCP servers at startup")
 
 	fs.Var(f.resume, "resume", "resume a session by id")
@@ -235,6 +238,35 @@ func TestTheOptionalStringFlag(t *testing.T) {
 	}
 }
 
+func TestTheProfileFlagsSetTheSameDestination(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "the long flag", args: []string{"--profile", "careful-review"}},
+		{name: "the short flag", args: []string{"-p", "careful-review"}},
+		{name: "the long flag with an inline value", args: []string{"--profile=careful-review"}},
+		{name: "the short flag with an inline value", args: []string{"-p=careful-review"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFlagSet()
+
+			flags, positional := splitArgs(fs.fs, tt.args)
+			if err := fs.fs.Parse(flags); err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if len(positional) != 0 {
+				t.Errorf("the positional arguments = %v, want none", positional)
+			}
+			if got := *fs.profile; got != "careful-review" {
+				t.Errorf("the profile = %q, want careful-review", got)
+			}
+		})
+	}
+}
+
 // captureStdout runs fn and returns what it wrote to the standard output.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
@@ -366,6 +398,27 @@ func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tt.wantErr) {
 				t.Errorf("the standard error = %q, want it to contain %q", stderr, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestTheProfileFlagReachesTheSession checks that the command passes the
+// profile to the configuration loader under both spellings of the flag.
+func TestTheProfileFlagReachesTheSession(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	for _, flag := range []string{"--profile", "-p"} {
+		t.Run(flag, func(t *testing.T) {
+			code, stderr := runMain(t, "--print", "hi", flag, "../escape")
+			if code != 1 {
+				t.Fatalf("the exit code = %d, want 1 (the standard error is %q)", code, stderr)
+			}
+			if !strings.Contains(stderr, "invalid profile name") {
+				t.Errorf("the standard error = %q, want it to refuse the invalid profile name", stderr)
 			}
 		})
 	}

@@ -51,6 +51,11 @@ type Options struct {
 	// Model overrides the configured model.
 	Model string
 
+	// Profile selects a named configuration profile from the user
+	// directory, layered over the user configuration. Empty falls back to
+	// BENNETT_PROFILE or a profile named by a configuration file.
+	Profile string
+
 	// WorkDir is the directory the session runs in. Empty means the
 	// current directory.
 	WorkDir string
@@ -264,6 +269,7 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		Todos:          sess.Todos.Items,
 		Mode:           sess.Mode,
 		ProjectTrust:   projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
+		Profile:        sess.Config.Profile,
 		PlanApprover:   sess.PlanApprover,
 		History:        resumedHistory(sess.Transcript),
 		Notices:        warningTexts(sess.Warnings),
@@ -293,8 +299,11 @@ func enterWorkDir(opts Options) error {
 
 	// The configuration is read here and not only in Build, because the
 	// read has to happen while the process still stands in the directory
-	// the user pointed at.
-	if _, err := config.Load(paths); err != nil {
+	// the user pointed at. It uses the same trust decision and profile as
+	// the real load in Build: the probe must accept exactly what a run
+	// accepts, so an untrusted project's profile field is ignored here too
+	// and a selected profile that is missing or invalid still fails.
+	if _, err := loadConfig(paths, opts.TrustedProject, opts.Profile); err != nil {
 		return err
 	}
 
@@ -384,12 +393,13 @@ func projectTrustLabel(trusted, needsTrust bool) string {
 }
 
 // loadConfig reads the configuration according to the project trust
-// decision.
-func loadConfig(paths config.Paths, trusted bool) (config.Config, error) {
+// decision, with an optional configuration profile layered over the user
+// configuration.
+func loadConfig(paths config.Paths, trusted bool, profile string) (config.Config, error) {
 	if trusted {
-		return config.Load(paths)
+		return config.LoadWithProfile(paths, profile)
 	}
-	return config.LoadSafe(paths)
+	return config.LoadSafeWithProfile(paths, profile)
 }
 
 // projectNeedsTrust reports whether a project contains a component or a
@@ -587,7 +597,7 @@ func Build(opts Options) (result *Session, err error) {
 		return nil, fmt.Errorf("resolve paths: %w", err)
 	}
 
-	cfg, err := loadConfig(paths, opts.TrustedProject)
+	cfg, err := loadConfig(paths, opts.TrustedProject, opts.Profile)
 	if err != nil {
 		return nil, err
 	}

@@ -78,6 +78,8 @@ func main() {
 	resumeMode := &optionalString{}
 	fs.Var(resumeMode, "resume", "resume a session by id; without an id, the most recent one")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
+	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
+	fs.StringVar(profile, "p", "", "alias for --profile")
 	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
 	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
 	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
@@ -139,6 +141,7 @@ func main() {
 	opts := app.Options{
 		Version:        version,
 		Model:          *model,
+		Profile:        *profile,
 		WorkDir:        *workDir,
 		Print:          task,
 		PermissionMode: *permissionMode,

@@ -28,6 +28,7 @@ func appTestEnv(t *testing.T) (home string, work string) {
 	// The environment overrides would otherwise decide the model, the
 	// permission mode and the API key of the test session.
 	t.Setenv("BENNETT_MODEL", "")
+	t.Setenv("BENNETT_PROFILE", "")
 	t.Setenv("BENNETT_PERMISSION_MODE", "")
 	t.Setenv("BENNETT_MAX_TURNS", "")
 	t.Setenv("BENNETT_SHELL_TIMEOUT_MS", "")

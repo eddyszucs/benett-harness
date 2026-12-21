@@ -61,6 +61,11 @@ type Options struct {
 	// changes what the session can use.
 	ProjectTrust string
 
+	// Profile is the configuration profile selected for the run. It is
+	// shown in the status bar so the user knows which configuration is
+	// active. Empty means no profile is selected.
+	Profile string
+
 	// SessionID is the identifier of the session. It is what --resume
 	// takes, so the status bar shows it.
 	SessionID string
@@ -1057,6 +1062,12 @@ func (m *model) statusLine(width int) string {
 	// session that broke its own rule.
 	if mode := m.mode(); mode != "" {
 		head = append(head, "mode "+mode)
+	}
+
+	// The profile says which configuration is active: the same binary can
+	// run with different models and modes under different profiles.
+	if m.opts.Profile != "" {
+		head = append(head, "profile "+stripControlSequences(m.opts.Profile))
 	}
 
 	// The optional parts go from the least important to the most
