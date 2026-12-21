@@ -59,8 +59,73 @@ const (
 	// so it knows what the session lost.
 	EventSkillInvocation EventType = "skill_invocation"
 
+	// EventCommandInvocation records the invocation of a custom command.
+	//
+	// The transcript holds what the model saw: the expanded text of the
+	// command is the user_message that follows. This event keeps the
+	// name of the command that produced it, like a skill invocation keeps
+	// the name of the skill whose body is not in the transcript.
+	EventCommandInvocation EventType = "command_invocation"
+
 	// EventSessionEnd closes a session.
 	EventSessionEnd EventType = "session_end"
+
+	// EventSessionMetadata records a change to the library entry of a
+	// session: its name, whether it is archived and whether it is pinned.
+	//
+	// The metadata is an event and not a header of the file, because the
+	// transcript is append-only and a session that is resumed keeps its
+	// file. A reader that rebuilds the conversation (Transcript.Messages,
+	// Transcript.Usage) ignores the event: it changes how the library
+	// lists the session and not what the model saw.
+	EventSessionMetadata EventType = "session_metadata"
+
+	// EventRewind records a rollback to an earlier prompt: the
+	// conversation after TargetSeq is hidden and the files benett's own
+	// edit tools changed are restored from their checkpoints.
+	//
+	// The transcript stays append-only: the rewind is an event of its own
+	// and the projections rebuild what is live by folding the events
+	// through LiveEvents.
+	EventRewind EventType = "rewind"
+
+	// EventRewindRedo records that the most recent rewind was undone: the
+	// hidden tail of the conversation becomes live again and the files
+	// restore from the redo checkpoint the rewind captured.
+	EventRewindRedo EventType = "rewind_redo"
+
+	// EventPermissionReview records a decision of the auto-review
+	// subsystem ("approve for me"): the tool that was asked about, its
+	// category, whether the reviewer allowed, denied or escalated it,
+	// and why.
+	//
+	// The record is the audit trail of the feature. It is adjacent to
+	// the conversation, not part of it: the model never sees it, a
+	// resume ignores it, the summary counts do not move, and the live
+	// fold keeps it.
+	EventPermissionReview EventType = "permission_review"
+
+	// EventModelSwitch records a mid-session change of the model or of
+	// the reasoning effort.
+	//
+	// It is adjacent to the conversation, not part of it: the
+	// conversation projections ignore it, the live fold keeps it, and a
+	// resumed session uses the last one to restore the model and effort
+	// the session was using.
+	EventModelSwitch EventType = "model_switch"
+)
+
+// The scopes of a rewind: what a rollback touches.
+const (
+	// ScopeBoth rolls back the conversation and the files.
+	ScopeBoth = "both"
+
+	// ScopeConversation rolls back the conversation and leaves the files
+	// as they are.
+	ScopeConversation = "conversation"
+
+	// ScopeCode restores the files and leaves the conversation as it is.
+	ScopeCode = "code"
 )
 
 // Event is one line of a transcript.
@@ -93,11 +158,85 @@ type Event struct {
 
 	// Skill carries the name of a skill that was invoked.
 	Skill *SkillInfo `json:"skill,omitempty"`
+
+	// Command carries the name of a custom command that was invoked.
+	Command *CommandInfo `json:"command,omitempty"`
+
+	// Metadata carries a change to the library entry of the session: its
+	// name, whether it is archived and whether it is pinned.
+	Metadata *MetadataInfo `json:"metadata,omitempty"`
+
+	// Rewind carries the details of a rewind or of a redo.
+	Rewind *RewindInfo `json:"rewind,omitempty"`
+
+	// PermissionReview carries the audit record of an auto-review
+	// decision.
+	PermissionReview *PermReviewInfo `json:"permission_review,omitempty"`
+
+	// ModelSwitch carries the model and effort in use after a
+	// mid-session switch.
+	ModelSwitch *ModelSwitchInfo `json:"model_switch,omitempty"`
+}
+
+// ModelSwitchInfo is the payload of a model_switch event.
+type ModelSwitchInfo struct {
+	// Model is the model in use, as "provider/model".
+	Model string `json:"model,omitempty"`
+
+	// Effort is the reasoning effort level in use: "low", "medium",
+	// "high", or empty when it is off.
+	Effort string `json:"effort,omitempty"`
+}
+
+// PermReviewInfo is the payload of a permission_review event.
+type PermReviewInfo struct {
+	// Tool is the tool the permission question was about.
+	Tool string `json:"tool"`
+
+	// Category is the auto-review category of the call.
+	Category string `json:"category"`
+
+	// Outcome is what the auto-review subsystem decided: "allowed",
+	// "denied" or "escalated" (the human decides).
+	Outcome string `json:"outcome"`
+
+	// Reason is why: the category policy that decided it or the
+	// reviewer's one-sentence reason.
+	Reason string `json:"reason"`
+}
+
+// RewindInfo is the payload of a rewind or a redo event.
+//
+// TargetSeq is the last sequence number the live conversation keeps: the
+// events after it are hidden until a redo restores them. Rewind to before
+// prompt N sets it to the sequence of the prompt's user_message event minus
+// one, so the prompt itself is part of the hidden tail.
+type RewindInfo struct {
+	// TargetSeq is the last sequence number kept by the rollback.
+	TargetSeq int `json:"target_seq"`
+
+	// TargetUserIndex is the 1-based index of the user prompt the
+	// rollback returns to before.
+	TargetUserIndex int `json:"target_user_index,omitempty"`
+
+	// Scope is what the rollback touches: both, conversation or code.
+	Scope string `json:"scope"`
+
+	// RedoCheckpoint is the key of the redo checkpoint captured before
+	// the files were restored. It is empty for a conversation-only
+	// rollback, which has no files to put back.
+	RedoCheckpoint string `json:"redo_checkpoint,omitempty"`
 }
 
 // SkillInfo is the name of a skill that was invoked.
 type SkillInfo struct {
 	// Name is the name of the skill.
+	Name string `json:"name"`
+}
+
+// CommandInfo is the name of a custom command that was invoked.
+type CommandInfo struct {
+	// Name is the name of the command.
 	Name string `json:"name"`
 }
 
@@ -126,6 +265,16 @@ type SessionInfo struct {
 	// Reason says how a session ended. It is only written on
 	// session_end.
 	Reason string `json:"reason,omitempty"`
+
+	// ForkedFrom is the identifier of the session this session was forked
+	// from. It is written on the session_start event of a fork.
+	ForkedFrom string `json:"forked_from,omitempty"`
+
+	// ForkedAtUserMessage is the 1-based index of the first user message
+	// the fork does not include: the fork holds everything before it. For
+	// a fork from the end of the session it is the source's user-message
+	// count plus one. It is zero on a session that is not a fork.
+	ForkedAtUserMessage int `json:"forked_at_user_message,omitempty"`
 }
 
 // MessageInfo is a message of the conversation.
@@ -177,6 +326,12 @@ type Usage struct {
 	// CacheCreation is the number of input tokens that were written to
 	// the cache.
 	CacheCreation int `json:"cache_creation,omitempty"`
+
+	// Model is the qualified model id that served the call, as
+	// "provider/model". An empty value marks a call recorded before the
+	// field existed; a reader falls back to the model the session
+	// declared.
+	Model string `json:"model,omitempty"`
 }
 
 // CompactionInfo records a compaction.

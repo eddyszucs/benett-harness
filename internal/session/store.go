@@ -378,6 +378,11 @@ func (s *Store) List() ([]string, error) {
 // The oldest transcripts go first, and the session that is open is never
 // one of them: a running session cannot be pruned under its own feet.
 //
+// Archived and pinned sessions are exempt. They are not removed and they
+// do not take one of the slots that keep counts: the library promises that
+// archiving hides work without deleting it, and an automatic prune that
+// quietly removed an archived transcript would break that promise.
+//
 // A count of zero or less keeps every transcript. The memory of a
 // session belongs to the user, and the harness does not delete it
 // unless it was told how much of it to keep.
@@ -413,8 +418,19 @@ func (s *Store) Prune(keep int, protect string) (int, error) {
 		if err != nil {
 			continue
 		}
+		id := strings.TrimSuffix(name, transcriptSuffix)
+
+		// The library state of the transcript decides whether it is a
+		// pruning candidate at all. A transcript that cannot be scanned
+		// is not deleted either: the difference between broken and
+		// forgotten is not the store's to guess.
+		summary, _, scanErr := scanTranscript(s.Path(id), "")
+		if scanErr != nil || summary.Archived || summary.Pinned {
+			continue
+		}
+
 		list = append(list, transcript{
-			id:      strings.TrimSuffix(name, transcriptSuffix),
+			id:      id,
 			modTime: info.ModTime(),
 		})
 	}

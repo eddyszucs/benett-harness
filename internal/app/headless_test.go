@@ -110,7 +110,7 @@ func TestRunPrintWritesTheAnswerToStdout(t *testing.T) {
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	if err := runPrint(context.Background(), &out, &errOut, sess, "the task"); err != nil {
+	if err := runPrint(context.Background(), &out, &errOut, sess, "the task", ""); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
 
@@ -136,7 +136,7 @@ func TestRunPrintPrintsTheAnswerOfAProviderThatStreamsNothing(t *testing.T) {
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	if err := runPrint(context.Background(), &out, &errOut, sess, "the task"); err != nil {
+	if err := runPrint(context.Background(), &out, &errOut, sess, "the task", ""); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
 
@@ -153,7 +153,7 @@ func TestRunPrintReportsTheFailureOfTheModel(t *testing.T) {
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	err := runPrint(context.Background(), &out, &errOut, sess, "the task")
+	err := runPrint(context.Background(), &out, &errOut, sess, "the task", "")
 	if err == nil {
 		t.Fatal("the run returned no error")
 	}

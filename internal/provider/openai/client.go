@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -223,6 +224,9 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
+	if req.Effort != "" && provider.IsReasoningModel(req.Model) {
+		wire.ReasoningEffort = req.Effort
+	}
 	if stream && includeUsage {
 		wire.StreamOptions = &wireStreamOptions{IncludeUsage: true}
 	}
@@ -392,12 +396,30 @@ func buildMessages(req provider.Request) ([]wireMessage, error) {
 				out = append(out, wire)
 			}
 		default:
-			var text strings.Builder
-			var results []wireMessage
+			var (
+				text     strings.Builder
+				parts    []wireContentPart
+				hasImage bool
+				results  []wireMessage
+			)
 			for _, c := range msg.Content {
 				switch c.Type {
 				case provider.BlockText:
 					text.WriteString(c.Text)
+					if c.Text != "" {
+						parts = append(parts, wireContentPart{Type: "text", Text: c.Text})
+					}
+				case provider.BlockImage:
+					if len(c.Data) == 0 || c.MediaType == "" {
+						continue
+					}
+					hasImage = true
+					parts = append(parts, wireContentPart{
+						Type: "image_url",
+						ImageURL: &wireImageURL{
+							URL: "data:" + c.MediaType + ";base64," + base64.StdEncoding.EncodeToString(c.Data),
+						},
+					})
 				case provider.BlockToolResult:
 					// A tool result carried by a user message is still
 					// a tool result for the API.
@@ -409,7 +431,9 @@ func buildMessages(req provider.Request) ([]wireMessage, error) {
 				}
 			}
 			out = append(out, results...)
-			if text.Len() > 0 {
+			if hasImage {
+				out = append(out, wireMessage{Role: "user", Parts: parts})
+			} else if text.Len() > 0 {
 				out = append(out, wireMessage{Role: "user", Content: stringPtr(text.String())})
 			}
 		}

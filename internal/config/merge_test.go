@@ -14,6 +14,7 @@ import (
 func TestTheMergeTakesEveryFieldOfTheOverlay(t *testing.T) {
 	base := Config{
 		Model:       "minimax/MiniMax-M3",
+		Profile:     "home",
 		Permissions: PermissionConfig{Mode: "default"},
 		Agent: AgentConfig{
 			MaxTurns:            10,
@@ -40,6 +41,7 @@ func TestTheMergeTakesEveryFieldOfTheOverlay(t *testing.T) {
 
 	overlay := Config{
 		Model:       "anthropic/claude-sonnet-4-5",
+		Profile:     "review",
 		Permissions: PermissionConfig{Mode: "plan"},
 		Agent: AgentConfig{
 			MaxTurns:            20,
@@ -72,6 +74,7 @@ func TestTheMergeTakesEveryFieldOfTheOverlay(t *testing.T) {
 		want any
 	}{
 		{"the model", got.Model, "anthropic/claude-sonnet-4-5"},
+		{"the profile", got.Profile, "review"},
 		{"the permission mode", got.Permissions.Mode, "plan"},
 		{"the turn cap", got.Agent.MaxTurns, 20},
 		{"the shell timeout", got.Agent.ShellTimeoutMS, 40000},

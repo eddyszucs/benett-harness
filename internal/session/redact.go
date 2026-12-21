@@ -140,4 +140,41 @@ func redactEvent(ev *Event) {
 		compaction.Summary = Redact(compaction.Summary)
 		ev.Compaction = &compaction
 	}
+
+	if ev.Skill != nil {
+		skill := *ev.Skill
+		skill.Name = Redact(skill.Name)
+		ev.Skill = &skill
+	}
+
+	if ev.Command != nil {
+		command := *ev.Command
+		command.Name = Redact(command.Name)
+		ev.Command = &command
+	}
+
+	if ev.Metadata != nil {
+		metadata := *ev.Metadata
+		if metadata.Name != nil {
+			name := Redact(*metadata.Name)
+			metadata.Name = &name
+		}
+		ev.Metadata = &metadata
+	}
+
+	if ev.PermissionReview != nil {
+		review := *ev.PermissionReview
+		review.Tool = Redact(review.Tool)
+		review.Category = Redact(review.Category)
+		review.Outcome = Redact(review.Outcome)
+		review.Reason = Redact(review.Reason)
+		ev.PermissionReview = &review
+	}
+
+	if ev.ModelSwitch != nil {
+		switched := *ev.ModelSwitch
+		switched.Model = Redact(switched.Model)
+		switched.Effort = Redact(switched.Effort)
+		ev.ModelSwitch = &switched
+	}
 }

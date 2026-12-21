@@ -16,6 +16,7 @@ func TestEveryKeyOfTheTableIsFound(t *testing.T) {
 		{key: "up", action: ActionHistoryPrevious},
 		{key: "down", action: ActionHistoryNext},
 		{key: "ctrl+o", action: ActionToggleOutput},
+		{key: "ctrl+t", action: ActionToggleThinking},
 		{key: "ctrl+l", action: ActionClear},
 		{key: "?", action: ActionHelp},
 		{key: "pgup", action: ActionScrollUp},
@@ -24,9 +25,10 @@ func TestEveryKeyOfTheTableIsFound(t *testing.T) {
 		{key: "ctrl+d", action: ActionQuitEmpty},
 	}
 
+	km, _ := newKeymap("")
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
-			got, ok := actionOf(tc.key)
+			got, ok := km.actionOf(tc.key)
 			if !ok {
 				t.Fatalf("the key %q is not in the table", tc.key)
 			}
@@ -40,8 +42,9 @@ func TestEveryKeyOfTheTableIsFound(t *testing.T) {
 func TestTheKeysOfThePromptAreNotBound(t *testing.T) {
 	// A key that is not in the table belongs to the prompt: a letter of
 	// a request must reach it.
+	km, _ := newKeymap("")
 	for _, key := range []string{"a", "1", "/", "ctrl+m", "alt+enter"} {
-		if _, ok := actionOf(key); ok {
+		if _, ok := km.actionOf(key); ok {
 			t.Fatalf("the key %q is bound, want it to belong to the prompt", key)
 		}
 	}

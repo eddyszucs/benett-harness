@@ -59,6 +59,27 @@ type Agent struct {
 	// prompt of the subagent.
 	Skills []string
 
+	// Memory is the memory scope of the subagent. Empty means the
+	// subagent keeps no memory of its own; "project" gives it a memory
+	// file of its own for this project, injected as a bounded block and
+	// written only through the memory tools of the agent's own file.
+	Memory string
+
+	// Permissions is the ordered permission rules of the subagent, in
+	// the compact string form of the permission DSL: rules separated by
+	// ";", each "<effect> <toolPattern>[(<scopePattern>)]". It is kept
+	// raw here and parsed when the subagent is spawned, so a malformed
+	// rule is reported then instead of being dropped at load time.
+	// Empty means the subagent has no rules of its own.
+	Permissions string
+
+	// Isolation asks for an isolated checkout of the repository. The
+	// only supported value is "worktree": the subagent runs in a fresh
+	// git worktree on a branch of its own, and the worktree is removed
+	// (or its branch kept) when the subagent finishes. Empty means the
+	// subagent shares the working tree of its parent.
+	Isolation string
+
 	// Path is the file the subagent was read from.
 	Path string
 
@@ -84,10 +105,10 @@ type Agent struct {
 // subagent by its name, and it decides by its description. A definition
 // without them is not a subagent.
 //
-// The isolation field is refused. This build does not implement it, and a
-// subagent that asks for a worktree would run in the working tree of its
-// parent instead — which is exactly the trap that a field which is parsed
-// and ignored is.
+// The isolation field accepts "worktree" and refuses any other value. A
+// definition that asks for an isolation this build does not implement would
+// otherwise run in the working tree of its parent — the exact trap that a
+// field which is parsed and ignored is.
 func Parse(path string, data []byte) (Agent, error) {
 	fields, body, err := frontmatter.Parse(string(frontmatter.TrimByteOrderMark(data)))
 	if err != nil {
@@ -101,10 +122,21 @@ func Parse(path string, data []byte) (Agent, error) {
 	if fields["description"] == "" {
 		return Agent{}, fmt.Errorf("agent %s: no description", path)
 	}
-	if isolation := fields["isolation"]; isolation != "" {
+	isolation := fields["isolation"]
+	if isolation != "" && isolation != "worktree" {
 		return Agent{}, fmt.Errorf(
-			"agent %s: the isolation %q is not implemented in this build, so the subagent was skipped",
+			"agent %s: the isolation %q is not supported in this build (want \"worktree\"), so the subagent was skipped",
 			path, isolation)
+	}
+
+	// A memory scope the build does not implement is refused like an
+	// unimplemented isolation: a definition that asks to keep notes and
+	// silently keeps none would mislead the user about what persists.
+	memory := fields["memory"]
+	if memory != "" && memory != "project" {
+		return Agent{}, fmt.Errorf(
+			"agent %s: the memory %q is not supported in this build (want \"project\"), so the subagent was skipped",
+			path, memory)
 	}
 
 	return Agent{
@@ -114,6 +146,9 @@ func Parse(path string, data []byte) (Agent, error) {
 		Tools:           frontmatter.List(fields["tools"]),
 		DisallowedTools: frontmatter.List(fields["disallowed-tools"]),
 		Skills:          frontmatter.List(fields["skills"]),
+		Memory:          memory,
+		Permissions:     fields["permissions"],
+		Isolation:       isolation,
 		Path:            path,
 		Body:            body,
 	}, nil

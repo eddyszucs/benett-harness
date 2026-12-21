@@ -27,7 +27,7 @@ func drainEvents(t *testing.T, m *model, wanted func(tea.Msg) bool) tea.Msg {
 	deadline := time.After(5 * time.Second)
 	for {
 		select {
-		case msg := <-m.msgs:
+		case msg := <-m.sink.ch:
 			m.Update(msg)
 			if wanted(msg) {
 				return msg
@@ -150,7 +150,7 @@ func TestAFailedRunIsReported(t *testing.T) {
 				Loop:  agent.New(agent.Options{Provider: &failingProvider{err: tc.err}}),
 				Model: "stub/model",
 			})
-			m.opts.Loop.SetSink(m.sink)
+			m.loop.SetSink(m.sink)
 
 			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("do something")})
 			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -262,7 +262,7 @@ func TestAFailingToolIsReported(t *testing.T) {
 		}),
 		Model: "stub/model",
 	})
-	m.opts.Loop.SetSink(m.sink)
+	m.loop.SetSink(m.sink)
 
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("use the tool")})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})

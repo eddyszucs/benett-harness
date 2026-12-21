@@ -2,12 +2,14 @@
 //
 // Precedence, highest first:
 //
-//	environment > project config > user config > defaults
+//	flags > environment > project config > profile > user config > defaults
 //
-// The user configuration lives in ~/.benett/config.json and the project
-// configuration in <workdir>/.benett/config.json. Both are outside the
-// checkout's tracked files; the user one additionally holds credentials and
-// is git-ignored by convention.
+// The user configuration lives in ~/.benett/config.json, a selected profile
+// in ~/.benett/profiles/<name>.json and the project configuration in
+// <workdir>/.benett/config.json. All are outside the checkout's tracked
+// files; the user one and the profile one additionally hold credentials and
+// are git-ignored by convention. Profiles live only in the user directory:
+// a project can at most name one, and only when it is trusted.
 package config
 
 import "strings"
@@ -18,11 +20,21 @@ type Config struct {
 	// means the built-in default.
 	Model string `json:"model"`
 
+	// Profile names the configuration profile to layer over the user
+	// configuration. The loader sets it to the name that was actually
+	// selected; a profile file's own profile field is never honored for
+	// chaining.
+	Profile string `json:"profile,omitempty"`
+
 	// Providers maps a routing name to its backend configuration.
 	Providers map[string]ProviderConfig `json:"providers"`
 
 	// Permissions holds the permission settings.
 	Permissions PermissionConfig `json:"permissions"`
+
+	// Sandbox holds the settings of the operating-system sandbox of the
+	// shell tool. It is a second fence inside the permission layer.
+	Sandbox SandboxConfig `json:"sandbox"`
 
 	// Agent holds the agent loop settings.
 	Agent AgentConfig `json:"agent"`
@@ -39,9 +51,131 @@ type Config struct {
 	// Factories holds the settings of the factory playbooks.
 	Factories FactoriesConfig `json:"factories"`
 
+	// Memory holds the settings of the agent's long-term memory.
+	Memory MemoryConfig `json:"memory"`
+
+	// Worktrees holds the settings of the isolated worktrees.
+	Worktrees WorktreesConfig `json:"worktrees"`
+
+	// UI holds the settings of the interactive interface.
+	UI UIConfig `json:"ui"`
+
 	// ProjectWarnings holds project settings that were ignored because the
 	// project is not trusted. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
+}
+
+// UIConfig holds the settings of the interactive interface.
+//
+// The section is additive: a later revision of the interface extends it
+// with its own fields (for example vim mode, the external editor, the
+// status-line script or notifications) without changing what is here.
+type UIConfig struct {
+	// Theme is the name of the palette: a built-in theme or a custom
+	// theme file. Empty means the built-in "default".
+	Theme string `json:"theme,omitempty"`
+
+	// ThemeMode chooses the side of the palette: "auto", "dark" or
+	// "light". Empty means "auto", where the terminal decides.
+	ThemeMode string `json:"theme_mode,omitempty"`
+
+	// ShowThinking turns the display of the model's reasoning blocks on
+	// or off. Nil means unset (off).
+	ShowThinking *bool `json:"show_thinking,omitempty"`
+
+	// VimMode starts the prompt editor in vim mode. Nil means unset
+	// (off). /vim toggles it for the session.
+	VimMode *bool `json:"vim_mode,omitempty"`
+
+	// StatusLine holds the custom status-line script: a command fed the
+	// session data and refreshed on an interval. It is the user's own
+	// script, so it runs with the environment of the session and is
+	// never read from an untrusted project.
+	StatusLine StatusLineConfig `json:"status_line"`
+
+	// Notifications holds the system notification and chime settings.
+	Notifications NotificationsConfig `json:"notifications"`
+}
+
+// StatusLineConfig holds the custom status-line script settings.
+//
+// The command is run in the platform shell with the session data as JSON
+// on its standard input. It is code execution on a timer: the same trust
+// conversation as hooks, which is why a project configuration may never
+// set it.
+type StatusLineConfig struct {
+	// Command is the shell command whose first output line is shown
+	// above the prompt. Empty means no status-line script.
+	Command string `json:"command,omitempty"`
+
+	// IntervalSeconds is how often the command is run. Zero means the
+	// built-in default (5 seconds); a negative value fails the load.
+	IntervalSeconds int `json:"interval_seconds,omitempty"`
+}
+
+// NotificationsConfig holds the system notification and chime settings.
+//
+// Enabled turns notifications on; every event is on by default once
+// notifications are enabled, and each event can be switched off on its
+// own. Sound defaults to on when notifications are enabled. A configured
+// Command replaces the per-platform default notification program and runs
+// in the platform shell with BENNETT_NOTIFY_KIND, BENNETT_NOTIFY_TITLE and
+// BENNETT_NOTIFY_BODY in its environment.
+type NotificationsConfig struct {
+	// Enabled switches notifications on or off. Nil means off.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Sound switches the terminal bell on or off. Nil means on.
+	Sound *bool `json:"sound,omitempty"`
+
+	// Command is a shell command run to deliver a notification. Empty
+	// means the platform default (osascript, notify-send or a PowerShell
+	// toast).
+	Command string `json:"command,omitempty"`
+
+	// OnFinish notifies when a run finishes while the user is not
+	// looking. Nil means on.
+	OnFinish *bool `json:"on_finish,omitempty"`
+
+	// OnApproval notifies when an approval or plan modal is presented.
+	// Nil means on.
+	OnApproval *bool `json:"on_approval,omitempty"`
+
+	// OnError notifies when a run fails. Nil means on.
+	OnError *bool `json:"on_error,omitempty"`
+
+	// OnSubagent notifies when a subagent completes. Nil means on.
+	OnSubagent *bool `json:"on_subagent,omitempty"`
+}
+
+// WorktreesConfig holds the settings of the isolated worktrees.
+//
+// A worktree is a git checkout of the repository on a branch of its own.
+// The include list names the untracked files of the main checkout that are
+// copied into the fresh worktree (an ignored .env, a local config); the
+// hooks customize the creation and the removal.
+type WorktreesConfig struct {
+	// Include are the untracked files and directories of the repository
+	// that are copied into a fresh worktree: an exact relative path, a
+	// directory ("dir/" or "dir"), or a glob. The list is matched against
+	// the untracked files of the main checkout, ignored files included.
+	Include []string `json:"include"`
+
+	// Hooks are the commands around the life of a worktree.
+	Hooks WorktreeHooks `json:"hooks"`
+}
+
+// WorktreeHooks holds the commands that customize a worktree.
+type WorktreeHooks struct {
+	// Create are the commands run after the worktree was checked out and
+	// before the untracked files are copied. A failure aborts the
+	// creation and removes the worktree and its branch.
+	Create []string `json:"create"`
+
+	// Remove are the commands run before a clean worktree is removed. A
+	// failure is reported in the result of the removal, and the removal
+	// proceeds.
+	Remove []string `json:"remove"`
 }
 
 // FactoriesConfig holds the settings of the factory playbooks.
@@ -69,6 +203,22 @@ type FactoriesConfig struct {
 	// SamplePrompts are the prompts of the intent dry run of /factory
 	// check. Empty means the built-in ones.
 	SamplePrompts []string `json:"sample_prompts,omitempty"`
+}
+
+// MemoryConfig holds the settings of the agent's long-term memory.
+//
+// Auto-memory is on by default: the agent keeps a small human-readable
+// notebook per project and loads a bounded index of it into every new
+// session. The notes live in the user directory, never in the repository,
+// and /memory opens, switches off or wipes them.
+type MemoryConfig struct {
+	// Disabled switches the memory off for the session.
+	//
+	// The setting only ever takes power away, so it is merged with OR: a
+	// layer may switch the memory off and no later layer can switch it
+	// back on. A project configuration may therefore switch the memory
+	// off even while the project is not trusted.
+	Disabled bool `json:"disabled"`
 }
 
 // WebConfig holds the settings of the web tools.
@@ -179,6 +329,14 @@ func (p ProviderConfig) RequiresAPIKey() bool {
 type ModelConfig struct {
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int `json:"context_window"`
+
+	// PriceInputPerMTok and PriceOutputPerMTok are the prices of the
+	// model in US dollars per million input and output tokens. A positive
+	// input price declares the pair and always wins over the embedded
+	// catalog, whose prices are reference values only; zero means the
+	// price of the model is unknown.
+	PriceInputPerMTok  float64 `json:"price_input_per_mtok,omitempty"`
+	PriceOutputPerMTok float64 `json:"price_output_per_mtok,omitempty"`
 }
 
 // PermissionConfig holds the permission settings.
@@ -196,6 +354,65 @@ type PermissionConfig struct {
 	// sensitive read paths (credential stores and similar directories).
 	// They are user-only; a project cannot add one.
 	SensitivePathsAllow []string `json:"sensitive_paths_allow,omitempty"`
+
+	// Rules are the global ordered permission rules, in the DSL
+	// "<effect> <toolPattern>[(<scopePattern>)]" (allow, ask, deny;
+	// last match wins). An entry may carry several rules separated by
+	// ";". A layer that sets the list replaces the list of the layer
+	// below it. The list is parsed and validated when the configuration
+	// is loaded; malformed rules fail the load loudly, and the rules of
+	// an untrusted project are ignored until the project is trusted.
+	Rules []string `json:"rules"`
+
+	// AutoReview holds the "approve for me" settings: a reviewer agent
+	// that applies a written security policy to the mode-default prompts
+	// and answers allow, deny or ask on the user's behalf.
+	AutoReview AutoReviewConfig `json:"auto_review"`
+}
+
+// SandboxConfig holds the settings of the operating-system sandbox of the
+// shell tool.
+//
+// The section is a user setting: a project configuration cannot set it
+// before the project is trusted, because a level or a writable directory
+// from the repository could only widen the fence or break it.
+type SandboxConfig struct {
+	// Level is one of read-only, workspace-write or full. Empty means the
+	// default, workspace-write. "full" is the explicit escape hatch.
+	Level string `json:"level,omitempty"`
+
+	// Network allows outbound network access while the command runs in the
+	// sandbox. Nil means unset (off): the network is fenced by default.
+	Network *bool `json:"network,omitempty"`
+
+	// Writable are extra directories that may be written at the
+	// workspace-write level, beyond the working directory, the temp
+	// directory and GOCACHE. A relative path is resolved against the
+	// working directory.
+	Writable []string `json:"writable,omitempty"`
+}
+
+// AutoReviewConfig holds the "approve for me" auto-review settings.
+//
+// Enabled is a pointer on purpose: the zero value of the struct has to mean
+// "unset", not "false". Auto-review is off by default, so a plain bool could
+// not tell a lower layer that switched it on from a higher layer that simply
+// said nothing. With a pointer, nil means unset (off) and a non-nil value
+// wins in the merge — a layer can switch the feature on and a later layer
+// can switch it off again.
+type AutoReviewConfig struct {
+	// Enabled switches auto-review on or off. Nil means unset and off.
+	Enabled *bool `json:"enabled"`
+
+	// ReviewerModel is the model the reviewer answers with, as
+	// "provider/model" or a bare model name of the session's provider.
+	// Empty means the session model.
+	ReviewerModel string `json:"reviewer_model,omitempty"`
+
+	// Categories maps a category (shell, write, mcp, web, external,
+	// other) to its policy: allow, deny, ask or review. A category that
+	// is not named defaults to review.
+	Categories map[string]string `json:"categories,omitempty"`
 }
 
 // AgentConfig holds the agent loop settings.
@@ -315,6 +532,7 @@ func Default() Config {
 			},
 		},
 		Permissions: PermissionConfig{Mode: "default"},
+		Sandbox:     SandboxConfig{Level: "workspace-write"},
 		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
 		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
 		Web: WebConfig{
@@ -363,6 +581,9 @@ func (c Config) merge(other Config, from fileScope) Config {
 	if other.Model != "" {
 		out.Model = other.Model
 	}
+	if other.Profile != "" {
+		out.Profile = other.Profile
+	}
 	if other.Permissions.Mode != "" {
 		out.Permissions.Mode = other.Permissions.Mode
 	}
@@ -371,6 +592,46 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if len(other.Permissions.SensitivePathsAllow) > 0 {
 		out.Permissions.SensitivePathsAllow = append([]string(nil), other.Permissions.SensitivePathsAllow...)
+	}
+	if len(other.Permissions.Rules) > 0 {
+		// The rules of a higher layer replace the list of a lower layer:
+		// like the list of switched-off plugins, a merge would make the
+		// order of the two lists depend on which layer spoke last.
+		out.Permissions.Rules = append([]string(nil), other.Permissions.Rules...)
+	}
+	if other.Permissions.AutoReview.Enabled != nil {
+		// The pointer is what lets an overlay switch auto-review on as
+		// well as off; a nil value leaves the lower layer's choice.
+		enabled := *other.Permissions.AutoReview.Enabled
+		out.Permissions.AutoReview.Enabled = &enabled
+	}
+	if other.Permissions.AutoReview.ReviewerModel != "" {
+		out.Permissions.AutoReview.ReviewerModel = other.Permissions.AutoReview.ReviewerModel
+	}
+	if len(other.Permissions.AutoReview.Categories) > 0 {
+		// The categories merge per key, like the provider map: a layer
+		// that names one category must not erase the others.
+		merged := make(map[string]string,
+			len(out.Permissions.AutoReview.Categories)+len(other.Permissions.AutoReview.Categories))
+		for category, policy := range out.Permissions.AutoReview.Categories {
+			merged[category] = policy
+		}
+		for category, policy := range other.Permissions.AutoReview.Categories {
+			merged[category] = policy
+		}
+		out.Permissions.AutoReview.Categories = merged
+	}
+	if other.Sandbox.Level != "" {
+		out.Sandbox.Level = other.Sandbox.Level
+	}
+	if other.Sandbox.Network != nil {
+		// The pointer lets a layer switch the network off as well as on;
+		// a nil value leaves the lower layer's choice.
+		network := *other.Sandbox.Network
+		out.Sandbox.Network = &network
+	}
+	if len(other.Sandbox.Writable) > 0 {
+		out.Sandbox.Writable = append([]string(nil), other.Sandbox.Writable...)
 	}
 	if other.Agent.MaxTurns != 0 {
 		out.Agent.MaxTurns = other.Agent.MaxTurns
@@ -432,6 +693,12 @@ func (c Config) merge(other Config, from fileScope) Config {
 		// off is honored without asking.
 		out.Factories.Disabled = true
 	}
+	if other.Memory.Disabled {
+		// The memory is on by default, and a layer that switches it off
+		// keeps it off: whichever layer said "disabled" wins, so a
+		// project can never re-enable a memory the user switched off.
+		out.Memory.Disabled = true
+	}
 	if other.Factories.MaxBlockTokens != 0 {
 		out.Factories.MaxBlockTokens = other.Factories.MaxBlockTokens
 	}
@@ -443,6 +710,66 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if len(other.Factories.SamplePrompts) > 0 {
 		out.Factories.SamplePrompts = append([]string(nil), other.Factories.SamplePrompts...)
+	}
+
+	if len(other.Worktrees.Include) > 0 {
+		out.Worktrees.Include = append([]string(nil), other.Worktrees.Include...)
+	}
+	if len(other.Worktrees.Hooks.Create) > 0 {
+		out.Worktrees.Hooks.Create = append([]string(nil), other.Worktrees.Hooks.Create...)
+	}
+	if len(other.Worktrees.Hooks.Remove) > 0 {
+		out.Worktrees.Hooks.Remove = append([]string(nil), other.Worktrees.Hooks.Remove...)
+	}
+
+	if other.UI.Theme != "" {
+		out.UI.Theme = other.UI.Theme
+	}
+	if other.UI.ThemeMode != "" {
+		out.UI.ThemeMode = other.UI.ThemeMode
+	}
+	if other.UI.ShowThinking != nil {
+		// The pointer is what lets an overlay switch thinking display on
+		// as well as off; a nil value leaves the lower layer's choice.
+		showThinking := *other.UI.ShowThinking
+		out.UI.ShowThinking = &showThinking
+	}
+	if other.UI.VimMode != nil {
+		vimMode := *other.UI.VimMode
+		out.UI.VimMode = &vimMode
+	}
+	if other.UI.StatusLine.Command != "" {
+		out.UI.StatusLine.Command = other.UI.StatusLine.Command
+	}
+	if other.UI.StatusLine.IntervalSeconds != 0 {
+		out.UI.StatusLine.IntervalSeconds = other.UI.StatusLine.IntervalSeconds
+	}
+	if other.UI.Notifications.Enabled != nil {
+		enabled := *other.UI.Notifications.Enabled
+		out.UI.Notifications.Enabled = &enabled
+	}
+	if other.UI.Notifications.Sound != nil {
+		sound := *other.UI.Notifications.Sound
+		out.UI.Notifications.Sound = &sound
+	}
+	if other.UI.Notifications.Command != "" {
+		out.UI.Notifications.Command = other.UI.Notifications.Command
+	}
+	if other.UI.Notifications.OnFinish != nil {
+		onFinish := *other.UI.Notifications.OnFinish
+		out.UI.Notifications.OnFinish = &onFinish
+	}
+	if other.UI.Notifications.OnApproval != nil {
+		onApproval := *other.UI.Notifications.OnApproval
+		out.UI.Notifications.OnApproval = &onApproval
+	}
+	if other.UI.Notifications.OnError != nil {
+		onError := *other.UI.Notifications.OnError
+		out.UI.Notifications.OnError = &onError
+	}
+	if other.UI.Notifications.OnSubagent != nil {
+		onSubagent := *other.UI.Notifications.OnSubagent
+		out.UI.Notifications.OnSubagent = &onSubagent
 	}
 
 	// The two lists of the plugins that are switched off keep their scope.
@@ -505,8 +832,16 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 		}
 		for name, mc := range other.Models {
 			existing, ok := out.Models[name]
-			if ok && mc.ContextWindow == 0 {
-				mc.ContextWindow = existing.ContextWindow
+			if ok {
+				if mc.ContextWindow == 0 {
+					mc.ContextWindow = existing.ContextWindow
+				}
+				if mc.PriceInputPerMTok <= 0 {
+					mc.PriceInputPerMTok = existing.PriceInputPerMTok
+				}
+				if mc.PriceOutputPerMTok <= 0 {
+					mc.PriceOutputPerMTok = existing.PriceOutputPerMTok
+				}
 			}
 			out.Models[name] = mc
 		}

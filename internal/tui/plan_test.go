@@ -101,6 +101,63 @@ func TestAStalePlanRequestIsRefused(t *testing.T) {
 	}
 }
 
+// A background agent of an idle tab is live work for a plan request too.
+func TestBackgroundAgentPlanShowsOnAnIdleTab(t *testing.T) {
+	m := newTestModel(t)
+	m.agentsFn = func() []AgentView {
+		return []AgentView{{ID: "agent-1", Agent: "planner", State: agentStateWorking}}
+	}
+
+	respond := make(chan bool, 1)
+	m.Update(planRequestMsg{plan: "1. one\n2. two", respond: respond})
+
+	if m.plan == nil {
+		t.Fatal("the plan modal did not open for a background agent")
+	}
+	select {
+	case approved := <-respond:
+		t.Fatalf("the waiting agent was answered before the user decided: %v", approved)
+	default:
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m.plan != nil {
+		t.Fatal("the plan modal stayed open")
+	}
+	select {
+	case approved := <-respond:
+		if !approved {
+			t.Fatal("the plan was refused")
+		}
+	default:
+		t.Fatal("the waiting agent did not receive an answer")
+	}
+}
+
+// A finished background agent is not live work: a plan question with no
+// run and no working child is still refused as stale.
+func TestPlanRequestWithOnlyFinishedAgentsIsRefused(t *testing.T) {
+	m := newTestModel(t)
+	m.agentsFn = func() []AgentView {
+		return []AgentView{{ID: "agent-1", Agent: "planner", State: agentStateDone, Result: "ok"}}
+	}
+
+	respond := make(chan bool, 1)
+	m.Update(planRequestMsg{plan: "the plan", respond: respond})
+
+	if m.plan != nil {
+		t.Fatal("the plan modal opened for a question with no live work")
+	}
+	select {
+	case approved := <-respond:
+		if approved {
+			t.Fatal("the stale question was approved")
+		}
+	default:
+		t.Fatal("the stale question was not answered")
+	}
+}
+
 // The escape key refuses the plan, and it does not quit the session: the
 // user refuses one plan, not the whole session.
 func TestTheEscapeKeyRefusesThePlanWithoutQuitting(t *testing.T) {

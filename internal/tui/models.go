@@ -1,0 +1,928 @@
+// The modals for providers, models and reasoning effort.
+//
+// /connect saves the API key of a provider to the user configuration, pasted
+// once into a masked input: the key is never shown, logged or written to the
+// project configuration. /models and /model switch the model of a session
+// mid-session, and /effort sets the reasoning effort level. The conversation
+// continues: only the brain changes.
+
+package tui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/skills"
+)
+
+// ModelInfo is one model of the session for the /models picker.
+type ModelInfo struct {
+	// Qualified is the model id including its provider, "provider/model".
+	Qualified string
+	// Provider is the routing name of the provider that serves the model.
+	Provider string
+	// Model is the bare model id sent to the provider.
+	Model string
+	// Window is the context window of the model in tokens.
+	Window int
+	// Configured reports whether the provider is in the running registry.
+	// A catalog entry of a provider that is not configured is listed but
+	// cannot be switched to until the provider is connected and benett
+	// restarts.
+	Configured bool
+	// Source says where the entry comes from: "config" or "catalog".
+	Source string
+	// Current marks the model the session is using now.
+	Current bool
+}
+
+// ProviderInfo is one provider of the /connect picker.
+type ProviderInfo struct {
+	// Name is the routing name of the provider.
+	Name string
+	// Label is the human-readable name, or "custom" for a provider that is
+	// declared in the configuration and not in the catalog.
+	Label string
+	// BaseURL is the configured or default API root.
+	BaseURL string
+	// APIType is the wire format of the provider.
+	APIType string
+	// KeyEnv is the environment variable that may hold the key.
+	KeyEnv string
+	// EnvSet reports whether KeyEnv is set in the environment. It is a
+	// presence flag only: the value is never read into the interface.
+	EnvSet bool
+	// KeyInConfig reports whether the user configuration holds a key for
+	// the provider. It is a presence flag only.
+	KeyInConfig bool
+	// Configured reports whether the provider is in the running registry.
+	Configured bool
+	// Custom marks a configuration-declared provider that is not in the
+	// catalog.
+	Custom bool
+}
+
+// modelsState is what the modal of the model picker shows.
+type modelsState struct {
+	entries   []ModelInfo
+	selected  int
+	scroll    int
+	status    string
+	statusErr bool
+}
+
+// selectedEntry returns the highlighted model.
+func (s *modelsState) selectedEntry() (ModelInfo, bool) {
+	if s.selected < 0 || s.selected >= len(s.entries) {
+		return ModelInfo{}, false
+	}
+	return s.entries[s.selected], true
+}
+
+// move moves the selection by delta entries.
+func (s *modelsState) move(delta int) {
+	if len(s.entries) == 0 {
+		return
+	}
+	s.selected += delta
+	if s.selected >= len(s.entries) {
+		s.selected = len(s.entries) - 1
+	}
+	if s.selected < 0 {
+		s.selected = 0
+	}
+}
+
+// setStatus records the result of an action.
+func (s *modelsState) setStatus(text string, isErr bool) {
+	s.status = text
+	s.statusErr = isErr
+}
+
+// effortState is what the modal of the effort picker shows.
+type effortState struct {
+	choices   []string
+	selected  int
+	status    string
+	statusErr bool
+}
+
+// setStatus records the result of an action.
+func (s *effortState) setStatus(text string, isErr bool) {
+	s.status = text
+	s.statusErr = isErr
+}
+
+// effortChoices are the levels of the effort picker, in order. "off" maps
+// to the empty level.
+var effortChoices = []string{"off", "low", "medium", "high"}
+
+// connectState is what the modal of the provider picker shows.
+type connectState struct {
+	providers []ProviderInfo
+	selected  int
+	scroll    int
+
+	// entering says the modal is reading the key of the selected provider
+	// in the masked input.
+	entering bool
+	target   ProviderInfo
+	key      []rune
+
+	status    string
+	statusErr bool
+}
+
+// setStatus records the result of an action.
+func (s *connectState) setStatus(text string, isErr bool) {
+	s.status = text
+	s.statusErr = isErr
+}
+
+// move moves the selection by delta entries.
+func (s *connectState) move(delta int) {
+	if len(s.providers) == 0 {
+		return
+	}
+	s.selected += delta
+	if s.selected >= len(s.providers) {
+		s.selected = len(s.providers) - 1
+	}
+	if s.selected < 0 {
+		s.selected = 0
+	}
+}
+
+// maskedKey renders the typed key as one bullet per rune. The key itself
+// never reaches the screen.
+func (s *connectState) maskedKey() string {
+	if len(s.key) == 0 {
+		return ""
+	}
+	return strings.Repeat("•", len(s.key))
+}
+
+// parseNamedCommand reports whether a prompt is a command with a name and
+// returns its arguments.
+func parseNamedCommand(text, name string) (args string, ok bool) {
+	got, args, ok := skills.ParseCommand(text)
+	return args, ok && got == name
+}
+
+// parseModelsCommand reports whether a prompt is the /models command.
+func parseModelsCommand(text string) bool {
+	name, _, ok := skills.ParseCommand(text)
+	return ok && name == "models"
+}
+
+// parseModelCommand reports whether a prompt is the /model command and
+// returns its argument.
+func parseModelCommand(text string) (string, bool) {
+	return parseNamedCommand(text, "model")
+}
+
+// parseEffortCommand reports whether a prompt is the /effort command and
+// returns its argument.
+func parseEffortCommand(text string) (string, bool) {
+	return parseNamedCommand(text, "effort")
+}
+
+// parseConnectCommand reports whether a prompt is the /connect command.
+func parseConnectCommand(text string) bool {
+	name, _, ok := skills.ParseCommand(text)
+	return ok && name == "connect"
+}
+
+// openModels opens the model picker for the active session.
+//
+// Switching the model touches the loop and the provider calls of the
+// session, so it is refused while a request is running, the same guard as
+// the other session commands.
+func (m *model) openModels() (tea.Model, tea.Cmd) {
+	if m.running {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	if m.opts.ModelList == nil {
+		m.conv.addNote("the model picker is not available in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	entries := m.opts.ModelList()
+	if len(entries) == 0 {
+		m.conv.addNote("no models are available: configure a provider with /connect")
+		m.scroll = 0
+		return m, nil
+	}
+
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+
+	state := &modelsState{entries: entries}
+	for i, entry := range entries {
+		if entry.Current {
+			state.selected = i
+			break
+		}
+	}
+	m.models = state
+	m.input.blur()
+	return m, nil
+}
+
+// handleModelsKey handles the keys of the model picker.
+func (m *model) handleModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	state := m.models
+	if state == nil {
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "esc":
+		m.models = nil
+		return m, m.input.focus()
+	case "ctrl+c":
+		m.stop()
+		return m, tea.Quit
+	case "up":
+		state.move(-1)
+		return m, nil
+	case "down":
+		state.move(1)
+		return m, nil
+	case "pgup":
+		state.move(-m.pickerRows())
+		return m, nil
+	case "pgdown":
+		state.move(m.pickerRows())
+		return m, nil
+	case "enter":
+		entry, ok := state.selectedEntry()
+		if !ok {
+			return m, nil
+		}
+		if !entry.Configured {
+			state.setStatus(fmt.Sprintf(
+				"%s is not configured in this session — run /connect first, then restart benett", entry.Provider), true)
+			return m, nil
+		}
+		if m.opts.SetModel == nil {
+			state.setStatus("cannot switch the model in this session", true)
+			return m, nil
+		}
+		_, window, err := m.opts.SetModel(entry.Qualified)
+		if err != nil {
+			state.setStatus(fmt.Sprintf("switch failed: %v", err), true)
+			return m, nil
+		}
+		m.models = nil
+		m.noteModelSwitched(entry, window)
+		return m, m.input.focus()
+	default:
+		return m, nil
+	}
+}
+
+// switchModelDirect handles /model <name>: it resolves the name against the
+// models of the session and switches to the one it names.
+func (m *model) switchModelDirect(name string) (tea.Model, tea.Cmd) {
+	if m.running {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+	if m.opts.ModelList == nil {
+		m.conv.addNote("the model picker is not available in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	entries := m.opts.ModelList()
+	entry, err := resolveModelName(entries, name)
+	if err != nil {
+		m.conv.addNote(err.Error())
+		m.scroll = 0
+		return m, nil
+	}
+	if !entry.Configured {
+		m.conv.addNote(fmt.Sprintf(
+			"%s is not configured in this session — run /connect first, then restart benett", entry.Provider))
+		m.scroll = 0
+		return m, nil
+	}
+	if m.opts.SetModel == nil {
+		m.conv.addNote("cannot switch the model in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	if _, window, err := m.opts.SetModel(entry.Qualified); err != nil {
+		m.conv.addNote(fmt.Sprintf("model switch failed: %v", err))
+		m.scroll = 0
+		return m, nil
+	} else {
+		m.noteModelSwitched(entry, window)
+	}
+	return m, nil
+}
+
+// resolveModelName resolves a name typed after /model against the models of
+// the session: an exact qualified id wins, then a bare model id when it
+// names exactly one model. An ambiguous or unknown name is an error that
+// says so.
+func resolveModelName(entries []ModelInfo, name string) (ModelInfo, error) {
+	name = strings.TrimSpace(name)
+	for _, entry := range entries {
+		if entry.Qualified == name {
+			return entry, nil
+		}
+	}
+	var matches []ModelInfo
+	for _, entry := range entries {
+		if entry.Model == name {
+			matches = append(matches, entry)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return ModelInfo{}, fmt.Errorf("unknown model %q: run /models to see the models of this session", name)
+	default:
+		qualified := make([]string, 0, len(matches))
+		for _, match := range matches {
+			qualified = append(qualified, match.Qualified)
+		}
+		return ModelInfo{}, fmt.Errorf("model %q is ambiguous: it matches %s", name, strings.Join(qualified, ", "))
+	}
+}
+
+// noteModelSwitched updates the tab and shows the result of a switch.
+func (m *model) noteModelSwitched(entry ModelInfo, window int) {
+	m.model = entry.Qualified
+	if window > 0 {
+		m.contextWindow = window
+	} else if entry.Window > 0 {
+		m.contextWindow = entry.Window
+	}
+	m.conv.addNote(fmt.Sprintf("model switched to %s (context %s)",
+		entry.Qualified, formatModelWindow(m.contextWindow)))
+	if effort := m.effort(); effort != "" && !provider.SupportsEffort(entry.Model) {
+		m.conv.addNote(fmt.Sprintf(
+			"effort %s is not supported by %s: the setting is kept but not sent", effort, entry.Model))
+	}
+	m.scroll = 0
+}
+
+// openEffort opens the effort picker.
+func (m *model) openEffort() (tea.Model, tea.Cmd) {
+	if m.running {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	if m.opts.SetEffort == nil {
+		m.conv.addNote("effort is not available in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+
+	state := &effortState{choices: append([]string(nil), effortChoices...)}
+	current := m.effort()
+	if current == "" {
+		current = "off"
+	}
+	for i, choice := range state.choices {
+		if choice == current {
+			state.selected = i
+			break
+		}
+	}
+	m.effortPicker = state
+	m.input.blur()
+	return m, nil
+}
+
+// handleEffortKey handles the keys of the effort picker.
+func (m *model) handleEffortKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	state := m.effortPicker
+	if state == nil {
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "esc":
+		m.effortPicker = nil
+		return m, m.input.focus()
+	case "ctrl+c":
+		m.stop()
+		return m, tea.Quit
+	case "up":
+		if state.selected > 0 {
+			state.selected--
+		}
+		return m, nil
+	case "down":
+		if state.selected < len(state.choices)-1 {
+			state.selected++
+		}
+		return m, nil
+	case "enter":
+		if state.selected < 0 || state.selected >= len(state.choices) {
+			return m, nil
+		}
+		choice := state.choices[state.selected]
+		if err := m.applyEffort(choice); err != nil {
+			state.setStatus(fmt.Sprintf("effort failed: %v", err), true)
+			return m, nil
+		}
+		m.effortPicker = nil
+		return m, m.input.focus()
+	default:
+		return m, nil
+	}
+}
+
+// setEffortDirect handles /effort <level>.
+func (m *model) setEffortDirect(level string) (tea.Model, tea.Cmd) {
+	if m.running {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	switch normalized {
+	case "", "off", "low", "medium", "high":
+	default:
+		m.conv.addNote("usage: /effort [off|low|medium|high]")
+		m.scroll = 0
+		return m, nil
+	}
+	if err := m.applyEffort(normalized); err != nil {
+		m.conv.addNote(fmt.Sprintf("effort failed: %v", err))
+		m.scroll = 0
+	}
+	return m, nil
+}
+
+// applyEffort sets the effort level through the session and notes the
+// result: whether the current model family supports it.
+func (m *model) applyEffort(level string) error {
+	if m.opts.SetEffort == nil {
+		return fmt.Errorf("effort is not available in this session")
+	}
+	supported, err := m.opts.SetEffort(level)
+	if err != nil {
+		return err
+	}
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	if normalized == "off" {
+		normalized = ""
+	}
+	m.conv.addNote(effortNote(normalized, supported, m.modelLabel()))
+	m.scroll = 0
+	return nil
+}
+
+// effortNote is the remark shown after an effort change.
+func effortNote(level string, supported bool, model string) string {
+	if level == "" {
+		return "effort off"
+	}
+	if supported {
+		return fmt.Sprintf("effort set to %s (supported by %s)", level, model)
+	}
+	return fmt.Sprintf("effort set to %s — not supported by %s: the setting is kept but not sent", level, model)
+}
+
+// modelLabel returns the label of the model for the notes.
+func (m *model) modelLabel() string {
+	if label := stripControlSequences(m.model); label != "" {
+		return label
+	}
+	return "the current model"
+}
+
+// effort returns the reasoning effort level of the session: empty when off.
+func (m *model) effort() string {
+	if m.effortFn == nil {
+		return ""
+	}
+	return m.effortFn()
+}
+
+// openConnect opens the provider picker.
+func (m *model) openConnect() (tea.Model, tea.Cmd) {
+	if m.opts.Connect == nil {
+		m.conv.addNote("connect is not available in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	providers := m.providerInfos()
+	if len(providers) == 0 {
+		m.conv.addNote("no providers are available")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+
+	m.connect = &connectState{providers: providers}
+	m.input.blur()
+	return m, nil
+}
+
+// providerInfos returns the providers of the connect picker: the ones of the
+// session when the composition root provides them, the embedded catalog
+// otherwise.
+func (m *model) providerInfos() []ProviderInfo {
+	if m.providersFn != nil {
+		return m.providersFn()
+	}
+	list := make([]ProviderInfo, 0, len(provider.CatalogProviders))
+	for _, cp := range provider.CatalogProviders {
+		list = append(list, ProviderInfo{
+			Name:    cp.Name,
+			Label:   cp.Label,
+			BaseURL: cp.BaseURL,
+			APIType: cp.APIType,
+			KeyEnv:  cp.KeyEnv,
+			EnvSet:  cp.KeyEnv != "" && os.Getenv(cp.KeyEnv) != "",
+		})
+	}
+	return list
+}
+
+// handleConnectKey handles the keys of the connect picker and of the masked
+// key input.
+func (m *model) handleConnectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	state := m.connect
+	if state == nil {
+		return m, nil
+	}
+
+	if state.entering {
+		return m.handleConnectKeyInput(state, msg)
+	}
+
+	switch msg.String() {
+	case "esc":
+		m.connect = nil
+		return m, m.input.focus()
+	case "ctrl+c":
+		m.stop()
+		return m, tea.Quit
+	case "up":
+		state.move(-1)
+		return m, nil
+	case "down":
+		state.move(1)
+		return m, nil
+	case "pgup":
+		state.move(-m.pickerRows())
+		return m, nil
+	case "pgdown":
+		state.move(m.pickerRows())
+		return m, nil
+	case "enter":
+		if state.selected < 0 || state.selected >= len(state.providers) {
+			return m, nil
+		}
+		state.target = state.providers[state.selected]
+		state.entering = true
+		state.key = nil
+		state.status = ""
+		state.statusErr = false
+		return m, nil
+	default:
+		return m, nil
+	}
+}
+
+// handleConnectKeyInput handles the masked input of a provider's key.
+func (m *model) handleConnectKeyInput(state *connectState, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.connect = nil
+		state.key = nil
+		return m, m.input.focus()
+	case "ctrl+c":
+		state.key = nil
+		m.stop()
+		return m, tea.Quit
+	case "enter":
+		key := strings.TrimSpace(string(state.key))
+		if key == "" {
+			state.setStatus("a key is required", true)
+			return m, nil
+		}
+		if m.opts.Connect == nil {
+			state.setStatus("cannot save a key in this session", true)
+			return m, nil
+		}
+		if err := m.opts.Connect(state.target.Name, key); err != nil {
+			// The key must never reach the screen: an error that echoes it
+			// is scrubbed before it is shown.
+			text := strings.ReplaceAll(err.Error(), key, "[redacted]")
+			state.setStatus("could not save the key: "+text, true)
+			return m, nil
+		}
+		name := state.target.Name
+		state.key = nil
+		m.connect = nil
+		m.conv.addNote(fmt.Sprintf("saved to user config — restart benett to use %s", name))
+		m.scroll = 0
+		return m, m.input.focus()
+	case "backspace", "ctrl+h":
+		if len(state.key) > 0 {
+			state.key = state.key[:len(state.key)-1]
+		}
+		return m, nil
+	case "ctrl+u":
+		state.key = nil
+		return m, nil
+	default:
+		if msg.Type == tea.KeyRunes {
+			state.key = append(state.key, msg.Runes...)
+			return m, nil
+		}
+		if msg.String() == " " {
+			state.key = append(state.key, ' ')
+			return m, nil
+		}
+		return m, nil
+	}
+}
+
+// pickerRows is how many choice rows a picker modal shows at once.
+func (m *model) pickerRows() int {
+	rows := m.availableHeight() - 11
+	if rows < 1 {
+		rows = 1
+	}
+	return rows
+}
+
+// adjustPickerScroll moves the window so the selection stays visible.
+func adjustPickerScroll(selected, scroll, rows, total int) int {
+	if selected < scroll {
+		scroll = selected
+	}
+	if selected >= scroll+rows {
+		scroll = selected - rows + 1
+	}
+	if maxScroll := total - rows; scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	return scroll
+}
+
+// formatModelWindow renders a context window for the picker.
+func formatModelWindow(tokens int) string {
+	if tokens <= 0 {
+		return "?"
+	}
+	return formatContextWindow(tokens)
+}
+
+// modelsBox renders the modal of the model picker.
+func (m *model) modelsBox(width int) []string {
+	state := m.models
+	if state == nil {
+		return nil
+	}
+	contentWidth := width - 6
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+
+	content := []string{m.theme.boxTitle.Render("Models")}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"switch mid-session; the conversation continues", contentWidth)))
+	content = append(content, "")
+
+	rows := m.pickerRows()
+	scroll := adjustPickerScroll(state.selected, state.scroll, rows, len(state.entries))
+	state.scroll = scroll
+	end := scroll + rows
+	if end > len(state.entries) {
+		end = len(state.entries)
+	}
+	for i := scroll; i < end; i++ {
+		content = append(content, m.modelsRow(i, state.entries[i], contentWidth))
+	}
+
+	content = append(content, "")
+	if state.status != "" {
+		style := m.theme.success
+		if state.statusErr {
+			style = m.theme.errText
+		}
+		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+	}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"[enter] switch  [up/down] choose  [esc] close", contentWidth)))
+	return boxLines(m.theme.box, content, width)
+}
+
+// modelsRow renders one model of the picker as one visual line.
+func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
+	marker := "  "
+	if index == m.models.selected {
+		marker = "> "
+	}
+	label := entry.Qualified
+	if entry.Current {
+		label += " (current)"
+	}
+	source := entry.Source
+	if source == "" {
+		source = "config"
+	}
+	suffix := ""
+	if !entry.Configured {
+		suffix = "  not configured — run /connect"
+	}
+	row := truncateEnd(fmt.Sprintf("%s%s  [%s %s]%s",
+		marker, label, source, formatModelWindow(entry.Window), suffix), width)
+	if index == m.models.selected {
+		return m.theme.accent.Render(row)
+	}
+	if !entry.Configured {
+		return m.theme.dim.Render(row)
+	}
+	return row
+}
+
+// effortBox renders the modal of the effort picker.
+func (m *model) effortBox(width int) []string {
+	state := m.effortPicker
+	if state == nil {
+		return nil
+	}
+	contentWidth := width - 6
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+
+	content := []string{m.theme.boxTitle.Render("Reasoning effort")}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"applies only where the model family supports it", contentWidth)))
+	content = append(content, "")
+
+	current := m.effort()
+	if current == "" {
+		current = "off"
+	}
+	for i, choice := range state.choices {
+		marker := "  "
+		if i == state.selected {
+			marker = "> "
+		}
+		label := choice
+		if choice == current {
+			label += " (current)"
+		}
+		row := truncateEnd(marker+label, contentWidth)
+		if i == state.selected {
+			content = append(content, m.theme.accent.Render(row))
+		} else {
+			content = append(content, row)
+		}
+	}
+
+	content = append(content, "")
+	if state.status != "" {
+		style := m.theme.success
+		if state.statusErr {
+			style = m.theme.errText
+		}
+		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+	}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"[enter] set  [up/down] choose  [esc] close", contentWidth)))
+	return boxLines(m.theme.box, content, width)
+}
+
+// connectBox renders the modal of the provider picker and of the masked key
+// input. The key is never part of the content.
+func (m *model) connectBox(width int) []string {
+	state := m.connect
+	if state == nil {
+		return nil
+	}
+	contentWidth := width - 6
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+	return boxLines(m.theme.box, m.connectContent(state, contentWidth), width)
+}
+
+// connectContent builds the lines of the connect modal.
+func (m *model) connectContent(state *connectState, contentWidth int) []string {
+	if state.entering {
+		target := state.target
+		content := []string{m.theme.boxTitle.Render("Connect " + target.Name)}
+		content = append(content, m.theme.dim.Render(truncateEnd(
+			"paste the API key; it is saved to the user config only, never shown", contentWidth)))
+		content = append(content, "")
+		auth := connectAuthLabel(target)
+		content = append(content, truncateEnd(
+			fmt.Sprintf("%s  %s  %s", target.Name, target.BaseURL, auth), contentWidth))
+		keyLine := "key: " + state.maskedKey()
+		if len(state.key) == 0 {
+			keyLine = "key: (empty)"
+		}
+		content = append(content, truncateEnd(keyLine, contentWidth))
+		content = append(content, "")
+		if state.status != "" {
+			style := m.theme.success
+			if state.statusErr {
+				style = m.theme.errText
+			}
+			content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+		}
+		content = append(content, m.theme.dim.Render(truncateEnd(
+			"[enter] save  [backspace] edit  [esc] cancel", contentWidth)))
+		return content
+	}
+
+	content := []string{m.theme.boxTitle.Render("Connect a provider")}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"the key is saved to the user config outside the project; restart benett to use it", contentWidth)))
+	content = append(content, "")
+
+	rows := m.pickerRows()
+	scroll := adjustPickerScroll(state.selected, state.scroll, rows, len(state.providers))
+	state.scroll = scroll
+	end := scroll + rows
+	if end > len(state.providers) {
+		end = len(state.providers)
+	}
+	for i := scroll; i < end; i++ {
+		content = append(content, m.connectRow(i, state.providers[i], contentWidth))
+	}
+
+	content = append(content, "")
+	if state.status != "" {
+		style := m.theme.success
+		if state.statusErr {
+			style = m.theme.errText
+		}
+		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+	}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"[enter] paste a key  [up/down] choose  [esc] close", contentWidth)))
+	return content
+}
+
+// connectAuthLabel describes the auth state of a provider without ever
+// showing a credential value.
+func connectAuthLabel(p ProviderInfo) string {
+	switch {
+	case p.KeyInConfig:
+		return "key in config"
+	case p.KeyEnv != "" && p.EnvSet:
+		return "env " + p.KeyEnv + " set"
+	case p.KeyEnv != "":
+		return "env " + p.KeyEnv + " missing"
+	default:
+		return "no key required"
+	}
+}
+
+// connectRow renders one provider of the connect picker.
+func (m *model) connectRow(index int, p ProviderInfo, width int) string {
+	marker := "  "
+	if index == m.connect.selected {
+		marker = "> "
+	}
+	name := p.Name
+	if p.Custom {
+		name += " (custom)"
+	}
+	state := "not configured"
+	if p.Configured {
+		state = "configured"
+	}
+	row := truncateEnd(fmt.Sprintf("%s%s  %s  %s  %s",
+		marker, name, truncateEnd(p.BaseURL, 28), connectAuthLabel(p), state), width)
+	if index == m.connect.selected {
+		return m.theme.accent.Render(row)
+	}
+	if !p.Configured && !p.EnvSet && !p.KeyInConfig {
+		return m.theme.dim.Render(row)
+	}
+	return row
+}

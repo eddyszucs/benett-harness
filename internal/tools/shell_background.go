@@ -132,6 +132,9 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	t.mu.Unlock()
 
 	cmd := shell.Command(command)
+	if t.workDir != "" {
+		cmd.Dir = t.workDir
+	}
 	cmd.Env = env.Safe(t.envAllow, t.envValues)
 	job := &backgroundJob{cmd: cmd, done: make(chan struct{})}
 
@@ -139,8 +142,19 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 
+	if t.sandbox != nil {
+		if err := t.sandbox.Wrap(cmd); err != nil {
+			return nil, fmt.Errorf("shell: sandbox: %w", err)
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		if t.sandbox != nil {
+			t.sandbox.Release(cmd)
+		}
 		return nil, fmt.Errorf("shell: start %q: %w", command, err)
+	}
+	if t.sandbox != nil {
+		t.sandbox.Release(cmd)
 	}
 
 	go func() {

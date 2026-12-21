@@ -28,6 +28,7 @@ func appTestEnv(t *testing.T) (home string, work string) {
 	// The environment overrides would otherwise decide the model, the
 	// permission mode and the API key of the test session.
 	t.Setenv("BENNETT_MODEL", "")
+	t.Setenv("BENNETT_PROFILE", "")
 	t.Setenv("BENNETT_PERMISSION_MODE", "")
 	t.Setenv("BENNETT_MAX_TURNS", "")
 	t.Setenv("BENNETT_SHELL_TIMEOUT_MS", "")
@@ -79,7 +80,10 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		"ls", "glob", "grep", "shell",
 		"shell_output", "shell_stop",
 		"web_fetch", "todo", "plan",
+		"memory_write", "memory_read",
 		"factory_step", "factory_show", "factory_brief",
+		"agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list",
+		"loop_create", "loop_list", "loop_delete", "loop_mark_done",
 	}
 	if got := session.Tools.Names(); !slices.Equal(got, wantTools) {
 		t.Errorf("tool names = %v, want %v", got, wantTools)

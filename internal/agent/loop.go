@@ -8,10 +8,15 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -60,6 +65,20 @@ type CompactionSink interface {
 	Compacted(replaced, kept int)
 }
 
+// Checkpointer receives the boundaries of the turns of a session.
+//
+// The tools snapshot files themselves through the snapshot hook they were
+// built with; the loop only says when a user prompt of the session begins
+// and ends, so the checkpoints of the turn carry its 1-based number.
+type Checkpointer interface {
+	// BeginTurn starts the checkpoint turn of the 1-based user prompt.
+	BeginTurn(turn int)
+
+	// EndTurn closes the turn and prunes the checkpoints beyond the
+	// retention limit.
+	EndTurn()
+}
+
 // History is a conversation restored from a transcript.
 //
 // It carries what a resumed session needs to pick up where the previous
@@ -72,6 +91,11 @@ type History struct {
 	// Usage is the token accounting of the previous session.
 	Usage provider.Usage
 
+	// UsageByModel is the token accounting of the previous session
+	// grouped by qualified model. It is what makes the cost of a resumed
+	// session complete.
+	UsageByModel map[string]provider.Usage
+
 	// ContextTokens is the measured size of the context of the previous
 	// session. Zero when the session never called a model.
 	ContextTokens int
@@ -81,6 +105,12 @@ type History struct {
 type Options struct {
 	// Provider reaches the model.
 	Provider provider.Provider
+
+	// Providers is the registry of the providers configured for the
+	// session. It lets the session switch to a model of another
+	// configured provider mid-session. It may be nil, and then a switch
+	// may only change the model within the current provider.
+	Providers *provider.Registry
 
 	// Tools is the registry the model may call.
 	Tools *tools.Registry
@@ -121,6 +151,11 @@ type Options struct {
 	// Model is the model id sent with every request.
 	Model string
 
+	// Effort is the initial reasoning effort level: "low", "medium",
+	// "high", or empty (and "off") for off. The loop keeps the setting
+	// for every model and the wire format decides whether it is sent.
+	Effort string
+
 	// MaxTurns caps the round-trips of one request. Zero means
 	// DefaultMaxTurns.
 	MaxTurns int
@@ -152,6 +187,13 @@ type Options struct {
 	// and a session without skills has no commands.
 	Skills *skills.Registry
 
+	// Commands holds the custom slash commands of the session. A
+	// message that starts with the name of one of them is expanded into
+	// the prompt of the turn: the arguments are substituted and the
+	// shell blocks run. A command shadows a skill of the same name. It
+	// may be nil, and a session without custom commands has none.
+	Commands *commands.Registry
+
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them. It may be nil, and a session without subagents has no
 	// task tool.
@@ -163,6 +205,24 @@ type Options struct {
 	// not invoke a skill by name and may not spawn another subagent, so
 	// it has no use for either catalog.
 	SubagentBlocks []provider.SystemBlock
+
+	// MemoryBlock returns the recollection block of the session: the
+	// bounded index of the notes the agent kept in earlier sessions. It
+	// is called before every model call, so /memory and memory_write take
+	// effect on the next request, and it returns "" when the memory is
+	// empty or switched off. It may be nil, and a session without memory
+	// injects nothing.
+	MemoryBlock func() string
+
+	// SubagentMemory is the memory offered to subagents whose definition
+	// opts in with "memory: project". It may be nil, and then no subagent
+	// keeps a memory of its own.
+	SubagentMemory *SubagentMemory
+
+	// Isolator creates the isolated checkout of a subagent whose
+	// definition asks for "isolation: worktree". It may be nil, and then
+	// such a subagent fails to spawn with a message that says so.
+	Isolator Isolator
 
 	// PrepareTools is called before the tool definitions of a request
 	// are built, once per session.
@@ -212,6 +272,32 @@ type Options struct {
 	// parent's. What the child does is reported to the parent as
 	// evidence for its closing checks.
 	Delegated bool
+
+	// Checkpointer records the turn boundaries for the snapshot store.
+	//
+	// A delegated loop never begins a turn of its own: the tools of a
+	// subagent are the session's tools and snapshot into the turn of the
+	// parent. It may be nil, and a session without snapshots has none.
+	Checkpointer Checkpointer
+
+	// AgentRules are the ordered permission rules of the agent that runs
+	// this loop. A subagent definition carries its own list; the main
+	// loop has none. The permission manager evaluates them before the
+	// global rules, so they amend the global policy per agent: a deny
+	// refuses even in bypass mode, and an ask asks even when the session
+	// already approved the same call.
+	AgentRules []permission.OrderedRule
+
+	// AutoReview is the resolved "approve for me" configuration: a
+	// reviewer agent that decides mode-default prompts on the user's
+	// behalf. A nil value, or one that is disabled, leaves the loop
+	// unchanged: every prompt goes to the human approver.
+	AutoReview *AutoReviewConfig
+
+	// Scheduler runs the scheduled and looped prompts of the session.
+	// The loop starts it in StartSession and stops it in
+	// CloseScheduler. It may be nil, and then nothing is scheduled.
+	Scheduler *Scheduler
 }
 
 // Loop runs requests against a model.
@@ -223,20 +309,40 @@ type Loop struct {
 	sink       provider.EventSink
 	recorder   Recorder
 	skills     *skills.Registry
+	commands   *commands.Registry
 	runner     *SubagentRunner
 	hooks      *hooks.Executor
 	sessionID  string
 	workDir    string
 	factories  *factories.Engine
 	delegated  bool
+	agentRules []permission.OrderedRule
+
+	// autoReview is the "approve for me" configuration; reviewTimeout caps
+	// one reviewer call. deniedMu guards lastAutoDenied, the last call
+	// the auto-review subsystem refused, which /approve-last may override.
+	autoReview     *AutoReviewConfig
+	reviewTimeout  time.Duration
+	deniedMu       sync.Mutex
+	lastAutoDenied *permission.ToolCall
+
+	// checkpointer receives the turn boundaries and userTurns is the
+	// number of user prompts the session has had so far. The count is
+	// seeded from the transcript of a resumed session and grows with every
+	// user_message event the loop records.
+	checkpointer Checkpointer
+	userTurns    int
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
+	memoryBlock      func() string
 	hiddenTools      map[string]bool
 	prepareTools     func(ctx context.Context) error
 	prepared         bool
 	model            string
+	modelProviders   *provider.Registry
 	providerName     string
+	effort           string
 	windows          func(model string) int
 	maxTurns         int
 	contextWindow    int
@@ -248,9 +354,20 @@ type Loop struct {
 
 	messages []provider.Message
 
+	// usageMu guards the token accounting of the session. A background
+	// agent finishes on its own goroutine and adds its spend while the
+	// main loop may be adding its own, so the counters are shared.
+	usageMu        sync.Mutex
 	usage          provider.Usage
+	usageByModel   map[string]provider.Usage
 	contextTokens  int
 	lastCompaction int
+
+	// steerMu guards the steer queue of the loop. A steer arrives from
+	// the parent or the user while the loop runs its turn, and the loop
+	// drains the queue between turns.
+	steerMu    sync.Mutex
+	steerQueue []string
 
 	// serverSearchAllowed is the answer of the user about the web search
 	// of the provider, and serverSearchDecided says that the question was
@@ -260,6 +377,16 @@ type Loop struct {
 
 	// usageWarned says the unmeasured-usage remark was already reported.
 	usageWarned bool
+
+	// scheduler runs the scheduled and looped prompts of the session. It
+	// may be nil, and then nothing is scheduled.
+	scheduler *Scheduler
+
+	// running guards the conversation: Run acquires it at entry and
+	// releases it at exit, and a second concurrent Run returns
+	// errLoopBusy. Only one turn at a time touches the messages, whoever
+	// started it — the user, the interface or the scheduler.
+	running atomic.Bool
 }
 
 // New returns a Loop.
@@ -295,17 +422,25 @@ func New(opts Options) *Loop {
 		sink:             opts.Sink,
 		recorder:         opts.Recorder,
 		skills:           opts.Skills,
+		commands:         opts.Commands,
 		hooks:            opts.Hooks,
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
 		delegated:        opts.Delegated,
+		agentRules:       append([]permission.OrderedRule(nil), opts.AgentRules...),
+		autoReview:       opts.AutoReview,
+		reviewTimeout:    autoReviewTimeout,
+		checkpointer:     opts.Checkpointer,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
+		memoryBlock:      opts.MemoryBlock,
 		hiddenTools:      map[string]bool{},
 		prepareTools:     opts.PrepareTools,
 		model:            opts.Model,
+		modelProviders:   opts.Providers,
 		providerName:     opts.ProviderName,
+		effort:           normalizeEffort(opts.Effort),
 		windows:          opts.Windows,
 		maxTurns:         maxTurns,
 		contextWindow:    opts.ContextWindow,
@@ -314,6 +449,11 @@ func New(opts Options) *Loop {
 		minGrowth:        opts.ContextWindow / 10,
 		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
+		scheduler:        opts.Scheduler,
+	}
+
+	if l.scheduler != nil {
+		l.scheduler.attach(l)
 	}
 
 	for _, name := range opts.HiddenTools {
@@ -324,18 +464,23 @@ func New(opts Options) *Loop {
 	// loop when it runs, because the interactive session installs both
 	// after the loop is built.
 	l.runner = &SubagentRunner{
-		registry:         opts.Subagents,
-		provider:         opts.Provider,
-		tools:            opts.Tools,
-		permission:       opts.Permission,
-		skills:           opts.Skills,
-		approver:         func() permission.Approver { return l.approver },
-		sink:             func() SubagentSink { return l.subagentSink() },
-		usage:            func(u provider.Usage) { l.addUsage(u) },
-		model:            opts.Model,
-		providerName:     opts.ProviderName,
+		registry:   opts.Subagents,
+		provider:   func() provider.Provider { return l.provider },
+		tools:      opts.Tools,
+		permission: opts.Permission,
+		skills:     opts.Skills,
+		approver:   func() permission.Approver { return l.approver },
+		sink:       func() SubagentSink { return l.subagentSink() },
+		notice:     l.notice,
+		usage: func(model string, u provider.Usage) {
+			l.addUsage(u)
+			l.addModelUsage(model, u)
+		},
+		model:            func() string { return l.model },
+		providerName:     func() string { return l.providerName },
+		effort:           func() string { return l.effort },
 		windows:          opts.Windows,
-		contextWindow:    opts.ContextWindow,
+		contextWindow:    func() int { return l.contextWindow },
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
@@ -346,6 +491,8 @@ func New(opts Options) *Loop {
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
+		subagentMemory:   opts.SubagentMemory,
+		isolator:         opts.Isolator,
 	}
 
 	return l
@@ -435,8 +582,52 @@ func (l *Loop) prepare(ctx context.Context) error {
 // The spend of a child is part of the spend of the session: the tokens left
 // the machine, even though the conversation of the child stays in the child.
 func (l *Loop) addUsage(u provider.Usage) {
+	l.usageMu.Lock()
 	l.usage.InputTokens += u.InputTokens
 	l.usage.OutputTokens += u.OutputTokens
+	l.usageMu.Unlock()
+}
+
+// addModelUsage adds one call's accounting to the accounting of its model.
+func (l *Loop) addModelUsage(model string, u provider.Usage) {
+	l.usageMu.Lock()
+	l.addModelUsageLocked(model, u)
+	l.usageMu.Unlock()
+}
+
+// addModelUsageLocked accumulates one call into the per-model accounting.
+// The caller holds usageMu.
+func (l *Loop) addModelUsageLocked(model string, u provider.Usage) {
+	if model == "" {
+		model = "unknown"
+	}
+	if l.usageByModel == nil {
+		l.usageByModel = map[string]provider.Usage{}
+	}
+	current := l.usageByModel[model]
+	current.InputTokens += u.InputTokens
+	current.OutputTokens += u.OutputTokens
+	current.CacheReadTokens += u.CacheReadTokens
+	current.CacheCreationTokens += u.CacheCreationTokens
+	if u.Unmeasured {
+		current.Unmeasured = true
+	}
+	l.usageByModel[model] = current
+}
+
+// qualifiedModel returns the qualified "provider/model" id of a model of
+// the loop. A model that already names its provider is returned unchanged.
+func (l *Loop) qualifiedModel(model string) string {
+	if model == "" {
+		model = l.model
+	}
+	if model == "" || strings.Contains(model, "/") {
+		return model
+	}
+	if l.providerName == "" {
+		return model
+	}
+	return l.providerName + "/" + model
 }
 
 // SetApprover installs the approver that asks the user when the permission
@@ -470,7 +661,23 @@ func (l *Loop) Messages() []provider.Message {
 // It is the sum of the accounting of every call the session made, and it
 // is what the status bar shows as the spend of the session.
 func (l *Loop) Usage() provider.Usage {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
 	return l.usage
+}
+
+// UsageByModel returns the token accounting of the session grouped by the
+// qualified model that served each call.
+//
+// The result is a copy: the caller may read it while the session runs.
+func (l *Loop) UsageByModel() map[string]provider.Usage {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
+	out := make(map[string]provider.Usage, len(l.usageByModel))
+	for model, usage := range l.usageByModel {
+		out[model] = usage
+	}
+	return out
 }
 
 // ContextTokens returns the measured size of the context.
@@ -478,6 +685,8 @@ func (l *Loop) Usage() provider.Usage {
 // The number comes from the provider: it is the input size of the last
 // call, which is the size of the context that produced it.
 func (l *Loop) ContextTokens() int {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
 	return l.contextTokens
 }
 
@@ -488,13 +697,215 @@ func (l *Loop) ContextTokens() int {
 // context, so the compaction trigger knows where the session stands.
 func (l *Loop) Restore(history History) {
 	l.messages = append(l.messages, history.Messages...)
+	l.usageMu.Lock()
 	l.usage = history.Usage
+	l.usageByModel = make(map[string]provider.Usage, len(history.UsageByModel))
+	for model, usage := range history.UsageByModel {
+		l.usageByModel[model] = usage
+	}
 	l.contextTokens = history.ContextTokens
+	l.usageMu.Unlock()
+}
+
+// normalizeEffort canonicalizes an effort level: trimmed, lower case, and
+// "off" becomes the empty string.
+func normalizeEffort(level string) string {
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "off" {
+		return ""
+	}
+	return level
+}
+
+// SetEffort sets the reasoning effort level of the session: "low",
+// "medium", "high", or "off" (and the empty string). It reports whether
+// the family of the current model accepts an effort level at all.
+//
+// A model whose family does not support effort is not an error: the
+// setting is kept for a later switch and the wire layer sends nothing for
+// the current model.
+func (l *Loop) SetEffort(level string) (bool, error) {
+	normalized := normalizeEffort(level)
+	switch normalized {
+	case "", "low", "medium", "high":
+	default:
+		return false, fmt.Errorf("unknown effort %q: want off, low, medium or high", level)
+	}
+	l.effort = normalized
+	return provider.SupportsEffort(l.model), nil
+}
+
+// Effort returns the reasoning effort level in use: "low", "medium",
+// "high", or empty when it is off.
+func (l *Loop) Effort() string {
+	return l.effort
+}
+
+// Model returns the qualified model id in use, "provider/model".
+func (l *Loop) Model() string {
+	if l.providerName == "" || l.model == "" {
+		return l.model
+	}
+	return l.providerName + "/" + l.model
+}
+
+// ContextWindow returns the context window of the current model in tokens.
+func (l *Loop) ContextWindow() int {
+	return l.contextWindow
+}
+
+// SetModel switches the session to another model mid-session and returns
+// the previous qualified model and the context window of the new one.
+//
+// A qualified model may name another provider, and that provider has to be
+// configured in the session: switching to a provider that is not in the
+// running registry is refused with a message that names it and says to run
+// /connect first. A bare model switches within the current provider, the
+// same way a bare model resolves at launch.
+//
+// The conversation is not touched: only the model and the context budget
+// of the calls that follow change.
+func (l *Loop) SetModel(model string) (prev string, window int, err error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", 0, fmt.Errorf("no model given")
+	}
+	prev = l.Model()
+
+	nextProvider := l.providerName
+	nextModel := model
+	nextClient := l.provider
+	switched := false
+
+	if idx := strings.Index(model, "/"); idx >= 0 {
+		name := model[:idx]
+		rest := model[idx+1:]
+		if rest == "" {
+			return "", 0, fmt.Errorf("model %q names no model", model)
+		}
+		if name == l.providerName {
+			nextModel = rest
+		} else {
+			var p provider.Provider
+			ok := false
+			if l.modelProviders != nil {
+				p, ok = l.modelProviders.Lookup(name)
+			}
+			if !ok {
+				if provider.IsCatalogProvider(name) {
+					return "", 0, fmt.Errorf(
+						"provider %q is not configured in this session — run /connect first and restart benett", name)
+				}
+				return "", 0, fmt.Errorf("unknown provider %q: configure it or run /connect", name)
+			}
+			nextProvider = name
+			nextModel = rest
+			nextClient = p
+			switched = true
+		}
+	}
+
+	if nextClient == nil {
+		return "", 0, fmt.Errorf("agent: no provider configured")
+	}
+
+	l.model = nextModel
+	l.provider = nextClient
+	l.providerName = nextProvider
+	if switched {
+		// The search of a provider is a capability of that provider: the
+		// answer the user gave for the previous one does not carry over.
+		l.serverSearchAllowed = false
+		l.serverSearchDecided = false
+	}
+
+	window = l.contextWindow
+	if l.windows != nil {
+		if w := l.windows(l.Model()); w > 0 {
+			window = w
+		}
+	}
+	l.contextWindow = window
+	l.minGrowth = window / 10
+	return prev, window, nil
 }
 
 // Reset clears the conversation.
 func (l *Loop) Reset() {
 	l.messages = nil
+}
+
+// SetUserTurns sets the number of user prompts the session has had so far.
+//
+// A resumed session seeds the count from the live transcript, so the
+// checkpoint of the next prompt carries its true 1-based number. The count
+// is the number of user_message events of the live conversation: a
+// compaction summary is not a prompt and does not count.
+func (l *Loop) SetUserTurns(n int) {
+	if n < 0 {
+		n = 0
+	}
+	l.userTurns = n
+}
+
+// UserTurns returns the number of user prompts the session has had so far.
+func (l *Loop) UserTurns() int {
+	return l.userTurns
+}
+
+// AppendEvent records one event in the transcript of the session.
+//
+// It is the seam the composition root uses for the events a rewind adds: the
+// writer owns the sequence numbers, so the event goes through the loop's
+// recorder like every other event.
+func (l *Loop) AppendEvent(ev session.Event) error {
+	return l.record(ev)
+}
+
+// maxSteerQueue is how many steers a loop keeps pending before the oldest
+// is dropped. A child that never asks the model again must not accumulate
+// messages without bound.
+const maxSteerQueue = 32
+
+// EnqueueSteer queues an instruction for the next turn of the loop.
+//
+// The message is delivered as a user message before the next model call
+// that follows the current turn. Blank text is ignored; the queue is
+// bounded so a child that never comes back cannot grow it without end.
+func (l *Loop) EnqueueSteer(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	l.steerMu.Lock()
+	defer l.steerMu.Unlock()
+	if len(l.steerQueue) >= maxSteerQueue {
+		copy(l.steerQueue, l.steerQueue[1:])
+		l.steerQueue = l.steerQueue[:len(l.steerQueue)-1]
+	}
+	l.steerQueue = append(l.steerQueue, text)
+}
+
+// drainSteer moves the queued steers into the conversation as user
+// messages and records them when the loop has a recorder.
+func (l *Loop) drainSteer() error {
+	l.steerMu.Lock()
+	queue := l.steerQueue
+	l.steerQueue = nil
+	l.steerMu.Unlock()
+
+	for _, text := range queue {
+		l.messages = append(l.messages, provider.Message{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{{Type: provider.BlockText, Text: text}},
+		})
+		if err := l.record(session.Event{
+			Type:    session.EventUserMessage,
+			Message: &session.MessageInfo{Blocks: []string{text}},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run executes one user request, including every tool call it triggers, and
@@ -507,7 +918,27 @@ func (l *Loop) Reset() {
 // skill is added to the end of the system prompt of the turn, so its
 // instructions are nearer than the instructions of the project and win over
 // them.
+//
+// Only one request runs on a loop at a time. The scheduler of the session
+// fires a scheduled prompt through the same Run, and a user prompt that
+// arrives while a scheduled run is in flight gets errLoopBusy: two turns
+// never interleave on the conversation.
 func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, error) {
+	if !l.running.CompareAndSwap(false, true) {
+		return nil, errLoopBusy
+	}
+	defer l.running.Store(false)
+	return l.run(ctx, prompt)
+}
+
+// Busy reports whether a turn is in flight on the loop.
+func (l *Loop) Busy() bool {
+	return l.running.Load()
+}
+
+// run executes one request. Only Run calls it, and Run holds the busy flag
+// for the whole turn.
+func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, error) {
 	if l.provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
@@ -529,11 +960,126 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		promptOrigin = "factory"
 	}
 
+	// A message that starts with /btw is a side question: it is answered
+	// from the context and never joins the conversation. The builtin
+	// shadows a user skill named btw: the aside is a promise of the
+	// harness, and a skill may not take it away.
+	if question, ok := parseSideQuestion(prompt); ok {
+		answer, err := l.SideQuestion(ctx, question)
+		if err != nil {
+			return nil, err
+		}
+		return commandResponse(answer), nil
+	}
+
+	// An exact /compact command summarizes the conversation now and
+	// never becomes a turn. It is a builtin and shadows a skill or a
+	// custom command of the same name. Run already holds the running
+	// slot, so the fallback calls the unlocked helper and does not
+	// acquire the slot again.
+	if args, ok := parseCompactCommand(prompt); ok {
+		if strings.TrimSpace(args) != "" {
+			return nil, fmt.Errorf("usage: /compact")
+		}
+		replaced, kept, err := l.compactManual(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if replaced == 0 {
+			return commandResponse("nothing to compact yet: the conversation is shorter than the kept tail"), nil
+		}
+		return commandResponse(fmt.Sprintf("context compacted: %d messages summarized, %d kept", replaced, kept)), nil
+	}
+
+	// A message that names a custom command expands before the model
+	// sees it. The built-ins above keep their precedence (/factory,
+	// /btw and /compact win over a command of the same name), and the
+	// command comes before the skills: a command shadows a skill of the
+	// same name.
+	//
+	// A command of a project is loaded only when the project is trusted:
+	// its body runs shell blocks, so the composition root does not read
+	// the directory otherwise and the registry holds no project command.
+	var (
+		commandPath  bool
+		commandModel string
+	)
+	if l.commands != nil {
+		if name, args, ok := skills.ParseCommand(prompt); ok {
+			if cmd, found := l.commands.Get(name); found {
+				// The plan mode is read-only, and a shell block is
+				// execution: the command is refused before anything
+				// runs.
+				if l.mode() == permission.ModePlan && HasShellBlocks(cmd.Body) {
+					return nil, fmt.Errorf("command /%s runs shell blocks, which plan mode forbids", cmd.Name)
+				}
+
+				expanded, err := Expand(ctx, l.workDir, cmd, args)
+				if err != nil {
+					return nil, err
+				}
+
+				if err := l.record(session.Event{
+					Type:    session.EventCommandInvocation,
+					Command: &session.CommandInfo{Name: cmd.Name},
+				}); err != nil {
+					return nil, err
+				}
+
+				// A command that names an agent delegates the expanded
+				// body to that agent and answers with its result.
+				if cmd.Agent != "" {
+					return l.runCommandAgent(ctx, cmd, expanded)
+				}
+
+				// The expanded text is the prompt of the turn: the
+				// model sees the expansion and its shell output, and
+				// the transcript records the expanded text for the same
+				// reason, not the command line the user typed.
+				prompt = expanded
+				commandModel = cmd.Model
+				commandPath = true
+			}
+		}
+	}
+
+	// The prompt is about to reach the model. The UserPromptSubmit hooks
+	// run here, before the model sees anything: a refusal stops the run,
+	// and the output of a hook that passed is appended to the system
+	// blocks of this turn. A child and a command that only answered never
+	// reach this point.
+	var hookBlocks []provider.SystemBlock
+	if !l.delegated {
+		outcomes := l.fireRequest(ctx, hooks.Request{
+			Event:  hooks.EventUserPromptSubmit,
+			Prompt: prompt,
+		})
+		if refusal := blockRefusal(outcomes); refusal != nil {
+			return nil, fmt.Errorf("the UserPromptSubmit hook of %s refused the prompt: %s",
+				refusal.Hook.Describe(), reason(*refusal))
+		}
+		if plugin := pluginOutcome(outcomes); plugin != nil {
+			l.notice(fmt.Sprintf(
+				"the UserPromptSubmit hook of the plugin %q refused the prompt, but a plugin may not refuse a prompt: %s",
+				plugin.Hook.Plugin, reason(*plugin)))
+		}
+		for _, outcome := range outcomes {
+			if outcome.Refused() {
+				continue
+			}
+			if text := hookContextText(hooks.EventUserPromptSubmit, outcome.Hook, outcome.Output); text != "" {
+				hookBlocks = append(hookBlocks, provider.SystemBlock{Text: text})
+			}
+		}
+	}
+
 	// A session without skills has no commands: a message that starts
 	// with a slash is a request like any other. A subagent has no
-	// skills, so the brief of a subagent is never a command.
+	// skills, so the brief of a subagent is never a command. A custom
+	// command already expanded into the prompt and is not a skill as
+	// well, even when the expansion starts with a slash.
 	var invocation skills.Invocation
-	if l.skills != nil {
+	if !commandPath && l.skills != nil {
 		resolved, err := l.skills.Resolve(prompt)
 		if err != nil {
 			return nil, err
@@ -541,7 +1087,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		invocation = resolved
 	}
 
-	model, window, err := l.modelFor(invocation)
+	model, window, err := l.modelFor(invocation, commandModel)
 	if err != nil {
 		return nil, err
 	}
@@ -574,14 +1120,30 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		l.factories.TurnStart()
 	}
 
+	// The prompt is about to become a turn of the session. A subagent's
+	// run is not a turn of the session: its edits snapshot into the turn
+	// of the parent through the tools they share. /btw and a factory
+	// command that only answered returned before this point.
+	if !l.delegated {
+		l.userTurns++
+		if l.checkpointer != nil {
+			l.checkpointer.BeginTurn(l.userTurns)
+			defer l.checkpointer.EndTurn()
+		}
+	}
+
+	userContent, err := l.userContent(ctx, prompt)
+	if err != nil {
+		return nil, err
+	}
 	l.messages = append(l.messages, provider.Message{
 		Role:    provider.RoleUser,
-		Content: []provider.Content{{Type: provider.BlockText, Text: prompt}},
+		Content: userContent,
 	})
 
 	if err := l.record(session.Event{
 		Type:    session.EventUserMessage,
-		Message: &session.MessageInfo{Blocks: []string{prompt}},
+		Message: &session.MessageInfo{Blocks: recordBlocks(userContent)},
 	}); err != nil {
 		return nil, err
 	}
@@ -597,6 +1159,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	}()
 
 	for turn := 0; turn < l.maxTurns; turn++ {
+		// A steer that arrived while the previous turn ran reaches the
+		// model as a user message before the next call. The first call is
+		// not preceded by a steer: a message that arrives before the
+		// child started is part of the brief.
+		if turn > 0 {
+			if err := l.drainSteer(); err != nil {
+				return nil, err
+			}
+		}
+
 		// The tools of the session may not all be there yet: the MCP
 		// servers are started when the session first needs them, and
 		// their tools appear in the list below.
@@ -615,6 +1187,9 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		// factories go last, and a factory that started in the middle
 		// of the turn has to reach the call that follows it.
 		systemBlocks := l.requestBlocks(skillBlock)
+		if len(hookBlocks) > 0 {
+			systemBlocks = append(systemBlocks, hookBlocks...)
+		}
 
 		req := provider.Request{
 			Model:        model,
@@ -623,6 +1198,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			Messages:     l.messages,
 			Tools:        l.toolDefinitions(),
 			WebSearch:    l.allowServerSearch(ctx),
+			Effort:       l.effort,
 		}
 
 		resp, err := l.call(ctx, req)
@@ -633,15 +1209,19 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			return nil, fmt.Errorf("the provider returned no response")
 		}
 
+		l.usageMu.Lock()
 		l.usage.InputTokens += resp.Usage.TotalInputTokens()
 		l.usage.OutputTokens += resp.Usage.OutputTokens
+		l.addModelUsageLocked(l.qualifiedModel(model), resp.Usage)
+		if !resp.Usage.Unmeasured {
+			l.contextTokens = resp.Usage.TotalInputTokens()
+		}
+		l.usageMu.Unlock()
 		if resp.Usage.Unmeasured {
 			if !l.usageWarned {
 				l.usageWarned = true
 				l.notice("the provider did not report token usage; context measurement and compaction are unavailable for this session")
 			}
-		} else {
-			l.contextTokens = resp.Usage.TotalInputTokens()
 		}
 
 		content := normalizeContent(resp.Content)
@@ -661,6 +1241,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 					Output:        resp.Usage.OutputTokens,
 					CacheRead:     resp.Usage.CacheReadTokens,
 					CacheCreation: resp.Usage.CacheCreationTokens,
+					Model:         l.qualifiedModel(model),
 				},
 			},
 		}); err != nil {
@@ -690,6 +1271,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 						Role:    provider.RoleUser,
 						Content: []provider.Content{{Type: provider.BlockText, Text: reminder}},
 					})
+					// The reminder is recorded as a user_message event, so
+					// it is a user prompt of the transcript too: the turn
+					// count and the checkpoint turn move with it, keeping
+					// the numbers of the loop and of the transcript equal.
+					if !l.delegated {
+						l.userTurns++
+						if l.checkpointer != nil {
+							l.checkpointer.BeginTurn(l.userTurns)
+						}
+					}
 					if err := l.record(session.Event{
 						Type:    session.EventUserMessage,
 						Message: &session.MessageInfo{Blocks: []string{reminder}},
@@ -718,22 +1309,53 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
 }
 
+// userContent builds the content blocks of a user message: the prompt text
+// with its @-references intact, followed by the attachment blocks the
+// references expand to.
+//
+// Expansion runs immediately before the message is appended and recorded, on
+// the final user-message text. The body of a skill and its arguments go to
+// the system block and keep their @tokens; a custom command has already
+// expanded its shell blocks into the text, so a @reference those emitted
+// expands with the rest; a /btw aside returns before this point and is never
+// expanded.
+func (l *Loop) userContent(ctx context.Context, prompt string) ([]provider.Content, error) {
+	attachments, _, err := ExpandAttachments(ctx, l.workDir, prompt)
+	if err != nil {
+		return nil, err
+	}
+
+	content := make([]provider.Content, 0, 1+len(attachments))
+	content = append(content, provider.Content{Type: provider.BlockText, Text: prompt})
+	content = append(content, attachments...)
+	return content, nil
+}
+
 // modelFor returns the model and the context window a request carries.
 //
-// A skill may ask for another model of the same provider, and that model
-// has a window of its own. A skill may not ask for another provider: the
-// session is wired to a single backend, and a model of another backend
-// cannot be reached from here.
-func (l *Loop) modelFor(invocation skills.Invocation) (model string, window int, err error) {
-	if !invocation.Command || invocation.Skill.Model == "" {
+// A skill or a custom command may ask for another model of the same
+// provider, and that model has a window of its own. Neither may ask for
+// another provider: the session is wired to a single backend, and a model
+// of another backend cannot be reached from here.
+func (l *Loop) modelFor(invocation skills.Invocation, commandModel string) (model string, window int, err error) {
+	requested := commandModel
+	if requested == "" && invocation.Command {
+		requested = invocation.Skill.Model
+	}
+	if requested == "" {
 		return l.model, l.contextWindow, nil
 	}
 
-	provider, name, qualified := splitModel(invocation.Skill.Model)
+	provider, name, qualified := splitModel(requested)
 	if qualified && provider != l.providerName {
+		if commandModel != "" {
+			return "", 0, fmt.Errorf(
+				"the command asks for the model %q, which is served by another provider",
+				requested)
+		}
 		return "", 0, fmt.Errorf(
 			"the skill %q asks for the model %q, which is served by another provider",
-			invocation.Skill.Name, invocation.Skill.Model)
+			invocation.Skill.Name, requested)
 	}
 
 	window = l.contextWindow
@@ -743,6 +1365,77 @@ func (l *Loop) modelFor(invocation skills.Invocation) (model string, window int,
 		}
 	}
 	return name, window, nil
+}
+
+// runCommandAgent runs the agent of a custom command on the expanded body.
+//
+// The expanded text becomes the brief of the agent, and the final result of
+// the agent is the answer of the command. The transcript records the
+// exchange as a turn: the user message is the expanded text, which is what
+// the agent was given.
+func (l *Loop) runCommandAgent(ctx context.Context, cmd commands.Command, expanded string) (*provider.Response, error) {
+	if l.runner == nil {
+		return nil, fmt.Errorf("command /%s: no subagents are configured", cmd.Name)
+	}
+
+	// The exchange is a user prompt of the transcript, so the turn
+	// counters and the checkpoints move with it exactly as they do for a
+	// turn of the main model.
+	if !l.delegated {
+		l.userTurns++
+		if l.checkpointer != nil {
+			l.checkpointer.BeginTurn(l.userTurns)
+			defer l.checkpointer.EndTurn()
+		}
+	}
+
+	// The user message is recorded before the agent runs: the transcript
+	// says what the agent was asked for, even when the agent fails. Its
+	// @-references expand the same way they do in a turn of the loop; the
+	// brief handed to the agent keeps the tokens, and the child expands
+	// them for itself.
+	userContent, err := l.userContent(ctx, expanded)
+	if err != nil {
+		return nil, err
+	}
+	l.messages = append(l.messages, provider.Message{
+		Role:    provider.RoleUser,
+		Content: userContent,
+	})
+	if err := l.record(session.Event{
+		Type:    session.EventUserMessage,
+		Message: &session.MessageInfo{Blocks: recordBlocks(userContent)},
+	}); err != nil {
+		return nil, err
+	}
+
+	result, err := l.runner.spawnModel(ctx, cmd.Agent, expanded, cmd.Model)
+	if err != nil {
+		return nil, err
+	}
+
+	// The usage of the agent is added to the accounting of the session by
+	// the runner, but the transcript event carries no usage: the runner
+	// does not hand the per-call usage back to this layer. The spend is
+	// complete for the live session and best effort for a resumed one.
+	l.messages = append(l.messages, provider.Message{
+		Role:    provider.RoleAssistant,
+		Content: []provider.Content{{Type: provider.BlockText, Text: result}},
+	})
+	if err := l.record(session.Event{
+		Type:    session.EventAssistantMessage,
+		Message: &session.MessageInfo{Blocks: []string{result}},
+	}); err != nil {
+		return nil, err
+	}
+
+	// The result is the answer of the command: it reaches the sink as a
+	// model turn would, so the interface and the headless formats render
+	// it, and the response carries it for a caller that reads it.
+	if l.sink != nil && result != "" {
+		l.sink.TextDelta(result)
+	}
+	return commandResponse(result), nil
 }
 
 // splitModel splits a model string into its provider and its name.
@@ -759,7 +1452,18 @@ func splitModel(model string) (provider, name string, qualified bool) {
 // call performs one model call, streaming when the provider supports it.
 func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Response, error) {
 	if streamer, ok := l.provider.(provider.Streamer); ok && l.sink != nil {
-		return streamer.Stream(ctx, req, l.sink)
+		resp, err := streamer.Stream(ctx, req, l.sink)
+		if err != nil {
+			return nil, err
+		}
+		// The reasoning blocks are reported once the response arrived:
+		// the stream client keeps the thinking deltas inside the opaque
+		// block instead of streaming them, so the completed response is
+		// the first time their text is whole. In a streamed answer the
+		// text has already been shown, so the thinking lands after it in
+		// v1; streaming the reasoning live is a later refinement.
+		l.emitThinking(resp)
+		return resp, nil
 	}
 
 	resp, err := l.provider.Complete(ctx, req)
@@ -768,8 +1472,11 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 	}
 
 	// A provider that cannot stream still has to reach the sink, so the
-	// TUI renders both paths the same way.
+	// TUI renders both paths the same way. The thinking blocks precede the
+	// text in the content, and nothing has been emitted yet, so they go
+	// first.
 	if l.sink != nil {
+		l.emitThinking(resp)
 		if text := resp.Text(); text != "" {
 			l.sink.TextDelta(text)
 		}
@@ -780,6 +1487,44 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 		l.sink.TokenUsage(resp.Usage)
 	}
 	return resp, nil
+}
+
+// emitThinking reports the reasoning blocks of a response to a sink that
+// displays them.
+//
+// The blocks are opaque on the provider contract: their JSON carries the
+// type ("thinking" or "redacted_thinking") and, for a thinking block, the
+// text. A block the provider redacted is reported as ThinkingRedacted: the
+// user sees that the model reasoned without seeing what it said.
+func (l *Loop) emitThinking(resp *provider.Response) {
+	if resp == nil || l.sink == nil {
+		return
+	}
+	sink, ok := l.sink.(ThinkingSink)
+	if !ok {
+		return
+	}
+	for _, block := range resp.Content {
+		if block.Type != provider.BlockOpaque {
+			continue
+		}
+		var decoded struct {
+			Type     string `json:"type"`
+			Thinking string `json:"thinking"`
+		}
+		if err := json.Unmarshal(block.Raw, &decoded); err != nil {
+			continue
+		}
+		switch decoded.Type {
+		case "thinking":
+			if strings.TrimSpace(decoded.Thinking) == "" {
+				continue
+			}
+			sink.ThinkingBlock(decoded.Thinking)
+		case "redacted_thinking":
+			sink.ThinkingBlock(ThinkingRedacted)
+		}
+	}
 }
 
 // runTools executes the tool calls of one response and returns the tool
@@ -875,6 +1620,21 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 		l.observeToolResult(call, output, false)
 		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
+		// A call of the todo tool that changed the list is a task created
+		// or completed. The payload carries the raw input and output: the
+		// list replaces the whole list, so the exact shape is the input
+		// itself.
+		if hookCall.Name == "todo" {
+			for _, event := range todoTaskEvents(output) {
+				l.fireRequest(ctx, hooks.Request{
+					Event:      event,
+					ToolName:   hookCall.Name,
+					ToolInput:  call.Input,
+					ToolOutput: output,
+				})
+			}
+		}
+
 		result := l.result(call, output, false)
 		if err := l.recordToolResult(call, result); err != nil {
 			return nil, err
@@ -905,6 +1665,24 @@ type ask struct {
 	Outcome *hooks.Outcome
 }
 
+// reasonedDecider is a permission manager that also reports which check
+// decided a call.
+//
+// It is implemented by permission.Policy. A Manager that only implements
+// Decide still works: its refusals carry no reason.
+type reasonedDecider interface {
+	DecideWithReason(ctx context.Context, call permission.ToolCall) (permission.Decision, string, error)
+}
+
+// withAgentRules returns the context with the ordered rules of the agent
+// of this loop, when it has any.
+func (l *Loop) withAgentRules(ctx context.Context) context.Context {
+	if len(l.agentRules) == 0 {
+		return ctx
+	}
+	return permission.WithAgentRules(ctx, l.agentRules)
+}
+
 // decide asks the permission layer, and the user when it says so.
 //
 // The request is what a third party asked for. It reaches the user with the
@@ -918,9 +1696,19 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if tool, ok := l.tools.Get(call.Name); ok {
 		policyName = tools.PermissionName(tool)
 	}
+	ctx = l.withAgentRules(ctx)
 	toolCall := permission.ToolCall{Name: policyName, Args: call.Input, Note: request.Note}
 
-	decision, err := l.permission.Decide(ctx, toolCall)
+	var (
+		decision permission.Decision
+		reason   string
+		err      error
+	)
+	if decider, ok := l.permission.(reasonedDecider); ok {
+		decision, reason, err = decider.DecideWithReason(ctx, toolCall)
+	} else {
+		decision, err = l.permission.Decide(ctx, toolCall)
+	}
 	if err != nil {
 		return verdict{}, fmt.Errorf("permission check for %s: %w", call.Name, err)
 	}
@@ -933,11 +1721,43 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		decision = permission.Prompt
 	}
 
+	// "Approve for me": only a mode-default prompt with no plugin ask
+	// pending can be handed to the auto-review subsystem. A git guard
+	// prompt, an ordered ask, a session rule and every other reason are
+	// not the mode default and never reach it — a git write always
+	// prompts a human (AGENTS.md §9), and auto-review replaces the modes
+	// and nothing else.
+	if decision == permission.Prompt && reason == permission.ReasonModeDefault &&
+		request.Note == "" && l.autoReviewActive() {
+		if result, handled := l.autoReviewPrompt(ctx, call, toolCall); handled {
+			if result.Decision == permission.Deny {
+				l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+			}
+			return result, nil
+		}
+	}
+
 	if decision != permission.Prompt {
 		if decision == permission.Deny {
-			return verdict{Decision: decision, Reason: "permission denied: " + call.Name}, nil
+			result := verdict{Decision: decision, Reason: denialMessage(call.Name, reason)}
+			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+			return result, nil
 		}
 		return verdict{Decision: decision}, nil
+	}
+
+	// A hook of the PermissionRequest event is asked before the human and
+	// before the unattended refusal: the user's own configuration may
+	// answer the question. In headless mode an approving hook (a hook of
+	// the user, or a project hook whose entry is hash-approved) is the
+	// user's explicit configuration answering the prompt, not a default:
+	// the fail-closed rule stays for every call no hook decided. A plugin
+	// may not answer it, and an approval never overrides the git guard.
+	if result, handled := l.permissionRequest(ctx, call, toolCall, reason); handled {
+		if result.Decision == permission.Deny {
+			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+		}
+		return result, nil
 	}
 
 	if l.approver == nil {
@@ -945,9 +1765,30 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		// session must never approve a write by default, and a plugin
 		// that asks for a call to be refused gets the same answer: an
 		// unanswered question is a refusal.
-		return verdict{Decision: permission.Deny, Reason: denialReason(call, request)}, nil
+		var result verdict
+		if request.Outcome != nil {
+			result = verdict{Decision: permission.Deny, Reason: escalatedMessage(call.Name, *request.Outcome)}
+		} else {
+			result = verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}
+		}
+		l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+		return result, nil
 	}
 
+	// A call is about to wait for the user: the Notification hooks hear
+	// of it before the question reaches the modal. Only now is a human
+	// actually about to be asked: a hook that answered returned above,
+	// and a session without an approver refused above.
+	l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventNotification,
+		Kind:      "approval",
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+	})
+
+	// The deciding rule travels with the call: the modal shows the rule
+	// where the decision lands.
+	toolCall.Rule = ruleLabel(reason)
 	allow, scope, err := l.approver.Approve(ctx, toolCall)
 	if err != nil {
 		return verdict{}, fmt.Errorf("approval for %s: %w", call.Name, err)
@@ -958,19 +1799,114 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if allow {
 		return verdict{Decision: permission.Allow}, nil
 	}
-	return verdict{Decision: permission.Deny, Reason: "permission denied: " + call.Name}, nil
+	result := verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}
+	l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+	return result, nil
 }
 
-// denialReason renders what the model reads when a call is refused and
-// nobody could decide.
+// gitGuardReason is the reason the permission layer reports for a git write
+// that always prompts.
+const gitGuardReason = "git guard"
+
+// permissionRequest asks the PermissionRequest hooks about a call that is
+// about to prompt the user.
 //
-// A plugin that asked for the call to be refused is named: the model has to
-// know that a third party asked, and that nobody answered.
-func denialReason(call provider.Content, request ask) string {
-	if request.Outcome == nil {
-		return "permission denied: " + call.Name
+// A JSON decision is honored only from a hook of the user or of the
+// project that ran successfully: approve allows the call, deny refuses it
+// with the reason of the hook. A plugin decision is ignored entirely, an
+// unparseable output is ignored, and an approval never allows a git write
+// (AGENTS.md §9): the human decides.
+func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, toolCall permission.ToolCall, permissionReason string) (verdict, bool) {
+	if l.hooks == nil {
+		return verdict{}, false
 	}
-	return escalatedMessage(call.Name, *request.Outcome)
+
+	outcomes := l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventPermissionRequest,
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Reason:    permissionReason,
+	})
+
+	var approve *hooks.Decision
+	for i := range outcomes {
+		outcome := &outcomes[i]
+		if outcome.Hook.Source == hooks.SourcePlugin {
+			if outcome.Refused() {
+				l.notice(fmt.Sprintf(
+					"the PermissionRequest hook of the plugin %q refused the call to %s, but a plugin may not decide a permission: %s",
+					outcome.Hook.Plugin, call.Name, reason(*outcome)))
+			}
+			continue
+		}
+		decision, ok := hooks.ParseDecision(outcome.Output)
+		if !ok || outcome.Refused() {
+			if outcome.Refused() {
+				l.notice(fmt.Sprintf("the PermissionRequest hook of %s failed: %s",
+					outcome.Hook.Describe(), reason(*outcome)))
+			}
+			continue
+		}
+		switch decision.Decision {
+		case hooks.DecisionDeny:
+			why := strings.TrimSpace(decision.Reason)
+			if why == "" {
+				why = "the PermissionRequest hook refused the call"
+			}
+			return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, why)}, true
+		case hooks.DecisionApprove:
+			if approve == nil {
+				copied := decision
+				approve = &copied
+			}
+		}
+	}
+
+	if approve == nil {
+		return verdict{}, false
+	}
+	if permissionReason == gitGuardReason {
+		// A hook may not approve a git write: the hard rule of the
+		// permission layer beats a JSON decision. The hook may still
+		// deny one, above.
+		l.notice("the PermissionRequest hook approved a git write, but a git write always prompts: the user decides")
+		return verdict{}, false
+	}
+	return verdict{Decision: permission.Allow, Reason: "hook approved (PermissionRequest)"}, true
+}
+
+// firePermissionDenied runs the PermissionDenied hooks for a denied call.
+func (l *Loop) firePermissionDenied(ctx context.Context, call provider.Content, toolCall permission.ToolCall, reason string) {
+	l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventPermissionDenied,
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Reason:    reason,
+	})
+}
+
+// denialMessage renders what the model reads when a call is refused: the
+// tool and, when the permission check named one, the check that refused
+// it.
+func denialMessage(tool, reason string) string {
+	if reason == "" {
+		return "permission denied: " + tool
+	}
+	return fmt.Sprintf("permission denied: %s (%s)", tool, reason)
+}
+
+// ruleLabel turns the reason of a permission decision into the rule the
+// approval modal shows: `rule "deny write_file"` becomes `deny write_file`.
+// A reason that names no rule is shown as it is.
+func ruleLabel(reason string) string {
+	for _, prefix := range []string{`agent rule "`, `rule "`} {
+		if strings.HasPrefix(reason, prefix) && strings.HasSuffix(reason, `"`) {
+			return reason[len(prefix) : len(reason)-1]
+		}
+	}
+	return reason
 }
 
 // runTool executes one tool and returns its output.

@@ -168,3 +168,86 @@ func TestBuildStartsANewSession(t *testing.T) {
 		t.Errorf("the loop holds %d messages, want none", len(sess.Loop.Messages()))
 	}
 }
+
+func TestBuildResumesASessionByName(t *testing.T) {
+	home, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+
+	id := testTranscript(t, home)
+	store := session.NewStore(filepath.Join(home, config.DirName, "sessions"))
+	if err := store.Rename(id, "Flaky Test Debug"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	name := "flaky test debug"
+	sess, err := Build(Options{
+		Model:   "minimax/MiniMax-M3.1-Flash",
+		WorkDir: work,
+		Resume:  &name,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer sess.Close("test")
+
+	if sess.SessionID != id {
+		t.Errorf("the session id = %q, want the session named %q (%q)", sess.SessionID, name, id)
+	}
+	messages := sess.Loop.Messages()
+	if len(messages) != 2 || !strings.Contains(messages[0].Text(), "the earlier task") {
+		t.Errorf("the restored messages = %+v, want the conversation of the named session", messages)
+	}
+}
+
+func TestBuildReportsAnUnknownSessionName(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+
+	name := "no such session"
+	_, err := Build(Options{
+		Model:   "minimax/MiniMax-M3.1-Flash",
+		WorkDir: work,
+		Resume:  &name,
+	})
+	if err == nil {
+		t.Fatal("Build returned no error for a name that matches no session")
+	}
+	if !strings.Contains(err.Error(), "no session named") {
+		t.Errorf("error = %q, want it to say no session has that name", err)
+	}
+}
+
+func TestRestoreResumeWorkDirResolvesAName(t *testing.T) {
+	home, work := appTestEnv(t)
+
+	store := session.NewStore(filepath.Join(home, config.DirName, "sessions"))
+	writer, id, err := store.CreateNew(session.SessionInfo{
+		Model:   "minimax/MiniMax-M3.1-Flash",
+		WorkDir: work,
+	})
+	if err != nil {
+		t.Fatalf("CreateNew: %v", err)
+	}
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := store.Rename(id, "orders grid refactor"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	name := "Orders Grid Refactor"
+	opts := Options{Resume: &name}
+	paths, err := config.ResolvePaths("")
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if err := restoreResumeWorkDir(&opts, paths); err != nil {
+		t.Fatalf("restoreResumeWorkDir: %v", err)
+	}
+	if opts.WorkDir != work {
+		t.Errorf("the working directory = %q, want the recorded %q", opts.WorkDir, work)
+	}
+	if opts.Resume == nil || *opts.Resume != id {
+		t.Errorf("the resume value = %v, want the resolved id %q", opts.Resume, id)
+	}
+}

@@ -257,6 +257,25 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 // is what the model reads; a block of another kind is described by its
 // type, so nothing is silently dropped.
 func (c *Client) Call(ctx context.Context, name string, args map[string]any) (string, error) {
+	text, isError, err := c.callTool(ctx, name, args)
+	if err != nil {
+		return "", err
+	}
+	// A tool that failed reports it in the result, and the model has to
+	// read the failure as a failure.
+	if isError {
+		return "", fmt.Errorf("the tool %q of the MCP server failed: %s", name, strings.TrimSpace(text))
+	}
+	return text, nil
+}
+
+// callTool runs a tool of the server and returns its text and whether the
+// server reported the call as an error.
+//
+// The distinction matters to a hook: a handler that calls a tool as a
+// permission request or a guard reads an error result as a refusal (exit
+// status 1) and a transport failure as a failed hook.
+func (c *Client) callTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -266,15 +285,15 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (st
 		"arguments": args,
 	})
 	if err != nil {
-		return "", fmt.Errorf("call the tool %q of the MCP server: %w", name, err)
+		return "", false, fmt.Errorf("call the tool %q of the MCP server: %w", name, err)
 	}
 	if msg.Error != nil {
-		return "", fmt.Errorf("call the tool %q of the MCP server: %w", name, msg.Error)
+		return "", false, fmt.Errorf("call the tool %q of the MCP server: %w", name, msg.Error)
 	}
 
 	var res callResult
 	if err := decodeJSON(msg.Result, &res); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	text := renderContent(res.Content)
@@ -284,13 +303,7 @@ func (c *Client) Call(ctx context.Context, name string, args map[string]any) (st
 		}
 	}
 
-	// A tool that failed reports it in the result, and the model has to
-	// read the failure as a failure.
-	if res.IsError {
-		return "", fmt.Errorf("the tool %q of the MCP server failed: %s", name, strings.TrimSpace(text))
-	}
-
-	return text, nil
+	return text, res.IsError, nil
 }
 
 // Info returns what the server said about itself.

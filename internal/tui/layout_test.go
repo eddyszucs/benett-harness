@@ -111,10 +111,10 @@ func TestViewFitsTheTerminal(t *testing.T) {
 		for _, width := range widths {
 			for _, height := range heights {
 				m := newTestModel(t)
-				m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-				m.opts.WorkDir = `projects/benett-harness-test`
-				m.opts.Branch = "feat/benett-phase-1"
-				m.opts.ContextWindow = 1000000
+				m.model = "minimax/MiniMax-M3.1-Flash"
+				m.workDir = `projects/benett-harness-test`
+				m.branch = "feat/benett-phase-1"
+				m.contextWindow = 1000000
 				m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 				sc.setup(m)
 
@@ -141,10 +141,10 @@ func TestViewFitsTheTerminal(t *testing.T) {
 // cuts the hint off.
 func TestStatusBarKeepsTheHint(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-	m.opts.WorkDir = `projects/benett-harness-test`
-	m.opts.Branch = "feat/benett-phase-1"
-	m.opts.ContextWindow = 1000000
+	m.model = "minimax/MiniMax-M3.1-Flash"
+	m.workDir = `projects/benett-harness-test`
+	m.branch = "feat/benett-phase-1"
+	m.contextWindow = 1000000
 
 	line := m.statusLine(80)
 	if !strings.Contains(line, "? help") {
@@ -280,11 +280,11 @@ func TestTheGreetingIsCutToTheTerminal(t *testing.T) {
 // what has to survive a narrow one.
 func TestTheStatusBarFitsEightyColumns(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
-	m.opts.WorkDir = "/srv/projects/benett-harness"
-	m.opts.Branch = "feat/benett-phase-8"
-	m.opts.SessionID = "20261122-153000-a3f1"
-	m.opts.ContextWindow = 1000000
+	m.model = "minimax/MiniMax-M3.1-Flash"
+	m.workDir = "/srv/projects/benett-harness"
+	m.branch = "feat/benett-phase-8"
+	m.sessionID = "20261122-153000-a3f1"
+	m.contextWindow = 1000000
 
 	line := m.statusLine(80)
 

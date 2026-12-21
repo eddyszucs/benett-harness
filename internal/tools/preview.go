@@ -46,6 +46,8 @@ func (t *WriteFile) Preview(args map[string]any) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
 		}
+	} else {
+		path = resolveIn(t.workDir, path)
 	}
 	content, err := requireString("write_file", args, "content", true)
 	if err != nil {
@@ -83,6 +85,8 @@ func (t *EditFile) Preview(args map[string]any) (string, error) {
 			return "", fmt.Errorf("edit_file: %s: %w", path, err)
 		}
 		path = target
+	} else {
+		path = resolveIn(t.workDir, path)
 	}
 
 	raw, truncated, err := readRawFile(path, maxReadBytes)

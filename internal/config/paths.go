@@ -63,6 +63,24 @@ func (p Paths) ProjectConfigFile() string {
 	return filepath.Join(p.ProjectDir, "config.json")
 }
 
+// ProfilesDir returns the directory holding the named configuration
+// profiles of the user.
+//
+// Profiles live only in the user directory: a project may name one, but
+// can never supply its contents.
+func (p Paths) ProfilesDir() string {
+	return filepath.Join(p.UserDir, "profiles")
+}
+
+// ProfileFile returns the path of a named configuration profile of the
+// user.
+//
+// The name is validated before it reaches this method: a name that is not
+// a single file name must not be passed here.
+func (p Paths) ProfileFile(name string) string {
+	return filepath.Join(p.ProfilesDir(), name+".json")
+}
+
 // UserAllowlistFile returns the path of the global allowlist.
 func (p Paths) UserAllowlistFile() string {
 	return filepath.Join(p.UserDir, "permissions.json")
@@ -79,9 +97,46 @@ func (p Paths) LocalAllowlistFile() string {
 	return filepath.Join(p.ProjectDir, "permissions.local.json")
 }
 
+// MemoryDir returns the directory holding the agent's long-term memory.
+//
+// The memory lives in the user directory and not in the project: a
+// repository should not carry what the agent learned about its user, and a
+// file inside a checkout could be committed or pushed by accident.
+func (p Paths) MemoryDir() string {
+	return filepath.Join(p.UserDir, "memory")
+}
+
+// WorktreesDir returns the directory holding the isolated worktrees.
+//
+// A worktree is a checkout of the repository on a branch of its own. It
+// lives in the user directory, keyed by the project, so the main checkout
+// never carries a directory of half-finished work.
+func (p Paths) WorktreesDir() string {
+	return filepath.Join(p.UserDir, "worktrees")
+}
+
 // SessionsDir returns the directory holding the session transcripts.
 func (p Paths) SessionsDir() string {
 	return filepath.Join(p.UserDir, "sessions")
+}
+
+// SnapshotsDir returns the directory holding the file snapshots that make
+// a rewind possible.
+//
+// The blobs and the checkpoints live in the user directory beside the
+// transcripts, not in the project: a snapshot is part of the memory of a
+// session, and a repository should not carry it.
+func (p Paths) SnapshotsDir() string {
+	return filepath.Join(p.UserDir, "snapshots")
+}
+
+// SchedulesDir returns the directory holding the scheduled loops of the
+// sessions.
+//
+// The schedules live in the user directory beside the transcripts: they
+// are state of the session, and a repository should not carry them.
+func (p Paths) SchedulesDir() string {
+	return filepath.Join(p.UserDir, "schedules")
 }
 
 // PromptsDir returns the directory holding the prompts the user replaced.
@@ -104,6 +159,24 @@ func (p Paths) UserSkillsDir() string {
 // A skill of the project shadows a skill of the user with the same name.
 func (p Paths) ProjectSkillsDir() string {
 	return filepath.Join(p.ProjectDir, "skills")
+}
+
+// UserCommandsDir returns the directory holding the custom slash commands
+// of the user.
+//
+// The commands of the user are available in every project.
+func (p Paths) UserCommandsDir() string {
+	return filepath.Join(p.UserDir, "commands")
+}
+
+// ProjectCommandsDir returns the directory holding the custom slash
+// commands of the project.
+//
+// A command of the project shadows a command of the user with the same
+// name, and it is loaded only when the project is trusted: a command runs
+// its shell blocks when it expands.
+func (p Paths) ProjectCommandsDir() string {
+	return filepath.Join(p.ProjectDir, "commands")
 }
 
 // UserAgentsDir returns the directory holding the subagents of the user.
@@ -133,6 +206,17 @@ func (p Paths) UserMCPServersFile() string {
 // A server of the project shadows a server of the user with the same name.
 func (p Paths) ProjectMCPServersFile() string {
 	return filepath.Join(p.ProjectDir, ".mcp.json")
+}
+
+// MCPAuthDir returns the directory holding the OAuth tokens of the remote
+// MCP servers.
+//
+// The tokens live in the user directory and never in the project: a token
+// is the credential of the user, a repository must not carry it, and a
+// checkout must not be able to replace it. One file per server, named after
+// the server.
+func (p Paths) MCPAuthDir() string {
+	return filepath.Join(p.UserDir, "mcp-auth")
 }
 
 // UserPluginsDir returns the directory holding the plugins of the user.
@@ -195,4 +279,29 @@ func (p Paths) ProjectHooksFile() string {
 // UserPromptFile returns the path of the user replacement of a prompt.
 func (p Paths) UserPromptFile(name string) string {
 	return filepath.Join(p.PromptsDir(), name+".md")
+}
+
+// UserThemesDir returns the directory holding the custom themes of the
+// user.
+//
+// The themes of the user are available in every project.
+func (p Paths) UserThemesDir() string {
+	return filepath.Join(p.UserDir, "themes")
+}
+
+// ProjectThemesDir returns the directory holding the custom themes of the
+// project.
+//
+// A theme of the project shadows a theme of the user with the same name,
+// and it is loaded only when the project is trusted.
+func (p Paths) ProjectThemesDir() string {
+	return filepath.Join(p.ProjectDir, "themes")
+}
+
+// UserKeybindingsFile returns the path of the keybindings of the user.
+//
+// Keybindings live in the user directory only: a repository may never
+// remap the keys of the user, such as quit or the approval keys.
+func (p Paths) UserKeybindingsFile() string {
+	return filepath.Join(p.UserDir, "keybindings.json")
 }

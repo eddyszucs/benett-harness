@@ -75,6 +75,23 @@ var toolScopes = map[string]toolScope{
 	"web_fetch":   {kind: scopeOrigin, args: []string{"url"}},
 }
 
+// memoryWriteTools are the write-class tools whose target is the agent's
+// memory store rather than a path argument.
+//
+// They are not in toolScopes because the call has no target the package can
+// see: the store lives in the user directory under a project key, and the
+// permission layer is deliberately not told where. The consequences are the
+// point: a rule with a pattern cannot match the call, an allow rule must
+// never pre-approve a memory write silently (the write has to be shown to
+// the user), and "allow always" degrades to this session instead of
+// persisting a rule that would approve every future note unseen.
+//
+// For the modes they are writes: they prompt in default, are approved with
+// file edits in acceptEdits, are denied in plan and are allowed in bypass.
+var memoryWriteTools = map[string]bool{
+	"memory_write": true,
+}
+
 // scopeTarget is one thing a call touches.
 type scopeTarget struct {
 	// raw is the value a rule pattern is matched against: the path as

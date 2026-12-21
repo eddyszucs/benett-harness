@@ -56,6 +56,12 @@ func (r *Registry) Get(model string) (Provider, error) {
 	return nil, &UnknownModelError{Model: model, Known: r.Names()}
 }
 
+// Lookup returns the provider registered under a routing name.
+func (r *Registry) Lookup(name string) (Provider, bool) {
+	p, ok := r.providers[name]
+	return p, ok
+}
+
 // Names returns the routing names of the registered providers, sorted.
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.providers))

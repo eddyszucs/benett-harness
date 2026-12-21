@@ -10,6 +10,14 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
+// ReasonModeDefault is the reason DecideWithReason reports when no earlier
+// check decided the call and the mode default did.
+//
+// The agent loop matches on it to find the prompt "approve for me" may
+// replace: auto-review only ever sees a mode-default prompt, never the git
+// guard, a rule ask or a pending plugin ask.
+const ReasonModeDefault = "mode default"
+
 // readOnlyTools never mutate anything, so they are auto-approved in every
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
@@ -19,6 +27,7 @@ var readOnlyTools = map[string]bool{
 	"glob":         true,
 	"grep":         true,
 	"shell_output": true,
+	"memory_read":  true,
 }
 
 // editTools mutate the working tree.
@@ -35,6 +44,12 @@ var editTools = map[string]bool{
 // and the same approval as a tool of the session. Approving the spawn
 // would approve a write the user has not seen yet.
 //
+// The background agent tools are in that class too: the call of
+// agent_spawn starts a subagent and changes nothing on the machine, and
+// every tool the child calls is decided on its own with the same policy
+// and the same approval as a tool of the session. agent_steer, agent_wait,
+// agent_close and agent_list only reach the agents of the session.
+//
 // The task list and the plan are the same shape: they change the state of
 // the session and nothing else. The plan asks the user in a modal of its
 // own, so a second question about the same plan would be noise.
@@ -42,13 +57,29 @@ var editTools = map[string]bool{
 // The factory tools are in that class too: factory_step writes a note in
 // the ledger, factory_show and factory_brief return text the model already
 // has in its system prompt. None of them does anything on the machine.
+//
+// The schedule tools are session state as well: loop_create, loop_list,
+// loop_delete and loop_mark_done only change the list of scheduled prompts.
+// The prompts themselves fire through the loop like every other turn, so
+// each call a scheduled prompt makes is decided and approved on its own:
+// approving the schedule would approve every write a future run might ask
+// for, which is exactly what an unattended turn must not have.
 var selfApprovedTools = map[string]bool{
-	"task":          true,
-	"todo":          true,
-	"plan":          true,
-	"factory_step":  true,
-	"factory_show":  true,
-	"factory_brief": true,
+	"task":           true,
+	"agent_spawn":    true,
+	"agent_steer":    true,
+	"agent_wait":     true,
+	"agent_close":    true,
+	"agent_list":     true,
+	"todo":           true,
+	"plan":           true,
+	"factory_step":   true,
+	"factory_show":   true,
+	"factory_brief":  true,
+	"loop_create":    true,
+	"loop_list":      true,
+	"loop_delete":    true,
+	"loop_mark_done": true,
 }
 
 // planModeTools are the tools the plan mode allows besides the reads.
@@ -57,13 +88,20 @@ var selfApprovedTools = map[string]bool{
 // presents a plan and the user decides, so the call itself changes nothing
 // on the machine. The task list is the list of the steps of a plan, and it
 // is the one thing a session that plans needs to write. The factory tools
-// record and read a playbook, which is the same kind of state.
+// record and read a playbook, which is the same kind of state. The schedule
+// tools are the list of the commitments of the session; a scheduled turn
+// still obeys the plan mode, so a loop created while planning cannot write
+// either.
 var planModeTools = map[string]bool{
-	"todo":          true,
-	"plan":          true,
-	"factory_step":  true,
-	"factory_show":  true,
-	"factory_brief": true,
+	"todo":           true,
+	"plan":           true,
+	"factory_step":   true,
+	"factory_show":   true,
+	"factory_brief":  true,
+	"loop_create":    true,
+	"loop_list":      true,
+	"loop_delete":    true,
+	"loop_mark_done": true,
 }
 
 // unscopedApprovalTools have no target but are safe to approve as a whole
@@ -76,13 +114,28 @@ var unscopedApprovalTools = map[string]bool{
 
 // Policy is the standard Manager implementation.
 //
-// It combines five sources, in this order:
+// It decides a call in this order:
 //
 //  1. deny rules from the allowlists — a deny always wins
-//  2. the git write guard — always prompts, and nothing can pre-approve it
-//  3. plan mode — read-only, whatever the allowlist says
-//  4. session approvals and allow rules
-//  5. the mode default
+//  2. an unresolved write target
+//  3. a sensitive read the user has not allowed
+//  4. a write outside the allowed area
+//  5. plan mode — read-only, whatever the rules say
+//  6. the git write guard — always prompts, and nothing can pre-approve it
+//  7. a refusal of the session
+//  8. the ordered rules of the active agent
+//  9. an approval of the session
+//
+// 10. the global ordered rules of the configuration
+// 11. allow rules from the allowlists
+// 12. the mode default
+//
+// The ordered rules of a list are last-match-wins. The per-agent rules and
+// the global rules are two lists: the per-agent list is appended after the
+// global one, so a per-agent rule wins when it matches and the global
+// rules decide when the agent has no opinion. A shell command is evaluated
+// segment by segment, so the second half of a compound command cannot
+// smuggle itself past a rule about the first.
 //
 // An allow rule never approves a write outside the working directory: the
 // rule may name the file, but the file still has to be somewhere the
@@ -108,6 +161,9 @@ type Policy struct {
 	sessionAllow map[string]bool
 	sessionDeny  map[string]bool
 
+	// rules are the global ordered rules of the configuration.
+	rules []OrderedRule
+
 	// localPath is the file "allow always" is persisted to. When it is
 	// empty, "allow always" degrades to a session approval.
 	localPath string
@@ -131,6 +187,10 @@ type PolicyOptions struct {
 	// Lists are the allowlists, in precedence order: the personal
 	// project file first, then the committed policy, then the global one.
 	Lists []Allowlist
+	// Rules are the ordered rules of the configuration, last-match-wins.
+	// They are evaluated after the per-agent rules and before the
+	// allowlists.
+	Rules []OrderedRule
 	// LocalPath is where "allow always" is persisted.
 	LocalPath string
 }
@@ -145,6 +205,7 @@ func NewPolicy(opts PolicyOptions) *Policy {
 		sensitive:      append([]string(nil), opts.SensitivePaths...),
 		sensitiveAllow: append([]string(nil), opts.SensitiveAllow...),
 		lists:          opts.Lists,
+		rules:          append([]OrderedRule(nil), opts.Rules...),
 		sessionAllow:   map[string]bool{},
 		sessionDeny:    map[string]bool{},
 		localPath:      opts.LocalPath,
@@ -171,28 +232,45 @@ func (p *Policy) SetMode(mode Mode) {
 }
 
 // Decide reports what to do with a tool call.
-func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
+func (p *Policy) Decide(ctx context.Context, call ToolCall) (Decision, error) {
+	decision, _ := p.decide(ctx, call)
+	return decision, nil
+}
+
+// DecideWithReason reports what to do with a tool call and which check
+// decided it.
+//
+// The reason is the explanation the user and the model read: the name of
+// the allowlist, the mode, or the rule that matched, such as
+// `rule "deny write_file"` with the agent prefix for a per-agent rule.
+func (p *Policy) DecideWithReason(ctx context.Context, call ToolCall) (Decision, string, error) {
+	decision, reason := p.decide(ctx, call)
+	return decision, reason, nil
+}
+
+// decide reports the decision and the check that made it.
+func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	scope := p.scopeOf(call)
 	mode := p.Mode()
 
 	// A deny rule beats everything, including the git guard: refusing
 	// is stronger than asking.
 	if p.denied(call, scope) {
-		return Deny, nil
+		return Deny, "allowlist deny"
 	}
 
 	// A write through a link or a target that cannot be resolved is not
 	// the path the user approved. Refuse it before a mode or an allow rule
 	// can turn it into a call.
 	if editTools[call.Name] && scope.known && p.hasUnresolvedTarget(scope) {
-		return Deny, nil
+		return Deny, "write target is unresolved"
 	}
 
 	// Read tools must not hand the model a credential store merely because
 	// reads are otherwise unrestricted. The user can allow a specific path
 	// in the user configuration; a project cannot.
 	if p.sensitiveRead(call, scope) {
-		return Deny, nil
+		return Deny, "sensitive path"
 	}
 
 	// With a real workspace resolver, a write outside every allowed root is
@@ -200,33 +278,136 @@ func (p *Policy) Decide(_ context.Context, call ToolCall) (Decision, error) {
 	// approval. Deny it before the prompt and point the user at
 	// additional_dirs.
 	if editTools[call.Name] && p.workspace != nil && !p.writesInsideAllowedArea(call) {
-		return Deny, nil
+		return Deny, "outside allowed area"
 	}
 
-	// Plan mode is read-only. No allowlist entry, approval, or git guard
-	// may turn a plan into a write.
+	// Plan mode is read-only. No allowlist entry, approval, rule or git
+	// guard may turn a plan into a write.
 	if mode == ModePlan && !readOnlyTools[call.Name] && !planModeTools[call.Name] {
-		return Deny, nil
+		return Deny, "plan mode"
 	}
 
-	// Git write operations prompt. No allowlist entry and no session
-	// approval can pre-approve them. The guard is textual and is a strong
-	// reminder, not a sandbox; the documentation says so.
+	// Git write operations prompt. No allowlist entry, session approval
+	// or ordered rule can pre-approve them. The guard is textual and is a
+	// strong reminder, not a sandbox; the documentation says so.
 	if p.isGitWrite(call) {
-		return Prompt, nil
+		return Prompt, "git guard"
 	}
 
 	if p.sessionDeny[p.callKey(call)] {
-		return Deny, nil
-	}
-	if p.sessionAllow[p.callKey(call)] {
-		return Allow, nil
-	}
-	if p.allowed(call, scope) {
-		return Allow, nil
+		return Deny, "session denial"
 	}
 
-	return p.modeDefault(mode, call), nil
+	// The ordered rules of the active agent come first: a subagent
+	// carries its own guardrails, and a per-agent rule is appended after
+	// the global rules.
+	if effect, rule := p.evaluateOrdered(agentRulesFrom(ctx), call, scope); effect != "" {
+		if decision, reason, decided := p.applyOrdered(effect, rule, call, true); decided {
+			return decision, reason
+		}
+	}
+
+	if p.sessionAllow[p.callKey(call)] {
+		return Allow, "session approval"
+	}
+
+	// The global ordered rules of the configuration.
+	if effect, rule := p.evaluateOrdered(p.rules, call, scope); effect != "" {
+		if decision, reason, decided := p.applyOrdered(effect, rule, call, false); decided {
+			return decision, reason
+		}
+	}
+
+	if p.allowed(call, scope) {
+		return Allow, "allowlist allow"
+	}
+
+	return p.modeDefault(mode, call), ReasonModeDefault
+}
+
+// Rules returns the global ordered rules of the policy.
+func (p *Policy) Rules() []OrderedRule {
+	return append([]OrderedRule(nil), p.rules...)
+}
+
+// AllowlistCounts returns the number of allow and deny entries across the
+// allowlists of the policy.
+func (p *Policy) AllowlistCounts() (allow, deny int) {
+	for _, l := range p.lists {
+		allow += len(l.Allow)
+		deny += len(l.Deny)
+	}
+	return allow, deny
+}
+
+// evaluateOrdered evaluates a list of ordered rules against the call.
+func (p *Policy) evaluateOrdered(rules []OrderedRule, call ToolCall, scope callScope) (Effect, *OrderedRule) {
+	if len(rules) == 0 {
+		return "", nil
+	}
+	return evalOrdered(rules, call, scope, p.externalTarget(scope))
+}
+
+// applyOrdered turns the effect of an ordered rule into a decision.
+//
+// The last bool reports whether the rule decided: an allow rule is
+// declined when it would approve a write outside the allowed area or a
+// memory write, the same guard the allowlist obeys. A deny or an ask is
+// always honored.
+func (p *Policy) applyOrdered(effect Effect, rule *OrderedRule, call ToolCall, agent bool) (Decision, string, bool) {
+	if rule == nil {
+		return Allow, "", false
+	}
+	label := fmt.Sprintf("rule %q", rule.label())
+	if agent {
+		label = fmt.Sprintf("agent rule %q", rule.label())
+	}
+	switch effect {
+	case EffectDeny:
+		return Deny, label, true
+	case EffectAsk:
+		return Prompt, label, true
+	case EffectAllow:
+		if !p.orderedAllowPermitted(call) {
+			return Allow, "", false
+		}
+		return Allow, label, true
+	default:
+		return Allow, "", false
+	}
+}
+
+// orderedAllowPermitted reports whether an ordered allow rule may approve
+// the call.
+func (p *Policy) orderedAllowPermitted(call ToolCall) bool {
+	if memoryWriteTools[call.Name] {
+		return false
+	}
+	if editTools[call.Name] && !p.writesInsideAllowedArea(call) {
+		return false
+	}
+	return true
+}
+
+// externalTarget reports whether any path target of the call lies outside
+// the allowed area.
+func (p *Policy) externalTarget(scope callScope) bool {
+	if scope.kind != scopePath {
+		return false
+	}
+	for _, target := range scope.targets {
+		path := target.resolved
+		if path == "" {
+			path = target.raw
+		}
+		if path == "" {
+			continue
+		}
+		if !p.insideAllowedArea(path) {
+			return true
+		}
+	}
+	return false
 }
 
 // Remember records the outcome of a user decision.
@@ -253,6 +434,14 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 		}
 		rules := p.rulesFor(call)
 		if len(rules) == 0 {
+			if memoryWriteTools[call.Name] {
+				// A memory write has no scope a rule can carry, and
+				// an unscoped rule would approve every future note
+				// unseen. "Allow always" is honored for this session
+				// only.
+				p.sessionAllow[key] = true
+				return nil
+			}
 			// The call has no target to scope the rule to, and an
 			// unscoped rule would approve every future call of the
 			// tool. Failing loudly is better than persisting a rule
@@ -309,6 +498,13 @@ func (p *Policy) denied(call ToolCall, scope callScope) bool {
 // A rule may never approve a write that leaves the working directory:
 // "allow always" on one file must not unlock the rest of the disk.
 func (p *Policy) allowed(call ToolCall, scope callScope) bool {
+	// The memory store is a persistence channel: an allow rule must not
+	// pre-approve a note the user has not seen, so the call asks unless
+	// the mode itself approves edits. "Allow for this session" works, and
+	// "allow always" degrades to it in Remember.
+	if memoryWriteTools[call.Name] {
+		return false
+	}
 	for _, rule := range p.allowRules() {
 		if !p.covers(rule, call, scope) {
 			continue
@@ -338,6 +534,11 @@ func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
 		case readOnlyTools[call.Name]:
 			return Allow
 		case selfApprovedTools[call.Name]:
+			return Allow
+		case memoryWriteTools[call.Name]:
+			// A memory write is an edit-class tool: the memory lives
+			// in the user directory, outside the working tree, so it
+			// does not take the path-confinement branch below.
 			return Allow
 		case editTools[call.Name]:
 			if p.writesInsideAllowedArea(call) {

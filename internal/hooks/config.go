@@ -30,10 +30,15 @@ type file struct {
 
 // entry is one command of an event.
 type entry struct {
-	// Matcher selects the tools the command runs for.
+	// Matcher selects the calls the command runs for.
 	Matcher string `json:"matcher"`
 	// Command is the command line the command runs.
 	Command string `json:"command"`
+	// MCP is the "server/tool" name of an MCP tool to call instead of a
+	// command.
+	MCP string `json:"mcp"`
+	// Async runs the hook in the background on a non-blocking event.
+	Async bool `json:"async"`
 	// Timeout is the number of seconds the command may run. It is an
 	// extension: a file without it uses the default of the executor.
 	Timeout int `json:"timeout"`
@@ -76,7 +81,13 @@ func Load(path string, source Source, plugin string) (Config, error) {
 		}
 		for i, item := range entries {
 			command := strings.TrimSpace(item.Command)
-			if command == "" {
+			mcpTool := strings.TrimSpace(item.MCP)
+			switch {
+			case command != "" && mcpTool != "":
+				cfg.Warnings = append(cfg.Warnings, fmt.Errorf(
+					"the %s hook %d of %s has both a command and an mcp tool: use one handler", name, i, path))
+				continue
+			case command == "" && mcpTool == "":
 				cfg.Warnings = append(cfg.Warnings, fmt.Errorf("the %s hook %d of %s has no command", name, i, path))
 				continue
 			}
@@ -84,6 +95,8 @@ func Load(path string, source Source, plugin string) (Config, error) {
 				Event:   event,
 				Matcher: item.Matcher,
 				Command: command,
+				MCP:     mcpTool,
+				Async:   item.Async,
 				Timeout: time.Duration(item.Timeout) * time.Second,
 				Source:  source,
 				Plugin:  plugin,
@@ -104,7 +117,10 @@ func Load(path string, source Source, plugin string) (Config, error) {
 		if cfg.Hooks[i].Matcher != cfg.Hooks[j].Matcher {
 			return cfg.Hooks[i].Matcher < cfg.Hooks[j].Matcher
 		}
-		return cfg.Hooks[i].Command < cfg.Hooks[j].Command
+		if cfg.Hooks[i].Command != cfg.Hooks[j].Command {
+			return cfg.Hooks[i].Command < cfg.Hooks[j].Command
+		}
+		return cfg.Hooks[i].MCP < cfg.Hooks[j].MCP
 	})
 
 	return cfg, nil
@@ -120,12 +136,12 @@ func LoadDir(dir string, source Source, plugin string) (Config, error) {
 
 // knownEvent reports whether the harness knows the event.
 func knownEvent(event Event) bool {
-	switch event {
-	case EventSessionStart, EventPreToolUse, EventPostToolUse, EventPostToolUseFailure, EventStop:
-		return true
-	default:
-		return false
+	for _, known := range Events() {
+		if event == known {
+			return true
+		}
 	}
+	return false
 }
 
 // trimByteOrderMark removes the byte order mark of a file.

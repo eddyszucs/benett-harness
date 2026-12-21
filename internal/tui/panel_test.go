@@ -16,7 +16,7 @@ func TestThePanelOfTheTaskList(t *testing.T) {
 	}
 
 	m := newTestModel(t)
-	m.opts.Todos = func() []todo.Item { return items }
+	m.todosFn = func() []todo.Item { return items }
 
 	panel := strings.Join(m.todoPanel(80), "\n")
 
@@ -37,7 +37,7 @@ func TestThePanelIsEmptyWithoutAList(t *testing.T) {
 
 func TestTheStatusBarShowsTheMode(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.Mode = func() string { return "plan" }
+	m.modeFn = func() string { return "plan" }
 
 	if !strings.Contains(m.statusLine(200), "mode plan") {
 		t.Fatalf("the status bar does not show the mode: %s", m.statusLine(200))
@@ -46,7 +46,7 @@ func TestTheStatusBarShowsTheMode(t *testing.T) {
 
 func TestTheStatusBarShowsTheTaskList(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.Todos = func() []todo.Item {
+	m.todosFn = func() []todo.Item {
 		return []todo.Item{
 			{Content: "read the config", Status: todo.StatusCompleted},
 			{Content: "write the tool", Status: todo.StatusInProgress},

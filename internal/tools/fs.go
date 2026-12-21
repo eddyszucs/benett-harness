@@ -64,11 +64,28 @@ const (
 	ellipsis = "…"
 )
 
+// resolveIn resolves a relative path against the working directory of a
+// tool.
+//
+// A tool built without a working directory keeps the path as written, so a
+// tool used on its own does not acquire a hidden dependency on the process
+// directory either.
+func resolveIn(workDir, path string) string {
+	if workDir == "" || path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(workDir, path)
+}
+
 // ReadFile returns the contents of a text file, numbered line by line.
-type ReadFile struct{}
+type ReadFile struct {
+	workDir string
+}
 
 // NewReadFile returns a read_file tool.
-func NewReadFile() *ReadFile { return &ReadFile{} }
+func NewReadFile(options ...Option) *ReadFile {
+	return &ReadFile{workDir: applyOptions(options).workDir}
+}
 
 // Name returns the tool name the model calls.
 func (t *ReadFile) Name() string { return "read_file" }
@@ -111,6 +128,8 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if err != nil {
 		return "", err
 	}
+	displayPath := path
+	path = resolveIn(t.workDir, path)
 	offset, hasOffset, err := optionalInt("read_file", args, "offset")
 	if err != nil {
 		return "", err
@@ -120,10 +139,10 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 		return "", err
 	}
 	if hasOffset && offset < 1 {
-		return "", fmt.Errorf("read_file: %s: offset must be 1 or greater, got %d", path, offset)
+		return "", fmt.Errorf("read_file: %s: offset must be 1 or greater, got %d", displayPath, offset)
 	}
 	if hasLimit && limit < 0 {
-		return "", fmt.Errorf("read_file: %s: limit must not be negative, got %d", path, limit)
+		return "", fmt.Errorf("read_file: %s: limit must not be negative, got %d", displayPath, limit)
 	}
 
 	content, size, valid, truncatedFile, err := readNormalizedLimit("read_file", path, maxReadBytes)
@@ -175,11 +194,14 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 // WriteFile creates or overwrites a file with the given content.
 type WriteFile struct {
 	resolver *workspace.Resolver
+	workDir  string
+	snapshot func(paths []string) error
 }
 
 // NewWriteFile returns a write_file tool.
 func NewWriteFile(options ...Option) *WriteFile {
-	return &WriteFile{resolver: applyOptions(options).resolver}
+	opts := applyOptions(options)
+	return &WriteFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
 }
 
 // Name returns the tool name the model calls.
@@ -228,6 +250,14 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 		if err != nil {
 			return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
 		}
+	} else {
+		path = resolveIn(t.workDir, path)
+	}
+	// The snapshot is taken at the point of no return: the arguments were
+	// validated, and the file is about to change. A hook that fails stops
+	// the write.
+	if err := snapshotFor(t.snapshot, path); err != nil {
+		return "", fmt.Errorf("write_file: %s: snapshot: %w", displayPath, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("write_file: %s: create parent directory: %w", path, err)
@@ -246,11 +276,14 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 // EditFile replaces an exact string in a file.
 type EditFile struct {
 	resolver *workspace.Resolver
+	workDir  string
+	snapshot func(paths []string) error
 }
 
 // NewEditFile returns an edit_file tool.
 func NewEditFile(options ...Option) *EditFile {
-	return &EditFile{resolver: applyOptions(options).resolver}
+	opts := applyOptions(options)
+	return &EditFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
 }
 
 // Name returns the tool name the model calls.
@@ -303,6 +336,8 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 		if err != nil {
 			return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 		}
+	} else {
+		path = resolveIn(t.workDir, path)
 	}
 	oldString, err := requireString("edit_file", args, "old_string", true)
 	if err != nil {
@@ -334,6 +369,11 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
+	// The snapshot runs after the replacement was validated and before the
+	// file is written: a hook that fails leaves the file untouched.
+	if err := snapshotFor(t.snapshot, path); err != nil {
+		return "", fmt.Errorf("edit_file: %s: snapshot: %w", displayPath, err)
+	}
 	mode := fs.FileMode(0o644)
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
@@ -345,10 +385,14 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 }
 
 // Ls lists the entries of a directory.
-type Ls struct{}
+type Ls struct {
+	workDir string
+}
 
 // NewLs returns an ls tool.
-func NewLs() *Ls { return &Ls{} }
+func NewLs(options ...Option) *Ls {
+	return &Ls{workDir: applyOptions(options).workDir}
+}
 
 // Name returns the tool name the model calls.
 func (t *Ls) Name() string { return "ls" }
@@ -387,6 +431,7 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	dir = resolveIn(t.workDir, dir)
 	recursive, _, err := optionalBool("ls", args, "recursive")
 	if err != nil {
 		return "", err
@@ -422,10 +467,14 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 }
 
 // Glob finds files by name pattern.
-type Glob struct{}
+type Glob struct {
+	workDir string
+}
 
 // NewGlob returns a glob tool.
-func NewGlob() *Glob { return &Glob{} }
+func NewGlob(options ...Option) *Glob {
+	return &Glob{workDir: applyOptions(options).workDir}
+}
 
 // Name returns the tool name the model calls.
 func (t *Glob) Name() string { return "glob" }
@@ -468,6 +517,7 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	base = resolveIn(t.workDir, base)
 
 	root, segments := globRoot(base, pattern)
 	if len(segments) == 0 {
@@ -529,10 +579,14 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 }
 
 // Grep searches file contents with a regular expression.
-type Grep struct{}
+type Grep struct {
+	workDir string
+}
 
 // NewGrep returns a grep tool.
-func NewGrep() *Grep { return &Grep{} }
+func NewGrep(options ...Option) *Grep {
+	return &Grep{workDir: applyOptions(options).workDir}
+}
 
 // Name returns the tool name the model calls.
 func (t *Grep) Name() string { return "grep" }
@@ -611,6 +665,7 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	root = resolveIn(t.workDir, root)
 	filter, err := optionalString("grep", args, "glob", "")
 	if err != nil {
 		return "", err

@@ -22,12 +22,18 @@ type Transcript struct {
 	Dropped int
 }
 
+// liveEvents returns the events of the transcript after the rewind fold.
+func (t *Transcript) liveEvents() []Event {
+	return LiveEvents(t.Events)
+}
+
 // Messages rebuilds the conversation of the transcript.
 //
 // The rebuild is exact: the message list of a resumed session is the
 // message list the live session had, message for message and block for
 // block. The tool calls and their results are part of it, because they
-// are part of what the model saw.
+// are part of what the model saw. The events hidden by a rewind are not
+// part of it: the conversation is rebuilt over LiveEvents.
 //
 // Two rules shape the rebuild:
 //
@@ -54,7 +60,7 @@ func (t *Transcript) Messages() []provider.Message {
 		group = nil
 	}
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		switch ev.Type {
 		case EventUserMessage:
 			flush()
@@ -139,7 +145,7 @@ func (t *Transcript) Messages() []provider.Message {
 func (t *Transcript) Usage() provider.Usage {
 	var total provider.Usage
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		var usage *Usage
 		switch ev.Type {
 		case EventAssistantMessage:
@@ -161,10 +167,75 @@ func (t *Transcript) Usage() provider.Usage {
 	return total
 }
 
+// UsageByModel returns the token accounting of the session grouped by the
+// qualified model that served each call.
+//
+// A call records its own model; a call recorded before the field existed
+// falls back to the model the session was using at that point: the last
+// model_switch event before it, or the model of the session_start event.
+// A session that never names a model is grouped under "unknown".
+//
+// The transcript stores the total input of a call in Usage.Input and the
+// cached share beside it, so the uncached input is reconstructed here: the
+// result's TotalInputTokens is the total of the call, and the cache split is
+// kept for display.
+func (t *Transcript) UsageByModel() map[string]provider.Usage {
+	out := map[string]provider.Usage{}
+	current := ""
+	for _, ev := range t.liveEvents() {
+		switch ev.Type {
+		case EventSessionStart:
+			if ev.Session != nil && ev.Session.Model != "" {
+				current = ev.Session.Model
+			}
+		case EventModelSwitch:
+			if ev.ModelSwitch != nil && ev.ModelSwitch.Model != "" {
+				current = ev.ModelSwitch.Model
+			}
+		}
+
+		var usage *Usage
+		switch ev.Type {
+		case EventAssistantMessage:
+			if ev.Message != nil {
+				usage = ev.Message.Usage
+			}
+		case EventCompaction:
+			if ev.Compaction != nil {
+				usage = ev.Compaction.Usage
+			}
+		}
+		if usage == nil {
+			continue
+		}
+
+		model := usage.Model
+		if model == "" {
+			model = current
+		}
+		if model == "" {
+			model = "unknown"
+		}
+
+		uncached := usage.Input - usage.CacheRead - usage.CacheCreation
+		if uncached < 0 {
+			uncached = 0
+		}
+		sum := out[model]
+		sum.InputTokens += uncached
+		sum.OutputTokens += usage.Output
+		sum.CacheReadTokens += usage.CacheRead
+		sum.CacheCreationTokens += usage.CacheCreation
+		out[model] = sum
+	}
+	return out
+}
+
 // WorkDir returns the working directory recorded by the session.
 func (t *Transcript) WorkDir() string {
-	for i := len(t.Events) - 1; i >= 0; i-- {
-		ev := t.Events[i]
+	events := t.liveEvents()
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
 		if ev.Type == EventSessionStart && ev.Session != nil && ev.Session.WorkDir != "" {
 			return ev.Session.WorkDir
 		}
@@ -180,7 +251,7 @@ func (t *Transcript) WorkDir() string {
 // measure it.
 func (t *Transcript) ContextTokens() int {
 	last := 0
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		switch ev.Type {
 		case EventAssistantMessage:
 			if ev.Message != nil && ev.Message.Usage != nil {
@@ -189,6 +260,20 @@ func (t *Transcript) ContextTokens() int {
 		case EventCompaction:
 			last = 0
 		}
+	}
+	return last
+}
+
+// LastModelSwitch returns the model and effort recorded by the last
+// model_switch event of the live transcript, or nil when there is none.
+func (t *Transcript) LastModelSwitch() *ModelSwitchInfo {
+	var last *ModelSwitchInfo
+	for _, ev := range t.liveEvents() {
+		if ev.Type != EventModelSwitch || ev.ModelSwitch == nil {
+			continue
+		}
+		info := *ev.ModelSwitch
+		last = &info
 	}
 	return last
 }
@@ -221,7 +306,7 @@ func (t *Transcript) InvokedSkills() []string {
 	var names []string
 	seen := map[string]bool{}
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		if ev.Type != EventSkillInvocation || ev.Skill == nil {
 			continue
 		}
@@ -247,7 +332,7 @@ func (t *Transcript) InvokedSkills() []string {
 func (t *Transcript) TodoCalls(tool string) []map[string]any {
 	var calls []map[string]any
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		if ev.Type != EventToolCall || ev.Tool == nil {
 			continue
 		}

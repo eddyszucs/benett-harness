@@ -32,7 +32,7 @@ func TestRuntimeReportsBecomeConversationNotices(t *testing.T) {
 	notices := make(chan string, 1)
 	m := newModel(t.Context(), Options{RuntimeNotices: notices})
 	notices <- "the MCP server broke"
-	msg := m.waitForRuntimeNotice()()
+	msg := m.waitForRuntimeNotice(m.tab)()
 	m.Update(msg)
 	rendered := strings.Join(m.conv.render(80, ""), "\n")
 	if !strings.Contains(rendered, "the MCP server broke") {

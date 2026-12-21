@@ -27,10 +27,14 @@ const (
 )
 
 // ReadFiles reads several files in one call.
-type ReadFiles struct{}
+type ReadFiles struct {
+	workDir string
+}
 
 // NewReadFiles returns the read_files tool.
-func NewReadFiles() *ReadFiles { return &ReadFiles{} }
+func NewReadFiles(options ...Option) *ReadFiles {
+	return &ReadFiles{workDir: applyOptions(options).workDir}
+}
 
 // Name implements tools.Tool.
 func (t *ReadFiles) Name() string { return "read_files" }
@@ -84,6 +88,7 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("read_files: %w", err)
 		}
+		path = resolveIn(t.workDir, path)
 
 		content, size, validUTF8, truncatedFile, err := readNormalizedLimit("read_files", path, maxReadBytes)
 		if err != nil {

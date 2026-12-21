@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
 // Environment variables that override the configuration files.
@@ -19,6 +24,8 @@ const (
 	EnvMaxTurns = "BENNETT_MAX_TURNS"
 	// EnvShellTimeoutMS overrides the shell tool timeout.
 	EnvShellTimeoutMS = "BENNETT_SHELL_TIMEOUT_MS"
+	// EnvProfile selects a named configuration profile.
+	EnvProfile = "BENNETT_PROFILE"
 )
 
 // Load reads the full configuration for a working directory.
@@ -27,11 +34,32 @@ const (
 // contribute its hooks, MCP servers, plugins and full settings. Use
 // LoadSafe for a project that has not been trusted.
 //
-// The user file and the project file are both optional; a missing file is
-// not an error. A malformed file is an error: silently ignoring a broken
-// configuration would send the session to the wrong model.
+// The precedence, lowest to highest, is: defaults, the user
+// configuration, the selected profile, the project configuration, the
+// environment and the flags. A profile is selected by an explicit name
+// (LoadWithProfile), then BENNETT_PROFILE, then the profile field of the
+// user configuration, then the profile field of a trusted project
+// configuration. Profiles live only in the user directory; a project can
+// name one but can never supply its contents.
+//
+// The user file and the project file are optional; a missing file is not
+// an error. A selected profile is required: a missing profile file is an
+// error naming the profile and its path, because silently running the base
+// configuration would send the session to the wrong model or mode. A
+// malformed file is an error for the same reason.
 func Load(paths Paths) (Config, error) {
-	return load(paths, false)
+	return load(paths, false, "")
+}
+
+// LoadWithProfile reads the full configuration with an explicit profile
+// name layered over the user configuration.
+//
+// The explicit name has the highest precedence of the profile selection
+// order. An empty name falls back to BENNETT_PROFILE, the profile field of
+// the user configuration, then the profile field of a trusted project
+// configuration. See Load for the precedence of the layers and the errors.
+func LoadWithProfile(paths Paths, profile string) (Config, error) {
+	return load(paths, false, profile)
 }
 
 // LoadSafe reads the configuration of a project whose executable or
@@ -40,21 +68,26 @@ func Load(paths Paths) (Config, error) {
 // The user configuration is applied in full. The project may only tighten
 // the permission mode (plan, or default when the user's mode is not already
 // stricter); its providers, endpoints, credentials, extra write roots,
-// session retention, web limits and agent limits are ignored. The ignored
-// fields are reported in ProjectWarnings.
+// session retention, web limits and agent limits are ignored. The project
+// may not select a profile either: its profile field is ignored with a
+// warning until the project is trusted. The ignored fields are reported in
+// ProjectWarnings.
 func LoadSafe(paths Paths) (Config, error) {
-	return load(paths, true)
+	return load(paths, true, "")
+}
+
+// LoadSafeWithProfile is LoadSafe with an explicit profile name layered
+// over the user configuration.
+func LoadSafeWithProfile(paths Paths, profile string) (Config, error) {
+	return load(paths, true, profile)
 }
 
 // load reads the configuration in either trust mode.
-func load(paths Paths, safeProject bool) (Config, error) {
-	cfg := Default()
-
+func load(paths Paths, safeProject bool, explicitProfile string) (Config, error) {
 	user, err := readConfigFile(paths.UserConfigFile())
 	if err != nil {
 		return Config{}, err
 	}
-	cfg = cfg.merge(user, userScope)
 
 	project, err := readConfigFile(paths.ProjectConfigFile())
 	if err != nil {
@@ -66,15 +99,191 @@ func load(paths Paths, safeProject bool) (Config, error) {
 	// configuration, outside the checkout.
 	stripKeys(project)
 
+	profileName, err := selectProfile(explicitProfile, user, project, safeProject)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg := Default()
+	cfg = cfg.merge(user, userScope)
+
+	if profileName != "" {
+		profile, err := readProfileFile(paths, profileName)
+		if err != nil {
+			return Config{}, err
+		}
+		// A profile does not chain into another profile: its own profile
+		// field is cleared before the merge so it cannot select another
+		// profile, or itself.
+		profile.Profile = ""
+		cfg = cfg.merge(profile, userScope)
+	}
+
 	var warnings []string
 	if safeProject {
 		project, warnings = safeProjectConfig(project, cfg.Permissions.Mode)
 	}
 
 	cfg = cfg.merge(project, projectScope)
+	// The effective profile is the name selected for the run, not a profile
+	// field from a profile file or a higher layer.
+	cfg.Profile = profileName
 	cfg.ProjectWarnings = warnings
 
 	applyEnv(&cfg)
+
+	// The ordered permission rules are parsed here so a malformed rule
+	// fails the load loudly instead of quietly leaving the session with
+	// a rule that does not do what it says. Only the final merged list is
+	// checked: the rules of an untrusted project were stripped above and
+	// never reach this check.
+	if _, err := permission.ParseOrderedRulesConfig(cfg.Permissions.Rules); err != nil {
+		return Config{}, fmt.Errorf("permission rules: %w", err)
+	}
+	// The auto-review categories are validated on the final merged
+	// configuration, like the rules: an unknown category or policy fails
+	// the load loudly instead of silently doing nothing.
+	if err := validateAutoReview(cfg.Permissions.AutoReview); err != nil {
+		return Config{}, fmt.Errorf("permissions auto_review: %w", err)
+	}
+	if err := validateUI(cfg.UI); err != nil {
+		return Config{}, fmt.Errorf("ui: %w", err)
+	}
+	if err := normalizeSandbox(&cfg.Sandbox); err != nil {
+		return Config{}, fmt.Errorf("sandbox: %w", err)
+	}
+	return cfg, nil
+}
+
+// normalizeSandbox validates the sandbox level and rewrites the "readonly"
+// alias to its canonical spelling. An unknown level fails the load loudly
+// instead of silently falling back to the default fence.
+func normalizeSandbox(cfg *SandboxConfig) error {
+	if cfg.Level == "" {
+		return nil
+	}
+	level, err := sandbox.ParseLevel(cfg.Level)
+	if err != nil {
+		return err
+	}
+	cfg.Level = string(level)
+	return nil
+}
+
+// validateUI checks the settings of the interface that the configuration
+// names. An unknown theme mode fails the load loudly instead of silently
+// falling back to auto.
+func validateUI(cfg UIConfig) error {
+	if cfg.StatusLine.IntervalSeconds < 0 {
+		return fmt.Errorf("status_line.interval_seconds must not be negative (got %d)", cfg.StatusLine.IntervalSeconds)
+	}
+	switch cfg.ThemeMode {
+	case "", "auto", "dark", "light":
+		return nil
+	default:
+		return fmt.Errorf("unknown theme_mode %q (want auto, dark or light)", cfg.ThemeMode)
+	}
+}
+
+// validateAutoReview checks the category policies of the configuration.
+func validateAutoReview(cfg AutoReviewConfig) error {
+	for category, policy := range cfg.Categories {
+		if !permission.ValidAutoReviewCategory(category) {
+			return fmt.Errorf("unknown category %q (want one of %s)",
+				category, strings.Join(permission.AutoReviewCategories(), ", "))
+		}
+		if !permission.ValidAutoReviewPolicy(policy) {
+			return fmt.Errorf("category %q: unknown policy %q (want allow, deny, ask or review)",
+				category, policy)
+		}
+	}
+	return nil
+}
+
+// selectProfile resolves the profile name for a run and validates every
+// source that names one.
+//
+// The order is the explicit name, then BENNETT_PROFILE, then the profile
+// field of the user configuration, then the profile field of a trusted
+// project configuration. A project's profile field is ignored while the
+// project is not trusted. An invalid name in any source is an error rather
+// than a silent fallback: a session configured by the wrong profile is the
+// failure this feature exists to prevent.
+func selectProfile(explicit string, user, project Config, safeProject bool) (string, error) {
+	candidates := []struct {
+		origin string
+		name   string
+	}{
+		{origin: "the --profile flag", name: explicit},
+		{origin: EnvProfile, name: os.Getenv(EnvProfile)},
+		{origin: "the user configuration", name: user.Profile},
+	}
+	if !safeProject {
+		candidates = append(candidates, struct {
+			origin string
+			name   string
+		}{origin: "the project configuration", name: project.Profile})
+	}
+
+	selected := ""
+	for _, c := range candidates {
+		if c.name == "" {
+			continue
+		}
+		if err := validateProfileName(c.name); err != nil {
+			return "", fmt.Errorf("%s: %w", c.origin, err)
+		}
+		if selected == "" {
+			selected = c.name
+		}
+	}
+	return selected, nil
+}
+
+// validateProfileName reports whether a profile name is a single file name
+// inside the profiles directory.
+//
+// A profile name becomes a file name under the user directory, so a name
+// that could step out of that directory or name another location is
+// refused.
+func validateProfileName(name string) error {
+	if name == "" {
+		return fmt.Errorf("invalid profile name %q: the name is empty", name)
+	}
+	if name == "." || name == ".." {
+		return fmt.Errorf("invalid profile name %q: the name must be a file name", name)
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r == ':' || unicode.IsControl(r) {
+			return fmt.Errorf("invalid profile name %q: the name contains a path separator or control character", name)
+		}
+	}
+	if filepath.Base(name) != name {
+		return fmt.Errorf("invalid profile name %q: the name must be a single file name", name)
+	}
+	return nil
+}
+
+// readProfileFile reads a selected profile from the user directory.
+//
+// Unlike the configuration files, a selected profile that is missing or
+// unreadable is an error: the user asked for that profile, and falling
+// back to the base configuration would run the session under settings the
+// user did not choose.
+func readProfileFile(paths Paths, name string) (Config, error) {
+	path := paths.ProfileFile(name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("profile %q: read config %s: %w", name, path, err)
+	}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return Config{}, nil
+	}
+
+	var cfg Config
+	if err := json.Unmarshal(trimByteOrderMark(data), &cfg); err != nil {
+		return Config{}, fmt.Errorf("profile %q: parse config %s: %w", name, path, err)
+	}
 	return cfg, nil
 }
 
@@ -88,6 +297,9 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 
 	if project.Model != "" {
 		warnings = append(warnings, "the project model is ignored until the project is trusted")
+	}
+	if project.Profile != "" {
+		warnings = append(warnings, "the project profile is ignored until the project is trusted")
 	}
 
 	// A project may tighten the mode, never widen it. Plan is the strictest;
@@ -110,6 +322,30 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 	}
 	if len(project.Permissions.SensitivePathsAllow) > 0 {
 		warnings = append(warnings, "the project sensitive-path exceptions are ignored until the project is trusted")
+	}
+	if len(project.Permissions.Rules) > 0 {
+		// Rules can widen as well as tighten: an allow rule of a project
+		// is a permission the user has not granted. They stay out of the
+		// merged configuration until the project is trusted, and the
+		// warning says so.
+		warnings = append(warnings, "the project permission rules are ignored until the project is trusted")
+	}
+	if project.Permissions.AutoReview.Enabled != nil ||
+		project.Permissions.AutoReview.ReviewerModel != "" ||
+		len(project.Permissions.AutoReview.Categories) > 0 {
+		// Auto-review is power-expanding: it approves calls without the
+		// user. A project may not enable it, point it at a model or
+		// loosen its categories until the project is trusted; the whole
+		// block stays out of the merged configuration.
+		warnings = append(warnings, "the project auto-review settings are ignored until the project is trusted")
+	}
+
+	if project.Sandbox.Level != "" || project.Sandbox.Network != nil || len(project.Sandbox.Writable) > 0 {
+		// Sandbox settings can only widen the fence (a higher level, the
+		// network, extra writable directories) or break it (a level the
+		// machine cannot enforce). The whole block stays out until the
+		// project is trusted.
+		warnings = append(warnings, "the project sandbox settings are ignored until the project is trusted")
 	}
 
 	if len(project.Providers) > 0 {
@@ -141,6 +377,33 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		project.Factories.MaxTraceEvents != 0 ||
 		len(project.Factories.SamplePrompts) > 0 {
 		warnings = append(warnings, "the project factory settings are ignored until the project is trusted")
+	}
+
+	if project.Memory.Disabled {
+		// Switching the memory off only takes power away: a project may
+		// do it before it is trusted. The merge only ORs the flag, so
+		// this can switch a memory off but never switch one on that the
+		// user disabled.
+		out.Memory.Disabled = true
+	}
+
+	if len(project.Worktrees.Include) > 0 {
+		// An include list decides which untracked files of the checkout
+		// are copied into a worktree: a project could carry a credential
+		// or a local file of the user into a fresh checkout. It stays
+		// out until the project is trusted.
+		warnings = append(warnings, "the project worktree include list is ignored until the project is trusted")
+	}
+	if len(project.Worktrees.Hooks.Create) > 0 || len(project.Worktrees.Hooks.Remove) > 0 {
+		// A worktree hook runs a command on the machine: a project
+		// cannot add one before it is trusted.
+		warnings = append(warnings, "the project worktree hooks are ignored until the project is trusted")
+	}
+	if project.UI != (UIConfig{}) {
+		// Display preferences belong to the user: a repository may not
+		// pick the palette, the mode or the thinking display of the
+		// terminal of whoever opens it.
+		warnings = append(warnings, "the project UI settings are ignored until the project is trusted")
 	}
 
 	return out, warnings

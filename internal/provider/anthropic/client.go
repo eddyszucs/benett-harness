@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -230,6 +231,20 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		maxTokens = defaultMaxTokens
 	}
 
+	// The reasoning budget is a Claude feature. MiniMax M3 thinks on its
+	// own servers and the harness has no request knob for it, so a
+	// non-Claude model receives no thinking block at all.
+	var thinking *wireThinking
+	if budget := thinkingBudget(req.Effort); budget > 0 && provider.IsClaudeModel(req.Model) {
+		thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
+		// The API rejects max_tokens <= budget_tokens. The budget is
+		// charged to the response, so the cap has to leave room for the
+		// answer behind it.
+		if maxTokens <= budget {
+			maxTokens = budget + 4096
+		}
+	}
+
 	wire := wireRequest{
 		Model:         req.Model,
 		MaxTokens:     maxTokens,
@@ -239,6 +254,7 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		Temperature:   req.Temperature,
 		StopSequences: req.StopSequences,
 		Stream:        stream,
+		Thinking:      thinking,
 	}
 
 	payload, err := json.Marshal(wire)
@@ -246,6 +262,21 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		return nil, fmt.Errorf("anthropic: encode request: %w", err)
 	}
 	return payload, nil
+}
+
+// thinkingBudget maps an effort level to an Anthropic thinking budget in
+// tokens. Zero means no budget: off or an unknown level.
+func thinkingBudget(effort string) int {
+	switch effort {
+	case "low":
+		return 2048
+	case "medium":
+		return 8192
+	case "high":
+		return 32768
+	default:
+		return 0
+	}
 }
 
 // buildSystem encodes the system prompt.
@@ -412,19 +443,18 @@ func buildMessages(messages []provider.Message) []wireMessage {
 		out = append(out, wireMessage{Role: "user", Content: blocks})
 	}
 
-	// addText appends a text block to the conversation as a user
+	// addBlocks appends user content blocks to the conversation as a user
 	// message, merging into the previous one when that is a user message
 	// too.
-	addText := func(text string) {
-		if text == "" {
+	addBlocks := func(blocks []any) {
+		if len(blocks) == 0 {
 			return
 		}
-		block := wireTextBlock{Type: "text", Text: text}
 		if n := len(out); n > 0 && out[n-1].Role == "user" {
-			out[n-1].Content = append(out[n-1].Content, block)
+			out[n-1].Content = append(out[n-1].Content, blocks...)
 			return
 		}
-		out = append(out, wireMessage{Role: "user", Content: []any{block}})
+		out = append(out, wireMessage{Role: "user", Content: blocks})
 	}
 
 	for _, msg := range messages {
@@ -475,12 +505,28 @@ func buildMessages(messages []provider.Message) []wireMessage {
 				out = append(out, wireMessage{Role: "assistant", Content: blocks})
 			}
 		default:
-			var text strings.Builder
-			var results []any
+			var (
+				blocks  []any
+				results []any
+			)
 			for _, c := range msg.Content {
 				switch c.Type {
 				case provider.BlockText:
-					text.WriteString(c.Text)
+					if c.Text != "" {
+						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text})
+					}
+				case provider.BlockImage:
+					if len(c.Data) == 0 || c.MediaType == "" {
+						continue
+					}
+					blocks = append(blocks, wireImageBlock{
+						Type: "image",
+						Source: wireImageSource{
+							Type:      "base64",
+							MediaType: c.MediaType,
+							Data:      base64.StdEncoding.EncodeToString(c.Data),
+						},
+					})
 				case provider.BlockToolResult:
 					// A tool result carried by a user message is still
 					// a tool result for the API.
@@ -493,7 +539,7 @@ func buildMessages(messages []provider.Message) []wireMessage {
 				}
 			}
 			addResults(results)
-			addText(text.String())
+			addBlocks(blocks)
 		}
 	}
 

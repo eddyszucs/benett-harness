@@ -26,6 +26,15 @@ const (
 	// ActionToggleOutput shows or hides the output of the last tool call.
 	ActionToggleOutput Action = "toggle-output"
 
+	// ActionToggleThinking shows or hides the reasoning blocks of the
+	// model. It changes the display only, never what the model computed.
+	ActionToggleThinking Action = "toggle-thinking"
+
+	// ActionOpenEditor writes the prompt to a temporary file and opens it
+	// in the external editor of the user ($EDITOR, or the platform
+	// default). Saving the file puts the text back in the prompt.
+	ActionOpenEditor Action = "open-editor"
+
 	// ActionClear clears the screen; it does not reset the model's
 	// context or the transcript.
 	ActionClear Action = "clear"
@@ -47,6 +56,18 @@ const (
 
 	// ActionQuitEmpty quits when the prompt is empty.
 	ActionQuitEmpty Action = "quit-empty"
+
+	// ActionNextTab switches to the next tab.
+	ActionNextTab Action = "next-tab"
+
+	// ActionPreviousTab switches to the previous tab.
+	ActionPreviousTab Action = "previous-tab"
+
+	// ActionSelectTab switches to the tab named by the number of the key.
+	ActionSelectTab Action = "select-tab"
+
+	// ActionCloseTab closes the active tab.
+	ActionCloseTab Action = "close-tab"
 )
 
 // Binding binds the keys of a key press to what they do.
@@ -75,9 +96,12 @@ type Binding struct {
 var bindings = []Binding{
 	{Keys: []string{"enter"}, Action: ActionSend, Help: "send the prompt"},
 	{Keys: []string{"alt+enter", "ctrl+j"}, Help: "insert a newline"},
+	{Keys: []string{"tab"}, Help: "accept the selected @ file reference"},
 	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
 	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},
+	{Keys: []string{"ctrl+t"}, Action: ActionToggleThinking, Help: "show or hide the model's thinking"},
+	{Keys: []string{"ctrl+e"}, Action: ActionOpenEditor, Help: "write the prompt in your editor ($EDITOR)"},
 	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the screen (the model keeps its context)"},
 	{Keys: []string{"esc"}, Action: ActionCancel, Help: "cancel the running request"},
 	{Keys: []string{"?"}, Action: ActionHelp, Help: "toggle this help"},
@@ -85,22 +109,12 @@ var bindings = []Binding{
 	{Keys: []string{"pgdown"}, Action: ActionScrollDown, Help: "scroll the conversation down"},
 	{Keys: []string{"ctrl+c"}, Action: ActionQuit, Help: "stop the run and quit"},
 	{Keys: []string{"ctrl+d"}, Action: ActionQuitEmpty, Help: "quit when the prompt is empty"},
+	{Keys: []string{"alt+right", "ctrl+tab"}, Action: ActionNextTab, Help: "switch to the next tab"},
+	{Keys: []string{"alt+left", "ctrl+shift+tab"}, Action: ActionPreviousTab, Help: "switch to the previous tab"},
+	{Keys: []string{"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"}, Action: ActionSelectTab, Help: "switch to the numbered tab"},
+	{Keys: []string{"ctrl+w"}, Action: ActionCloseTab, Help: "close the tab"},
 }
 
-// actionOf returns what a key press does.
-//
-// The second value says whether the key is bound at all. A key that is not
-// bound belongs to the prompt.
-func actionOf(key string) (Action, bool) {
-	for _, binding := range bindings {
-		if binding.Action == "" {
-			continue
-		}
-		for _, candidate := range binding.Keys {
-			if candidate == key {
-				return binding.Action, true
-			}
-		}
-	}
-	return "", false
-}
+// The effective map the session asks is built from the table by the keymap
+// of the session, which overlays the bindings of the user's
+// keybindings.json. See keybindings.go.

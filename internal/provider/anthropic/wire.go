@@ -16,6 +16,16 @@ type wireRequest struct {
 	Temperature   *float64      `json:"temperature,omitempty"`
 	StopSequences []string      `json:"stop_sequences,omitempty"`
 	Stream        bool          `json:"stream,omitempty"`
+	Thinking      *wireThinking `json:"thinking,omitempty"`
+}
+
+// wireThinking asks the Anthropic API to reason before it answers.
+//
+// Only the Claude models accept it; MiniMax M3 thinks on its own servers
+// and has no request field of this kind, so it is never sent one.
+type wireThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens"`
 }
 
 // wireSystemBlock is one block of the system prompt.
@@ -44,6 +54,19 @@ type wireMessage struct {
 type wireTextBlock struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
+}
+
+// wireImageBlock is an image attached to a user message.
+type wireImageBlock struct {
+	Type   string          `json:"type"`
+	Source wireImageSource `json:"source"`
+}
+
+// wireImageSource carries the bytes of an image as base64.
+type wireImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
 }
 
 // wireToolUseBlock is a tool call requested by the model.

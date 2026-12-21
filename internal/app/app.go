@@ -15,20 +15,25 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
+	"github.com/eddyszucs/benett-harness/internal/memory"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/plugins"
 	"github.com/eddyszucs/benett-harness/internal/prompt"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/provider/anthropic"
 	"github.com/eddyszucs/benett-harness/internal/provider/openai"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
@@ -43,6 +48,15 @@ import (
 // configuration does not set one.
 const DefaultShellTimeout = 120 * time.Second
 
+// Headless output formats.
+const (
+	// formatText writes the plain answer on stdout. It is the default.
+	formatText = "text"
+
+	// formatJSON writes one JSON event per line on stdout.
+	formatJSON = "json"
+)
+
 // Options configures a run.
 type Options struct {
 	// Version is the version string shown in the UI.
@@ -50,6 +64,11 @@ type Options struct {
 
 	// Model overrides the configured model.
 	Model string
+
+	// Profile selects a named configuration profile from the user
+	// directory, layered over the user configuration. Empty falls back to
+	// BENNETT_PROFILE or a profile named by a configuration file.
+	Profile string
 
 	// WorkDir is the directory the session runs in. Empty means the
 	// current directory.
@@ -59,9 +78,25 @@ type Options struct {
 	// stdout. Empty means the interactive session.
 	Print string
 
+	// Agent names the subagent --agent runs on the print task: the task
+	// is the brief of that agent, and its result is printed like the
+	// answer of the model. Empty runs the main model as usual.
+	Agent string
+
+	// Format selects the output format of a headless run: formatText
+	// ("text", the default when empty) writes the answer of the model,
+	// and formatJSON ("json") writes one JSON event per line. Any other
+	// value, or JSON without Print, is an error.
+	Format string
+
 	// PermissionMode overrides the configured permission mode. It is one
 	// of default, acceptEdits, plan or bypass.
 	PermissionMode string
+
+	// Sandbox overrides the configured OS sandbox level of the shell tool:
+	// readonly (or read-only), workspace-write or full. Empty uses the
+	// configuration. Full is the explicit escape hatch from the fence.
+	Sandbox string
 
 	// Prompt is the file that replaces the built-in system prompt.
 	Prompt string
@@ -69,6 +104,32 @@ type Options struct {
 	// Resume names the session to resume. A nil value starts a new
 	// session; an empty string resumes the most recent one.
 	Resume *string
+
+	// Fork names the session to fork before the run. The conversation up
+	// to the end of that session is copied into a new session, which the
+	// run then continues; the source is left untouched. A nil value does
+	// not fork; an empty string forks the most recent session for the
+	// working directory. Fork and Resume are mutually exclusive, and
+	// Run consumes Fork before Build sees the new session as Resume.
+	//
+	// A fork copies the conversation only: files on disk are whatever
+	// they currently are, because forking does not roll back file
+	// changes.
+	Fork *string
+
+	// Worktree runs the session in a fresh git worktree of the working
+	// directory, on a branch of its own. A nil value runs in the working
+	// directory as usual; an empty string names the worktree "session".
+	// The worktree is created from the working directory, so it cannot be
+	// combined with an explicit --workdir. The project must be a git
+	// repository with at least one commit.
+	Worktree *string
+
+	// worktree and worktreeManager carry the worktree that Run created
+	// for this session to Build and Session.Close. They are not part of
+	// the public options.
+	worktree        *Worktree
+	worktreeManager *WorktreeManager
 
 	// MCPEager starts the MCP servers at the startup of the session
 	// instead of when the session first needs their tools.
@@ -90,9 +151,54 @@ type Options struct {
 }
 
 // Run executes a benett session.
-func Run(stdout, stderr io.Writer, opts Options) (err error) {
+func Run(stdout, stderr io.Writer, opts Options) error {
+	if opts.Fork != nil && opts.Resume != nil {
+		return fmt.Errorf("--fork and --resume cannot be used together")
+	}
+	if opts.Worktree != nil && opts.WorkDir != "" {
+		return fmt.Errorf("--worktree and --workdir cannot be used together: the worktree is created from the working directory")
+	}
+
+	format := opts.Format
+	if format == "" {
+		format = formatText
+	}
+	switch format {
+	case formatText:
+	case formatJSON:
+		if opts.Print == "" {
+			return fmt.Errorf("the %s format requires a print task", formatJSON)
+		}
+	default:
+		return fmt.Errorf("unknown output format %q (want %s or %s)",
+			opts.Format, formatText, formatJSON)
+	}
+	if opts.Agent != "" && opts.Print == "" {
+		return fmt.Errorf("--agent requires a print task")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	// The working directory named on the command line is the one the
+	// command line's trust decision applies to. A session opened from the
+	// picker may belong to another directory, and it is trusted only when
+	// the user trusted that project before.
+	originalWorkDir := opts.WorkDir
+	explicitTrust := opts.TrustedProject
+
+	// The directory the process starts in is remembered before the first
+	// session moves the process: a later session that records no working
+	// directory falls back to where the user started, not to where the
+	// previous session happened to run.
+	initialDir := ""
+	if opts.WorkDir == "" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		initialDir = dir
+	}
 
 	// Trust is a user decision. The project cannot create or alter its own
 	// trust entry, and an explicit flag only ever grants trust for the
@@ -101,34 +207,187 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("resolve paths: %w", err)
 	}
-	if err := restoreResumeWorkDir(&opts, paths); err != nil {
-		return err
-	}
-	paths, err = config.ResolvePaths(opts.WorkDir)
-	if err != nil {
-		return fmt.Errorf("resolve paths: %w", err)
-	}
 	trustStore := trust.NewStore(paths.UserDir)
-	opts.TrustedProject = opts.TrustedProject || trustStore.IsTrusted(paths.WorkDir)
-	if opts.TrustProject {
-		if err := trustStore.Trust(paths.WorkDir); err != nil {
-			return fmt.Errorf("trust the project: %w", err)
-		}
-		opts.TrustedProject = true
-	}
 
-	// The session runs in the directory it declares. The tools resolve a
-	// relative path against the working directory of the process and the
-	// permission policy resolves the same path against the working
-	// directory of the session: without the move, a write is approved in
-	// one directory and lands in another.
-	if err := enterWorkDir(opts); err != nil {
+	// The session runs in the directory it declares. The process moves
+	// there for the foreground session, and the tools resolve relative
+	// paths against the captured working directory of their own session:
+	// a background tab runs in its project whatever directory the process
+	// stands in.
+	//
+	// The trust decision of the initial session is made once, here: the
+	// picker opens subsequent sessions as tabs, and the opener applies the
+	// trust decision of their own project from the store.
+	prepare := func(applyUserDecision bool) error {
+		opts.WorkDir = originalWorkDir
+		dirs, err := config.ResolvePaths(opts.WorkDir)
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		if err := restoreResumeWorkDir(&opts, dirs); err != nil {
+			return err
+		}
+
+		// A named fork resolves its source before the configuration
+		// probe: the source's recorded working directory decides which
+		// project's configuration is loaded, exactly as --resume does. A
+		// bare fork waits until after the probe, so a configuration error
+		// is still reported before a missing session could be.
+		namedFork := ""
+		if opts.Fork != nil && *opts.Fork != "" {
+			store := session.NewStore(dirs.SessionsDir())
+			source, err := prepareForkSource(store, &opts)
+			if err != nil {
+				return err
+			}
+			namedFork = source
+		}
+
+		if opts.WorkDir == "" {
+			opts.WorkDir = initialDir
+		}
+		dirs, err = config.ResolvePaths(opts.WorkDir)
+		if err != nil {
+			return fmt.Errorf("resolve paths: %w", err)
+		}
+		opts.TrustedProject = trustStore.IsTrusted(dirs.WorkDir)
+		if applyUserDecision {
+			opts.TrustedProject = opts.TrustedProject || explicitTrust
+			if opts.TrustProject {
+				if err := trustStore.Trust(dirs.WorkDir); err != nil {
+					return fmt.Errorf("trust the project: %w", err)
+				}
+				opts.TrustedProject = true
+			}
+		}
+
+		// A session that asked for a worktree is created before the
+		// configuration probe of the working directory: the checkout is
+		// based on the project the user pointed at, and the configuration
+		// of the session is then the configuration of the worktree
+		// itself, read from its own .benett directory.
+		if opts.Worktree != nil {
+			label := *opts.Worktree
+			if strings.TrimSpace(label) == "" {
+				label = "session"
+			}
+			baseCfg, err := loadConfig(dirs, opts.TrustedProject, opts.Profile)
+			if err != nil {
+				return err
+			}
+			manager := newWorktreeManager(baseCfg, dirs)
+			wt, err := manager.Create(ctx, dirs.WorkDir, label)
+			if err != nil {
+				return fmt.Errorf("create the worktree: %w", err)
+			}
+			opts.worktree = wt
+			opts.worktreeManager = manager
+			opts.WorkDir = wt.Dir
+		}
+		if err := enterWorkDir(opts); err != nil {
+			if opts.worktree != nil {
+				_, finishErr := opts.worktreeManager.Finish(opts.worktree)
+				opts.worktree = nil
+				opts.worktreeManager = nil
+				if finishErr != nil {
+					return fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
+				}
+			}
+			return err
+		}
+
+		// The fork is written only after the configuration probe passed:
+		// a missing profile or a bad configuration fails before anything
+		// is copied. The new session is then resumed through the normal
+		// path. A fork copies the conversation only: files on disk are
+		// not rolled back.
+		if opts.Fork != nil {
+			store := session.NewStore(dirs.SessionsDir())
+			source := namedFork
+			if source == "" {
+				source, err = prepareForkSource(store, &opts)
+				if err != nil {
+					return err
+				}
+			}
+			newID, err := store.Fork(source, 0)
+			if err != nil {
+				return err
+			}
+			opts.Resume = &newID
+			opts.Fork = nil
+		}
+		return nil
+	}
+	if err := prepare(true); err != nil {
 		return err
 	}
 
+	// The session picker opens another session as a new tab of the same
+	// interface: the initial session stays alive while the chosen one is
+	// built beside it. The opener owns every session it builds and closes
+	// them after the interface returns; the initial session is closed by
+	// runSession.
+	fallbackDir := originalWorkDir
+	if fallbackDir == "" {
+		fallbackDir = initialDir
+	}
+	opener := newSessionOpener(ctx, opts, stderr, trustStore, fallbackDir)
+	worktreeReport, runErr := runSession(ctx, stdout, stderr, opts, format, opener)
+	opener.closeAll()
+	if worktreeReport != "" {
+		fmt.Fprintf(stderr, "benett: %s\n", worktreeReport)
+	}
+	return runErr
+}
+
+// runSession builds one session, runs it and closes it before returning.
+//
+// The first session is the initial one; any other session the user opens
+// from the picker is built by the opener and lives as long as its tab.
+//
+// The report of the worktree of the session, when it has one, is returned
+// after the session was closed: the caller shows it once the run is over,
+// when the alternate screen of the TUI is gone.
+func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string, opener *sessionOpener) (worktreeReport string, err error) {
 	sess, err := Build(opts)
 	if err != nil {
-		return err
+		// The worktree was created by Run before Build saw the options;
+		// a session that could not be built does not own it yet, so it
+		// is cleaned up here.
+		if opts.worktree != nil && opts.worktreeManager != nil {
+			report, finishErr := opts.worktreeManager.Finish(opts.worktree)
+			opts.worktree = nil
+			opts.worktreeManager = nil
+			if finishErr != nil {
+				return report, fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
+			}
+			return report, err
+		}
+		return "", err
+	}
+
+	// Runtime reports of hooks and MCP servers belong in the conversation
+	// in the interactive session; raw stderr would land behind the
+	// alternate screen. Headless mode keeps them on stderr.
+	var notices *noticeRelay
+	if opts.Print == "" {
+		notices = newNoticeRelay()
+	}
+
+	// The session is closed once: a tab closed by the user releases it
+	// early so the picker can open it again, and the deferred close of
+	// this function then leaves it alone.
+	var closeOnce sync.Once
+	var closeErr error
+	closeSession := func(reason string) error {
+		closeOnce.Do(func() {
+			closeErr = sess.Close(reason)
+			if notices != nil {
+				notices.close()
+			}
+		})
+		return closeErr
 	}
 
 	// Every session-owned resource is closed on every path, including a
@@ -139,9 +398,10 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 		if err != nil {
 			reason = "failed"
 		}
-		if closeErr := sess.Close(reason); closeErr != nil {
+		if closeErr := closeSession(reason); closeErr != nil {
 			fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 		}
+		worktreeReport = sess.WorktreeReport()
 	}()
 	defer func() {
 		if closeErr := sess.MCP.Close(); closeErr != nil {
@@ -207,21 +467,13 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	// Runtime reports of hooks and MCP servers belong in the conversation
 	// in the interactive session; raw stderr would land behind the
 	// alternate screen. Headless mode keeps them on stderr.
-	var runtimeNotices chan string
 	report := func(failure error) {
 		fmt.Fprintf(stderr, "benett: %v\n", failure)
 	}
-	if opts.Print == "" {
-		runtimeNotices = make(chan string, 16)
-		defer close(runtimeNotices)
-		report = func(failure error) {
-			select {
-			case runtimeNotices <- failure.Error():
-			default:
-				// A broken third party must not block on a full notice
-				// buffer; the startup warnings still carry the failure.
-			}
-		}
+	var runtimeNotices <-chan string
+	if notices != nil {
+		runtimeNotices = notices.channel()
+		report = notices.report
 	}
 
 	// A hook that fails while it runs is reported as it happens: the user
@@ -241,33 +493,103 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 	// so their tools are there from the first one.
 	if opts.MCPEager {
 		if err := sess.MCP.Start(ctx); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	if opts.Print != "" {
-		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		if format == formatJSON {
+			return "", runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
+		}
+		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 	}
-	return tui.Run(ctx, tui.Options{
-		Loop:           sess.Loop,
-		Model:          sess.Model,
-		WorkDir:        sess.WorkDir,
-		Branch:         sess.Branch,
-		ContextWindow:  sess.ContextWindow,
-		SessionID:      sess.SessionID,
-		Usage:          sess.Loop.Usage(),
-		Preview:        toolPreview(sess.Tools),
-		Skills:         sess.Skills.List(),
-		Subagents:      sess.Subagents.List(),
-		Plugins:        sess.Plugins.List(),
-		MCPSessions:    sess.MCP.Sessions,
-		Todos:          sess.Todos.Items,
-		Mode:           sess.Mode,
-		ProjectTrust:   projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
-		PlanApprover:   sess.PlanApprover,
-		History:        resumedHistory(sess.Transcript),
-		Notices:        warningTexts(sess.Warnings),
-		RuntimeNotices: runtimeNotices,
+	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, ctx)
+	loopsFn, createLoopFn, deleteLoopFn := sessionLoopWiring(sess.Scheduler)
+	themeName := sess.Config.UI.Theme
+	if themeName == "" {
+		themeName = "default"
+	}
+	themeMode := sess.Config.UI.ThemeMode
+	if themeMode == "" {
+		themeMode = "auto"
+	}
+	showThinking := sess.Config.UI.ShowThinking != nil && *sess.Config.UI.ShowThinking
+	vimMode := sess.Config.UI.VimMode != nil && *sess.Config.UI.VimMode
+	statusLineCommand := strings.TrimSpace(sess.Config.UI.StatusLine.Command)
+	return "", tui.Run(ctx, tui.Options{
+		Loop:               sess.Loop,
+		Model:              sess.Model,
+		WorkDir:            sess.WorkDir,
+		Branch:             sess.Branch,
+		ContextWindow:      sess.ContextWindow,
+		SessionID:          sess.SessionID,
+		Title:              sessionTitle(sess.Store, sess.SessionID),
+		Sessions:           sess.Store,
+		CurrentSessionID:   sess.SessionID,
+		Usage:              sess.Loop.Usage(),
+		Preview:            toolPreview(sess.Tools),
+		Skills:             sess.Skills.List(),
+		Commands:           sess.Commands.List(),
+		Subagents:          sess.Subagents.List(),
+		Plugins:            sess.Plugins.List(),
+		MCPSessions:        sess.MCP.Sessions,
+		MCPServers:         sess.MCPServers,
+		MCPAuthenticate:    sess.MCPAuthenticate,
+		MCPLogout:          sess.MCPLogout,
+		Todos:              sess.Todos.Items,
+		Files:              sess.Files,
+		Mode:               sess.Mode,
+		ProjectTrust:       projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
+		Profile:            sess.Config.Profile,
+		ThemeName:          themeName,
+		ThemeMode:          themeMode,
+		ThemeCustoms:       sess.ThemeCustoms,
+		SaveTheme:          SaveUITheme,
+		KeybindingsPath:    sess.Paths.UserKeybindingsFile(),
+		ShowThinking:       showThinking,
+		VimMode:            vimMode,
+		StatusLineCommand:  statusLineCommand,
+		StatusLineInterval: statusLineInterval(sess.Config.UI.StatusLine),
+		Notifications:      resolveNotificationOptions(sess.Config.UI.Notifications),
+		PlanApprover:       sess.PlanApprover,
+		History:            resumedHistory(sess.Transcript),
+		Notices:            warningTexts(sess.Warnings),
+		RuntimeNotices:     runtimeNotices,
+		OpenSession:        opener.Open,
+		Undo:               sess.Undo,
+		Redo:               sess.Redo,
+		RewindTo:           sess.RewindTo,
+		Diff:               sess.Diff,
+		CompactNow:         sess.Loop.Compact,
+		ApproveLast:        sess.ApproveLast,
+		Agents:             agentsFn,
+		SteerAgent:         steerAgentFn,
+		CloseAgent:         closeAgentFn,
+		SpawnAgent:         spawnAgentFn,
+		Loops:              loopsFn,
+		CreateLoop:         createLoopFn,
+		DeleteLoop:         deleteLoopFn,
+		ModelList:          sess.ModelList,
+		SetModel:           sess.SetModel,
+		SetEffort:          sess.SetEffort,
+		Effort:             sess.Effort,
+		Connect:            sess.Connect,
+		Providers:          sess.Providers,
+		Close: func() {
+			if closeErr := closeSession("completed"); closeErr != nil {
+				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
+			}
+		},
+		Memory:          sess.MemoryState,
+		ToggleMemory:    sess.ToggleMemory,
+		WipeMemory:      sess.WipeMemory,
+		PermissionsInfo: sess.PermissionsInfo,
+		SessionUsage:    sess.SessionUsage,
+		SessionCost:     sess.Cost,
+		Doctor:          sess.Doctor,
+		HooksInfo:       sess.HooksInfo,
+		ApproveHook:     sess.ApproveHook,
+		HookNotify:      sess.HookNotify,
 	})
 }
 
@@ -276,15 +598,16 @@ func Run(stdout, stderr io.Writer, opts Options) (err error) {
 //
 // The paths are resolved and the configuration is read before the move, so
 // the configuration of the directory the user pointed at is the one that is
-// used. The move happens before the session is built, so the tools, the
-// shell and the MCP servers all run where the session says it runs.
+// used. The move happens before the session is built, so the environment
+// the prompt describes and the user shell match where the session runs.
 //
 // A directory that cannot be entered is an error the user sees: a session
 // that runs somewhere else than it says is worse than a session that does
 // not start.
 //
-// The move is not undone: the session owns the directory for as long as it
-// lives.
+// The tools and the shell of every session carry their own working
+// directory, so the move is for the foreground session and correctness
+// does not depend on it.
 func enterWorkDir(opts Options) error {
 	paths, err := config.ResolvePaths(opts.WorkDir)
 	if err != nil {
@@ -293,8 +616,11 @@ func enterWorkDir(opts Options) error {
 
 	// The configuration is read here and not only in Build, because the
 	// read has to happen while the process still stands in the directory
-	// the user pointed at.
-	if _, err := config.Load(paths); err != nil {
+	// the user pointed at. It uses the same trust decision and profile as
+	// the real load in Build: the probe must accept exactly what a run
+	// accepts, so an untrusted project's profile field is ignored here too
+	// and a selected profile that is missing or invalid still fails.
+	if _, err := loadConfig(paths, opts.TrustedProject, opts.Profile); err != nil {
 		return err
 	}
 
@@ -307,12 +633,83 @@ func enterWorkDir(opts Options) error {
 // restoreResumeWorkDir gives an explicitly resumed session its recorded
 // working directory when the user did not name one. An explicit different
 // directory is refused rather than silently mixing two projects.
+//
+// The resume value may be an id or a session name: a name is resolved to
+// the id of the session it names before the transcript is opened.
 func restoreResumeWorkDir(opts *Options, paths config.Paths) error {
 	if opts.Resume == nil || *opts.Resume == "" {
 		return nil
 	}
 	store := session.NewStore(paths.SessionsDir())
-	transcript, err := store.Open(*opts.Resume)
+	resume, err := resolveSessionRef(store, *opts.Resume, "")
+	if err != nil {
+		return err
+	}
+	*opts.Resume = resume
+	transcript, err := store.Open(resume)
+	if err != nil {
+		return err
+	}
+	recorded := transcript.WorkDir()
+	if recorded == "" {
+		return nil
+	}
+	if opts.WorkDir == "" {
+		opts.WorkDir = recorded
+		return nil
+	}
+	if !sameWorkDir(opts.WorkDir, recorded) {
+		return fmt.Errorf("session %s belongs to %s, not %s; pass the recorded working directory",
+			transcript.ID, recorded, opts.WorkDir)
+	}
+	return nil
+}
+
+// resolveSessionRef resolves a session reference to a session id.
+//
+// An empty reference is the most recent session for workDir, a valid id is
+// itself, and any other string is a session name resolved through the
+// library. It is a read-only lookup: the caller decides whether to open,
+// resume or fork the session it names.
+func resolveSessionRef(store *session.Store, ref, workDir string) (string, error) {
+	if ref == "" {
+		return store.LatestFor(workDir)
+	}
+	if session.ValidID(ref) {
+		return ref, nil
+	}
+	return store.FindByNameOrID(ref)
+}
+
+// prepareForkSource resolves the session a --fork names (an id, a name, or
+// empty for the most recent session of the working directory) and applies
+// the same working-directory rule as --resume: an unnamed directory takes
+// the source's recorded one, and a different explicit directory is refused.
+// It only reads the store; the fork is written after the configuration
+// probe passes.
+func prepareForkSource(store *session.Store, opts *Options) (string, error) {
+	ref := ""
+	if opts.Fork != nil {
+		ref = *opts.Fork
+	}
+	source, err := resolveSessionRef(store, ref, opts.WorkDir)
+	if err != nil {
+		return "", err
+	}
+	if err := applyForkWorkDir(store, source, opts); err != nil {
+		return "", err
+	}
+	if opts.Fork != nil {
+		*opts.Fork = source
+	}
+	return source, nil
+}
+
+// applyForkWorkDir gives a fork its source's recorded working directory
+// when the run did not name one, and refuses an explicit different
+// directory, the same rule --resume follows.
+func applyForkWorkDir(store *session.Store, source string, opts *Options) error {
+	transcript, err := store.Open(source)
 	if err != nil {
 		return err
 	}
@@ -384,12 +781,13 @@ func projectTrustLabel(trusted, needsTrust bool) string {
 }
 
 // loadConfig reads the configuration according to the project trust
-// decision.
-func loadConfig(paths config.Paths, trusted bool) (config.Config, error) {
+// decision, with an optional configuration profile layered over the user
+// configuration.
+func loadConfig(paths config.Paths, trusted bool, profile string) (config.Config, error) {
 	if trusted {
-		return config.Load(paths)
+		return config.LoadWithProfile(paths, profile)
 	}
-	return config.LoadSafe(paths)
+	return config.LoadSafeWithProfile(paths, profile)
 }
 
 // projectNeedsTrust reports whether a project contains a component or a
@@ -406,6 +804,8 @@ func projectNeedsTrust(paths config.Paths, warnings []string) bool {
 		paths.ProjectPluginsDir(),
 		paths.ProjectSkillsDir(),
 		paths.ProjectAgentsDir(),
+		paths.ProjectCommandsDir(),
+		paths.ProjectThemesDir(),
 	} {
 		if _, err := os.Stat(path); err == nil {
 			return true
@@ -450,6 +850,11 @@ type Session struct {
 	// with a slash invokes one of them.
 	Skills *skills.Registry
 
+	// Commands holds the custom slash commands of the session. A
+	// message that starts with the name of one of them is expanded into
+	// the prompt of the turn.
+	Commands *commands.Registry
+
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them.
 	Subagents *subagent.Registry
@@ -461,6 +866,9 @@ type Session struct {
 	// Hooks holds the hooks of the session. They run around the calls of
 	// the model.
 	Hooks *hooks.Executor
+
+	// hooksTrust is the trust store that pins the hooks of the project.
+	hooksTrust *hooks.TrustStore
 
 	// HookWarnings are the problems found while the hooks were read.
 	HookWarnings []error
@@ -484,6 +892,10 @@ type Session struct {
 	// Factories holds the playbooks of the session. The loop carries the
 	// block of an active one and checks the closing steps at turn end.
 	Factories *factories.Engine
+
+	// Scheduler runs the scheduled and looped prompts of the session. The
+	// loop starts and stops it with the session.
+	Scheduler *agent.Scheduler
 
 	// Mode returns the permission mode of the session.
 	//
@@ -537,6 +949,9 @@ type Session struct {
 	// takes.
 	SessionID string
 
+	// Version is the version string of the binary that built the session.
+	Version string
+
 	// Store holds the transcripts.
 	Store *session.Store
 
@@ -545,12 +960,67 @@ type Session struct {
 	Transcript *session.Transcript
 
 	writer *session.Writer
+
+	// checkpointer is the snapshot store of the session, bound to its id
+	// and working directory.
+	checkpointer *session.Checkpointer
+
+	// memory is the long-term memory of the session: the store file of
+	// the project and the switch /memory toggles.
+	memory *memorySession
+
+	// worktree is the isolated checkout of the session when it was
+	// started with --worktree, and worktreeManager removes it on close.
+	// worktreeReport is what Finish said about it.
+	worktree        *Worktree
+	worktreeManager *WorktreeManager
+	worktreeReport  string
+
+	// providers is the registry of the providers configured when the
+	// session was built: what is in it is what can be switched to.
+	providers *provider.Registry
+
+	// ThemeCustoms are the custom themes read from the user directory and,
+	// when the project is trusted, from the project directory.
+	ThemeCustoms map[string]tui.ThemeSpec
+
+	// sandboxLevel and sandboxCapability describe the OS sandbox of the
+	// shell tool of the session. The level is "full" when the session has
+	// no fence.
+	sandboxLevel      string
+	sandboxCapability string
+}
+
+// WorktreeReport returns what happened to the worktree of the session when
+// it closed, or "" when the session had no worktree.
+func (s *Session) WorktreeReport() string {
+	return s.worktreeReport
 }
 
 // Close ends the session, stops the processes it owns, and writes the
 // session_end event.
 func (s *Session) Close(reason string) error {
 	var errs []error
+	if s.Loop != nil {
+		// The scheduled loops stop first: no new loop may fire into a
+		// session that is closing.
+		s.Loop.CloseScheduler()
+		// A background agent outlives the turn that spawned it, so the
+		// session ends it: a child still running would call the provider
+		// and touch tools that are about to close.
+		s.Loop.CloseAgents()
+	}
+	if s.Hooks != nil {
+		// The SessionEnd hooks run while the servers and the tools of the
+		// session still exist: a handler may call an MCP server or read
+		// the working directory one last time.
+		s.Hooks.Fire(context.Background(), hooks.Request{
+			Event:     hooks.EventSessionEnd,
+			SessionID: s.SessionID,
+			WorkDir:   s.WorkDir,
+			Reason:    reason,
+		})
+	}
 	if s.Shell != nil {
 		errs = append(errs, s.Shell.Close())
 	}
@@ -562,6 +1032,18 @@ func (s *Session) Close(reason string) error {
 		// the record of the factories it ran, which is what /factory
 		// report reads.
 		errs = append(errs, s.Factories.Close())
+	}
+	if s.worktree != nil && s.worktreeManager != nil {
+		// The worktree of the session is finished on close: removed when
+		// it is clean, kept when it is dirty, and its branch kept when
+		// it has commits. The report is kept for the caller to show.
+		wt := s.worktree
+		s.worktree = nil
+		report, err := s.worktreeManager.Finish(wt)
+		if report != "" {
+			s.worktreeReport = report
+		}
+		errs = append(errs, err)
 	}
 	if s.writer != nil {
 		errs = append(errs, s.writer.Close(reason))
@@ -575,6 +1057,10 @@ func (s *Session) Close(reason string) error {
 // while the session lives: the caller closes the session, which writes the
 // session_end event and releases the file.
 func Build(opts Options) (result *Session, err error) {
+	if opts.Fork != nil && opts.Resume != nil {
+		return nil, fmt.Errorf("--fork and --resume cannot be used together")
+	}
+
 	var writer *session.Writer
 	defer func() {
 		if err != nil && writer != nil {
@@ -587,9 +1073,21 @@ func Build(opts Options) (result *Session, err error) {
 		return nil, fmt.Errorf("resolve paths: %w", err)
 	}
 
-	cfg, err := loadConfig(paths, opts.TrustedProject)
+	cfg, err := loadConfig(paths, opts.TrustedProject, opts.Profile)
 	if err != nil {
 		return nil, err
+	}
+	// The last mid-session switch of a resumed transcript sits below the
+	// --model flag and the environment and above the config model. The
+	// effort has no configuration key, so it is restored as recorded.
+	effort := ""
+	if opts.Resume != nil {
+		if switched := lastModelSwitch(paths, *opts.Resume, paths.WorkDir); switched != nil {
+			effort = switched.Effort
+			if opts.Model == "" && os.Getenv(config.EnvModel) == "" && switched.Model != "" {
+				cfg.Model = switched.Model
+			}
+		}
 	}
 	if opts.Model != "" {
 		cfg.Model = opts.Model
@@ -597,13 +1095,24 @@ func Build(opts Options) (result *Session, err error) {
 	if opts.PermissionMode != "" {
 		cfg.Permissions.Mode = opts.PermissionMode
 	}
+	// The sandbox level is resolved after the flag override, before the
+	// tools and the worktree isolator are built, so every shell tool of
+	// the session (the main one and the isolated subagents) carries the
+	// same level.
+	if opts.Sandbox != "" {
+		level, parseErr := sandbox.ParseLevel(opts.Sandbox)
+		if parseErr != nil {
+			return nil, fmt.Errorf("--sandbox: %w", parseErr)
+		}
+		cfg.Sandbox.Level = string(level)
+	}
 
 	mode, err := permission.ParseMode(cfg.Permissions.Mode)
 	if err != nil {
 		return nil, fmt.Errorf("permission mode %q: %w", cfg.Permissions.Mode, err)
 	}
 
-	prov, modelName, err := buildProvider(cfg)
+	prov, providers, modelName, err := buildProviders(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +1130,30 @@ func Build(opts Options) (result *Session, err error) {
 		return nil, err
 	}
 
-	registry, shellTool := buildTools(cfg, resolver)
+	// The manager of the worktrees of the session and the isolator of its
+	// subagents. The manager is built from the configuration of the
+	// session; the isolator builds the tools and the policy of a child
+	// confined to the checkout it creates.
+	worktreeManager := newWorktreeManager(cfg, paths)
+	isolator := newWorktreeIsolator(paths, cfg, opts.TrustedProject, worktreeManager)
+
+	// The snapshot hook has to exist when the edit tools are built, but
+	// the checkpoint store is bound to the session id, which is only known
+	// once the transcript is opened. The closure delegates to the
+	// checkpointer installed right after openSession, before any tool can
+	// run.
+	var snapshotHook func([]string) error
+	snapshot := func(paths []string) error {
+		if snapshotHook == nil {
+			return nil
+		}
+		return snapshotHook(paths)
+	}
+
+	registry, shellTool, sandboxEnv, err := buildTools(cfg, resolver, snapshot)
+	if err != nil {
+		return nil, err
+	}
 	policy, err := buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
@@ -630,6 +1162,13 @@ func Build(opts Options) (result *Session, err error) {
 	// The task list of the model lives in the memory of the session, and
 	// the tool and the panel share it.
 	taskList := todo.NewList()
+
+	// The long-term memory of the session: a file per project in the user
+	// directory, outside the checkout. The switch starts from the
+	// configuration; /memory toggles it while the session runs.
+	memoryStore := memory.NewStore(paths.MemoryDir())
+	memoryKey := memory.ProjectKey(paths.WorkDir)
+	sessionMemory := newMemorySession(memoryStore, memoryKey, paths.WorkDir, cfg.Memory.Disabled)
 
 	// The warnings of the session are shown before the first request: a
 	// tool the model may ask for and that is not there is a tool the user
@@ -640,21 +1179,29 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	if !opts.TrustedProject && projectNeedsTrust(paths, cfg.ProjectWarnings) {
 		warnings = append(warnings, fmt.Errorf(
-			"the project is not trusted: its privileged configuration, skills, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
+			"the project is not trusted: its privileged configuration, skills, commands, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
 	}
 
 	projectSkillsDir := paths.ProjectSkillsDir()
+	projectCommandsDir := paths.ProjectCommandsDir()
 	projectAgentsDir := paths.ProjectAgentsDir()
 	projectPluginsDir := paths.ProjectPluginsDir()
 	projectFactoriesDir := paths.ProjectFactoriesDir()
-	projectMCPDir := paths.ProjectDir
+	projectThemesDir := paths.ProjectThemesDir()
 	if !opts.TrustedProject {
 		projectSkillsDir = ""
+		projectCommandsDir = ""
 		projectAgentsDir = ""
 		projectPluginsDir = ""
 		projectFactoriesDir = ""
-		projectMCPDir = ""
+		projectThemesDir = ""
 	}
+
+	// The custom themes of the session are read here so a malformed theme
+	// is reported with the other startup warnings and skipped, not dropped
+	// in silence.
+	themeCustoms, themeWarnings := loadThemes(projectThemesDir, paths.UserThemesDir())
+	warnings = append(warnings, themeWarnings...)
 
 	// The plan tool asks the user in a modal of its own, and the answer
 	// leaves the plan mode. The decision is recorded by the policy, which
@@ -667,6 +1214,21 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	if err := registry.Register(tools.NewPlan(planApprover, planDecider)); err != nil {
 		return nil, fmt.Errorf("register the plan tool: %w", err)
+	}
+
+	// The memory tools exist only when memory is on for the session: with
+	// memory switched off the model is not offered a tool that can only
+	// refuse. A session that toggles memory off with /memory keeps the
+	// tools, and they refuse with the reason.
+	if !cfg.Memory.Disabled {
+		if err := registry.Register(tools.NewMemoryWrite(
+			tools.WithMemory(memoryStore, memoryKey, sessionMemory.enabled))); err != nil {
+			return nil, fmt.Errorf("register the memory_write tool: %w", err)
+		}
+		if err := registry.Register(tools.NewMemoryRead(
+			tools.WithMemory(memoryStore, memoryKey, sessionMemory.enabled))); err != nil {
+			return nil, fmt.Errorf("register the memory_read tool: %w", err)
+		}
 	}
 
 	// The search of the harness is the one that works with every
@@ -719,6 +1281,15 @@ func Build(opts Options) (result *Session, err error) {
 	// session, under the namespace of their plugin.
 	pluginSet.MountSkills(skillRegistry)
 
+	// The custom commands of the session are read next. The directory of
+	// the project is passed only when the project is trusted, exactly as
+	// it is for the skills: a project command runs shell blocks when it
+	// expands, so an untrusted project contributes none.
+	commandRegistry, err := commands.Load(projectCommandsDir, paths.UserCommandsDir())
+	if err != nil {
+		return nil, err
+	}
+
 	// The subagents of the session are read the same way: the model has
 	// to know which agents exist before it can call one.
 	agentRegistry, err := subagent.Load(projectAgentsDir, paths.UserAgentsDir(), skillRegistry)
@@ -750,6 +1321,11 @@ func Build(opts Options) (result *Session, err error) {
 			return nil, fmt.Errorf("session %s belongs to %s, not %s", transcript.ID, recorded, paths.WorkDir)
 		}
 	}
+
+	// The snapshots of the session are bound to its identity: the hook of
+	// the edit tools can now capture into the checkpoint store.
+	checkpointer := session.NewCheckpointer(paths.SnapshotsDir(), sessionID, paths.WorkDir)
+	snapshotHook = checkpointer.SnapshotPaths
 	if transcript != nil && transcript.Truncated {
 		warnings = append(warnings, fmt.Errorf(
 			"the session transcript was cut short; the last %d bytes were dropped", transcript.Dropped))
@@ -775,7 +1351,7 @@ func Build(opts Options) (result *Session, err error) {
 	// the rule only makes sense when there is a server. The manager
 	// registers their tools into the registry of the tools, and the loop
 	// has to know when to start them.
-	mcpServers, mcpWarnings, err := mcp.Load(projectMCPDir, paths.UserDir)
+	mcpServers, mcpWarnings, err := loadMCPServers(paths, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -785,6 +1361,7 @@ func Build(opts Options) (result *Session, err error) {
 	mcpServers = append(mcpServers, pluginSet.Servers()...)
 
 	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+	mcpManager.SetTokenStore(mcp.NewTokenStore(paths.MCPAuthDir()))
 
 	var resumedSkills []string
 	if transcript != nil {
@@ -859,7 +1436,19 @@ func Build(opts Options) (result *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
+	hookTrust := hooks.NewTrustStore(paths.UserDir)
 	hookExecutor := hooks.NewExecutor(hookList, nil)
+	// A project hook runs only when its entry is approved in the trust
+	// store of the user: the project trust decides whether its hooks are
+	// loaded, and the hash pin decides whether the entry that is there now
+	// is the one the user reviewed.
+	hookExecutor.Trust = func(hook hooks.Hook) bool {
+		if hook.Source != hooks.SourceProject {
+			return true
+		}
+		return hookTrust.IsApproved(paths.WorkDir, hook.Hash())
+	}
+	hookExecutor.MCPFunc = mcpManager.CallTool
 
 	// The factories of the session are read before the loop is built: the
 	// model has to see the tools of an active playbook in the request, and
@@ -909,14 +1498,25 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	// The scheduler of the session owns the scheduled loops. Its jobs are
+	// persisted to a file of the user directory keyed by the session id,
+	// so a resumed session loads its loops: the scheduler writes the file
+	// itself on every change and reads it in Start.
+	scheduler := agent.NewScheduler(filepath.Join(paths.SchedulesDir(), sessionID+".json"))
+
 	loop := agent.New(agent.Options{
 		Provider:            prov,
+		Providers:           providers,
 		Tools:               registry,
 		Permission:          policy,
 		Recorder:            writer,
 		SystemPrompt:        systemPrompt.Text(),
 		SystemBlocks:        systemBlocks,
+		MemoryBlock:         sessionMemory.mainBlock,
+		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
+		Isolator:            isolator,
 		Model:               modelName,
+		Effort:              effort,
 		MaxTurns:            cfg.Agent.MaxTurns,
 		ContextWindow:       contextWindow,
 		CompactionThreshold: cfg.Agent.CompactionThreshold,
@@ -924,16 +1524,24 @@ func Build(opts Options) (result *Session, err error) {
 		MaxToolResultBytes:  cfg.Agent.MaxToolResultBytes,
 		CompactionPrompt:    compactionPath,
 		Skills:              skillRegistry,
+		Commands:            commandRegistry,
 		Subagents:           agentRegistry,
 		SubagentBlocks:      subagentBlocks,
 		ProviderName:        providerName,
-		Windows:             windowFor(cfg, prov),
+		Windows:             windowFor(cfg, providers, prov),
 		PrepareTools:        mcpManager.Start,
 		Hooks:               hookExecutor,
 		SessionID:           sessionID,
 		WorkDir:             paths.WorkDir,
 		Factories:           factoryEngine,
+		Checkpointer:        checkpointer,
+		AutoReview:          autoReviewOptions(cfg.Permissions.AutoReview),
+		Scheduler:           scheduler,
 	})
+
+	// The failures of asynchronous hooks are remarks of the session, and
+	// the loop is what shows them.
+	hookExecutor.AsyncNotice = loop.Notice
 
 	// The task tool is registered after the loop is built, because the
 	// loop is what runs the subagents. The registry is the same one the
@@ -944,13 +1552,50 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	// The background agent tools are always registered on the main
+	// session: agent_list reports an empty list, and agent_spawn with an
+	// unknown name refuses with the agents of the session. A child never
+	// receives them: the depth limit is one.
+	for _, tool := range []tools.Tool{
+		tools.NewAgentSpawn(loop),
+		tools.NewAgentSteer(loop),
+		tools.NewAgentWait(loop),
+		tools.NewAgentClose(loop),
+		tools.NewAgentList(loop),
+	} {
+		if err := registry.Register(tool); err != nil {
+			return nil, fmt.Errorf("register the %s tool: %w", tool.Name(), err)
+		}
+	}
+
+	// The schedule tools are always registered on the main session: they
+	// change the list of scheduled prompts and nothing else, and every
+	// scheduled run goes through the same permission checks as a turn. A
+	// child never receives them: the schedule belongs to the session.
+	for _, tool := range []tools.Tool{
+		tools.NewLoopCreate(scheduler, agent.ValidateCron),
+		tools.NewLoopList(scheduler),
+		tools.NewLoopDelete(scheduler),
+		tools.NewLoopMarkDone(scheduler),
+	} {
+		if err := registry.Register(tool); err != nil {
+			return nil, fmt.Errorf("register the %s tool: %w", tool.Name(), err)
+		}
+	}
+
 	if transcript != nil {
+		// The user prompts of the live conversation number the turns of
+		// the session: a resumed session continues the numbering it had,
+		// and a compaction summary is not a prompt.
+		loop.SetUserTurns(liveUserTurns(transcript.Events))
+
 		// A resumed session continues the previous one: the messages,
 		// the token accounting and the measurement of the context all
 		// come back.
 		loop.Restore(agent.History{
 			Messages:      transcript.Messages(),
 			Usage:         transcript.Usage(),
+			UsageByModel:  transcript.UsageByModel(),
 			ContextTokens: transcript.ContextTokens(),
 		})
 
@@ -966,38 +1611,52 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	sandboxLevel, sandboxCapability := sandboxDescription(sandboxEnv)
+
 	return &Session{
-		Loop:           loop,
-		Provider:       prov,
-		Tools:          registry,
-		Shell:          shellTool,
-		Skills:         skillRegistry,
-		Subagents:      agentRegistry,
-		Plugins:        pluginSet,
-		Hooks:          hookExecutor,
-		HookWarnings:   hookWarnings,
-		MCP:            mcpManager,
-		MCPWarnings:    mcpWarnings,
-		Permission:     policy,
-		Todos:          taskList,
-		Factories:      factoryEngine,
-		Mode:           func() string { return string(policy.Mode()) },
-		PlanApprover:   planApprover,
-		Warnings:       warnings,
-		SystemPrompt:   systemPrompt.Text(),
-		ModelName:      modelName,
-		ContextWindow:  contextWindow,
-		MaxTurns:       cfg.Agent.MaxTurns,
-		Model:          cfg.Model,
-		WorkDir:        paths.WorkDir,
-		Branch:         environment.Branch,
-		Config:         cfg,
-		Paths:          paths,
-		ProjectTrusted: opts.TrustedProject,
-		SessionID:      sessionID,
-		Store:          store,
-		Transcript:     transcript,
-		writer:         writer,
+		Loop:              loop,
+		Provider:          prov,
+		providers:         providers,
+		Tools:             registry,
+		Shell:             shellTool,
+		Skills:            skillRegistry,
+		Commands:          commandRegistry,
+		Subagents:         agentRegistry,
+		Plugins:           pluginSet,
+		Hooks:             hookExecutor,
+		hooksTrust:        hookTrust,
+		HookWarnings:      hookWarnings,
+		MCP:               mcpManager,
+		MCPWarnings:       mcpWarnings,
+		Permission:        policy,
+		Todos:             taskList,
+		Factories:         factoryEngine,
+		Scheduler:         scheduler,
+		Mode:              func() string { return string(policy.Mode()) },
+		PlanApprover:      planApprover,
+		Warnings:          warnings,
+		SystemPrompt:      systemPrompt.Text(),
+		ModelName:         modelName,
+		ContextWindow:     contextWindow,
+		MaxTurns:          cfg.Agent.MaxTurns,
+		Model:             cfg.Model,
+		WorkDir:           paths.WorkDir,
+		Branch:            environment.Branch,
+		Config:            cfg,
+		Paths:             paths,
+		ProjectTrusted:    opts.TrustedProject,
+		SessionID:         sessionID,
+		Version:           opts.Version,
+		Store:             store,
+		Transcript:        transcript,
+		writer:            writer,
+		checkpointer:      checkpointer,
+		memory:            sessionMemory,
+		worktree:          opts.worktree,
+		worktreeManager:   opts.worktreeManager,
+		ThemeCustoms:      themeCustoms,
+		sandboxLevel:      sandboxLevel,
+		sandboxCapability: sandboxCapability,
 	}, nil
 }
 
@@ -1055,13 +1714,9 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 		return nil, writer, id, nil
 	}
 
-	id := *resume
-	if id == "" {
-		latest, err := store.LatestFor(info.WorkDir)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		id = latest
+	id, err := resolveSessionRef(store, *resume, info.WorkDir)
+	if err != nil {
+		return nil, nil, "", err
 	}
 
 	transcript, err := store.Open(id)
@@ -1077,21 +1732,56 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 	return transcript, writer, transcript.ID, nil
 }
 
-// buildProvider creates the provider that serves the configured model.
-func buildProvider(cfg config.Config) (provider.Provider, string, error) {
+// buildProviders creates the provider that serves the configured model and
+// a registry of every configured provider that can be reached in this run.
+//
+// The provider of the configured model is required: a missing key is an
+// error. Any other provider without a key is simply not part of the running
+// registry, so the picker shows it unconfigured and a switch to it says to
+// run /connect.
+func buildProviders(cfg config.Config) (provider.Provider, *provider.Registry, string, error) {
 	pc, modelName, err := cfg.ResolveProvider(cfg.Model)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	providerName, err := cfg.ProviderNameForModel(cfg.Model)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
+	selected, err := buildProviderClient(cfg, providerName, pc)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	built := map[string]provider.Provider{providerName: selected}
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		if name != providerName {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		client, err := buildProviderClient(cfg, name, cfg.Providers[name])
+		if err != nil {
+			// A provider without a key or with an unusable configuration
+			// is not available in this run; it stays out of the registry.
+			continue
+		}
+		built[name] = client
+	}
+
+	return selected, provider.NewRegistry(built), modelName, nil
+}
+
+// buildProviderClient creates the client of one provider from its
+// configuration. A required key that is missing is an error.
+func buildProviderClient(cfg config.Config, providerName string, pc config.ProviderConfig) (provider.Provider, error) {
 	apiKey := cfg.APIKey(providerName)
 	if apiKey == "" && pc.RequiresAPIKey() {
-		return nil, "", fmt.Errorf(
+		return nil, fmt.Errorf(
 			"no API key for provider %q: set %s in the environment, or set auth to %q for an unauthenticated local provider",
 			providerName, keyEnvName(pc, providerName), config.AuthNone)
 	}
@@ -1108,24 +1798,39 @@ func buildProvider(cfg config.Config) (provider.Provider, string, error) {
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
 		client.SetServerWebSearch(config.WebSearchMode(pc) == config.WebSearchProvider)
-		return client, modelName, nil
+		return client, nil
 	case config.APITypeOpenAI:
-		return openai.New(apiKey, baseURL), modelName, nil
+		return openai.New(apiKey, baseURL), nil
 	default:
-		return nil, "", fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
+		return nil, fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
 	}
 }
 
 // windowFor returns the context window of a model.
 //
-// The declared window of the configuration wins over the table of the
-// provider: the configuration is what the user declared.
-func windowFor(cfg config.Config, prov provider.Provider) func(model string) int {
+// The declared window of the configuration always wins over the embedded
+// catalog, and the catalog wins over the table of the provider: the
+// configuration is what the user declared, and a wrong window would feed
+// straight into compaction.
+func windowFor(cfg config.Config, providers *provider.Registry, fallback provider.Provider) func(model string) int {
 	return func(model string) int {
 		if window := cfg.ContextWindowFor(model); window > 0 {
 			return window
 		}
-		return prov.ContextWindow(model)
+		if window, ok := provider.CatalogWindow("", model); ok {
+			return window
+		}
+		if providers != nil {
+			if p, err := providers.Get(model); err == nil {
+				if window := p.ContextWindow(model); window > 0 {
+					return window
+				}
+			}
+		}
+		if fallback != nil {
+			return fallback.ContextWindow(model)
+		}
+		return 0
 	}
 }
 
@@ -1152,25 +1857,44 @@ func providerNameOf(model string) string {
 // The web tools are registered here as well: the fetch is always there, and
 // the search of the harness is there when a key is configured and the
 // provider of the session does not search on its own servers.
-func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registry, *tools.Shell) {
+func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error) (*tools.Registry, *tools.Shell, *sandbox.Sandbox, error) {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
 	}
+	workDir := resolver.Root()
+
+	// The OS sandbox is resolved here and fails the build when this
+	// machine cannot enforce the configured level: a session must not run
+	// a command unsandboxed when a fence was asked for.
+	sandboxEnv, err := resolveSandbox(cfg, workDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	shellOptions := []tools.Option{
+		tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv),
+		tools.WithWorkDir(workDir),
+	}
+	if sandboxEnv != nil {
+		shellOptions = append(shellOptions, tools.WithSandbox(sandboxEnv))
+	}
 
 	// The background tools read and stop the jobs of this shell tool, so
 	// they share its job table.
-	shell := tools.NewShell(timeout, tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv))
+	shell := tools.NewShell(timeout, shellOptions...)
 
+	// Every file tool resolves a relative path against the working
+	// directory of the session it was built for, so a session running in
+	// a background tab never touches the tree of the active one.
 	registry := tools.NewRegistry(
-		tools.NewReadFile(),
-		tools.NewReadFiles(),
-		tools.NewWriteFile(tools.WithResolver(resolver)),
-		tools.NewEditFile(tools.WithResolver(resolver)),
-		tools.NewApplyPatch(tools.WithResolver(resolver)),
-		tools.NewLs(),
-		tools.NewGlob(),
-		tools.NewGrep(),
+		tools.NewReadFile(tools.WithWorkDir(workDir)),
+		tools.NewReadFiles(tools.WithWorkDir(workDir)),
+		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewLs(tools.WithWorkDir(workDir)),
+		tools.NewGlob(tools.WithWorkDir(workDir)),
+		tools.NewGrep(tools.WithWorkDir(workDir)),
 		shell,
 		tools.NewShellOutput(shell),
 		tools.NewShellStop(shell),
@@ -1181,7 +1905,7 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registr
 		),
 	)
 
-	return registry, shell
+	return registry, shell, sandboxEnv, nil
 }
 
 // fetchTimeout is how long a fetch of the session may take.
@@ -1272,6 +1996,18 @@ func (d *planDecider) PlanDecided(approved bool) {
 // The personal project file wins over the committed policy, which wins over
 // the global file.
 func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, permissions config.PermissionConfig, trustedProject bool) (*permission.Policy, error) {
+	return buildPolicyAt(paths, mode, resolver, paths.WorkDir, permissions, trustedProject, paths.LocalAllowlistFile())
+}
+
+// buildPolicyAt loads the allowlists and returns a permission policy for a
+// working directory and a resolver.
+//
+// The session policy uses the working directory and the personal allowlist
+// of the project. The policy of an isolated subagent uses the directory of
+// its worktree and an empty localPath, so "allow always" degrades to a
+// session approval instead of writing a project allowlist from a subagent's
+// prompt; the allowlists it reads are the same.
+func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
 	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
 	if err != nil {
 		return nil, err
@@ -1288,14 +2024,22 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 		return nil, err
 	}
 
+	// The configuration validated the rules when it was loaded; parsing
+	// them again here is how the policy gets the ordered list.
+	rules, err := permission.ParseOrderedRulesConfig(permissions.Rules)
+	if err != nil {
+		return nil, fmt.Errorf("parse permission rules: %w", err)
+	}
+
 	return permission.NewPolicy(permission.PolicyOptions{
 		Mode:           mode,
-		WorkDir:        paths.WorkDir,
+		WorkDir:        workDir,
 		Workspace:      resolver,
 		SensitivePaths: defaultSensitivePaths(paths),
 		SensitiveAllow: canonicalPaths(permissions.SensitivePathsAllow),
 		Lists:          []permission.Allowlist{local, project, global},
-		LocalPath:      paths.LocalAllowlistFile(),
+		Rules:          rules,
+		LocalPath:      localPath,
 	}), nil
 }
 
@@ -1337,7 +2081,10 @@ func canonicalPaths(paths []string) []string {
 }
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
-func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet ...bool) error {
+//
+// When agent is not empty the task is the brief of that subagent: the main
+// model is not called and the result of the subagent is the answer.
+func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet ...bool) error {
 	quietOutput := len(quiet) > 0 && quiet[0]
 	sink := &printSink{out: stdout, notes: stderr, quiet: quietOutput}
 	sess.Loop.SetSink(sink)
@@ -1346,6 +2093,19 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 	// the model, and a script that reads it should not have to strip a
 	// header off it.
 	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
+
+	if agent != "" {
+		result, err := sess.Loop.RunAgent(ctx, agent, task)
+		if err != nil {
+			return err
+		}
+		// The text of a child is not streamed to the session sink, so the
+		// result is printed here when the subagent returned one.
+		if !sink.wrote && result != "" {
+			fmt.Fprintln(stdout, result)
+		}
+		return nil
+	}
 
 	resp, err := sess.Loop.Run(ctx, task)
 	if err != nil {
@@ -1357,6 +2117,54 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 	if !sink.wrote && resp.Text() != "" {
 		fmt.Fprintln(stdout, resp.Text())
 	}
+	return nil
+}
+
+// runPrintJSON runs one task non-interactively and writes its events to
+// stdout as JSON lines.
+//
+// The session identifier still goes to stderr, as in text mode, and stdout
+// carries only the event stream. A run that fails ends its stream with an
+// error event and still returns the error; a run that succeeds ends it
+// with run_finished, and nothing follows either terminator.
+//
+// When agent is not empty the task is the brief of that subagent and the
+// stream carries its life as the subagent events, followed by the text of
+// its result.
+func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet bool) error {
+	sink := newJSONSink(stdout, sess.SessionID, quiet)
+	sess.Loop.SetSink(sink)
+	sink.Session()
+
+	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
+
+	if agent != "" {
+		result, err := sess.Loop.RunAgent(ctx, agent, task)
+		if err != nil {
+			sink.Failure(err)
+			return err
+		}
+		if result != "" {
+			sink.TextDelta(result)
+		}
+		sink.RunFinished()
+		return nil
+	}
+
+	resp, err := sess.Loop.Run(ctx, task)
+	if err != nil {
+		sink.Failure(err)
+		return err
+	}
+
+	// A command of the session (/factory, /btw) or a provider that
+	// streams nothing returns its text without a stream event. The step
+	// stays open because no usage closed it: run_finished terminates the
+	// stream after the text event.
+	if !sink.SawText() && resp.Text() != "" {
+		sink.TextDelta(resp.Text())
+	}
+	sink.RunFinished()
 	return nil
 }
 

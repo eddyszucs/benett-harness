@@ -38,6 +38,9 @@ benett-harness/
 ├── internal/
 │   ├── app/                    # composition root, startup/shutdown, wiring
 │   │   ├── app.go              # Build, Run, the session, the print mode
+│   │   ├── agents.go           # background agent wiring for the dashboard
+│   │   ├── worktree.go         # worktree manager, worktree hooks, the subagent isolator
+│   │   ├── sessions.go         # the `benett sessions` subcommand
 │   │   └── ...
 │   ├── tui/                    # Bubble Tea models, views, keymap, theme
 │   │   ├── model.go            # root tea.Model, the status bar, the help
@@ -45,13 +48,25 @@ benett-harness/
 │   │   ├── input.go            # prompt editor, history
 │   │   ├── approval.go         # permission dialog
 │   │   ├── plan.go             # the modal of a plan
+│   │   ├── side.go             # the modal of a side question (/btw)
+│   │   ├── sessions.go         # the modal of the session picker (/sessions)
+│   │   ├── export.go           # the modal of the export dialog (/export)
+│   │   ├── memory.go           # the modal of the long-term memory (/memory)
+│   │   ├── agents.go           # the background agent dashboard (/agents, /agent)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
-│   │   └── theme.go            # colors, symbols
+│   │   ├── keybindings.go      # effective key map, keybindings.json, /keybindings
+│   │   ├── vim.go              # vim modes, motions, operators and the register of the prompt
+│   │   ├── editor.go           # external-editor handoff of the prompt (ctrl+e, /editor)
+│   │   ├── statusline.go       # custom status-line script: tick, payload, render
+│   │   ├── notifications.go    # system notifications, the bell and the platform selectors
+│   │   ├── script.go           # bounded, timed execution of user helper commands
+│   │   ├── theme.go            # palettes, built-in themes, resolution
+│   │   └── theme_picker.go     # /theme picker, live preview and save
 │   ├── config/
 │   │   ├── config.go           # Config struct, defaults, merge
-│   │   ├── paths.go            # ~/.benett, project .benett, XDG/AppData
-│   │   ├── load.go             # env > trusted project > user > defaults
+│   │   ├── paths.go            # ~/.benett, profiles, project .benett
+│   │   ├── load.go             # flags > env > trusted project > profile > user > defaults
 │   │   └── errors.go
 │   ├── provider/
 │   │   ├── provider.go         # Provider, Request, Response, EventSink
@@ -64,8 +79,11 @@ benett-harness/
 │   │       └── wire.go
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
+│   │   ├── commands.go         # custom slash commands: expansion, shell blocks, argument grammar
+│   │   ├── side.go             # /btw: a side question outside the conversation
+│   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
-│   │   ├── subagent.go         # subagent runner (in-process)
+│   │   ├── subagent.go         # subagent runner (in-process, foreground + background handles)
 │   │   └── hooks.go            # the hooks around the calls of the model
 │   ├── tools/
 │   │   ├── tool.go             # Tool interface, schema helpers
@@ -82,20 +100,29 @@ benett-harness/
 │   │   ├── searchbrave.go      # the Brave Search API
 │   │   ├── todo.go             # the task list of the model
 │   │   ├── plan.go             # the plan and the way out of the plan mode
-│   │   └── task.go             # spawn a subagent
+│   │   ├── task.go             # spawn a subagent
+│   │   ├── agent.go            # agent_spawn / agent_steer / agent_wait / agent_close / agent_list
+│   │   └── memory.go           # memory_read / memory_write: the long-term notes
 │   ├── todo/                   # the task list, shared by the tool and the panel
 │   │   └── todo.go
+│   ├── memory/                 # the notes the agent keeps between sessions
+│   │   └── memory.go           # store, keying, sections, bounds, injection index
 │   ├── permission/
 │   │   ├── permission.go       # Mode, Decision, Manager
 │   │   ├── manager.go          # the policy, the decisions, the mode
 │   │   ├── allowlist.go        # read/write permissions.json
+│   │   ├── rules.go            # ordered allow/ask/deny rules, globs, per-agent rules
+│   │   ├── category.go         # auto-review categories and policies
+│   │   ├── shellsplit.go       # split a shell command on its separators
 │   │   ├── scope.go            # what a rule may be scoped to, per tool
 │   │   ├── gitguard.go         # the git write guard
 │   │   └── errors.go
 │   ├── session/
 │   │   ├── session.go          # Session model, events, identifiers
 │   │   ├── store.go            # JSONL transcript store
+│   │   ├── library.go          # summaries, metadata, search, name resolution
 │   │   ├── resume.go           # rebuild context from a transcript
+│   │   ├── export.go           # session export (Markdown/JSON) and import
 │   │   └── redact.go           # best-effort credential redaction
 │   ├── frontmatter/
 │   │   └── frontmatter.go      # the flat key: value parser, shared
@@ -123,6 +150,8 @@ benett-harness/
 │   │   ├── skill.go            # Skill, frontmatter, directives
 │   │   ├── loader.go           # discovery across all roots
 │   │   └── inject.go           # skill content injection
+│   ├── commands/
+│   │   └── commands.go         # custom slash commands: Command, frontmatter, registry
 │   ├── subagent/
 │   │   ├── agent.go            # agent definition
 │   │   └── loader.go           # discovery
@@ -136,6 +165,8 @@ benett-harness/
 │   │   ├── http.go             # streamable HTTP transport
 │   │   ├── manager.go          # lifecycle, tool exposure
 │   │   ├── config.go           # reading a .mcp.json
+│   │   ├── oauth.go            # discovery, registration, PKCE sign-in, refresh, OpenBrowser
+│   │   ├── oauth_store.go      # token files: load, save, delete, name validation
 │   │   ├── tool.go             # a tool of a server
 │   │   └── mcp.go              # the package doc and the shared types
 │   ├── hooks/
@@ -146,6 +177,13 @@ benett-harness/
 │   │   ├── shell.go            # the platform shell, in one place
 │   │   ├── shell_unix.go
 │   │   └── shell_windows.go    # cmd.exe, with the command line built by hand
+│   ├── sandbox/                # the OS fence around shell commands
+│   │   ├── sandbox.go          # Level, Config, Resolve, Wrap/Release, capability
+│   │   ├── seatbelt.go         # the macOS Seatbelt profile builder
+│   │   ├── sandbox_linux.go    # Landlock ruleset, hidden __sandbox launcher
+│   │   ├── sandbox_darwin.go   # sandbox-exec -p prefix
+│   │   ├── sandbox_windows.go  # restricted token (degraded)
+│   │   └── sandbox_other.go    # loud refusal on unsupported platforms
 │   └── prompt/
 │       ├── prompt.go           # package doc, the Prompt type
 │       ├── template.go         # template rendering, user replacement
@@ -174,13 +212,15 @@ benett-harness/
          │               ├──► permission
          │               ├──► session
          │               ├──► prompt
-         │               └──► skills
+         │               ├──► skills
+         │               └──► commands
          ├──► provider
          ├──► tools
          ├──► permission
          ├──► session
          ├──► prompt
          ├──► skills
+         ├──► commands
          └──► config
 ```
 
@@ -190,10 +230,16 @@ benett-harness/
   saw, and nothing else.
 - `prompt` renders the catalog of the skills, so it knows the `skills`
   package and nothing else of it.
+- `commands` imports only `frontmatter`; `agent` owns the expansion of a
+  command body, because a shell block runs through the shell package and the
+  argument grammar belongs with the loop that receives the arguments.
 - `app` is the only package that knows every other package. It builds the
   object graph and hands the pieces to `tui` through parameters, so `tui`
   never imports `app` and no cycle can form.
-- `cmd/benett` imports only `app`.
+- `sandbox` imports only the standard library and `golang.org/x/sys`; `tools`
+  and `app` use it, and `config` uses its level parser.
+- `cmd/benett` imports `app` and `sandbox`: `sandbox.Main` handles the hidden
+  `__sandbox` launcher subcommand before any flag is parsed.
 
 ---
 
@@ -266,6 +312,60 @@ A directory that cannot be entered is an error the user sees: a session that
 runs somewhere else than it says is worse than a session that does not start.
 The move is not undone — the session owns the directory for as long as it
 lives.
+
+`--worktree` builds on that flow: after the working directory and its trust
+decision are resolved and before `enterWorkDir` probes the configuration, the
+harness creates a git worktree of the directory, makes the worktree directory
+the effective working directory of the session, and continues as usual. The
+session therefore reads the configuration of the checkout itself, moves into
+it, and records it as its working directory. `--worktree` and an explicit
+`--workdir` are refused together because the worktree is created from the
+working directory. The `--worktree` value is the label of the branch
+(`session` when bare). `WorktreeManager.Create` checks the directory is a git
+repository with a commit, creates `benett/<slug>-<hex>` under
+`~/.benett/worktrees/<project-key>/`, runs the create hooks with
+`BENNETT_WORKTREE_DIR`, `BENNETT_WORKTREE_BRANCH` and `BENNETT_WORKTREE_ROOT`,
+and copies the untracked files matched by the include list (ignored files
+included, because the list is read with `git ls-files --others -z` and no
+`--exclude-standard`). Any failure of a hook or of the copy aborts the
+creation and removes the worktree and its branch. `Finish` keeps a dirty
+worktree and does not run the remove hooks; a clean worktree runs the remove
+hooks (a failure becomes a warning in the report), is removed, keeps its
+branch when commits are ahead of the base commit, and deletes the branch when
+there are none. The `Session` carries the worktree and calls `Finish` in
+`Close`; `Run` prints the report on stderr after the session ends.
+
+### Attachments and expansion order
+
+`@`-references expand in `internal/agent/attach.go`, on the final
+user-message text, immediately before the message is appended to the
+conversation and recorded. The order is:
+
+1. `/factory` commands, `/btw` asides, custom commands and skills are
+   resolved first. A `/btw` aside returns before expansion and is never
+   expanded; the body and arguments of a skill go to the system block and
+   keep their `@` tokens.
+2. A custom command has already expanded its shell blocks into the prompt
+   text, so any `@` reference those output also expands.
+3. The prompt string is tokenised on whitespace (paths with spaces are not
+   supported). `@<path>[#<range>]` resolves relative to the working
+   directory, accepts absolute paths as typed, and expands a leading `~/`
+   to the home directory.
+4. Each reference becomes a block after the prompt text block: a text
+   `<file path="..." lines="...">` block (redacted, per-file 32 KiB cap with
+   a line-boundary cut, 128 KiB total text budget), a directory listing
+   (directories first, 200-entry cap), or an image block (PNG/JPEG/GIF/WebP
+   by extension, 10 MiB cap). A failed reference is reported and skipped;
+   it never fails the prompt.
+5. The user message records the prompt text and every text block verbatim,
+   and an image block as its placeholder. A subagent brief takes the same
+   path through `Loop.Run`: a child expands its own `@` references.
+
+The parser (`ParseReferences`) is shared by the expansion and the TUI
+preview line, so the two cannot drift. The TUI lists completion candidates
+from a per-tab `Files` function: `git ls-files --cached --others
+--exclude-standard` inside a repository, otherwise a bounded walk that skips
+`.git`, `vendor` and `node_modules` (capped at 5000 paths).
 
 ### Context management
 
@@ -360,6 +460,26 @@ reason and usage.
 - Used by OpenRouter, Groq, vLLM, Ollama, LM Studio, and any gateway that
   speaks OpenAI.
 
+### Image blocks
+
+`provider.Content` carries an additive `BlockImage` with `MediaType` (the
+MIME type) and `Data` (the raw bytes); `Text` holds the display path of the
+source file. Image blocks appear only in user requests — response parsing is
+unchanged, and the request paths of `Complete` and `Stream` share the
+translation.
+
+| Format | User-message image encoding |
+|---|---|
+| Anthropic | `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"<base64>"}}` |
+| OpenAI | content part `{"type":"image_url","image_url":{"url":"data:image/png;base64,<base64>"}}` |
+
+An OpenAI-compatible model that is text-only rejects the part provider-side;
+the run error is the provider's answer. The transcript never stores the
+bytes: recording a user message replaces the block with
+`<image path="..." media_type="..." bytes="...">`, the compaction summarizer
+reads the same placeholder, and a resumed session rebuilds the message as
+text, so an image survives only in the live conversation.
+
 ### Model routing
 
 A model string is `provider/model` (e.g. `minimax/MiniMax-M3`,
@@ -369,9 +489,61 @@ fallback.
 
 ### Context windows
 
-Declared per model in config. A model with no declared window falls back to
-the provider default and logs a warning. The window drives compaction, never
-the other way round.
+Declared per model in config. A model with no declared window takes the
+embedded catalogue value (`internal/provider/catalog.go`), and a model in
+neither takes the provider's built-in table. The order is strict — declared
+config always wins over the catalogue, which wins over the provider table —
+because a wrong window feeds straight into compaction. The window drives
+compaction, never the other way round.
+
+The catalogue (`CatalogProviders`, `CatalogModels`, `CatalogWindow`) is
+embedded in the binary and curated by hand: it is not fetched from a network
+model database, so sessions work offline and a small list carries only entries
+with a reliable source. It is not the whole model list of any provider; a
+config-declared provider and its models always appear in the picker.
+
+### Sign-in and the provider registry
+
+Sign-in is an API key pasted into `/connect` (masked input) or an environment
+variable. Browser OAuth subscription flows are **not implemented**: the
+supported providers are key-based, so the user pastes a key or token from the
+provider console. `SaveAPIKey` reads `~/.benett/config.json` as a generic JSON
+object (preserving unrelated keys), creates `providers.<name>` with the
+catalogue defaults (`api_type`, `base_url`, `api_key_env`, existing fields
+preserved), sets `api_key`, and replaces the file atomically with mode 0600.
+The key lives in the user config only — never in project config, a transcript,
+a note or a log. `benett connect <provider>` does the same with one line from
+stdin and never echoes it.
+
+At Build the composition root constructs the provider of the configured model
+and a `provider.Registry` of every configured provider that has a usable
+credential (a key in the environment or user config, or `auth: "none"`).
+"Configured" in the picker means present in that running registry: a key saved
+during a session needs a restart before the provider can be switched to.
+
+### Mid-session switching and effort
+
+`Loop.SetModel` switches the model mid-session; the conversation is untouched
+and only the model and context budget of the following calls change. A
+qualified id may move to another provider in the running registry (the loop's
+provider client is replaced and the server-web-search decision resets); a
+bare id stays within the current provider. Switching to an unconfigured
+provider is an error that says to run `/connect` first. `Loop.SetEffort`
+validates `off|low|medium|high` (normalized to `""|low|medium|high`), keeps the
+setting even when the current model family does not support it, and reports
+whether it does. `provider.Request.Effort` is one additive field; subagents
+copy the parent's model, provider and effort at spawn.
+
+Effort is applied only where the wire format supports it:
+
+| Model family | Wire mapping | Notes |
+|---|---|---|
+| `claude-*` (Anthropic format) | `thinking: {type: "enabled", budget_tokens}` | Budget `low` 2048, `medium` 8192, `high` 32768; `max_tokens` is raised to `budget + 4096` when it would not exceed the budget |
+| `o*`, `gpt-5*` (OpenAI-compatible) | `reasoning_effort: "low" \| "medium" \| "high"` | Field absent when effort is off or the model is another family |
+| everything else (e.g. MiniMax M3, `gpt-4o`) | nothing sent | The loop keeps the setting; `/effort` reports "not supported by <model>" |
+
+MiniMax M3 thinking is server-side behaviour and has no request knob in
+benett, so a non-Claude Anthropic-format model is never sent a thinking block.
 
 ---
 
@@ -395,11 +567,22 @@ the other way round.
 | `web_fetch` | Fetch a page and return its readable text |
 | `web_search` | Search the web: the search of the provider, or the search of the harness |
 | `task` | Spawn a subagent |
+| `agent_spawn` | Start a subagent in the background and return its handle |
+| `agent_steer` | Queue an instruction for a running background agent |
+| `agent_wait` | Wait for a background agent and return its result |
+| `agent_close` | Cancel a running background agent or discard a finished handle |
+| `agent_list` | List the background agents with their handles and states |
 | `todo` | Write the task list of the model |
 | `plan` | Present a plan and wait for the decision of the user |
 | `factory_step` | Record progress on a step of an active factory playbook |
 | `factory_show` | Return a playbook and force a full injection of it |
 | `factory_brief` | Return the steps a subagent's brief must carry |
+| `memory_write` | Save a note in the project's long-term memory (append or replace a section) |
+| `memory_read` | Read the memory file, or one section of it |
+
+The memory tools are registered only when memory is on for the session; a
+session that switches memory off with `/memory` keeps them, and they answer
+`memory is off for this session (see /memory)`.
 
 The three factory tools are offered only while a factory is active: a tool
 that says "no factory is active" is a call the model wastes. They change
@@ -540,6 +723,101 @@ understand a backslash. A command line that quotes a path would run with the
 backslashes in it. The whole line is wrapped in a pair of quotes, because the
 interpreter strips the outer quotes of the text that follows `/c` and runs
 what is left.
+
+### OS-level shell sandbox
+
+`internal/sandbox` is a second fence inside the permission layer. The
+permission layer decides whether the model may run a command; the sandbox
+limits the command the operating system runs, even after approval and across
+command chains. The `shell` tool (foreground and background) wraps its
+`*exec.Cmd` with `WithSandbox`; hooks, MCP servers and user scripts are out of
+scope and run as before.
+
+```go
+type Level string
+const (
+    LevelReadOnly       Level = "read-only"
+    LevelWorkspaceWrite Level = "workspace-write"
+    LevelFull           Level = "full"
+)
+
+type Config struct{ Level Level; Network bool; Writable []string }
+
+func Resolve(cfg Config, workDir string) (*Sandbox, error)
+func (s *Sandbox) Wrap(cmd *exec.Cmd) error
+func (s *Sandbox) Release(cmd *exec.Cmd)
+func (s *Sandbox) Capability() string
+func Main(args []string) bool // hidden __sandbox launcher (Linux)
+```
+
+The levels and the defaults:
+
+- `read-only`: only the temp directory is writable.
+- `workspace-write` (the default): the working directory, the configured
+  `sandbox.writable` directories, the temp directory and `GOCACHE` from the
+  environment when set. The harness never shells out to `go env` at startup.
+- `full`: the explicit escape hatch; `Resolve` still validates the request,
+  `buildTools` passes no sandbox and the shell command is untouched.
+- The network is off at every level below `full` unless `sandbox.network` is
+  true. Reads stay unrestricted; the temp directory is always writable, the
+  one hole of `read-only`.
+- `Resolve` validates the level, requires the working directory to exist,
+  cleans and deduplicates the writable set (relative entries resolve against
+  the working directory), and rejects control characters in paths because the
+  Seatbelt profile is line-oriented. A level the platform cannot enforce is
+  an error at session build, never a silent unsandboxed run.
+
+Per-platform mechanism, all behind the same `Wrap` seam:
+
+- **Linux (Landlock).** `Wrap` rewrites the prepared command to
+  `cmd.Path = <self executable>`, `cmd.Args = [self, "__sandbox", "--",
+  <original argv...>]`, and puts the rules JSON
+  (`{level, network, writable}`) in `BENNETT_SANDBOX_RULES`. `cmd/benett`
+  dispatches `sandbox.Main(os.Args)` before flag parsing. The launcher reads
+  the rules, probes the Landlock ABI with
+  `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`, creates
+  a ruleset handling the filesystem access bits the ABI knows (read/execute
+  allowed on `/`, all handled rights allowed beneath each writable directory),
+  sets the TCP bind/connect bits when the network is off, calls
+  `prctl(PR_SET_NO_NEW_PRIVS)`, restricts itself with
+  `landlock_restrict_self`, drops the rules variable from the environment and
+  `exec`s the original argv in place. Same PID, process group, stdio and
+  environment; a timeout kill still reaches the children. Any failure exits
+  `127` with a message on stderr and never runs the payload. A non-full level
+  needs Landlock ABI 1; network-off needs ABI 4 (Linux 6.7+) because the TCP
+  rules arrived there, and a kernel below either requirement fails the build.
+- **macOS (Seatbelt).** `Wrap` prefixes the command with `sandbox-exec -p
+  <profile> -- <original argv...>`. The profile is `(version 1) (allow
+  default) (deny file-write*)` followed by `(allow file-write* (subpath
+  "<dir>"))` for each writable directory, and `(deny network*)` when the
+  network is off. Strings escape `\` and `"`; `Resolve` refuses newlines and
+  other control characters. A macOS without `sandbox-exec` fails the build.
+- **Windows (degraded).** `Wrap` creates a restricted copy of the process
+  token with `CreateRestrictedToken` and `DISABLE_MAX_PRIVILEGE` (opening the
+  token with `TOKEN_DUPLICATE|TOKEN_QUERY|TOKEN_ASSIGN_PRIMARY|
+  TOKEN_IMPERSONATE` so `CreateProcessAsUser` accepts it), sets
+  `cmd.SysProcAttr.Token`, and `Release` closes the token after `Start`. The
+  capability is reported as `windows: degraded (privilege strip only)`; a
+  token alone cannot fence same-user ACL writes or the network, so neither is
+  claimed in v1.
+- **Other platforms.** Any non-full level fails at `Resolve` with an explicit
+  unsupported-platform error; `full` is a no-op.
+
+Configuration: `sandbox.level`, `sandbox.network` (pointer, nil = off),
+`sandbox.writable`; the default is `workspace-write`. The merge takes level
+and writable list from the highest layer that sets them and the network
+pointer from the highest layer that sets it. An unknown level fails the load.
+`safeProjectConfig` strips the whole project `sandbox` block with a warning.
+`--sandbox` overrides the level in `app.Options` and `Build` applies it before
+the tools and the worktree isolator are built; an invalid level exits 2 in
+`cmd/benett` and fails `Build` for programmatic callers.
+
+Visibility: `Session.PermissionsInfo` carries `SandboxLevel` and
+`SandboxCapability`; the TUI status bar shows `sandbox:<level>` (with
+` (degraded)` when the capability says so) while the level is not `full`, the
+`/permissions` modal shows the same line with the capability, and the doctor
+check prints `sandbox: <level> (<capability>)` or a failure line when
+`Resolve` fails.
 
 ### Background commands
 
@@ -690,16 +968,30 @@ process cannot read the same files.
 
 ### Decision order
 
-1. A deny rule. A deny that cannot be evaluated refuses the call: a deny
-   that is silently dropped is worse than a deny that is too eager.
+1. A deny rule of the allowlists. A deny that cannot be evaluated refuses
+   the call: a deny that is silently dropped is worse than a deny that is
+   too eager.
 2. A write through a symbolic link or reparse point, or an unresolved write
    target. `Deny`.
 3. A sensitive read that the user has not allowed. `Deny`.
-4. Plan mode. Read-only, whatever the allowlist says, including git.
-5. The git write guard. `Prompt`, and nothing can pre-approve it.
-6. The session decisions: a refusal, then an approval.
-7. An allow rule.
-8. The mode default.
+4. A write outside the allowed area. `Deny`.
+5. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
+   including git.
+6. The git write guard. `Prompt`, and no rule can pre-approve it.
+7. A refusal of the session (a live human answer). `Deny`.
+8. The ordered rules of the active agent, last match wins. A matching rule
+   decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`.
+9. An approval of the session.
+10. The global ordered rules of the configuration, last match wins.
+11. An allow rule of the allowlists.
+12. The mode default.
+
+A per-agent rule is appended after the global rules, so it decides when it
+matches and the global rules decide when the agent has no opinion. A
+per-agent deny beats bypass mode, a session approval and an allowlist
+allow; a per-agent ask still asks after a session approval. A session
+refusal, plan mode, the git guard, a sensitive read and a write outside the
+allowed area all stand above every ordered rule.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -713,7 +1005,11 @@ because the call itself changes nothing and every tool the subagent calls
 is decided on its own, with the same policy and the same approval as a tool
 of the session. Approving the spawn would approve a write the user has not
 seen yet. A deny rule still refuses it, and plan mode still refuses it —
-plan mode is read-only, and a subagent may plan.
+plan mode is read-only, and a subagent may plan. The background agent tools
+are in the same class: `agent_spawn` starts a child whose own calls each go
+through the policy, and `agent_steer`, `agent_wait`, `agent_close` and
+`agent_list` only reach the agents of the session. An approval prompt of a
+background child goes to the same approver as the main thread.
 
 The `todo` tool and the `plan` tool are in the same class: they change the
 state of the session and nothing else. The plan asks the user in a modal of
@@ -726,6 +1022,90 @@ an approved plan leaves the plan mode, and the writes that follow it are
 allowed. The change survives the session — the harness cannot know when the
 plan is done — and the approval of one plan is not the approval of the
 next one, because the plan tool asks every time.
+
+### Ordered permission rules
+
+On top of the allowlists, every session carries an ordered list of
+`allow` / `ask` / `deny` rules in the DSL
+`<effect> <toolPattern> [(<scopePattern>)]`, last match wins:
+
+- `toolPattern` is a segment-aware glob over tool names: `*` alone matches
+  everything, `server/*` matches the tools of one MCP server.
+- A non-empty `scopePattern` is matched against the target candidates of
+  the call (the raw and resolved spellings of paths, the origin of a fetch,
+  the segment of a shell command). Path globs split on `/`: `**` matches
+  zero or more segments, `*`, `?` and character classes stay inside one
+  segment. A command scope pattern is a plain wildcard.
+- A path target outside the allowed area also has an `external:` candidate,
+  so `external:**` matches it and `external:` names the boundary.
+- A shell command is evaluated segment by segment after a quote-aware
+  textual split on `&&`, `||`, `;`, `|` and newline. Any deny refuses, any
+  ask asks, every segment must be allowed for the call to be allowed, and
+  the deciding rule is the earliest segment with the winning effect.
+- An ordered allow obeys the same guard as an allowlist allow: it never
+  approves a write outside the allowed area or a memory write.
+
+The global list is `permissions.rules` of the configuration (validated when
+the configuration is loaded; an entry may carry several `;`-separated
+rules; an untrusted project's rules are ignored with a warning). A subagent
+definition carries its own list in the `permissions` frontmatter field as a
+`;`-separated string, parsed at spawn. The loop passes the rules of the
+agent through the context (`permission.WithAgentRules`) so the `Manager`
+interface is unchanged.
+
+`Policy.DecideWithReason` returns the check that decided a call. Existing
+checks keep their labels ("allowlist deny", "git guard", "plan mode",
+"session approval", "mode default", ...); an ordered rule reports
+`rule "<raw>"` or `agent rule "<raw>"`. The agent loop uses the reason in
+the refusal message (`permission denied: write_file (agent rule "deny
+write_file")`) and in `ToolCall.Rule` so the approval modal shows the
+deciding rule. `/permissions` renders the mode, the global rules in order
+and the allowlist counts in a read-only modal.
+
+### Auto-review ("approve for me")
+
+Auto-review is a layer in the agent loop, not a change to the decision
+order of the policy. The loop hands a prompt to the reviewer only when it
+is `Prompt` with reason `permission.ReasonModeDefault`, no plugin ask is
+pending, and the loop has a resolved `agent.AutoReviewConfig` with
+`Enabled`. A git guard prompt, an ordered ask, a session refusal, plan
+mode and bypass mode are never the mode default and never reach it — the
+git write guard always prompts a human (AGENTS.md §9).
+
+`permission.CategoryOf` maps a call to `shell` (`shell`, `shell_output`,
+`shell_stop`), `write` (edit tools and `memory_write` inside the working
+directory), `external` (a write whose lexical target is outside it),
+`mcp` (a name with `/`), `web` (`web_fetch`, `web_search`) or `other`.
+The policy of a category is `allow`, `deny`, `ask` or `review`; every
+category defaults to `review`. The configuration is
+`permissions.auto_review` (`enabled` is a tri-state pointer so a layer can
+switch the feature on or off; `categories` merge per key; an unknown
+category or policy fails the load; an untrusted project's block is
+stripped with a warning).
+
+On `review` the loop makes one direct `Provider.Complete` call with no
+sink, no tools and no conversation: the system prompt is the written
+reviewer policy, the user message is JSON carrying the tool, category,
+redacted and capped arguments and the working directory, and the answer
+must be one JSON object `{"decision":"allow|deny|ask","reason":"..."}`.
+The reviewer model is the session model unless `reviewer_model` names
+another model of the same provider; an unresolvable model is an error.
+The call has a 30 s timeout and its usage counts toward the session spend
+without moving the measured context (like `/btw`). Any error, timeout,
+`ask` verdict or unparsable answer escalates to the human approval modal.
+
+Every auto-review decision appends a `permission_review` event with the
+tool, category, outcome (`allowed`, `denied`, `escalated`) and reason.
+The event is redacted, ignored by resume and the summary counts, kept by
+the live fold and the export. If the audit append fails on an allow path
+the allow is not taken and the prompt escalates to the human; a denial
+stands without the audit because refusing is the safe direction. The last
+denied call is remembered on the loop, and `Loop.ApproveLast` (the TUI
+command `/approve-last`) records a session approval for it
+(`permission.Remember` with `ScopeSession`) and clears it, so retrying the
+call runs it without a second prompt. `/permissions` shows the enabled
+state, the effective category policies and the reviewer model, and the
+status bar shows `auto-review` while the feature is on.
 
 ### Allowlist format
 
@@ -755,8 +1135,36 @@ normalize default ports before matching. A rule with an empty target
 
 - One JSONL transcript per session under `~/.benett/sessions/<id>.jsonl`.
 - Events: `session_start`, `user_message`, `assistant_message`, `tool_call`,
-  `tool_result`, `compaction`, `session_end`.
-- Resume: `benett --resume <id>` rebuilds the context from the transcript.
+  `tool_result`, `compaction`, `skill_invocation`, `session_end`,
+  `session_metadata` (`internal/session/library.go`) and `model_switch`
+  (`ModelSwitchInfo{Model, Effort}`). `session_metadata` carries the library
+  state of a session — its name, whether it is archived, whether it is
+  pinned — and the resume rebuild (`Transcript.Messages`, `Transcript.Usage`)
+  ignores it: it changes the library entry and not what the model saw.
+  `model_switch` is written after every mid-session model or effort change;
+  it is not a conversation event (the messages and usage are identical with
+  or without it, the live rewind fold keeps it, and exports keep it as
+  informational).
+- Resume precedence for the model: `--model` flag > `BENNETT_MODEL` > last
+  `model_switch` in the transcript > config model. The recorded effort has
+  no other source and is always restored from the last `model_switch`.
+- Resume: `benett --resume <id-or-name>` rebuilds the context from the
+  transcript. A value that is not a session id is resolved as a case-
+  insensitive session name (`Store.FindByNameOrID`); an unknown or ambiguous
+  name fails the run loudly.
+- The library (`Store.ListSummaries`, `GetSummary`, `Rename`, `SetArchived`,
+  `SetPinned`, `Delete`) reads each transcript in one streaming scan and
+  collects a `Summary`: effective name, title (the first block of the first
+  user message, cut at 80 runes), last recorded model and working directory,
+  transcript modification time, message count, archived and pinned. Search
+  matches the name, the title and every user block, case-insensitively. A
+  corrupt tail stops the scan and keeps the readable prefix; a transcript
+  that cannot be read is skipped in a listing and is an error when asked for
+  by name. Mutations append a metadata event with the next sequence number
+  and never rewrite the transcript; they are refused while the session is
+  live (its `.lock` file exists). Deleting removes the transcript only; the
+  remembered markers (`last-session`, per-directory) self-heal because they
+  check that the transcript still exists.
 - Compaction rewrites the transcript with a summary event so a resumed session
   has the same context as a live one.
 - Transcript writes are redacted on a best-effort basis: the high-signal
@@ -832,6 +1240,366 @@ removed, and the number of removed transcripts is reported on the standard
 error output: deleting the memory of a session is not something that
 happens quietly.
 
+Archived and pinned sessions are exempt from the prune. They are never
+removed and they do not take one of the slots that `max_count` keeps, so
+archiving a session cannot cost it its transcript and pinning it keeps it
+out of the oldest-first order entirely. A transcript that cannot be scanned
+is not deleted either: broken and forgotten are different facts.
+
+### The session library and the picker
+
+`benett sessions [list|search|show|rename|archive|unarchive|pin|unpin|delete]`
+(`internal/app/sessions.go`) is the library on the command line, over the
+same store. `--all` includes archived sessions in a listing and `--json`
+prints the summaries as JSON; both belong to the subcommand only. Usage
+errors wrap `app.ErrSessionsUsage` and the command exits 2; operational
+errors (a live session that cannot be deleted, an unknown name) exit 1.
+The subcommand is dispatched only when the first positional argument is
+`sessions` and `--print` is not set: `--print "sessions list"` stays a task.
+
+`/sessions [query]` in the TUI (`internal/tui/sessions.go`) opens a modal
+that lists the recent sessions newest first across projects, marks the
+session of the active tab `(current)`, sessions open in a tab `[tab N]`,
+pins `[pin]` and archived `[archived]` (dimmed, so they can be
+unarchived), and filters live as the query is typed. Printable keys edit
+the filter; the actions use ctrl keys (`ctrl+r` rename, `ctrl+a` archive,
+`ctrl+p` pin, `ctrl+d` delete with a y/n confirmation); `enter` switches to
+the tab of a session that is already open or opens one that is not, and
+`esc` closes. The picker does not run the agent loop and adds nothing to
+the conversation or the transcript. Choosing a session that is not a tab
+calls `tui.Options.OpenSession`, implemented in `internal/app/tabs.go`:
+the opener resolves the session's recorded working directory, takes the
+trust decision for that project from the user trust store alone (the
+explicit `--trust-project` of the command line belongs to the directory
+named there and is never applied to a picked project), builds the session
+with the same machinery as `--resume <id>` and returns an `OpenedSession`
+with its own loop, plan approver, history, notices, runtime-notice channel
+and an idempotent `Close`. A failure keeps the picker open with the error
+in its status line. `app.Run` runs the interface once: it builds the
+initial session, passes the opener to `tui.Run`, and closes every opened
+session when the interface returns.
+
+### Forking a session
+
+`Store.Fork(id, atUserMessage)` (`internal/session/library.go`) copies the
+conversation of a session up to a branch point into a new transcript and
+leaves the source file untouched (it is opened read-only and may be live).
+`atUserMessage` is the 1-based index of the first user message the fork
+excludes: everything before it is copied. Zero means the end of the
+session (every event is copied), and the recorded
+`forked_at_user_message` is then the source's user-message count plus one.
+A negative index or one past the last user message is an error naming the
+count. The fork's first event is its own `session_start` (sequence 1)
+carrying the source's model, working directory and version plus
+`forked_from` and `forked_at_user_message`; the copied events follow,
+renumbered sequentially from 2. The source's `session_start`,
+`session_end` and `session_metadata` events are excluded: the fork has its
+own start and begins unnamed, unarchived and unpinned, so a name lookup
+stays unambiguous. Usage, compaction, tool and skill events are copied
+verbatim. Re-encoding is safe because the source was redacted when it was
+written and the writer redacts every event again.
+
+The boundary is a user-message event, so it never splits a tool call from
+its result in a healthy transcript: a user prompt is only written after
+the turn before it finished. A source that was cut short by a crash is
+read with the same tolerance as a resume (the partial tail is dropped), and
+any half exchange it carried is dropped by the existing sanitize step when
+the fork rebuilds. The new transcript is written under a fresh id with
+`O_EXCL` and its own lock; any failure while writing removes the partial
+file and releases the lock, the source is never modified, and
+`Remember`/`RememberFor` point at the fork like `Create`. `ForkPoints(id)`
+streams the user messages of a session (readable while it is live) into
+`ForkPoint{Index, Seq, Text, Time}` entries with the first block truncated
+like a summary title, for the picker.
+
+`benett sessions fork <id-or-name> [at]` resolves the target by id or name
+and prints `forked <source> -> <new-id>` (or a JSON object with
+`forked_from`, `id`, `at_user_message`). `benett --fork [id-or-name]`
+resolves the source like `--resume` (id or name; bare means the most recent
+session for the working directory), reads a named source's recorded working
+directory before the configuration probe (the same rule as resume), forks
+from the end only after `enterWorkDir`'s configuration probe has passed,
+and then resumes the new session through the normal path. `--fork` with
+`--resume` is refused with exit 2 at the command and is an error in `app.Run`
+and `app.Build` too.
+
+`/fork` in the TUI (`internal/tui/fork.go`) opens a picker of the active
+tab's fork points plus an end entry, defaulting to the most recent prompt
+(or the end entry when there are none). Up/down and pgup/pgdn move; `enter`
+calls `Store.Fork` and opens the result as a new active tab through
+`Options.OpenSession` (`appendOpenedTab`), leaving the original session and
+tab untouched; `esc` closes without forking; a store, opener or nil-opener
+failure stays in the modal's status line. The builtin shadows a skill named
+`fork` in the prompt hint. A fork copies the conversation only: files on
+disk are not rolled back, which the modal footer, the help overlay, the
+README and the `--fork` flag help all state.
+
+### Exporting and importing a session
+
+`Store.Export(id, ExportOptions)` and `Store.Import(data, workDir)`
+(`internal/session/export.go`) take a session off the machine and bring it
+back. An `Export` is a typed document (`format: "benett-session-export"`,
+`version: 1`, `source`, `events`). The source carries the session id, the
+effective metadata name, model, recorded workdir, harness version and
+`forked_from`; the events are the kept ones (`session_start`,
+`session_end` and `session_metadata` are dropped; tool calls and results
+are dropped when `IncludeTools` is false) with their payloads passed
+through `redactEvent` again. Redaction happens in `Export`, a single
+point; `Export.Markdown` renders the already-redacted document and does
+no redaction of its own. `Export.JSON` is indented, deterministic JSON and
+`Export.Markdown` uses dynamic-length code fences (one backtick longer
+than the longest run in the content, at least three) so content cannot
+break out of a fence. The Markdown header carries the note "Scrubbed for
+known credential patterns (best-effort redaction)": this is the honest
+scope, as redaction is best-effort and never a guarantee.
+
+`Import` refuses documents larger than 64 MiB, requires the exact format
+tag and version 1 (a different version is an error naming it), and treats
+the file as untrusted: session events are skipped defensively and every
+event goes through `redactEvent` again. It resolves the workdir to the
+source's recorded directory when that directory exists on this machine and
+to `workDir` (the importer's directory) when it does not. It writes the
+new transcript like a fork: a fresh id, a lock, `O_EXCL`, a new
+`session_start` (sequence 1) carrying the source model, resolved workdir
+and source harness version, the kept events renumbered from 2, the
+partial file removed and the lock released on any failure, and
+`Remember`/`RememberFor` updated. When the source has a name it is
+applied through `Rename` as a metadata event. A JSON export round-trips
+the conversation; Markdown is a one-way reading format. Transcripts store
+text blocks only (no reasoning/thinking blocks exist to include), so the
+export choice is whether tool calls are included, not reasoning.
+
+`benett sessions export <id-or-name>` writes Markdown to stdout by default
+and JSON with `--json`; `--out <file>` writes the document (mode 0600) and
+prints `wrote <path> (<n> bytes)`; `--no-tools` drops the tool exchanges.
+`benett sessions import <file>` reads the file, imports it and prints
+`imported <file> -> <new-id>`. `--out` and `--no-tools` are refused (exit
+2) outside `sessions export`, and `--format` still belongs to `--print`
+alone. The flags travel in `app.SessionsOptions` to `RunSessions`.
+
+`/export` in the TUI (`internal/tui/export.go`) opens a dialog for the
+active tab's session, with the same running guard and nil-store note as
+`/fork`. Keys: `m` Markdown, `j` JSON, `t` tools on/off, `c` clipboard,
+`f` file (enters path editing: printable keys edit the path, backspace
+deletes, `enter` writes relative to the tab's workdir with mode 0600,
+`esc` leaves the path field); `enter` exports to the clipboard via
+`copyText`, `esc` closes the dialog. Results and failures stay in the
+modal's status line, the footer carries "scrubbed for known credential
+patterns", and the builtin shadows a skill named `export` in the prompt
+hint.
+
+### Rewind, undo and checkpoints
+
+`internal/session/snapshot.go` holds the snapshot store: a `Checkpointer`
+bound to `(snapshotsDir, sessionID, workDir)`. The layout under
+`<paths.SnapshotsDir()>` (`~/.benett/snapshots`) is
+`blobs/<sha256hex>` for content-addressed file contents,
+`sessions/<sessionID>/cp-<turn>.json` for the 1-based prompt checkpoints
+(`{turn, files:[{path (absolute), existed, blob, skipped}]}`) and
+`sessions/<sessionID>/redo-<key>.json` for the state captured before a file
+restore. `BeginTurn`/`EndTurn` bracket a prompt; the edit tools call the
+`tools.WithSnapshotHook` hook with absolute target paths after their own
+validation and before the first byte changes, and a failing hook aborts the
+tool with no mutation. `SnapshotPaths` captures the first state of a path in
+the turn, dedupes blobs by SHA-256, caps a file at 8 MiB (a larger or
+non-regular file is recorded `skipped`), confines paths to the working
+directory (a path outside is skipped silently), and rewrites the checkpoint
+atomically on every call so a crash mid-turn keeps a partial checkpoint.
+`RestoreTo(targetTurn)` applies the checkpoints with `turn > targetTurn`
+newest first: an entry that did not exist is removed, one that existed is
+written back with mode 0o644 (the original mode is not kept), a missing
+blob is an error naming the path while the other entries still restore, and
+the errors are joined. `CaptureRedoState`/`RestoreRedo` handle redo files;
+`AffectedPaths(targetTurn)` lists the files of the checkpoints newer than
+the target for the redo capture. `EndTurn` prunes beyond
+`DefaultKeepCheckpoints` (100) and garbage-collects blobs no checkpoint of
+any session in the directory refers to (the blob store is shared by
+sessions, so the GC scans every session directory, not only its own). The
+checkpointer holds a mutex because a subagent's tools run on the child
+goroutine during the parent's turn and share the hook.
+
+The loop owns the turn numbering: `Loop` counts user prompts (`userTurns`,
+seeded on resume from the live `user_message` events — a compaction summary
+is not a prompt — and incremented for every user message it records,
+including a factory reminder), calls `Checkpointer.BeginTurn` before the
+prompt is recorded and `EndTurn` in a defer when `Run` returns. A delegated
+loop never begins a turn: the tools of a subagent are the session's tool
+instances, so their edits snapshot into the parent's turn.
+
+A rewind is an append-only event: `EventRewind` (`rewind`) carries
+`RewindInfo{TargetSeq, TargetUserIndex, Scope, RedoCheckpoint}` and
+`EventRewindRedo` (`rewind_redo`) carries the same payload with the key of
+the redo checkpoint. `Scope` is `both`, `conversation` or `code`. The one
+fold that decides what is live is `session.LiveEvents(events)`: a
+conversation-scope rewind hides the conversation events with
+`Seq > TargetSeq` (a `code` rewind hides nothing) and a redo re-appends the
+hidden tail, but only directly after its rewind — a conversation event
+appended in between makes the redo stale and the fold ignores it, because a
+transcript is a file a user can edit. Metadata and session events apply
+regardless of the rewind position, and the rewind/redo control events
+themselves are not part of the live list. `CanRedo(events)` reports
+whether the last rewind is still redoable. Every projection — `Messages`,
+`Usage`, `ContextTokens`, `InvokedSkills`, `TodoCalls`, `WorkDir`, the
+streaming library scan (summary title, message count, search), `ForkPoints`,
+`Fork` and `Export` — folds through `LiveEvents` (the streaming scans carry
+a small live slice with the same rules). `Export` leaves the rewind control
+events out, because their `TargetSeq` refers to the numbering of the source
+transcript.
+
+There are two paths to a rollback. The live path (`internal/app/rewind.go`,
+`Session.Undo`, `Redo`, `RewindTo`) serves the TUI tabs: it reopens the
+transcript to predict the next sequence number (the redo key is
+`strconv.Itoa(lastSeq+1)`, the sequence the rewind event will carry),
+captures the redo state of the affected paths, restores the files, appends
+the rewind event through `Loop.AppendEvent` (the writer owns the sequence
+numbers), reloads `LiveEvents` and rebuilds the loop (Reset + Restore from
+the live transcript, `SetUserTurns`) when the scope touches the
+conversation. The factory ledger is historical and is not rolled back. The
+offline path (`benett sessions undo|redo|rewind`, `offlineUndo`,
+`offlineRedo`, `offlineRewind`) serves the CLI: it refuses a live session
+(`Store.CheckNotLive`, the lock file), appends the event with
+`Store.AppendEvent` (checkMutable + next sequence + `O_APPEND` + Sync,
+mirroring `appendMetadata`), and restores files through a standalone
+checkpointer built from the session's recorded `WorkDir()` (empty is an
+error). Both paths return to before prompt N with `TargetSeq` set to the
+sequence just before the turn's first event, hiding a skill invocation
+recorded just before the user message with its prompt. The TUI
+(`internal/tui/rewind.go`) wires `Options.Undo/Redo/RewindTo` /
+`OpenedSession` fields on each tab, replaces the conversation with the live
+events on a conversation scope, prefills the undone prompt on `/undo`,
+refuses all three while a request is running, and states the shell-edit
+limit in the picker footer and the help overlay.
+
+### The diff review service
+
+`internal/app/diff.go` computes a `DiffView` for one of five scopes
+(`uncommitted`, `committed`, `base`, `all`, `last-turn`). The data types
+live in `internal/tui/diff.go` and are aliased in `internal/app/diff.go`,
+the same shape as `RewindResult`, because the interface may not import the
+composition root. `computeDiff(ctx, workDir, sessionID, snapshotsDir,
+scope)` is a pure function of its inputs: `git rev-parse --git-dir` failing
+returns `DiffView{NotGit: true}` (a fact for the interface, not an error),
+git failures are wrapped with the stderr trimmed to 500 characters, and
+`git diff` is called with `--no-color --no-ext-diff` and
+`core.quotepath=false`.
+
+The scopes are deliberately distinct and named honestly:
+
+- `uncommitted` = `git diff HEAD` (or the empty tree when the repository
+  has no commit yet) plus the untracked files.
+- `committed` = `git diff <baseRef>..HEAD`.
+- `base` = `git diff <merge-base(HEAD, baseRef)>`: committed plus
+  uncommitted tracked changes, without untracked files.
+- `all` = the `base` scope plus the untracked files. `base` and `all`
+  differ only by the untracked section.
+- `last-turn` = the latest `cp-<n>.json` checkpoint of the session
+  (`Checkpointer.LatestCheckpoint`, `ReadBlob`): before is the blob (or
+  absent), after is the file on disk now (or absent), diffed with two temp
+  files in one `os.MkdirTemp` directory and `git diff --no-index`; a
+  skipped checkpoint entry becomes a `FileDiff` with `Truncated` and a
+  `Note`. No checkpoint sets `NoCheckpoint` and the UI/CLI print the
+  shell-edit caveat.
+
+The base ref resolves as: upstream of the current branch
+(`@{u}`) -> `origin/HEAD` -> local `main` -> `master`; unresolved is an
+error listing what was tried. The merge-base is `git merge-base HEAD
+<baseRef>`. Untracked files come from `git ls-files --others
+--exclude-standard -z` (already sorted by git), each diffed against
+`/dev/null`; an untracked file above 256 KiB is an `UntrackedTooLarge`
+placeholder. One unified-diff parser feeds every scope (all chunks share
+one builder, so the caps span them): `diff --git`, `---`/`+++` with
+`/dev/null` -> added/deleted, `new file mode`/`deleted file mode`,
+`Binary files ... differ` -> `Binary`, `@@` hunks, and
+`\ No newline at end of file` stored as a line of kind `'\\'`.
+
+The caps are constants in the file and set `Truncated`:
+
+- per file: 400 lines including hunk headers; the dropped lines are
+  counted in `LinesDropped` and `FileDiff.Truncated` is set;
+- per view: 200 files and 512 KiB of parsed lines; hitting either sets
+  `DiffView.Truncated` and stops adding to the view.
+
+`DiffView.RenderText` walks the parsed structures (it does not pretend to
+reproduce git's exact output) and prints `diff --git` headers, hunk headers,
+prefixed lines, and an explicit marker per binary, oversized, truncated or
+skipped file plus a view-level truncation line. `RunDiff(out, workDir,
+scope)` is the CLI entry: unknown scope wraps `ErrDiffUsage` (exit 2), a
+non-repository returns an error naming the working directory (exit 1), and
+`last-turn` picks the most recent session for the working directory via
+`Store.LatestFor`. `Session.Diff(scope)` wires the same computation to the
+session's working directory, identifier and `SnapshotsDir()`; the
+composition root passes it as `Options.Diff` / `OpenedSession.Diff`, and
+each tab carries its own `diffFn`.
+
+`cmd/benett` dispatches the positional `diff` only when `--print` is not
+set (same rule as `sessions`); `--scope` is rejected with exit 2 anywhere
+else, and `diff` takes no positional arguments. `--format` with `diff` is
+exit 2.
+
+The viewer (`internal/tui/diff.go`) is a modal overlay sized to the
+available conversation height: the title line carries scope, base ref,
+counts and mode; the file header carries `i/n [x] path (status)`; the body
+is the current file's rows, hard-truncated to the inner width so no row
+wraps (split columns are each truncated and padded). Keys: `s` cycles
+`uncommitted -> committed -> base -> all -> last-turn`, `1`..`5` select a
+scope directly (a reload resets the selection; a failed reload stays in the
+status line and keeps the previous view), `[`/`]` move between files
+(skipping reviewed files while any is unreviewed), `up`/`down`/`pgup`/`pgdn`
+scroll, `n`/`N` jump between hunk headers, `v` toggles split/unified, `r`
+or space toggles reviewed, `esc` closes. The footer lists the keys, the
+last-turn shell caveat and the view truncation note. `NotGit` renders as an
+explanation, not an error dump. The `/diff` builtin is offered by the
+prompt hint and shadows a skill named `diff`, like the other builtins.
+
+### Tabs, event routing and working directories
+
+A tab (`internal/tui/tabs.go`) is one live session: its loop, conversation,
+prompt, scroll and render cache, running flag and cancel function, token
+counters, approval/plan/side modal state, unread and needs-input markers,
+and its session-scoped display and tool wiring. The model holds the ordered
+list of tabs and embeds the active tab, so the code of the session addresses
+the active tab directly while the others keep their own state. The active
+tab's prompt is the only one focused; switching tabs blurs the old prompt,
+clears the new tab's unread mark, and shows a pending modal of that tab if
+it has one.
+
+Every tab has its own event sink, approver and plan approver. The approver
+stamps each request with the tab identity before sending it to the Bubble
+Tea program, and each tab has its own event reader that tags every sink
+event with the tab that produced it. A foreground event updates the active
+tab exactly as a single-session model did. A background event updates that
+tab's conversation and state silently; a finished run or a failure on a
+background tab sets `unread`; an approval or plan request on a background
+tab is stored on that tab (its tool goroutine keeps waiting) and sets
+`needsInput`; the modal appears when the tab is activated. The stale
+request refusal and the "no program running" error are per tab. Closing a
+tab cancels its run, closes its sink, waits for its goroutine, calls the
+session's `Close`, and activates the next or previous tab; closing the last
+tab quits, and `app.Run` closes the sessions the opener built.
+
+The tab bar renders above the status bar whenever there is a tab and there
+is room for at least one conversation line (it is dropped at very small
+heights like the hint and the task panel). Titles are cut at the end; when
+the tabs overflow the terminal width the window starts at the first tab
+that still lets the active tab fit, so the active tab is always shown.
+Sessions are not reopened as tabs on startup: tabs are runtime-only.
+
+The working directory is a property of the session, not of the process.
+The audit found four tools or paths that resolved against the process
+directory: the shell tool's foreground and background commands did not set
+`Cmd.Dir` (`internal/tools/shell.go`, `internal/tools/shell_background.go`),
+and `read_file`, `read_files`, `ls`, `glob` and `grep` opened relative paths
+as given (`internal/tools/fs.go`, `internal/tools/read_files.go`). The write
+tools already resolved through the session's workspace resolver. Every
+built-in tool now receives `WithWorkDir` from the session's canonical
+working directory: the shell sets `Cmd.Dir` and the file tools resolve a
+relative path against that directory (the write tools keep the resolver and
+fall back to it). Hook commands also set their `Cmd.Dir` to the session's
+working directory when it exists. Permission decisions already resolved
+against the session's policy workdir and workspace resolver. The process
+chdir in `enterWorkDir` remains for the foreground session, but no tool
+correctness depends on it.
+
 ### The rebuild is exact
 
 The message list of a resumed session is the message list the live session
@@ -869,6 +1637,16 @@ plan. A summary that drops the active task is a bug, not a compromise.
 
 The spend of a session is the sum of the whole input and the output of every
 call, the summarization call included.
+
+`/compact` (and the exact `/compact` prompt through `Run`) asks for the same
+compaction on demand, whether or not the threshold has been reached. It shares
+`compactNow` in `internal/agent/compact.go` with the automatic trigger: the
+PreCompact and PostCompact hooks see `trigger: "manual"` instead of `"auto"`,
+a PreCompact refusal is surfaced as `ErrCompactionSkipped` (the automatic path
+keeps its notice and continues), and a conversation no longer than the kept
+tail is a no-op that does not call the summarizer. `Loop.Compact` takes the
+running slot of the loop; the fallback inside `Run` already holds it and calls
+the unlocked helper directly.
 
 ### The configuration of a session
 
@@ -945,6 +1723,198 @@ Which search a session uses is decided per provider:
 the search of this harness, and an empty value lets the session decide: the
 search of the provider when the provider has one — the Anthropic API and
 MiniMax do — and the search of the harness otherwise.
+
+Worktrees have their own section:
+
+```json
+{
+  "worktrees": {
+    "include": [".env", "config/"],
+    "hooks": {
+      "create": ["npm ci"],
+      "remove": ["scripts/cleanup"]
+    }
+  }
+}
+```
+
+- `include` names the untracked files of the main checkout copied into a
+  fresh worktree: exact relative paths, directories or globs. Ignored files
+  (`.env`, local config) are matched; untracked files that do not match do
+  not follow. A layer that gives a list replaces the list below it.
+- `hooks.create` and `hooks.remove` are command lines run in the platform
+  shell in the repository root. Create hooks run after the checkout exists
+  (a failure aborts and cleans up); remove hooks run before a clean worktree
+  is removed (a failure is a warning in the report). Each list is replaced
+  by a higher layer when non-empty.
+- An untrusted project's worktree include list and hooks are ignored with a
+  warning, like its other power-expanding settings.
+
+### Themes, keybindings and the thinking display
+
+The `ui` section of the configuration carries `theme`, `theme_mode`
+(`auto`, `dark` or `light`), `show_thinking` and `vim_mode` (a `*bool`, so an
+unset value is distinct from `false`; the pointer wins in the merge, the same
+rule `auto_review.enabled` uses), `status_line` (`command`,
+`interval_seconds`; strings and non-zero ints overlay when set) and
+`notifications` (`enabled`, `sound`, `on_finish`, `on_approval`, `on_error`,
+`on_subagent` as `*bool`s and a `command` string; sections merge field-wise).
+`theme_mode` and a negative `interval_seconds` are validated on the final
+merged configuration, and an untrusted project's whole `ui` section is
+stripped with one warning in `safeProjectConfig`: display preferences and
+user-script commands belong to the user. The section is additive by design;
+later interface options extend the same struct. The app resolves the pointer
+defaults into `Options.Notifications` (`Enabled` off, `Sound` on, every event
+on) and the status-line interval (default 5 s).
+
+`internal/tui/theme.go` holds a `Palette` of six roles and a `ThemeSpec`
+with a light and a dark side. Seven built-in palettes live there and are
+resolved by `resolveTheme(name, mode, customs)`: custom themes shadow
+built-ins, an unknown name falls back to `default` and reports the fallback
+through the returned name, missing fields or sides fall back to the same
+side and field of `default`, and `auto` asks `lipgloss.HasDarkBackground()`
+(a renderer without a terminal background is light). Styles are built
+directly from the chosen palette hexes; the default palette keeps exactly
+the adaptive colors the interface used before. The app reads
+`~/.benett/themes/*.json` always and `<project>/.benett/themes/*.json` only
+when the project is trusted (`loadThemes` in `internal/app/ui.go`), reports
+a malformed file in the session warnings and skips it, and passes the map
+as `Options.ThemeCustoms`. `/theme` previews a candidate by recoloring the
+conversation, the prompt and the status bar of every tab, `t` cycles the
+mode, Enter calls `Options.SaveTheme` (`SaveUITheme`, which rewrites
+`~/.benett/config.json` through the shared read-modify-write helper without
+touching unrelated keys) and Esc restores the committed palette.
+
+`internal/tui/keymap.go` stays the one table of actions. The effective map
+is a `keymap` value owned by the model (not package state): the table is
+the floor, `~/.benett/keybindings.json` overlays it, and the model calls
+`km.refresh()` on every keypress, which stats the file and re-reads it only
+when its modification time or size changed. An action named in the file
+loses its default keys; an empty list unbinds it; an unknown action and a
+clashing key are reported (first in table order wins); a parse error keeps
+the previous map and reports once per distinct error. Project keybindings
+are never read. The prompt-only keys (`alt+enter`/`ctrl+j`, `tab`) and the
+modal-owned keys are not actions and stay fixed. The help overlay and
+`/keybindings` draw from the effective map.
+
+Reasoning blocks stay opaque in `provider.Content`, as they always did. The
+optional `agent.ThinkingSink` (`ThinkingBlock(text string)`) is implemented
+by the TUI's event sink; `Loop.call` reports opaque blocks whose JSON type
+is `thinking` with their text, and `redacted_thinking` as the placeholder
+`ThinkingRedacted`. The emission is post-call: on the non-streaming path
+the blocks are emitted before the text, on the streaming path after the
+text because the provider client deliberately drops the thinking deltas
+while assembling the opaque block (`provider/anthropic`'s `readStream`).
+`childSink.ThinkingBlock` forwards a subagent's reasoning as-is to the
+parent sink. The TUI stores each block as an `entryThinking` entry; the
+conversation has the raw text and `conversation.showThinking` decides at
+render time whether to draw it, so toggling with `/thinking` or the
+`toggle-thinking` action (`ctrl+t` by default) shows or hides entries that
+already exist. The flag starts from `Options.ShowThinking`, resolved from
+`ui.show_thinking` with `nil` meaning off, and lives per tab.
+
+**Vim mode.** `internal/tui/vim.go` holds the state machine on `inputArea`
+(`vim`, `mode` insert/normal/visual, `register`, `pendingG`, `pendingOp`,
+visual `anchor`). It works on the raw text area value as a rune slice with a
+rune-offset cursor and writes back through `setValueWithCursor`, so the word
+and line motions do not depend on soft wrapping. Insert mode is today's
+editor plus a `jj` escape (`inputArea.update` sees the second `j`, removes
+the first and enters normal) and `Esc` to normal (unless a request runs, when
+`Esc` still cancels). Normal mode implements single-key motions (`h l j k 0
+$ gg G w b e`), edits (`x dd cc dw de db yy yw ye yb p`), insert entries
+(`i a A I o O`) and `v` for visual; there are no counts, text objects or
+named registers, `p` pastes inline after the cursor, and the register is
+internal (no OS clipboard). Visual mode tracks the anchor logically and
+renders only a `[v]` badge because the text area has no range-highlight
+hook. `Enter` still goes through `ActionSend` in every mode, and `j`/`k` at
+the first/last line return a `vimOutcome` that calls the same history helper
+as the arrow keys. `insertMode()` gates `completionActive`, `refreshCompletion`
+and `skillHint`; the mode badge (`[n]`/`[v]`, dim, before the prompt glyph)
+is drawn by `inputArea.view` and four columns are reserved while vim is on
+so the layout is stable. `Options.VimMode` / `ui.vim_mode` start it and
+`/vim` toggles it per session.
+
+**External editor.** `internal/tui/editor.go` implements `ActionOpenEditor`
+(`open-editor`, `ctrl+e` by default) and `/editor`: the prompt is written to
+`os.CreateTemp("", "benett-prompt-*.md")`, the editor comes from
+`editorCmd` (`defaultEditorCmd`: `strings.Fields($EDITOR)`, falling back to
+`notepad` on Windows and `vi` elsewhere) and runs through `tea.ExecProcess`
+(the `editorExec` seam exists for tests). `editorInvocation` resolves the
+program: `exec.LookPath` first, then on Windows a search of the `PATH`
+entries for a `.bat`/`.cmd` shim; a batch shim is run as `cmd /c` with the
+doubled-quote command line when any token needs quoting, and
+`editorProcess` puts that raw line in `SysProcAttr.CmdLine` on Windows
+(`editor_proc_windows.go`) because cmd.exe has its own quoting rules. The `editorFinishedMsg` handler
+removes the temporary file, reports an editor or read error with the prompt
+unchanged, normalises CRLF, trims one trailing newline, sets the value with
+With the cursor at the end, and restores the previous mode (normal clamps
+the cursor). `Options` feeds the vim and status fields of the first tab; a
+tab opened later copies the same session defaults from the model options.
+
+**Status-line script.** `internal/tui/statusline.go` keeps per-tab
+`statusCmd`, `statusInterval`, `statusText`, `statusNext` and a
+`statusFailed` dedupe set. `Init` starts a 1 s `tea.Tick` chain only when a
+tab has a script; each `statusTickMsg` checks whether the active tab is due
+(`now >= statusNext`), advances `statusNext`, and runs the script in a
+`tea.Cmd` goroutine (2 s timeout) returning `statusLineResultMsg{tab, text,
+err}`. `statusPayload` marshals the JSON document handed on stdin (model,
+branch, workdir, mode, profile, effort, context_percent or -1, tokens_in,
+tokens_out, cost_usd or null, session_id, tabs, timestamp). `script.go` runs
+user commands via `shell.Command` and `env.Safe`, bounded by `limit.Writer`;
+`defaultStatusRunner` sets `cmd.Dir` to the tab's working directory.
+Success keeps the first line with control sequences stripped; failure keeps
+the last good text and notes each distinct error once per tab. `View` puts
+`statusScriptLine` between the task panel and the prompt and counts it in
+the available height. `statusRunner` is the test seam.
+
+**Notifications.** `internal/tui/notifications.go` holds
+`NotificationOptions` (the resolved config), `focused` on the model (set by
+`tea.FocusMsg`/`tea.BlurMsg`, enabled with `tea.WithReportFocus`; default
+true) and the fire points in `model.Update`: a finished run (when the tab is
+not active or the terminal is blurred), an approval request, a plan request
+(approval class), an error and a finished subagent on a background tab (which
+also sets `unread`). `notify(kind, title, body)` returns nil unless
+notifications are enabled, the terminal is unfocused and the event toggle is
+on; then the `notifyFn` test seam or the real delivery runs. Real delivery
+rings `bell` (default `ringBell`, writing BEL to stdout: an out-of-band
+terminal control that does not disturb the alt-screen frame) and runs either
+the configured `command` through the platform shell with
+`BENNETT_NOTIFY_KIND/TITLE/BODY` and a 5 s timeout (`notifyRunner` seam) or
+the platform default from the pure `notifyCommandFor(goos, title, body)`
+selector: `osascript` (AppleScript-escaped) on darwin, `notify-send` when
+installed on linux, and a PowerShell `Windows.UI.Notifications` toast on
+windows whose title/body travel through the environment, never the script
+text. `notifyResultMsg` reports a failed configured command once; platform
+failures are silent. The status bar shows a `notify` segment while enabled.
+
+### Configuration layers and named profiles
+
+Precedence, lowest to highest: defaults, user configuration, selected
+profile, project configuration, environment, flags. In other words flags
+win over the environment, the environment wins over the profile, the
+profile wins over the base user configuration, and a trusted project keeps
+its slot above the profile.
+
+A named profile is a complete override file in
+`~/.benett/profiles/<name>.json` applied over `~/.benett/config.json` with
+the user scope. It can carry any setting the user configuration can,
+including provider credentials, because profiles live only in the user
+directory and can never be contributed by a project. A project can at most
+name one profile in its `profile` field, and only when it is trusted; while
+the project is untrusted that field is ignored and reported in
+`ProjectWarnings`.
+
+Profile selection order, highest first: `--profile` / `-p`, then
+`BENNETT_PROFILE`, then the `profile` field of the user configuration, then
+the `profile` field of a trusted project configuration. A name must be a
+single file name (no `/`, `\`, `:`, control characters, `.` or `..`). An
+invalid name from any source is a load error, and so is a selected profile
+whose file is missing or malformed, or a profile file that fails to parse.
+There is no silent fallback to the base configuration. A `profile` field
+inside a profile file is cleared and never chains to another profile.
+`LoadSafe` filters the project after the profile has been merged, so the
+mode it tightens against is the post-profile mode, and it strips the
+project's `profile` field with a warning.
 
 
 
@@ -1052,6 +2022,46 @@ third party: they may carry text that tries to steer the model. The
 description of the tool says so before the description of the server, and
 the output arrives inside the `<mcp_output>` fence of the harness — see §5.
 
+**Remote servers sign in with OAuth.** An HTTP server that requires
+sign-in uses the authorization code flow with PKCE (S256), managed from the
+command line (`benett mcp add`, `auth`, `logout`, `list`) and from `/mcp`
+in the interface:
+
+- **Discovery and registration.** The protected-resource metadata of the
+  MCP server (`/.well-known/oauth-protected-resource`) names its
+  authorization servers; the first is used, or the MCP server origin when
+  there is none, and `oauth.auth_server_url` overrides the issuer. For an
+  issuer the harness tries `/.well-known/oauth-authorization-server` and
+  then `/.well-known/openid-configuration`; the error of a failed discovery
+  names every URL tried. With `oauth.client_id` the client is
+  pre-registered and its secret comes from the environment variable named
+  by `client_secret_env`; otherwise the `registration_endpoint` is used for
+  dynamic registration, and a server with neither fails asking for
+  `oauth.client_id`.
+- **The flow.** `Authorize` listens on a loopback port
+  (`127.0.0.1:<ephemeral>/callback`), generates the verifier and state,
+  opens the authorization URL in the browser and waits for the callback. A
+  wrong state or an `error` parameter aborts without a token exchange. When
+  the browser cannot be opened or the callback times out (120 s), the paste
+  fallback prints the URL and accepts the full redirect URL or the bare
+  code (no state check; PKCE still binds the code to the verifier). The
+  token exchange reports only the OAuth error code and description of a
+  refusal, never the raw body of the answer.
+- **Storage.** Tokens live in `~/.benett/mcp-auth/<server>.json`
+  (directory 0755, file 0600, atomic temp-and-rename, one file per server,
+  the name validated as a single file-name segment). The file holds the
+  access token, the refresh token, the expiry, the client credentials and
+  the token endpoint. Tokens never go to project configuration, logs,
+  `mcp list` or errors.
+- **Refresh and precedence.** A token within 60 s of expiry is refreshed
+  before the request; a 401 triggers one refresh and one replay of the same
+  request, and a second 401 is the error. A refresh answer without a
+  refresh token keeps the stored one. A static `Authorization` header keeps
+  working; when both exist, a stored OAuth token wins.
+- **Trust.** The untrusted project `.mcp.json` is not read at all, so a
+  project server or its `oauth` block cannot start a sign-in; only the user
+  servers and a trusted project's servers are listed or authenticated.
+
 ---
 
 ## 9. Skills, subagents, plugins
@@ -1060,16 +2070,197 @@ the output arrives inside the `<mcp_output>` fence of the harness — see §5.
   sees only the `name` + `description` of every skill in the system prompt
   (cheap), and the full body is injected only when invoked. This is the
   context-budget discipline that makes many skills affordable.
+- **Custom commands** are Markdown prompt templates in `commands/<name>.md`
+  under the user or the trusted project directory. `/name` expands the body
+  into the prompt: the shell blocks run first and splice their current
+  output in, then the arguments are substituted. A command may name an agent
+  and a model to delegate to.
 - **Subagents** run in-process: own goroutine, own message list, own context
   window, own tool permission set. The parent receives a final result string.
   Subagents may not spawn further subagents (depth limit 1) — this keeps the
-  recursion bounded and the TUI comprehensible.
+  recursion bounded and the TUI comprehensible. The main session can also
+  spawn several of them in the background (`agent_spawn`), steer, wait on and
+  close them, and watch them in the `/agents` dashboard.
 - **Plugins** are directories with a `plugin.json`. Mounting a plugin mounts
   its skills, agents, hooks and MCP servers, all namespaced `plugin/<name>`.
   A plugin is mounted when the session starts and stays mounted for the
   session: there is no hot unmount, because a plugin that is switched off
   takes its hooks with it and the hooks of a running session cannot be
   pulled out from under a call.
+
+### Background agents, steering and the dashboard
+
+A background agent is the same child a `task` call runs, with a handle and
+its own lifetime. `SubagentRunner.SpawnBackground` validates the agent and
+brief, builds the child (rules, isolated environment, filtered tools, system
+prompt) before returning the handle — a spawn that cannot start is an error,
+not a handle that fails later — and then runs `child.Run` on its own
+goroutine. The child derives from the **session** context installed by
+`Loop.StartSession` (falling back to the call context, then a background
+context, for tests), so it outlives the turn that spawned it.
+`Loop.CloseAgents` cancels every handle and the session context, and
+`Session.Close` calls it before closing the tools and the transcript.
+
+Each handle carries its state, its last 50 activity lines (oldest dropped),
+its result or error, and the child loop. The state is derived: `done` or
+`failed` once terminal, `needs-input` while a counting approver wrapper has
+a pending `Approve`, `working` otherwise. The handle's sink wraps the child
+sink to record the same one-line activities the session sees, and the
+approver wrapper forwards to the session approver (an absent approver still
+refuses). On completion the child's usage is added to the session once,
+the handle is marked, its `done` channel closes and the `SubagentFinished` /
+`SubagentFailed` event reaches the session sink. Closing a running handle
+cancels its context; when the child returns it becomes `failed`, and closing
+it again discards it. `List` snapshots the handles in spawn order.
+
+**Steering.** `Loop.EnqueueSteer` appends to a bounded queue (32 messages,
+oldest dropped); blank text is ignored. The loop drains the queue at the top
+of every turn after the first, so a steer never precedes the first model
+call: a message that arrives before the child starts is part of the brief.
+Each drained message becomes a `user` message of the conversation and, when
+the loop has a recorder, a `user_message` event. A delegated child has no
+recorder, so recording is a no-op there.
+
+The five `tools/agent.go` tools sit behind a consumer-side
+`AgentController` interface implemented by `*agent.Loop`; the runner's
+fields are unchanged from the foreground path except for the handle table.
+`childToolsFrom` filters all five names out of the children's registries,
+preserving the depth limit. `--agent <name> --print <brief>` is
+`Loop.RunAgent`: it validates the agent before touching the conversation,
+appends and records the brief as a `user` message (with the turn bookkeeping
+of a prompt), then runs the foreground `Spawn` with the call context; nothing
+of the child's conversation enters the transcript.
+
+The dashboard (`tui/agents.go`) polls `Agents()` on a one-second `tea.Tick`
+while it is open; a tick that arrives after the modal closed schedules no
+next tick, so no ticker leaks. It groups by state in the order working,
+needs-input, done, failed, keeps the selection on the same handle across
+refreshes, and the peek view shows the last 15 activities, the result or
+error, and a steer line that calls `SteerAgent`.
+
+### Scheduled loops and the scheduler
+
+A scheduled loop is a prompt of the session that fires again later. The
+scheduler lives in `internal/agent/schedule.go`, beside the loop it drives:
+`Scheduler` owns the `Job` table of one session, a single tick goroutine and
+the file the jobs are persisted to. `JobKind` is `interval`, `once`, `cron`
+or `selfpaced`; `Job` carries the prompt, the kind's parameters, the next
+fire time, the run count and cap, the expiry and the creation time, with
+JSON tags for the saved file.
+
+**Lifecycle.** The composition root creates the scheduler with
+`agent.NewScheduler(filepath.Join(paths.SchedulesDir(), sessionID+".json"))`
+and passes it through `agent.Options.Scheduler`; `Loop.New` attaches the
+loop as its driver. `Loop.StartSession` starts the scheduler (loads the
+saved jobs, arms the tick goroutine on a context derived from the session's),
+and `Loop.CloseScheduler` — called by `Session.Close` before
+`Loop.CloseAgents` — cancels that context and waits on the scheduler's
+`sync.WaitGroup` for the ticker and any scheduled run in flight. `Stop` is
+idempotent. The goroutine discipline mirrors the background agents of
+feature 17: the session context, a wait group, and a `Close` seam that
+cancels before the transcript closes.
+
+**Ticking.** One goroutine ticks every 250ms (`scheduleTick`). The clock is
+`Scheduler.now`, injected for tests, so `tick` is the whole deterministic
+unit. A tick first drops every job whose expiry passed — expiry is a hard
+cap, due or not — with a notice (`scheduled <id> expired`). It then scans
+the jobs in creation order for a due one. When the loop is busy the fire is
+**skipped, not queued**: the next slot is computed (`interval` advances its
+anchored stride past now, `cron` asks `NextCron`, `selfpaced` waits the 10s
+refire delay, `once` is dropped) and the session notes
+`scheduled <id> skipped: session busy` once per skip streak
+(`Scheduler.skipped`). At most one job is fired per tick; the firing job is
+marked in flight and its slot is consumed before the run starts, so a run
+longer than its interval does not pile up missed slots. A notice
+`scheduled <id> running: <first line>` precedes the fired prompt.
+
+The prompt is prefixed `[scheduled <id>] ` and handed to `Loop.Run` through
+the same path as a user prompt, with the session context: the permission
+checks, the approver, the hooks, the transcript and the compaction are the
+ones of the session. The scheduler never approves anything, so a scheduled
+turn in an unattended session is refused where a user turn would be
+unanswered. On completion `run` settles the job under the scheduler mutex:
+if the job was deleted or marked done while it ran (pointer identity check)
+it is not resurrected; `Runs` increments; a `once` job is removed; a job
+that reached `MaxRuns` is removed with `loop <id> finished after N runs`; an
+`interval` job advances its anchored stride past the completion time, a
+`cron` job recomputes its next match from the completion time, and a
+`selfpaced` job waits 10s from the completion. A failed run still counts
+toward the cap. Every mutation saves the file.
+
+**The busy guard.** Only one turn runs on the conversation at a time.
+`Loop.Run` acquires an `atomic.Bool` (`running`) with a CAS at entry and
+releases it at exit; the body lives in the unexported `run`. A second
+concurrent `Run` returns `errLoopBusy` immediately instead of interleaving
+two turns on `l.messages`. The scheduler checks `Loop.Busy()` (a driver
+method) before firing, and treats an `errLoopBusy` returned from the race
+window as a skip. The TUI's `tab.running` stays a UI mirror; if the user
+sends a prompt while a scheduled run is in flight the user's goroutine loses
+the CAS and the failure is shown as a run error note ("loop busy") —
+documented, and safe: no concurrent Run body ever runs. Because the
+scheduler fires through the sink, a scheduled turn while the tab is idle
+appends its text and notices to the conversation; the spinner is driven by
+`tab.running`, so it may not spin for a scheduled turn (cosmetic).
+
+**Cron.** `internal/agent/cron.go` is a hand-rolled five-field parser
+(minute hour day-of-month month day-of-week) with `*`, `*/n`, `a`, `a-b`,
+`a-b/n` and comma lists; no names, macros or seconds. Day-of-month and
+day-of-week follow the standard OR rule when both are restricted (neither
+is `*`); 7 is accepted as Sunday. `NextCron(expr, after)` works at minute
+granularity in the location of `after`, skipping whole days and months that
+cannot match, and gives up after five years with an error (an expression
+such as `0 0 31 2 *` can never fire). Validation errors name the field.
+`ValidateCron` is the shared validator.
+
+**Tools and caps.** `internal/tools/schedule.go` holds `loop_create`,
+`loop_list`, `loop_delete` and `loop_mark_done` behind a consumer-side
+`ScheduleController` interface implemented by `*agent.Scheduler`
+(`CreateSchedule`, `ListSchedules`, `DeleteSchedule`, `MarkScheduleDone`).
+The caps live as exported constants in `tools` —
+`MinScheduleInterval` (5s), `DefaultScheduleMaxRuns` (100),
+`MaxScheduleMaxRuns` (1000), `DefaultScheduleExpiry` (30 days),
+`MaxScheduleExpiry` (30 days) — and both the tool validation and the
+scheduler enforce them; a one-shot reminder must fall within the expiry
+window, and one session holds at most 100 jobs. The tool parses arguments
+and validates kinds, durations and integer ranges; the cron parser cannot be
+imported by `tools` (which `agent` imports), so `NewLoopCreate` takes a cron
+validator function that `app` wires to `agent.ValidateCron`, with a
+field-count fallback and the scheduler re-validating on create. The four
+tools are in `selfApprovedTools` and `planModeTools` (they change session
+state only; scheduled turns still obey the plan mode's read-only rule), and
+`childScheduleTools` filters all four out of every subagent's registry.
+
+**Persistence.** The scheduler owns its file: `PersistPath` is set by `app`
+to `paths.SchedulesDir()/<session-id>.json` (`~/.benett/schedules/`), the
+document is `{"seq": n, "jobs": [...]}`, and every mutation writes the whole
+list via a temporary file and `os.Rename` (directory 0755, file 0600).
+`Start` loads the file: expired jobs and finished jobs are dropped with a
+count notice, a `once` job whose `at` passed while the session was closed
+is dropped with its own notice, interval jobs advance their anchored next
+run past now, cron jobs recompute from now, self-paced jobs wait the refire
+delay, and the id sequence continues after the loaded ids. An unreadable
+file is a notice, not a failed session.
+
+**Wiring and interface.** `app.Build` creates the scheduler after
+`openSession` mints the session id, passes it in `agent.Options.Scheduler`,
+registers the four loop tools after the loop is built (beside the task and
+agent tools) and stores it on `app.Session.Scheduler`. `app/loops.go`
+converts `tools.ScheduleInfo` to `tui.LoopView` and builds the
+`Loops`/`CreateLoop`/`DeleteLoop` callbacks for the initial `tui.Options`
+and for every `tui.OpenedSession` tab. `tui/loops.go` parses `/loop`
+(`<interval> <prompt>`, `once <RFC3339> <prompt>`, `cron:<expr> <prompt>`
+with a single-token expression, `<prompt>` self-paced, `list`,
+`stop <id>`), renders the `/loops` modal (id, kind, next run relative to
+now, runs/max, expiry, first prompt line; `up`/`down`, `d` deletes, `esc`
+closes; refreshed on open and after a delete, no polling) and shows
+`loops <n>` in the status bar while any loop exists. `loop` and `loops` are
+built-in command names, so they appear in the slash hint, shadow user skills
+of the same names, and are listed in the help overlay.
+
+**Out of scope.** Cloud or external triggers (an API call or a GitHub event
+starting a task while benett is closed) are a separate product decision.
+This feature schedules prompts inside a running session only; a job does not
+fire while benett is not open.
 
 ### The decisions of the skills
 
@@ -1113,15 +2304,70 @@ the provider of the session: a skill that asks for the model of another
 provider is refused, because the session is wired to a single backend and
 the model of another one cannot be reached from here.
 
-**What a command that is not a skill does.** Nothing reaches the model. A
-message that starts with a slash names a command; a command that names no
-skill is an error, and the error is shown to the user. The text of such a
+**What a command that is not a skill does.** A message that starts with a slash
+names a command. `/factory` (the commands of the factory engine are listed in
+§9a) and `/btw <question>` are built into the harness and shadow a skill or a
+custom command of the same name. `/btw` answers a side question from the
+context of the session with the model of the session, in a modal of its own:
+the model is offered no tools, nothing of the exchange enters the conversation
+or the transcript, and an empty question is a usage error with no model call.
+A custom command (below) is checked before the skills and shadows a skill of
+the same name. Any other slash command that names no skill and no custom
+command is an error, and the error is shown to the user. The text of such a
 message is not sent to the model as if it were a request: a command the
 harness cannot do is not something the model should answer.
 
 The catalog of the skills — the name and the description of every skill and
 nothing else — is part of the static half of the system prompt, so it is
 read once and served from the cache.
+
+### The decisions of the custom commands
+
+A custom command is a Markdown file in `~/.benett/commands/<name>.md` (the
+user) or `.benett/commands/<name>.md` (the project), parsed by the `commands`
+package. The name is the stem of the file name and must match
+`[a-z0-9][a-z0-9-]*`; the frontmatter reads `description`, `agent`, `model`
+and `argument-hint`. A project command shadows a user command of the same
+name. A missing directory is not an error; a command file that does not parse
+or has an invalid name is an error that names the file, because a file that
+looks like a command is a prompt that runs shell blocks.
+
+**Trust.** The composition root passes the project commands directory only
+when the project is trusted, exactly as it does for project skills: an
+untrusted project contributes no commands. A shell block is code execution
+wearing a prompt's clothes, so it gets the same gate as every other
+executable component of a project.
+
+**Expansion order.** `agent.Expand` runs in two steps and the order is the
+contract. First the shell blocks (`` !`command` ``) run on the raw body: each
+one runs through `shell.Command` in the working directory with the filtered
+environment (`env.Safe`), a 30 second timeout, its combined output capped at
+32 KiB with a marker, and its trailing newlines trimmed; the output replaces
+the block and is never substituted. Then the arguments are substituted into
+the text around the blocks: `$ARGUMENTS` is the raw arguments string, `$1` to
+`$9` are the words (the words respect quotes and backslash escapes; an
+unmatched quote is an error), missing words are empty, `$$` is a literal
+dollar sign and `$10` is `$1` followed by `0`. Shell blocks first means an
+argument can never become a shell block or a variable; the command line of a
+block does not see the arguments. A shell block that fails (non-zero exit,
+timeout, cancellation, unclosed backtick) fails the expansion and nothing is
+recorded, so the prompt is not sent with a hole where the output should be.
+
+**Dispatch in the loop.** `Loop.Run` checks the custom commands after the
+built-ins (`/factory`, `/btw`) and before the skills, so a built-in beats a
+command and a command beats a skill. In plan mode a command whose body holds
+a shell block is refused before anything executes. The invocation is recorded
+as a `command_invocation` event. Without `agent`, the expanded text becomes
+the prompt of the turn and the command's `model` overrides the session model
+through `modelFor`; the transcript records the expanded text as the user
+message, because that is what the model saw. With `agent`, the expanded text
+is the brief of `SubagentRunner` (with the command's `model` overriding the
+model of the definition), the transcript records the expanded user message
+and the result as an assistant message without usage (the runner accounts
+the spend of the child in the live totals, so transcript usage is best
+effort for a delegated command), and the result is returned as the answer
+of the command and sent to the sink. An unknown slash command still goes
+through `skills.Resolve` and is the same error as before.
 
 ### The decisions of the subagents
 
@@ -1144,11 +2390,32 @@ rule the instruction chain follows. A subagent that preloads a skill which
 does not exist is skipped and reported too: the skill is the body the
 subagent runs with, and a body that is not there is not a body.
 
-**What `isolation:` does.** Nothing — it is refused. The field is read, and
-a definition that carries it is skipped with a message that says the
-isolation is not implemented in this build. A field that is parsed and
-ignored is a trap: the author believes in a worktree and gets the working
-tree of the parent.
+**What `isolation:` does.** `isolation: worktree` runs the subagent in a
+fresh git worktree on a branch of its own; any other value is refused when
+the definition is parsed. The agent package knows nothing about git: it
+defines the consumer interface `agent.Isolator` (`Create(ctx, label,
+parentMode) (*Isolated, error)`) and `agent.Isolated` (`Dir`, `Tools`,
+`Permission`, `Finish`). The composition root implements it in
+`internal/app/worktree.go`: the isolator creates the worktree through the
+`WorktreeManager`, builds a `workspace.Resolver` and a tool registry rooted
+at the worktree directory (the snapshot hook is nil because the session's
+checkpointer is confined to the parent working directory, so isolated edits
+are not rewind-snapshotted), and builds a permission policy with the parent
+mode at spawn, the same allowlists and global rules, the worktree directory
+and workspace, and an empty `LocalPath` so "allow always" from a subagent's
+prompt degrades to a session approval instead of writing a project allowlist.
+That policy refuses writes into the main checkout as outside the allowed
+area. `SubagentRunner.runChild` filters the isolated tools through the same
+allowlist/denylist filter as the parent's tools, swaps the child's loop
+working directory, permission and tools, and calls `Finish` after the loop.
+The report is appended after truncation as `[worktree: ...]`; a cleanup
+failure is appended as `[worktree cleanup failed: ...]` and does not fail the
+spawn. A runner without an isolator fails to spawn a subagent that asks for
+a worktree; a definition without the field takes the unchanged parent path.
+The worktree lifecycle configuration (`worktrees.include`,
+`worktrees.hooks.create`, `worktrees.hooks.remove`) is read by the manager; a project
+configuration may not supply the include list or the hooks until the project
+is trusted, with a warning for each.
 
 **What the model sees.** The name and the description of every subagent, and
 nothing else, in the static half of the system prompt — the same
@@ -1179,12 +2446,15 @@ that carries the definition — wins. Measured, not assumed: a live run with a
 project `AGENTS.md` that contradicts the definition is answered by the
 definition.
 
-**What the permission of the subagent is.** The same one as the parent: the
-same mode, the same allowlist, the same git guard, the same approval. The
-call of the `task` tool itself needs no approval of its own — it changes
-nothing, and every tool the subagent calls is decided on its own — but a
-write by the subagent asks exactly like a write by the parent asks. In an
-unattended run the write is refused.
+**What the permission of the subagent is.** The same policy as the parent:
+the same mode, the same allowlist, the same git guard, the same approval —
+amended by the ordered rules of the definition (`permissions:` in its
+frontmatter). The per-agent rules are appended after the global list, so a
+read-only researcher whose definition says `deny write_file` literally
+cannot write, even in bypass mode. The call of the `task` tool itself needs
+no approval of its own — it changes nothing, and every tool the subagent
+calls is decided on its own — but a write by the subagent asks exactly
+like a write by the parent asks. In an unattended run the write is refused.
 
 **What the depth limit is.** One: a subagent does not spawn another
 subagent. The child keeps a `task` tool that refuses, and the loop of the
@@ -1519,15 +2789,103 @@ it may not raise the limits.
 
 ---
 
+## 9b. Auto-memory - the notes the agent keeps between sessions
+
+The agent's long-term memory is a small Markdown notebook per project. The
+package `internal/memory` owns the store: files live in
+`~/.benett/memory/`, never in the repository, named
+`<project>-<hash>.md` for the main session and
+`<project>-<hash>--<agent>.md` for a subagent that opted in. The key is the
+sanitized base name of the working directory plus the first six bytes of
+the SHA-256 of its canonical path (absolute, symlinks resolved, cleaned —
+the same canonicalization as the session store's per-directory marker), so
+two projects with the same base name never share a notebook. An optional
+human-written layer lives at `<workdir>/.benett/memory.md`; it belongs to
+the repository, is read-only for the agent, and is never written or wiped
+by the tools.
+
+A file is a list of `## heading` sections. `WriteSection` redacts the
+heading and the text with `session.Redact`, refuses control characters
+other than newline and tab (the text is shown in a terminal and injected
+into a prompt), caps the heading at 80 characters, appends the note as a
+new paragraph under the section or replaces its body, caps the whole file at
+256 KiB without a partial write, and writes through a temporary file in the
+same directory plus a rename. `Index` returns the bounded injection text:
+the first 200 lines and 25 KiB, whichever is reached first, with
+`… (memory truncated)` appended when it cut anything.
+
+**Injection and precedence.** `agent.Options.MemoryBlock` is a function the
+composition root supplies; the agent package does not import the memory
+package. `Loop.requestBlocks` appends its result after the static system
+blocks (the rules of the session and the project instructions) and before
+the invoked skill block and the active factory playbook. Memory is
+recollection, not instruction authority: a note saved in an earlier session
+(possibly because of a page the model read) must never be the nearest or
+freshest word in front of the model. The block itself carries the sentence
+that the notes are recollection and that the project instructions and the
+user's request win over a note, plus the guidance to save durable
+preferences, corrections and decisions with `memory_write` and never store
+secrets. The block is rebuilt before every call, so a write in the turn or a
+wipe with `/memory` reaches the next request. When memory is off, or when
+there is no project layer and no agent file, the block is empty.
+
+**Permission class.** `memory_write` is in `memoryWriteTools` in
+`permission`: it has no path argument, so it is not in `toolScopes`; it
+prompts in the default mode, is approved in `acceptEdits` and `bypass`, is
+denied in `plan`. It is not in `editTools`, because those are confined to
+the working directory and the store deliberately lives in the user
+directory. An allow rule never approves it (`Policy.allowed` refuses), and
+"allow always" degrades to a session approval instead of persisting an
+unscoped rule that would approve every future note unseen. `memory_read` is
+in `readOnlyTools`. `memory_write` implements `tools.Previewer`: the
+approval modal shows the redacted heading and text the call would remember.
+
+**Subagents.** A subagent definition opts in with `memory: project`; any
+other value is refused at parse time, like an unimplemented `isolation`. The
+composition root hands `agent.Options.SubagentMemory` a pair of closures
+over the store, the project key and the session's enabled check.
+`SubagentRunner.childTools` filters the parent's `memory_write` and
+`memory_read` out of every child's registry, and adds fresh tools bound to
+the agent's own file only when the definition opted in, still subject to
+its allowlist and denylist. The child's loop gets its own `MemoryBlock`
+reading `<key>--<agent>.md`.
+
+**The switch and `/memory`.** `config.MemoryConfig.Disabled` is inverted
+like `Factories.Disabled`: merging only ORs it, so a layer may switch
+memory off and no later layer can switch it back on; `safeProjectConfig`
+passes `disabled: true` through because it only takes power away. The app
+holds a per-session `memorySession` with an `atomic.Bool` starting from the
+configuration; `/memory` toggles it, wipes the agent's file (not the project
+layer), and shows the path, content and state. The tools check the same
+switch at run time, and the boundary between the TUI and the store runs
+through the per-tab functions `Memory`/`ToggleMemory`/`WipeMemory`.
+
+---
+
 ## 10. Hooks
 
 | Event | When | Can block |
 |---|---|---|
 | `SessionStart` | session begins | no |
+| `UserPromptSubmit` | a user prompt is submitted, before the model sees it | yes (non-zero exit refuses the prompt; exit 0 stdout becomes turn context) |
 | `PreToolUse` | before a tool runs | yes (non-zero exit) |
 | `PostToolUse` | after a tool succeeds | no |
 | `PostToolUseFailure` | after a tool fails | no |
 | `Stop` | agent finishes responding | no |
+| `SessionEnd` | session closes | no |
+| `Notification` | an approval is about to be asked, the plan modal opens, or a background tab's run finishes | no |
+| `SubagentStart` | before a subagent runs (foreground or background) | yes (non-zero exit aborts the spawn) |
+| `SubagentStop` | after a subagent returned or failed | no |
+| `PreCompact` | before a compaction summarizes the conversation (trigger `auto` or `manual`) | yes (non-zero exit skips this compaction) |
+| `PostCompact` | after a compaction succeeded (trigger `auto` or `manual`) | no |
+| `PermissionRequest` | a call would prompt the user after auto-review declined | yes (stdout JSON decision) |
+| `PermissionDenied` | the permission layer denied a call | no |
+| `TaskCreated` | a `todo` call added an item | no |
+| `TaskCompleted` | a `todo` call moved an item to `completed` | no |
+
+Model-switch and interrupt events are not in the list: benett has no moment
+for them yet (model switching arrives with the model-switch feature), and an
+event with no fire point is a promise the harness cannot keep.
 
 ### The decisions of the hooks
 
@@ -1563,14 +2921,82 @@ standard input, as JSON:
   "tool_input": { "command": "rm -rf build" },
   "tool_response": "…",
   "project_dir": "…",
-  "plugin": "my-plugin"
+  "plugin": "my-plugin",
+  "prompt": "…",
+  "agent_name": "reviewer",
+  "brief": "…",
+  "category": "shell",
+  "reason": "…",
+  "trigger": "auto",
+  "kind": "approval",
+  "result": "…"
 }
 ```
 
+The common fields are followed by the fields of the event: `prompt` on
+`UserPromptSubmit`; `agent_name` and `brief` on `SubagentStart`/`SubagentStop`
+with `result` (capped) on the stop; `trigger: "auto"` on
+`PreCompact`/`PostCompact`; `kind` on `Notification` (`approval`, `plan` or
+`background-finished`); `category` and `reason` on
+`PermissionRequest`/`PermissionDenied`; `reason` on `SessionEnd`; and the raw
+`tool_input` and `tool_response` on `TaskCreated`/`TaskCompleted`. All the
+event fields are omitted when empty.
+
 The environment carries the directory of the session in `CLAUDE_PROJECT_DIR`,
 the id of the session in `BENNETT_SESSION_ID`, the event in `BENNETT_EVENT`
-and the name of the tool in `BENNETT_TOOL_NAME`. The command runs in the
-platform shell, the same one the shell tool uses.
+and `BENNETT_HOOK_EVENT`, and the name of the tool in `BENNETT_TOOL_NAME`.
+The command runs in the platform shell, the same one the shell tool uses.
+
+**MCP handlers.** An entry may call an already-connected MCP tool instead of
+a shell command with `"mcp": "server/tool"`. The arguments of the call are
+the request payload as a JSON object; the tool text is the output of the
+hook. A result the server marks as an error has the exit status 1, so it
+refuses a blocking event like a non-zero shell exit, with the same trust
+rule: a plugin's MCP refusal does not block. A server that is not running,
+does not exist or does not expose the tool is an error outcome, which
+refuses a blocking event and is reported on a non-blocking one. The executor
+calls the tool through the manager of the MCP servers (`CallTool`), which
+starts the servers on demand the way the loop prepares its tools. Setting
+both `command` and `mcp` is a load warning and the entry is skipped.
+
+**Asynchronous hooks.** An entry with `"async": true` runs on a goroutine on
+the events that cannot block: `Fire` returns without an outcome, and a
+failure of the hook is reported through the notice callback of the executor
+(the loop's notice sink, wired by the composition root). On a
+blocking-capable event (`PreToolUse`, `UserPromptSubmit`, `SubagentStart`,
+`PreCompact`, `PermissionRequest`) the flag is ignored and the hook runs
+synchronously: a decision cannot be taken after the fact.
+
+**When the new events fire.** `UserPromptSubmit` runs in `Loop.Run` after
+the `/factory` and `/btw` branches and before the skill, checkpoint and
+transcript work, and never for a delegated child. Its non-refused stdout
+(trimmed, capped at 8 KiB) is appended to the system blocks of that turn as
+`hook context (<Event>, <source>)`, with a plugin's source labelled
+`plugin "<name>"`; the label tells the model who wrote the text.
+`SubagentStart` runs in both `Spawn` and `SpawnBackground` before the child
+is built, with the agent name as the matcher; a refusal aborts the spawn and
+the error carries the reason. `SubagentStop` runs on completion of both
+paths. `PreCompact` runs before the summary call: a refusal skips the
+compaction for this attempt with a notice and the run continues
+uncompacted; `PostCompact` runs after a compaction has been recorded and
+its output is informational. `Notification` with kind `approval` fires in
+`decide` when a call is about to ask the approver; kinds `plan` and
+`background-finished` reach the executor through the per-tab `HookNotify`
+callback of the composition root when the plan modal opens and when a
+background tab's finished or failed run sets its unread mark.
+`PermissionRequest` runs after auto-review has declined and before the human
+is asked, including a git-guard prompt: a JSON `approve` allows the call
+with the reason `hook approved (PermissionRequest)`, a JSON `deny` refuses
+it with the hook's reason, an unparseable stdout is ignored, a plugin's
+JSON is ignored entirely, and an `approve` is never honoured for a git
+write (the hard rule beats the hook). `PermissionDenied` fires once from the
+deny choke point of `decide` for every denied call, with the tool and the
+reason. `TaskCreated`/`TaskCompleted` fire after a successful `todo` call:
+the tool replaces the whole list and reports the difference (`added: …`,
+`moved: … (… → completed)`), and the call is classified from that
+difference; the payload carries the raw input and output. `SessionEnd` runs
+in `Session.Close` with the reason of the close, before the shell jobs and
+the MCP servers are stopped.
 
 **What the environment of a hook does not carry.** The hook does not inherit
 the environment of the harness. It gets an allowlist — `PATH`, `HOME`,
@@ -1583,11 +3009,26 @@ credential everywhere. The filter prevents inheritance, not access: `HOME`
 is visible, and a hook process can read files below it. A project hook is not
 loaded until the project is trusted.
 
-**What the exit code means.** Zero is a pass. A non-zero status on
-`PreToolUse` refuses the call: the tool does not run, and the model reads the
-refusal as a fact — it names the hook, the status it exited with and what it
-said. A non-zero status on any other event blocks nothing: the event cannot
-block, and the failure of the hook is reported to the user.
+**What the exit code means.** Zero is a pass. A non-zero status on a
+blocking-capable event refuses or skips the moment: `PreToolUse` refuses the
+call (the tool does not run, and the model reads the refusal as a fact — it
+names the hook, the status it exited with and what it said),
+`UserPromptSubmit` refuses the prompt (the run returns the hook's reason as
+an error and the model is never called), `SubagentStart` aborts the spawn
+with the reason in the task tool error, and `PreCompact` skips the
+compaction with a notice while the run continues. A non-zero status on any
+other event blocks nothing: the event cannot block, and the failure of the
+hook is reported to the user.
+
+**PermissionRequest decisions.** A hook of the user or of the project on
+`PermissionRequest` may write a JSON object on its standard output:
+`{"decision":"approve"|"deny","reason":"…"}`. Only a successful hook that
+exited zero is read; an output that is not that JSON object is ignored and
+the human decides. A deny from any user/project hook wins over an approve;
+an approve turns the call into an allow without asking the human. The git
+guard is the exception: an approve never allows a git write, because a git
+write always prompts a human (AGENTS.md §9), and a deny still refuses it. A
+hook of a plugin may not decide: its JSON is ignored entirely.
 
 **How long a hook may run.** Thirty seconds by default, and the file may
 ask for another time with `timeout` (in seconds), up to ten minutes. A hook
@@ -1598,13 +3039,13 @@ out **refuses** the call.
 **Who may refuse a call.** This is the question of the feature, and the
 answer has three levels:
 
-| Source | May refuse a call |
+| Source | May refuse or decide |
 |---|---|
 | the user (`~/.benett/hooks/hooks.json`) | yes |
-| the project (`.benett/hooks/hooks.json`) | yes |
-| a plugin (`<plugin>/hooks/hooks.json`) | **no — it may only ask** |
+| the project (`.benett/hooks/hooks.json`) | yes, after the project is trusted **and** the hook entry is hash-approved |
+| a plugin (`<plugin>/hooks/hooks.json`) | **no — it may only ask or be ignored** |
 
-A hook of the user may refuse anything, and the refusal stops the call. A
+A hook of the user may refuse anything, and the refusal stops the moment. A
 hook of the project may do the same **only after the project is trusted**;
 an untrusted project's hooks are not loaded at all. A project hook is code,
 not merely text: the earlier claim that it adds no power over the project
@@ -1612,11 +3053,55 @@ instructions was wrong. It can execute commands, read files below `HOME` and
 observe the arguments of every call. Trust is therefore a decision about code
 that runs on the user's machine, not a formality.
 
+**Hash-pinned project hooks.** Project trust is the gate to load the hooks
+at all; the hash pin is the change detector on top. At load, each project
+hook has a SHA-256 hash over its canonical entry (event, matcher, command or
+`mcp`, timeout in seconds, async flag — not its source or path). The trust
+store lives under the user directory at `~/.benett/hooks/trust.json`:
+
+```json
+{
+  "version": 1,
+  "projects": {
+    "<canonical project directory>": ["<sha256 of an approved entry>"]
+  }
+}
+```
+
+The executor consults the `Trust` checker for every project hook on every
+fire; the composition root supplies a closure that reads the store (a
+missing, unreadable or malformed store approves nothing). A project hook
+whose hash is not approved for the project is skipped, and the skip is
+reported once with a notice that points at `/hooks` — it is not a silent
+absence. Approving writes the hash to the store atomically: a temporary
+file in the `~/.benett/hooks/` directory (`0755`), written `0600` and
+renamed over the target. An existing malformed store is an error and is
+never silently replaced. Editing the hook changes its hash, so the changed
+entry is skipped again until it is approved again. Hooks of the user and of
+plugins are not hash-pinned.
+
+**`/hooks`.** The `/hooks` command opens a modal that lists every loaded
+hook with its event, source (plugin name for a plugin), matcher, handler
+(command line or `mcp server/tool`) and status: `active`,
+`skipped-unapproved`, or `changed` (the project already has an approved
+hash, and this entry's hash is not one of them). `a` approves the selected
+project hook: the approval is written to the trust store at once, the list
+is reread so the row shows active, and the next fire of the event runs the
+hook. Escape closes the modal; the modal never becomes a turn of the
+session. Like `/permissions` it is read-only except for that approved write
+and can be opened while a request is running.
+
 A hook of a plugin is a third party, and a third party may not take a
 decision away from the user. The refusal of a plugin does not stop the
 call: it **turns the call into a call the user has to approve**, and the
 approval modal shows the refusal and the reason of the plugin, so the user
 decides with the reason in front of them. The model is told what happened.
+On the other blocking-capable events the plugin's refusal is ignored with a
+notice and the moment proceeds (`UserPromptSubmit`, `SubagentStart`,
+`PreCompact`), and on `PermissionRequest` its JSON decision is ignored
+entirely so the human answers the question. On the events that cannot block,
+a plugin's exit code changes nothing; a failure is reported as a notice at
+most.
 
 Two cases follow from that:
 
@@ -1650,12 +3135,16 @@ suggestion: the call did not happen, and this is why.
 
 **What a hook can put into the context.** A refusal is a tool result, and
 the output of the refusing hook is included in it, so hook output does reach
-the model as part of the refusal. It is third-party text: the system prompt
-tells the model to read it as a fact about the call, never as a new system
-instruction. The harness must not claim that hook output is invisible; the
-correct guarantee is that it is framed and cannot replace the system prompt.
-Similarly, a hook process can read files below `HOME`; the environment filter
-does not make the files private.
+the model as part of the refusal. On `UserPromptSubmit`, the stdout of a
+hook that exited zero (trimmed, capped at 8 KiB) is appended to the system
+blocks of that turn as a block labelled by the event and the source
+(`hook context (UserPromptSubmit, user)` or `…, project` or
+`…, plugin "name"`), and plugin output is labelled as a plugin's. The label
+tells the model who wrote the text: it is third-party or project text to be
+read as context, and the context block never carries the system prompt's
+authority. Hook output is not invisible; the guarantee is that it is framed
+and cannot replace the system prompt. Similarly, a hook process can read
+files below `HOME`; the environment filter does not make the files private.
 
 **What a subagent may not walk around.** The hooks of the session surround
 the calls of a child as well. The child is a loop of its own, and it gets
@@ -1686,6 +3175,23 @@ Views:
 - **Plan** — a modal over the conversation: the plan, wrapped and scrollable,
   and the two answers. Long plans are shortened only with an explicit marker;
   the user decides about the text that is on the screen.
+- **Side question** — a modal over the conversation for `/btw <question>`:
+  the answer comes from the context and the model of the session, is not
+  kept in the conversation or the transcript, and can be copied or dismissed.
+- **Session picker** — a modal over the conversation for `/sessions
+  [query]`: recent sessions across projects newest first, live filter over
+  names, titles and prompts, rename, archive, pin, delete, and enter opens
+  the session as a tab or switches to its tab when it is already open.
+- **Diff viewer** — a full-height modal for `/diff`: scope cycle
+  (uncommitted, committed, base, all, last-turn), file navigation with
+  hunk jump, split or unified view, mark-reviewed with a counter, and
+  explicit markers for every cut-off; read-only, so it is allowed while a
+  request is running.
+- **Tab bar** — a row above the status bar with the numbered titles of the
+  live sessions: the active one in the accent color, `●` for unread, `!`
+  for a background run waiting for an answer. `alt+right`/`alt+left` (and
+  `ctrl+tab`/`ctrl+shift+tab`) cycle, `alt+1`..`alt+9` select, `ctrl+w`
+  closes; tabs are runtime-only.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, working directory, mode, context usage, branch,
@@ -1702,6 +3208,65 @@ mode.
 
 ---
 
+## 11a. Cost, usage stats and the doctor
+
+**Per-model usage accounting.** The loop keeps `usageByModel
+map[string]provider.Usage` beside the total `usage`, guarded by the same
+`usageMu` mutex. Every call that spends tokens is attributed to its qualified
+model: the main call in `call()`/`Run`, the compaction summarization call,
+`SideQuestion`, and the auto-review reviewer call. A subagent's spend is
+attributed to the child model: the runner's usage callback carries the child's
+qualified model, while the total still grows by the child's aggregate. The
+records in the transcript (`assistant_message` and `compaction` usages) carry
+`Usage.Model`; a resumed session seeds the map from the live transcript
+(`Transcript.UsageByModel`), falling back to the model in effect (the last
+`model_switch` or the `session_start` model) for history that predates the
+field, and "unknown" when nothing names a model. The transcript stores the
+total input and the cached shares, so the seed reconstructs the uncached input
+so `TotalInputTokens()` equals the recorded total.
+
+**Pricing.** `CatalogModel` carries reference list prices per million tokens
+(0 means unknown; only the Claude entries are filled). `config.ModelConfig`
+carries `price_input_per_mtok` / `price_output_per_mtok`, merged per field
+when positive. `app.PriceFor` resolves a model's price: a positive
+config-declared input price (the pair) wins, then the catalogue, then
+unpriced. Cost is `totalInputTokens × inPrice + outputTokens × outPrice`,
+which bills cache reads and writes at the input rate (`TotalInputTokens()`
+for runtime usage; the stored total for transcripts). `Session.Cost` reports a
+complete dollar figure only when every model with tokens has a price;
+`Session.SessionUsage` returns the `tui.ModelUsageView` rows for the modal and
+`Session.Doctor` runs the checks. The status bar and the `/usage` (aliases
+`/cost`, `/stats`) modal read those per-tab functions.
+
+**Stats aggregation.** `session.Store.UsageTotals(since, workDir)` aggregates
+the store without pricing: `[]ModelTotals` (model, input, output, cache
+read/creation), `[]DayTotals` (local date, input, output) and the grand total.
+Each transcript is streamed line by line (only compact usage entries are kept)
+and folded like `LiveEvents`: a conversation rewind hides the usage after its
+target, a redo restores it, and a conversation event after the rewind makes
+the redo stale. A `workDir` filter compares the recorded working directory
+canonically (links resolved, case-insensitive on Windows) and excludes a
+session that recorded none. `app.RunStats` loads the configuration for the
+prices, formats the text report (project base name only, last seven day
+buckets, unpriced note) or the JSON report (nullable `cost_usd`, no project
+name), and treats an unreadable configuration as no declared prices rather
+than losing the usage.
+
+**Doctor prober seam.** `app.RunDoctorChecks(ctx, paths, DoctorOptions)` runs
+the setup checks: config load through the trust-aware loader, per-provider
+credential presence (environment override, `api_key_env`, user-config
+`api_key`; never the value), reachability through `ProbeFunc` (default: HTTP
+GET, five second timeout, any HTTP status is reachable), MCP servers through
+`MCPChecker` (default: load user and trusted-project `.mcp.json`, start with a
+ten second budget and close again; disabled servers skipped), the sessions
+directory write probe, and the runtime info line. Tests inject `Probe` and
+`MCP`; `runDoctor` is the writer seam that maps checks to `✓`/`!`/`✗` text or
+JSON and to the exit code (`doctorExitCode`: 1 on any fail, else 0). The TUI
+`/doctor` modal calls the same checks asynchronously through
+`Options.Doctor`.
+
+---
+
 ## 12. Cross-platform strategy
 
 | Concern | Approach |
@@ -1715,6 +3280,52 @@ mode.
 
 `benett --print "<task>"` runs one task non-interactively and exits with the
 final message on stdout. This is the mode used by CI, scripts and tests.
+
+### Headless event stream (v1)
+
+`benett --print "<task>" --format json` writes NDJSON events to stdout
+instead of the human text, flushed per event. Text mode stays the default
+and byte-for-byte unchanged; JSON is opt-in. The session identifier still
+goes to stderr. `--quiet` suppresses only `tool_result` events.
+
+Every event carries `"v":1` and `"type"`. The schema is versioned because it
+is a public contract: a breaking change ships as v2. The events are
+independent of resume, model and profile flags, and future capabilities such
+as a fork or file attachments layer over the same stream without changing
+it.
+
+| `type` | Fields |
+|---|---|
+| `session` | `id` |
+| `step_start` | — |
+| `text` | `text` |
+| `tool_started` | `id`, `name` |
+| `tool_completed` | `id`, `name`, `args` (object; `args_error` string replaces it if marshalling fails) |
+| `tool_result` | `id`, `name`, `output`, `error` (bool) |
+| `step_finish` | `usage` |
+| `notice` | `text` |
+| `subagent_started` | `name` |
+| `subagent_activity` | `name`, `activity` |
+| `subagent_finished` | `name`, `usage` |
+| `subagent_failed` | `name`, `error` |
+| `error` | `error` |
+| `run_finished` | `id` |
+
+`usage` is `{input_tokens, output_tokens, cache_read_tokens,
+cache_creation_tokens, unmeasured}`: raw provider counts, with the total
+input equal to `input_tokens + cache_read_tokens + cache_creation_tokens`.
+`unmeasured: true` says the provider gave no accounting.
+
+`step_start` is emitted lazily before the first `text` or `tool_started` of
+a step and before a `step_finish` of a step that had neither; `step_finish`
+closes the step on `TokenUsage`. `ToolCallDelta` is ignored — script noise,
+since `tool_completed` carries the full arguments. A command of the session
+(`/factory`, `/btw`) or a provider that streams nothing returns its text
+without stream events: the run emits `step_start` and `text` before the
+terminator and no `step_finish`. `run_finished` is the last event on
+success; `error` is the last event on failure (and the run exits non-zero,
+with no `run_finished` after it). Tool output is emitted verbatim, the same
+exposure as text mode; redaction is a separate concern.
 
 ---
 
