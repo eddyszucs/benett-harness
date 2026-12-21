@@ -122,12 +122,18 @@ func rankFiles(files []string, query string, limit int) []string {
 // completionActive reports whether the candidate list is open and has
 // something to pick.
 func (m *model) completionActive() bool {
-	return m.input.completion != nil && len(m.input.completion.items) > 0
+	return m.input.insertMode() && m.input.completion != nil && len(m.input.completion.items) > 0
 }
 
 // refreshCompletion recomputes the candidate list of the prompt from its
-// text and cursor. It runs after every key that reaches the prompt.
+// text and cursor. It runs after every key that reaches the prompt. The
+// candidates belong to insert mode only: in vim normal or visual mode the
+// keys are commands.
 func (m *model) refreshCompletion() {
+	if !m.input.insertMode() {
+		m.input.completion = nil
+		return
+	}
 	if m.filesFn == nil {
 		m.input.completion = nil
 		return

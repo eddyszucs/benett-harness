@@ -27,6 +27,28 @@ type inputArea struct {
 	// dismissedToken is the rune offset of an @-token whose completion
 	// the user closed with Esc or accepted; -1 when none is dismissed.
 	dismissedToken int
+
+	// width is the width the prompt was sized to. It is kept so a change
+	// of the vim badge can reserve its columns again.
+	width int
+	// dim styles the vim mode badge.
+	dim lipgloss.Style
+
+	// vim enables the vim editing mode of the prompt for the session.
+	vim bool
+	// mode is the editing mode when vim is enabled.
+	mode vimMode
+	// register is the internal yank/delete register of vim mode. It never
+	// touches the OS clipboard.
+	register string
+	// pendingG marks a first g waiting for the second g of gg.
+	pendingG bool
+	// pendingOp is a pending d, y or c operator.
+	pendingOp byte
+	// anchor is the visual-mode anchor, a rune offset into the value.
+	anchor int
+	// lastRune is the last rune typed in insert mode, for the jj escape.
+	lastRune rune
 }
 
 // newInputArea builds the prompt editor.
@@ -54,7 +76,7 @@ func newInputArea(width int, th theme) inputArea {
 	ta.SetWidth(width)
 	ta.SetHeight(1)
 
-	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1}
+	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1, width: width, dim: th.dim}
 }
 
 // inputFocusedStyle builds the styles of the focused prompt for a theme.
@@ -86,6 +108,45 @@ func (i *inputArea) setTheme(th theme) {
 	focused := inputFocusedStyle(th)
 	i.ta.FocusedStyle = focused
 	i.ta.BlurredStyle = inputBlurredStyle(focused, th)
+	i.dim = th.dim
+}
+
+// setWidth sizes the prompt to the terminal width, reserving the columns
+// of the vim mode badge while vim mode is enabled so switching modes does
+// not reflow the text.
+func (i *inputArea) setWidth(width int) {
+	i.width = width
+	i.applyWidth()
+}
+
+// applyWidth applies the stored width to the text area.
+func (i *inputArea) applyWidth() {
+	w := i.width
+	if i.vim && w > 4 {
+		w -= 4
+	}
+	i.ta.SetWidth(w)
+}
+
+// setVim turns the vim editing mode of the prompt on or off for the
+// session. Switching it always returns to insert mode.
+func (i *inputArea) setVim(on bool) {
+	i.vim = on
+	i.mode = vimInsert
+	i.register = ""
+	i.pendingG = false
+	i.pendingOp = 0
+	i.anchor = 0
+	i.lastRune = 0
+	i.completion = nil
+	i.dismissedToken = -1
+	i.applyWidth()
+}
+
+// insertMode reports whether ordinary editing (and the @-completion and
+// slash hints) is active.
+func (i *inputArea) insertMode() bool {
+	return !i.vim || i.mode == vimInsert
 }
 
 // value returns the content of the prompt.
@@ -104,6 +165,13 @@ func (i *inputArea) reset() {
 	i.histIdx = -1
 	i.completion = nil
 	i.dismissedToken = -1
+	i.pendingG = false
+	i.pendingOp = 0
+	i.anchor = 0
+	i.lastRune = 0
+	if i.mode == vimVisual {
+		i.mode = vimNormal
+	}
 }
 
 // cursorOffset returns the cursor position of the prompt as a rune offset
@@ -204,10 +272,53 @@ func (i *inputArea) blur() {
 }
 
 // update forwards a message to the text area.
+//
+// In vim insert mode it also watches for a jj escape: a second j right
+// after a first j removes both and switches to normal mode.
 func (i inputArea) update(msg tea.Msg) (inputArea, tea.Cmd) {
+	if i.vim {
+		if key, ok := msg.(tea.KeyMsg); ok {
+			if r, isRune := keyRune(key); isRune && i.mode == vimInsert {
+				if r == 'j' && i.lastRune == 'j' {
+					runes := []rune(i.ta.Value())
+					off := i.cursorOffset()
+					if off > 0 && off <= len(runes) && runes[off-1] == 'j' {
+						updated, _ := vimDeleteRange(runes, off-1, off)
+						i.lastRune = 0
+						i.mode = vimNormal
+						i.pendingOp = 0
+						i.pendingG = false
+						i.anchor = 0
+						i.completion = nil
+						i.setValueWithCursor(string(updated), vimCursorClamp(updated, off-1))
+						return i, nil
+					}
+				}
+				i.lastRune = r
+			} else {
+				i.lastRune = 0
+			}
+		}
+	}
 	var cmd tea.Cmd
 	i.ta, cmd = i.ta.Update(msg)
 	return i, cmd
+}
+
+// keyRune returns the single printable rune of a key press.
+func keyRune(key tea.KeyMsg) (rune, bool) {
+	if key.Alt {
+		return 0, false
+	}
+	switch key.Type {
+	case tea.KeyRunes:
+		if len(key.Runes) == 1 {
+			return key.Runes[0], true
+		}
+	case tea.KeySpace:
+		return ' ', true
+	}
+	return 0, false
 }
 
 // pushHistory remembers a prompt that was sent.
@@ -268,5 +379,17 @@ func (i inputArea) height() int {
 
 // view renders the prompt.
 func (i inputArea) view() string {
-	return i.ta.View()
+	rendered := i.ta.View()
+	if !i.vim || i.mode == vimInsert {
+		return rendered
+	}
+	badge := "[n] "
+	if i.mode == vimVisual {
+		badge = "[v] "
+	}
+	first, rest, hasRest := strings.Cut(rendered, "\n")
+	if hasRest {
+		return i.dim.Render(badge) + first + "\n" + rest
+	}
+	return i.dim.Render(badge) + first
 }

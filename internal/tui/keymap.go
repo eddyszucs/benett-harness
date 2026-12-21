@@ -30,6 +30,11 @@ const (
 	// model. It changes the display only, never what the model computed.
 	ActionToggleThinking Action = "toggle-thinking"
 
+	// ActionOpenEditor writes the prompt to a temporary file and opens it
+	// in the external editor of the user ($EDITOR, or the platform
+	// default). Saving the file puts the text back in the prompt.
+	ActionOpenEditor Action = "open-editor"
+
 	// ActionClear clears the screen; it does not reset the model's
 	// context or the transcript.
 	ActionClear Action = "clear"
@@ -96,6 +101,7 @@ var bindings = []Binding{
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
 	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},
 	{Keys: []string{"ctrl+t"}, Action: ActionToggleThinking, Help: "show or hide the model's thinking"},
+	{Keys: []string{"ctrl+e"}, Action: ActionOpenEditor, Help: "write the prompt in your editor ($EDITOR)"},
 	{Keys: []string{"ctrl+l"}, Action: ActionClear, Help: "clear the screen (the model keeps its context)"},
 	{Keys: []string{"esc"}, Action: ActionCancel, Help: "cancel the running request"},
 	{Keys: []string{"?"}, Action: ActionHelp, Help: "toggle this help"},

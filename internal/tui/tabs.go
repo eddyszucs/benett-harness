@@ -133,6 +133,15 @@ type tab struct {
 	// starts it, /thinking and the toggle key flip it.
 	showThinking bool
 
+	// The custom status-line state of the tab: the script, how often it
+	// runs, the last text it produced and when it is due again. The
+	// failed set remembers the distinct errors already reported.
+	statusCmd      string
+	statusInterval time.Duration
+	statusText     string
+	statusNext     time.Time
+	statusFailed   map[string]bool
+
 	// The session-scoped values of the tab.
 	model          string
 	workDir        string
@@ -215,7 +224,10 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		runtimeNotices: opts.RuntimeNotices,
 		closeFn:        opts.Close,
 		showThinking:   opts.ShowThinking,
+		statusCmd:      opts.StatusLineCommand,
+		statusInterval: normalizeStatusInterval(opts.StatusLineInterval),
 	}
+	t.input.setVim(opts.VimMode)
 	t.conv.showThinking = opts.ShowThinking
 	t.conv.restore(opts.History)
 	for _, notice := range opts.Notices {
@@ -287,7 +299,10 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		runtimeNotices: opened.RuntimeNotices,
 		closeFn:        opened.Close,
 		showThinking:   m.opts.ShowThinking,
+		statusCmd:      m.opts.StatusLineCommand,
+		statusInterval: normalizeStatusInterval(m.opts.StatusLineInterval),
 	}
+	t.input.setVim(m.opts.VimMode)
 	t.input.ta.Blur()
 	t.conv.showThinking = m.opts.ShowThinking
 	t.conv.restore(opened.History)

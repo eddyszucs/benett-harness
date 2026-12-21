@@ -78,6 +78,70 @@ type UIConfig struct {
 	// ShowThinking turns the display of the model's reasoning blocks on
 	// or off. Nil means unset (off).
 	ShowThinking *bool `json:"show_thinking,omitempty"`
+
+	// VimMode starts the prompt editor in vim mode. Nil means unset
+	// (off). /vim toggles it for the session.
+	VimMode *bool `json:"vim_mode,omitempty"`
+
+	// StatusLine holds the custom status-line script: a command fed the
+	// session data and refreshed on an interval. It is the user's own
+	// script, so it runs with the environment of the session and is
+	// never read from an untrusted project.
+	StatusLine StatusLineConfig `json:"status_line"`
+
+	// Notifications holds the system notification and chime settings.
+	Notifications NotificationsConfig `json:"notifications"`
+}
+
+// StatusLineConfig holds the custom status-line script settings.
+//
+// The command is run in the platform shell with the session data as JSON
+// on its standard input. It is code execution on a timer: the same trust
+// conversation as hooks, which is why a project configuration may never
+// set it.
+type StatusLineConfig struct {
+	// Command is the shell command whose first output line is shown
+	// above the prompt. Empty means no status-line script.
+	Command string `json:"command,omitempty"`
+
+	// IntervalSeconds is how often the command is run. Zero means the
+	// built-in default (5 seconds); a negative value fails the load.
+	IntervalSeconds int `json:"interval_seconds,omitempty"`
+}
+
+// NotificationsConfig holds the system notification and chime settings.
+//
+// Enabled turns notifications on; every event is on by default once
+// notifications are enabled, and each event can be switched off on its
+// own. Sound defaults to on when notifications are enabled. A configured
+// Command replaces the per-platform default notification program and runs
+// in the platform shell with BENNETT_NOTIFY_KIND, BENNETT_NOTIFY_TITLE and
+// BENNETT_NOTIFY_BODY in its environment.
+type NotificationsConfig struct {
+	// Enabled switches notifications on or off. Nil means off.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Sound switches the terminal bell on or off. Nil means on.
+	Sound *bool `json:"sound,omitempty"`
+
+	// Command is a shell command run to deliver a notification. Empty
+	// means the platform default (osascript, notify-send or a PowerShell
+	// toast).
+	Command string `json:"command,omitempty"`
+
+	// OnFinish notifies when a run finishes while the user is not
+	// looking. Nil means on.
+	OnFinish *bool `json:"on_finish,omitempty"`
+
+	// OnApproval notifies when an approval or plan modal is presented.
+	// Nil means on.
+	OnApproval *bool `json:"on_approval,omitempty"`
+
+	// OnError notifies when a run fails. Nil means on.
+	OnError *bool `json:"on_error,omitempty"`
+
+	// OnSubagent notifies when a subagent completes. Nil means on.
+	OnSubagent *bool `json:"on_subagent,omitempty"`
 }
 
 // WorktreesConfig holds the settings of the isolated worktrees.
@@ -630,6 +694,43 @@ func (c Config) merge(other Config, from fileScope) Config {
 		// as well as off; a nil value leaves the lower layer's choice.
 		showThinking := *other.UI.ShowThinking
 		out.UI.ShowThinking = &showThinking
+	}
+	if other.UI.VimMode != nil {
+		vimMode := *other.UI.VimMode
+		out.UI.VimMode = &vimMode
+	}
+	if other.UI.StatusLine.Command != "" {
+		out.UI.StatusLine.Command = other.UI.StatusLine.Command
+	}
+	if other.UI.StatusLine.IntervalSeconds != 0 {
+		out.UI.StatusLine.IntervalSeconds = other.UI.StatusLine.IntervalSeconds
+	}
+	if other.UI.Notifications.Enabled != nil {
+		enabled := *other.UI.Notifications.Enabled
+		out.UI.Notifications.Enabled = &enabled
+	}
+	if other.UI.Notifications.Sound != nil {
+		sound := *other.UI.Notifications.Sound
+		out.UI.Notifications.Sound = &sound
+	}
+	if other.UI.Notifications.Command != "" {
+		out.UI.Notifications.Command = other.UI.Notifications.Command
+	}
+	if other.UI.Notifications.OnFinish != nil {
+		onFinish := *other.UI.Notifications.OnFinish
+		out.UI.Notifications.OnFinish = &onFinish
+	}
+	if other.UI.Notifications.OnApproval != nil {
+		onApproval := *other.UI.Notifications.OnApproval
+		out.UI.Notifications.OnApproval = &onApproval
+	}
+	if other.UI.Notifications.OnError != nil {
+		onError := *other.UI.Notifications.OnError
+		out.UI.Notifications.OnError = &onError
+	}
+	if other.UI.Notifications.OnSubagent != nil {
+		onSubagent := *other.UI.Notifications.OnSubagent
+		out.UI.Notifications.OnSubagent = &onSubagent
 	}
 
 	// The two lists of the plugins that are switched off keep their scope.

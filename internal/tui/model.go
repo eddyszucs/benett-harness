@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -92,6 +93,24 @@ type Options struct {
 	// for a new tab. It is the configured default; /thinking and the
 	// toggle key change it for the session.
 	ShowThinking bool
+
+	// VimMode starts the prompt editor in vim mode for the session. /vim
+	// toggles it.
+	VimMode bool
+
+	// StatusLineCommand is the shell command of the custom status line.
+	// Empty means no status-line script. It is run on StatusLineInterval
+	// with the session data on its standard input.
+	StatusLineCommand string
+
+	// StatusLineInterval is how often the status-line script runs. Zero
+	// or negative means the built-in default of 5 seconds.
+	StatusLineInterval time.Duration
+
+	// Notifications holds the resolved notification settings of the
+	// session: whether notifications are on, whether the bell rings, the
+	// command override and the per-event toggles.
+	Notifications NotificationOptions
 
 	// SessionID is the identifier of the session. It is what --resume
 	// takes, so the status bar shows it.
@@ -505,7 +524,9 @@ func Run(ctx context.Context, opts Options) error {
 	m := newModel(ctx, opts)
 
 	// The program has to exist before the approver can reach it.
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
+	// Focus reporting makes the terminal tell the session when it is
+	// blurred, so notifications fire only while the user looks away.
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithReportFocus())
 	m.programSend = p.Send
 	m.wireTab(m.tab)
 
@@ -866,6 +887,34 @@ type model struct {
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
+
+	// focused mirrors the terminal focus reported by the terminal
+	// (FocusMsg / BlurMsg). A notification only fires while the terminal
+	// is unfocused, because a focused terminal is already in front of
+	// the user.
+	focused bool
+	// bell rings the terminal bell. A test installs its own; the default
+	// writes BEL to stdout.
+	bell func()
+	// notifyFn is the notification seam. Nil means the real delivery of
+	// the options; a test installs its own to observe the kind.
+	notifyFn func(kind, title, body string) tea.Cmd
+	// notifyRunner runs the configured notification command.
+	notifyRunner func(ctx context.Context, command string, env map[string]string) error
+	// notifyFailed remembers the distinct notification errors already
+	// reported, so a broken command is reported once.
+	notifyFailed map[string]bool
+
+	// statusRunner runs the status-line script. Nil means the platform
+	// shell with a safe environment; a test installs its own.
+	statusRunner func(ctx context.Context, command, workDir, payload string) (string, error)
+
+	// editorCmd builds the editor invocation for a temporary file. Nil
+	// means $EDITOR (or the platform default); a test installs its own.
+	editorCmd func(path string) *exec.Cmd
+	// editorExec suspends the interface for the editor process. Nil
+	// means tea.ExecProcess; a test installs a synchronous runner.
+	editorExec func(cmd *exec.Cmd, fn tea.ExecCallback) tea.Cmd
 }
 
 // newModel builds the model of a session with its first tab.
@@ -893,6 +942,8 @@ func newModel(ctx context.Context, opts Options) *model {
 		width:     defaultWidth,
 		height:    defaultHeight,
 		copyText:  copyToClipboard,
+		focused:   true,
+		bell:      ringBell,
 	}
 	first := newTabFromOptions(th, opts)
 	m.tabs = []*tab{first}
@@ -916,6 +967,9 @@ func (m *model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.waitForEvent(m.tab), m.input.focus()}
 	if cmd := m.waitForRuntimeNotice(m.tab); cmd != nil {
 		cmds = append(cmds, cmd)
+	}
+	if m.statusConfigured() {
+		cmds = append(cmds, statusTick())
 	}
 	return tea.Batch(cmds...)
 }
@@ -1008,8 +1062,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refuseStaleRequest(msg.tab, msg.msg)
 			return m, nil
 		}
-		m.applyRequestEvent(msg.tab, msg.msg)
-		return m, nil
+		return m, m.applyRequestEvent(msg.tab, msg.msg)
 
 	case tabClosedMsg:
 		return m, nil
@@ -1033,12 +1086,35 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		for _, t := range m.tabs {
-			t.input.ta.SetWidth(msg.Width)
+			t.input.setWidth(msg.Width)
 		}
+		return m, nil
+
+	case tea.FocusMsg:
+		m.focused = true
+		return m, nil
+
+	case tea.BlurMsg:
+		m.focused = false
 		return m, nil
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case editorFinishedMsg:
+		m.applyEditorFinished(msg)
+		return m, nil
+
+	case statusTickMsg:
+		return m, m.applyStatusTick(time.Now())
+
+	case statusLineResultMsg:
+		m.applyStatusResult(msg)
+		return m, nil
+
+	case notifyResultMsg:
+		m.applyNotifyResult(msg)
+		return m, nil
 
 	case doctorResultMsg:
 		if m.doctor == nil {
@@ -1067,12 +1143,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case approvalRequestMsg:
-		m.applyApprovalRequest(m.tab, msg)
-		return m, nil
+		return m, m.applyApprovalRequest(m.tab, msg)
 
 	case planRequestMsg:
-		m.applyPlanRequest(m.tab, msg)
-		return m, nil
+		return m, m.applyPlanRequest(m.tab, msg)
 
 	case textDeltaMsg, thinkingMsg, toolCallStartedMsg, toolCallDeltaMsg, toolCallCompletedMsg,
 		toolResultMsg, tokenUsageMsg, errorMsg, compactedMsg, noticeMsg,
@@ -1105,6 +1179,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // applySinkEvent updates the tab that produced a sink event and re-arms its
 // event reader.
 func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
+	var notify tea.Cmd
 	switch msg := msg.(type) {
 	case textDeltaMsg:
 		t.conv.appendAssistant(msg.text)
@@ -1153,6 +1228,11 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 				t.hookNotifyFn("background-finished")
 			}
 		}
+		body := "the run failed"
+		if msg.err != nil {
+			body += ": " + stripControlSequences(msg.err.Error())
+		}
+		notify = m.notify(notifyKindError, "benett", body)
 
 	case compactedMsg:
 		t.conv.addNote(fmt.Sprintf("context compacted: %d messages summarized, %d kept", msg.replaced, msg.kept))
@@ -1172,6 +1252,9 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 				t.hookNotifyFn("background-finished")
 			}
 		}
+		if t != m.tab || !m.focused {
+			notify = m.notify(notifyKindFinish, "benett", "the run finished in "+tabTitle(t))
+		}
 
 	case subagentStartedMsg:
 		t.conv.startSubagent(msg.name)
@@ -1183,23 +1266,33 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 	case subagentFinishedMsg:
 		t.conv.finishSubagent(msg.name, msg.usage)
 		t.scroll = 0
+		if t != m.tab {
+			t.unread = true
+		}
+		if t != m.tab || !m.focused {
+			notify = m.notify(notifyKindSubagent, "benett", "subagent "+stripControlSequences(msg.name)+" finished")
+		}
 
 	case subagentFailedMsg:
 		t.conv.failSubagent(msg.name, msg.err)
 		t.scroll = 0
 	}
-	return m.waitForEvent(t)
+	if notify == nil {
+		return m.waitForEvent(t)
+	}
+	return tea.Batch(m.waitForEvent(t), notify)
 }
 
 // applyRequestEvent stores a question of the run of a tab and marks the tab
 // as waiting for the user when it is not the active one.
-func (m *model) applyRequestEvent(t *tab, msg tea.Msg) {
+func (m *model) applyRequestEvent(t *tab, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case approvalRequestMsg:
-		m.applyApprovalRequest(t, msg)
+		return m.applyApprovalRequest(t, msg)
 	case planRequestMsg:
-		m.applyPlanRequest(t, msg)
+		return m.applyPlanRequest(t, msg)
 	}
+	return nil
 }
 
 // tabHasLiveWork reports whether a tab still has work that can wait for an
@@ -1226,13 +1319,13 @@ func (m *model) tabHasLiveWork(t *tab) bool {
 
 // applyApprovalRequest opens the approval modal of a tab, or refuses a
 // question whose work is already over.
-func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) {
+func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) tea.Cmd {
 	if !m.tabHasLiveWork(t) {
 		// No run and no background agent is alive, so the question is
 		// stale: it is refused instead of opening a modal nobody waits
 		// for.
 		msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
-		return
+		return nil
 	}
 	t.approval = &msg
 	t.approvalPreview = previewFor(t, msg.call)
@@ -1240,16 +1333,19 @@ func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) {
 	if t != m.tab {
 		t.needsInput = true
 	}
+	return m.notify(notifyKindApproval, "benett",
+		"approval needed: "+stripControlSequences(msg.call.Name))
 }
 
 // applyPlanRequest opens the plan modal of a tab, or refuses a question
-// whose work is already over.
-func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) {
+// whose work is already over. A plan counts as an approval-class
+// notification.
+func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) tea.Cmd {
 	if !m.tabHasLiveWork(t) {
 		// No run and no background agent is alive, so the question is
 		// stale.
 		msg.respond <- false
-		return
+		return nil
 	}
 	t.planRequest = &msg
 	t.plan = newPlanState(msg.plan, m.planHeight())
@@ -1260,6 +1356,7 @@ func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) {
 	if t.hookNotifyFn != nil {
 		t.hookNotifyFn("plan")
 	}
+	return m.notify(notifyKindApproval, "benett", "a plan is ready to review")
 }
 
 // refuseStaleRequest answers a request that arrived for a tab that was
@@ -1421,7 +1518,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// The @-completion owns the keys that pick a candidate while the list
 	// is open: Tab and Enter accept the selected path, Up and Down move the
 	// selection instead of walking the history, and Esc closes the list.
-	if m.completionActive() {
+	if m.input.insertMode() && m.completionActive() {
 		switch msg.String() {
 		case "tab", "enter":
 			m.acceptCompletion()
@@ -1435,6 +1532,34 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.input.dismissedToken = m.input.completion.tokenStart
 			m.input.completion = nil
+			return m, nil
+		}
+	}
+
+	// Vim command mode: printable keys are motions and operators, not
+	// text. Esc in insert mode leaves for normal mode; Enter still sends
+	// through the action table below.
+	inVimCommand := m.input.vim && m.input.mode != vimInsert
+	if inVimCommand && msg.String() == "esc" {
+		if m.input.vimClearPending() {
+			return m, nil
+		}
+		// Nothing pending: fall through so Esc can cancel a run.
+	}
+	if !inVimCommand && m.input.vim && m.input.mode == vimInsert && msg.String() == "esc" && !m.running {
+		m.input.vimEnterNormal()
+		m.refreshCompletion()
+		return m, nil
+	}
+	if inVimCommand {
+		if r, ok := keyRune(msg); ok {
+			switch m.input.vimKey(r) {
+			case vimHistoryPrevious:
+				m.recallPrevious()
+			case vimHistoryNext:
+				m.recallNext()
+			}
+			m.refreshCompletion()
 			return m, nil
 		}
 	}
@@ -1453,16 +1578,12 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// or while the cursor sits at its start: a prompt that is
 			// written in the middle belongs to the text area, and the
 			// arrow key moves the cursor there.
-			if m.input.empty() || m.input.cursorAtStart() {
-				m.input.historyPrev()
-				m.refreshCompletion()
+			if m.recallPrevious() {
 				return m, nil
 			}
 
 		case ActionHistoryNext:
-			if m.input.empty() || m.input.cursorAtStart() {
-				m.input.historyNext()
-				m.refreshCompletion()
+			if m.recallNext() {
 				return m, nil
 			}
 
@@ -1473,6 +1594,9 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case ActionToggleThinking:
 			m.toggleThinking()
 			return m, nil
+
+		case ActionOpenEditor:
+			return m.openEditor()
 
 		case ActionClear:
 			m.conv.clear()
@@ -1532,10 +1656,35 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if inVimCommand {
+		return m, nil
+	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.update(msg)
 	m.refreshCompletion()
 	return m, cmd
+}
+
+// recallPrevious recalls the previous prompt when the prompt belongs to
+// the history: it is empty or its cursor sits at the very start.
+func (m *model) recallPrevious() bool {
+	if m.input.empty() || m.input.cursorAtStart() {
+		m.input.historyPrev()
+		m.refreshCompletion()
+		return true
+	}
+	return false
+}
+
+// recallNext recalls the next prompt when the prompt belongs to the
+// history, mirroring recallPrevious.
+func (m *model) recallNext() bool {
+	if m.input.empty() || m.input.cursorAtStart() {
+		m.input.historyNext()
+		m.refreshCompletion()
+		return true
+	}
+	return false
 }
 
 // handleApprovalKey answers the approval modal.
@@ -1681,6 +1830,16 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		m.toggleThinking()
 		return m, nil
 	}
+	if _, ok := parseNamedCommand(text, "vim"); ok {
+		m.input.pushHistory(m.input.value())
+		m.input.reset()
+		m.toggleVim()
+		return m, nil
+	}
+	if _, ok := parseNamedCommand(text, "editor"); ok {
+		m.input.reset()
+		return m.openEditor()
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1809,6 +1968,10 @@ func (m *model) View() string {
 	// the steps of the work while it happens.
 	tasks := m.todoPanel(width)
 
+	// The output of the custom status-line script sits between the task
+	// panel and the prompt. It is nil until the script produced text.
+	script := m.statusScriptLine(width)
+
 	// The tab bar sits above the status bar. At a terminal too short to
 	// hold the conversation, the prompt and the bar, the bar is dropped.
 	tabs := m.tabBar(width)
@@ -1832,9 +1995,13 @@ func (m *model) View() string {
 	}
 	m.lines = len(lines)
 
-	available := height - inputHeight - 1 - len(hint) - len(tasks) - len(tabs)
+	available := height - inputHeight - 1 - len(hint) - len(tasks) - len(script) - len(tabs)
 	if available < 1 {
 		tabs = nil
+		available = height - inputHeight - 1 - len(hint) - len(tasks) - len(script)
+	}
+	if available < 1 {
+		script = nil
 		available = height - inputHeight - 1 - len(hint) - len(tasks)
 	}
 	if available < 1 {
@@ -1889,6 +2056,7 @@ func (m *model) View() string {
 	out = append(out, lines...)
 	out = append(out, hint...)
 	out = append(out, tasks...)
+	out = append(out, script...)
 	out = append(out, m.inputLines(inputHeight)...)
 	out = append(out, tabs...)
 	out = append(out, m.statusLine(width))
@@ -1900,7 +2068,7 @@ func (m *model) View() string {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort", "theme", "keybindings", "thinking"}
+	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -1920,6 +2088,9 @@ func isBuiltinCommand(name string) bool {
 // so the user does not have to remember them. A built-in shadows a custom
 // command of the same name, and a custom command shadows a skill.
 func (m *model) skillHint(width int) []string {
+	if !m.input.insertMode() {
+		return nil
+	}
 	text := m.input.value()
 	if !strings.HasPrefix(text, "/") {
 		return nil
@@ -2036,6 +2207,9 @@ func (m *model) statusLine(width int) string {
 	// has to see that the session is doing that.
 	if m.autoReviewEnabled() {
 		head = append(head, "auto-review")
+	}
+	if m.notificationsEnabled() {
+		head = append(head, "notify")
 	}
 
 	// The optional parts go from the least important to the most
@@ -2232,6 +2406,12 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/thinking")+"  "+
 			m.theme.dim.Render("show or hide the model's reasoning blocks (config: ui.show_thinking)"))
+	content = append(content,
+		m.theme.accent.Render("/vim")+"  "+
+			m.theme.dim.Render("toggle vim editing of the prompt for the session (config: ui.vim_mode)"))
+	content = append(content,
+		m.theme.accent.Render("/editor")+"  "+
+			m.theme.dim.Render("write the prompt in $EDITOR and read it back on save (ctrl+e)"))
 
 	// The custom commands of the session are what the user can type in the
 	// prompt, so they belong in the Commands section beside the built-ins.

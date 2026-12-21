@@ -155,6 +155,9 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 // names. An unknown theme mode fails the load loudly instead of silently
 // falling back to auto.
 func validateUI(cfg UIConfig) error {
+	if cfg.StatusLine.IntervalSeconds < 0 {
+		return fmt.Errorf("status_line.interval_seconds must not be negative (got %d)", cfg.StatusLine.IntervalSeconds)
+	}
 	switch cfg.ThemeMode {
 	case "", "auto", "dark", "light":
 		return nil

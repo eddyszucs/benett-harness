@@ -1527,10 +1527,10 @@ because terminals disagree on how it is delivered.
 
 ### Make the TUI yours
 
-The interface takes its colors, its keys and the display of the model's
-reasoning from you. Vim mode, the external editor, the status-line script and
-notifications are a later slice; this one covers themes, custom keybindings
-and the thinking-display toggle.
+The interface takes its colors, its keys, its editing habits, a status line
+and its notifications from you: themes, custom keybindings, the
+thinking-display toggle, vim mode and the external editor, a custom
+status-line script, and system notifications with an optional chime.
 
 **Themes.** Seven palettes ship built in: `default`, `catppuccin-latte`,
 `catppuccin-mocha`, `dracula`, `tokyonight-night`, `nord` and `gruvbox-dark`.
@@ -1554,8 +1554,11 @@ The palette is chosen in the configuration:
   palette (dracula, tokyonight-night, gruvbox-dark, catppuccin-latte,
   catppuccin-mocha) reuses its published colors on the other side rather
   than inventing a second palette.
-- An untrusted project's `ui` settings are ignored with a warning: the
-  palette and the display preferences belong to the user.
+- An untrusted project's `ui` settings are ignored with one warning: the
+  palette, the display preferences, vim mode, the status-line command and
+  the notification settings all belong to the user. In particular a
+  status-line or notification command is code execution on a timer, the
+  same trust conversation as hooks, so a repository may never set one.
 
 A custom theme is a JSON file in `~/.benett/themes/<name>.json` or, when the
 project is trusted, `<repo>/.benett/themes/<name>.json`. The name is the
@@ -1598,8 +1601,9 @@ remap your quit or approval keys.
 
 - The action names are the ones `/keybindings` and the help list: `send`,
   `history-previous`, `history-next`, `toggle-output`, `toggle-thinking`,
-  `clear`, `cancel`, `help`, `scroll-up`, `scroll-down`, `quit`,
-  `quit-empty`, `next-tab`, `previous-tab`, `select-tab`, `close-tab`.
+  `open-editor`, `clear`, `cancel`, `help`, `scroll-up`, `scroll-down`,
+  `quit`, `quit-empty`, `next-tab`, `previous-tab`, `select-tab`,
+  `close-tab`.
 - Naming an action replaces its default keys with the list; an empty list
   unbinds it. An unknown action is ignored and reported once.
 - A key claimed by two actions belongs to the first in table order, and the
@@ -1629,6 +1633,112 @@ reasoning is a later refinement). Reasoning of a subagent is forwarded as-is
 and appears as its own thinking entry, which may interleave with the parent's
 entries while the subagent runs. The toggle is per session; `ui.show_thinking`
 sets the starting state at launch.
+
+**Vim mode.** Set `ui.vim_mode` to `true` to start the prompt in vim mode, or
+toggle it for the session with `/vim`. With vim mode off the prompt behaves
+exactly as before.
+
+- **Insert mode** is the ordinary editor. `Esc` or typing `jj` switches to
+  normal mode. While a request is running `Esc` still cancels it, and `Esc`
+  with the `@`-file list open closes the list first.
+- **Normal mode** uses single-key commands (no counts): motions `h` `l` `j`
+  `k` `0` `$` `gg` `G` `w` `b` `e`; edits `x` (character), `dd` / `cc` (line:
+  delete / change into insert), `dw` `de` `db` (word delete), `yy` `yw` `ye`
+  `yb` (yank), `p` (paste the register after the cursor, inline); insertion
+  `i` `a` `A` `I` `o` `O`; and `v` for visual mode. `Enter` always sends the
+  prompt, in every mode. The arrow keys keep their history behaviour, and
+  `j` / `k` fall through to the previous / next history entry at the first /
+  last line when the prompt belongs to the history.
+- **Visual mode** (`v`) tracks an anchor and the cursor; the motions extend
+  the selection, `y` yanks it, `d` deletes it, and `Esc` or `v` leaves it.
+  The selection is logical only: the text area has no range-highlight hook in
+  this revision, so the mode badge is the indicator.
+- A pending `d`, `y`, `c` or `g` is cancelled by `Esc` or an invalid key
+  without editing.
+- The mode badge `[n]` / `[v]` (dim) is shown before `❯` only in vim mode;
+  insert mode renders the prompt unchanged, and four columns are reserved
+  while vim mode is on so switching modes does not reflow the text.
+- Printable keys in normal and visual mode are commands, and the `@`-file
+  completion and slash-command hints are active only in insert mode.
+- The register is internal to the prompt (per tab); it never touches the OS
+  clipboard.
+
+**External editor.** `ctrl+e` (the rebindable `open-editor` action) or
+`/editor` writes the prompt to a temporary Markdown file and opens it in
+`$EDITOR` (split on whitespace, so `code -w` works), falling back to
+`notepad` on Windows and `vi` elsewhere. On Windows a `.bat`/`.cmd` shim
+(such as VS Code's `code.cmd`) is resolved on `PATH` and run through
+`cmd.exe` with the doubled-quote command line when paths contain spaces.
+Saving and quitting reads the file back into the prompt with one trailing
+newline trimmed and CRLF normalised, the cursor at the end, and removes the
+temporary file. An editor that fails
+leaves the prompt unchanged and notes the error. The shortcut works in any
+mode and returns to the mode that was active before.
+
+**Custom status line.** `ui.status_line` configures a shell command whose
+first output line is shown between the task panel and the prompt:
+
+```json
+{
+  "ui": {
+    "status_line": {
+      "command": "my-status-command",
+      "interval_seconds": 5
+    },
+    "notifications": {
+      "enabled": true,
+      "sound": true,
+      "command": "",
+      "on_finish": true,
+      "on_approval": true,
+      "on_error": true,
+      "on_subagent": true
+    }
+  }
+}
+```
+
+- The command runs in the platform shell (`cmd.exe` on Windows, `/bin/sh`
+  elsewhere), in the working directory of the active session, with the
+  filtered environment of the shell tool, on the configured interval
+  (`interval_seconds` defaults to 5; a negative value fails the
+  configuration load). Each run has a 2 second timeout.
+- The session data is passed as JSON on standard input: `model`, `branch`,
+  `workdir`, `mode`, `profile`, `effort`, `context_percent` (0–100, or -1
+  when the context is unknown), `tokens_in`, `tokens_out`, `cost_usd` (a
+  number, or `null` when unpriced), `session_id`, `tabs` (array of
+  `{title, state}` where state is `active`, `needs-input`, `unread`,
+  `running` or `idle`) and `timestamp` (RFC 3339).
+- Only the first line is shown; control sequences are stripped and the line
+  is cut to the terminal width. A failing script keeps the last good line
+  and is reported once per distinct error.
+- A status-line script is code execution on a timer, the same trust
+  conversation as hooks: it lives in the user configuration only, and an
+  untrusted project's `ui` section is stripped with a warning.
+
+**Notifications and chimes.** Set `ui.notifications.enabled` to `true` to be
+notified while the terminal is unfocused. `sound` (default on) rings the
+terminal bell; the OS notification is delivered separately.
+
+- Events, each on by default once notifications are enabled and each
+  switchable off: `on_finish` (a run finished, including on a background
+  tab), `on_approval` (an approval or plan modal is presented), `on_error`
+  (a run failed) and `on_subagent` (a subagent finished, including on a
+  background tab).
+- Notifications fire only while the terminal is unfocused: a focused
+  terminal is already in front of the user. The status bar shows `notify`
+  while notifications are enabled.
+- With no `command`, the platform default is used: `osascript` on macOS,
+  `notify-send` on Linux when it is installed, and a PowerShell toast using
+  `Windows.UI.Notifications` on Windows (best effort; when the toast runtime
+  is unavailable nothing is shown and the bell still rings). The title and
+  body of the Windows toast are passed through environment variables and
+  are never interpolated into the script text.
+- A configured `command` replaces the platform default and runs in the
+  platform shell with `BENNETT_NOTIFY_KIND`, `BENNETT_NOTIFY_TITLE` and
+  `BENNETT_NOTIFY_BODY` in its environment (5 second timeout); a failure is
+  reported once per distinct error. Like the status-line script it is user
+  configuration only.
 
 ## Security
 

@@ -15,10 +15,40 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
+
+// defaultStatusLineInterval is the refresh interval of the status-line
+// script when the configuration does not set one.
+const defaultStatusLineInterval = 5 * time.Second
+
+// resolveNotificationOptions resolves the pointer defaults of the
+// notification configuration: notifications are off unless enabled, sound
+// is on unless switched off, and every event is on unless switched off.
+func resolveNotificationOptions(cfg config.NotificationsConfig) tui.NotificationOptions {
+	on := func(p *bool) bool { return p == nil || *p }
+	return tui.NotificationOptions{
+		Enabled:    cfg.Enabled != nil && *cfg.Enabled,
+		Sound:      on(cfg.Sound),
+		Command:    strings.TrimSpace(cfg.Command),
+		OnFinish:   on(cfg.OnFinish),
+		OnApproval: on(cfg.OnApproval),
+		OnError:    on(cfg.OnError),
+		OnSubagent: on(cfg.OnSubagent),
+	}
+}
+
+// statusLineInterval resolves the refresh interval of the status-line
+// script, applying the default.
+func statusLineInterval(cfg config.StatusLineConfig) time.Duration {
+	if cfg.IntervalSeconds <= 0 {
+		return defaultStatusLineInterval
+	}
+	return time.Duration(cfg.IntervalSeconds) * time.Second
+}
 
 // SaveUITheme stores the palette and its mode in the user configuration.
 //

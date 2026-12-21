@@ -6,9 +6,54 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 )
+
+func TestResolveNotificationOptionsDefaults(t *testing.T) {
+	off := false
+	on := true
+
+	defaults := resolveNotificationOptions(config.NotificationsConfig{})
+	if defaults.Enabled {
+		t.Error("notifications are enabled without enabled: true")
+	}
+	if !defaults.Sound {
+		t.Error("sound is off without sound: false")
+	}
+	if !defaults.OnFinish || !defaults.OnApproval || !defaults.OnError || !defaults.OnSubagent {
+		t.Errorf("event toggles = %+v, want all on by default", defaults)
+	}
+
+	resolved := resolveNotificationOptions(config.NotificationsConfig{
+		Enabled:  &on,
+		Sound:    &off,
+		Command:  " notify.sh ",
+		OnFinish: &off,
+	})
+	if !resolved.Enabled || resolved.Sound {
+		t.Errorf("resolved = %+v, want enabled and silent", resolved)
+	}
+	if resolved.Command != "notify.sh" {
+		t.Errorf("command = %q, want trimmed", resolved.Command)
+	}
+	if resolved.OnFinish {
+		t.Error("on_finish = true, want the explicit false kept")
+	}
+	if !resolved.OnApproval || !resolved.OnError || !resolved.OnSubagent {
+		t.Errorf("event toggles = %+v, want the unset toggles on", resolved)
+	}
+}
+
+func TestStatusLineIntervalDefault(t *testing.T) {
+	if got := statusLineInterval(config.StatusLineConfig{}); got != 5*time.Second {
+		t.Errorf("default interval = %s, want 5s", got)
+	}
+	if got := statusLineInterval(config.StatusLineConfig{IntervalSeconds: 2}); got != 2*time.Second {
+		t.Errorf("interval = %s, want 2s", got)
+	}
+}
 
 func TestSaveUIThemePreservesOtherSettings(t *testing.T) {
 	home, _ := appTestEnv(t)

@@ -56,6 +56,11 @@ benett-harness/
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
 │   │   ├── keybindings.go      # effective key map, keybindings.json, /keybindings
+│   │   ├── vim.go              # vim modes, motions, operators and the register of the prompt
+│   │   ├── editor.go           # external-editor handoff of the prompt (ctrl+e, /editor)
+│   │   ├── statusline.go       # custom status-line script: tick, payload, render
+│   │   ├── notifications.go    # system notifications, the bell and the platform selectors
+│   │   ├── script.go           # bounded, timed execution of user helper commands
 │   │   ├── theme.go            # palettes, built-in themes, resolution
 │   │   └── theme_picker.go     # /theme picker, live preview and save
 │   ├── config/
@@ -1631,13 +1636,19 @@ Worktrees have their own section:
 ### Themes, keybindings and the thinking display
 
 The `ui` section of the configuration carries `theme`, `theme_mode`
-(`auto`, `dark` or `light`) and `show_thinking` (a `*bool`, so an unset value
-is distinct from `false`; the pointer wins in the merge, the same rule
-`auto_review.enabled` uses). Strings overlay when non-empty, `theme_mode` is
-validated on the final merged configuration, and an untrusted project's `ui`
-section is stripped with one warning in `safeProjectConfig`: display
-preferences belong to the user. The section is additive by design; later
-interface options extend the same struct.
+(`auto`, `dark` or `light`), `show_thinking` and `vim_mode` (a `*bool`, so an
+unset value is distinct from `false`; the pointer wins in the merge, the same
+rule `auto_review.enabled` uses), `status_line` (`command`,
+`interval_seconds`; strings and non-zero ints overlay when set) and
+`notifications` (`enabled`, `sound`, `on_finish`, `on_approval`, `on_error`,
+`on_subagent` as `*bool`s and a `command` string; sections merge field-wise).
+`theme_mode` and a negative `interval_seconds` are validated on the final
+merged configuration, and an untrusted project's whole `ui` section is
+stripped with one warning in `safeProjectConfig`: display preferences and
+user-script commands belong to the user. The section is additive by design;
+later interface options extend the same struct. The app resolves the pointer
+defaults into `Options.Notifications` (`Enabled` off, `Sound` on, every event
+on) and the status-line interval (default 5 s).
 
 `internal/tui/theme.go` holds a `Palette` of six roles and a `ThemeSpec`
 with a light and a dark side. Seven built-in palettes live there and are
@@ -1684,6 +1695,80 @@ render time whether to draw it, so toggling with `/thinking` or the
 `toggle-thinking` action (`ctrl+t` by default) shows or hides entries that
 already exist. The flag starts from `Options.ShowThinking`, resolved from
 `ui.show_thinking` with `nil` meaning off, and lives per tab.
+
+**Vim mode.** `internal/tui/vim.go` holds the state machine on `inputArea`
+(`vim`, `mode` insert/normal/visual, `register`, `pendingG`, `pendingOp`,
+visual `anchor`). It works on the raw text area value as a rune slice with a
+rune-offset cursor and writes back through `setValueWithCursor`, so the word
+and line motions do not depend on soft wrapping. Insert mode is today's
+editor plus a `jj` escape (`inputArea.update` sees the second `j`, removes
+the first and enters normal) and `Esc` to normal (unless a request runs, when
+`Esc` still cancels). Normal mode implements single-key motions (`h l j k 0
+$ gg G w b e`), edits (`x dd cc dw de db yy yw ye yb p`), insert entries
+(`i a A I o O`) and `v` for visual; there are no counts, text objects or
+named registers, `p` pastes inline after the cursor, and the register is
+internal (no OS clipboard). Visual mode tracks the anchor logically and
+renders only a `[v]` badge because the text area has no range-highlight
+hook. `Enter` still goes through `ActionSend` in every mode, and `j`/`k` at
+the first/last line return a `vimOutcome` that calls the same history helper
+as the arrow keys. `insertMode()` gates `completionActive`, `refreshCompletion`
+and `skillHint`; the mode badge (`[n]`/`[v]`, dim, before the prompt glyph)
+is drawn by `inputArea.view` and four columns are reserved while vim is on
+so the layout is stable. `Options.VimMode` / `ui.vim_mode` start it and
+`/vim` toggles it per session.
+
+**External editor.** `internal/tui/editor.go` implements `ActionOpenEditor`
+(`open-editor`, `ctrl+e` by default) and `/editor`: the prompt is written to
+`os.CreateTemp("", "benett-prompt-*.md")`, the editor comes from
+`editorCmd` (`defaultEditorCmd`: `strings.Fields($EDITOR)`, falling back to
+`notepad` on Windows and `vi` elsewhere) and runs through `tea.ExecProcess`
+(the `editorExec` seam exists for tests). `editorInvocation` resolves the
+program: `exec.LookPath` first, then on Windows a search of the `PATH`
+entries for a `.bat`/`.cmd` shim; a batch shim is run as `cmd /c` with the
+doubled-quote command line when any token needs quoting, and
+`editorProcess` puts that raw line in `SysProcAttr.CmdLine` on Windows
+(`editor_proc_windows.go`) because cmd.exe has its own quoting rules. The `editorFinishedMsg` handler
+removes the temporary file, reports an editor or read error with the prompt
+unchanged, normalises CRLF, trims one trailing newline, sets the value with
+With the cursor at the end, and restores the previous mode (normal clamps
+the cursor). `Options` feeds the vim and status fields of the first tab; a
+tab opened later copies the same session defaults from the model options.
+
+**Status-line script.** `internal/tui/statusline.go` keeps per-tab
+`statusCmd`, `statusInterval`, `statusText`, `statusNext` and a
+`statusFailed` dedupe set. `Init` starts a 1 s `tea.Tick` chain only when a
+tab has a script; each `statusTickMsg` checks whether the active tab is due
+(`now >= statusNext`), advances `statusNext`, and runs the script in a
+`tea.Cmd` goroutine (2 s timeout) returning `statusLineResultMsg{tab, text,
+err}`. `statusPayload` marshals the JSON document handed on stdin (model,
+branch, workdir, mode, profile, effort, context_percent or -1, tokens_in,
+tokens_out, cost_usd or null, session_id, tabs, timestamp). `script.go` runs
+user commands via `shell.Command` and `env.Safe`, bounded by `limit.Writer`;
+`defaultStatusRunner` sets `cmd.Dir` to the tab's working directory.
+Success keeps the first line with control sequences stripped; failure keeps
+the last good text and notes each distinct error once per tab. `View` puts
+`statusScriptLine` between the task panel and the prompt and counts it in
+the available height. `statusRunner` is the test seam.
+
+**Notifications.** `internal/tui/notifications.go` holds
+`NotificationOptions` (the resolved config), `focused` on the model (set by
+`tea.FocusMsg`/`tea.BlurMsg`, enabled with `tea.WithReportFocus`; default
+true) and the fire points in `model.Update`: a finished run (when the tab is
+not active or the terminal is blurred), an approval request, a plan request
+(approval class), an error and a finished subagent on a background tab (which
+also sets `unread`). `notify(kind, title, body)` returns nil unless
+notifications are enabled, the terminal is unfocused and the event toggle is
+on; then the `notifyFn` test seam or the real delivery runs. Real delivery
+rings `bell` (default `ringBell`, writing BEL to stdout: an out-of-band
+terminal control that does not disturb the alt-screen frame) and runs either
+the configured `command` through the platform shell with
+`BENNETT_NOTIFY_KIND/TITLE/BODY` and a 5 s timeout (`notifyRunner` seam) or
+the platform default from the pure `notifyCommandFor(goos, title, body)`
+selector: `osascript` (AppleScript-escaped) on darwin, `notify-send` when
+installed on linux, and a PowerShell `Windows.UI.Notifications` toast on
+windows whose title/body travel through the environment, never the script
+text. `notifyResultMsg` reports a failed configured command once; platform
+failures are silent. The status bar shows a `notify` segment while enabled.
 
 ### Configuration layers and named profiles
 

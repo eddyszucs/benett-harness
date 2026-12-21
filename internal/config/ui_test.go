@@ -152,6 +152,150 @@ func TestSafeProjectStripsUISettings(t *testing.T) {
 	}
 }
 
+func TestUIMergeOverlaysVimStatusLineAndNotifications(t *testing.T) {
+	on, off := true, false
+	base := Default()
+	base.UI.VimMode = &on
+	base.UI.StatusLine = StatusLineConfig{Command: "status.sh", IntervalSeconds: 7}
+	base.UI.Notifications = NotificationsConfig{
+		Enabled:    &on,
+		Sound:      &on,
+		Command:    "notify.sh",
+		OnFinish:   &on,
+		OnApproval: &on,
+		OnError:    &on,
+		OnSubagent: &on,
+	}
+
+	kept := base.merge(Config{}, userScope)
+	if kept.UI.VimMode == nil || !*kept.UI.VimMode {
+		t.Errorf("empty overlay changed vim_mode: %v", kept.UI.VimMode)
+	}
+	if kept.UI.StatusLine.Command != "status.sh" || kept.UI.StatusLine.IntervalSeconds != 7 {
+		t.Errorf("empty overlay changed status_line: %+v", kept.UI.StatusLine)
+	}
+	if kept.UI.Notifications.Command != "notify.sh" || kept.UI.Notifications.Enabled == nil || !*kept.UI.Notifications.Enabled {
+		t.Errorf("empty overlay changed notifications: %+v", kept.UI.Notifications)
+	}
+
+	overlay := Config{UI: UIConfig{
+		VimMode:    &off,
+		StatusLine: StatusLineConfig{IntervalSeconds: 12},
+		Notifications: NotificationsConfig{
+			Enabled:  &off,
+			OnFinish: &off,
+		},
+	}}
+	got := base.merge(overlay, userScope)
+	if got.UI.VimMode == nil || *got.UI.VimMode {
+		t.Errorf("vim_mode = %v, want false", got.UI.VimMode)
+	}
+	if got.UI.StatusLine.Command != "status.sh" {
+		t.Errorf("status_line.command = %q, want the base command kept", got.UI.StatusLine.Command)
+	}
+	if got.UI.StatusLine.IntervalSeconds != 12 {
+		t.Errorf("status_line.interval_seconds = %d, want 12", got.UI.StatusLine.IntervalSeconds)
+	}
+	notif := got.UI.Notifications
+	if notif.Enabled == nil || *notif.Enabled {
+		t.Errorf("notifications.enabled = %v, want false", notif.Enabled)
+	}
+	if notif.Sound == nil || !*notif.Sound {
+		t.Errorf("notifications.sound = %v, want the base value kept", notif.Sound)
+	}
+	if notif.Command != "notify.sh" {
+		t.Errorf("notifications.command = %q, want the base command kept", notif.Command)
+	}
+	if notif.OnFinish == nil || *notif.OnFinish {
+		t.Errorf("notifications.on_finish = %v, want false", notif.OnFinish)
+	}
+	if notif.OnApproval == nil || !*notif.OnApproval {
+		t.Errorf("notifications.on_approval = %v, want the base value kept", notif.OnApproval)
+	}
+	if base.UI.VimMode == nil || !*base.UI.VimMode || base.UI.StatusLine.IntervalSeconds != 7 {
+		t.Errorf("the merge mutated the base: %+v", base.UI)
+	}
+}
+
+func TestUIStatusLineIntervalValidation(t *testing.T) {
+	cases := []struct {
+		name     string
+		interval int
+		wantErr  bool
+	}{
+		{name: "unset uses the default", interval: 0, wantErr: false},
+		{name: "positive is accepted", interval: 3, wantErr: false},
+		{name: "negative fails the load", interval: -1, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			work := t.TempDir()
+			paths := writeConfig(t, filepath.Join(home, DirName), filepath.Join(work, DirName),
+				fmt.Sprintf(`{"ui":{"status_line":{"interval_seconds":%d}}}`, tc.interval), "")
+			_, err := Load(paths)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("Load accepted a negative interval")
+				}
+				if !strings.Contains(err.Error(), "interval_seconds") {
+					t.Errorf("error = %q, want it to name interval_seconds", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+		})
+	}
+}
+
+func TestSafeProjectStripsStatusLineAndNotificationCommands(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	paths := writeConfig(t, filepath.Join(home, DirName), filepath.Join(work, DirName),
+		`{"ui":{"vim_mode":true,"status_line":{"command":"user-status"},"notifications":{"enabled":true}}}`,
+		`{"ui":{"vim_mode":false,"status_line":{"command":"project-status","interval_seconds":9},"notifications":{"enabled":true,"command":"project-notify","on_finish":false}}}`,
+	)
+
+	safe, err := LoadSafe(paths)
+	if err != nil {
+		t.Fatalf("LoadSafe: %v", err)
+	}
+	if safe.UI.VimMode == nil || !*safe.UI.VimMode {
+		t.Errorf("safe vim_mode = %v, want the user value kept", safe.UI.VimMode)
+	}
+	if safe.UI.StatusLine.Command != "user-status" || safe.UI.StatusLine.IntervalSeconds != 0 {
+		t.Errorf("safe status_line = %+v, want the project fields stripped", safe.UI.StatusLine)
+	}
+	if safe.UI.Notifications.Command != "" {
+		t.Errorf("safe notifications.command = %q, want the project command stripped", safe.UI.Notifications.Command)
+	}
+	if safe.UI.Notifications.OnFinish != nil {
+		t.Errorf("safe notifications.on_finish = %v, want the project value stripped", safe.UI.Notifications.OnFinish)
+	}
+	uiWarnings := 0
+	for _, warning := range safe.ProjectWarnings {
+		if strings.Contains(warning, "UI settings") {
+			uiWarnings++
+		}
+	}
+	if uiWarnings != 1 {
+		t.Errorf("ProjectWarnings = %v, want one UI settings warning", safe.ProjectWarnings)
+	}
+
+	trusted, err := Load(paths)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if trusted.UI.StatusLine.Command != "project-status" || trusted.UI.StatusLine.IntervalSeconds != 9 {
+		t.Errorf("trusted status_line = %+v, want the project values", trusted.UI.StatusLine)
+	}
+	if trusted.UI.Notifications.Command != "project-notify" {
+		t.Errorf("trusted notifications.command = %q, want the project command", trusted.UI.Notifications.Command)
+	}
+}
+
 func TestUIThemeAndKeybindingsPaths(t *testing.T) {
 	paths := Paths{UserDir: filepath.Join("home", DirName), ProjectDir: filepath.Join("work", DirName)}
 	if got, want := paths.UserThemesDir(), filepath.Join("home", DirName, "themes"); got != want {
