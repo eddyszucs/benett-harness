@@ -220,6 +220,15 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 
 // runChild runs the loop of the subagent and returns its result.
 func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, error) {
+	// The ordered permission rules of the definition are parsed here, at
+	// spawn: a malformed rule surfaces as an error of the task call
+	// instead of silently leaving the agent without its guardrails.
+	agentRules, err := permission.ParseOrderedRulesString(def.Permissions)
+	if err != nil {
+		return "", provider.Usage{}, fmt.Errorf(
+			"the agent %q has malformed permission rules: %w", def.Name, err)
+	}
+
 	// A child that opted into memory of its own gets the bounded index
 	// of its own file as a recollection block, rendered on every call of
 	// the child so a write made during the run is seen by the next one.
@@ -234,6 +243,7 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		Tools:               r.childTools(def),
 		HiddenTools:         []string{taskToolName},
 		Permission:          r.permission,
+		AgentRules:          agentRules,
 		Approver:            r.approver(),
 		Sink:                &childSink{name: def.Name, sink: r.sink()},
 		SystemBlocks:        r.childBlocks(def),

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/eddyszucs/benett-harness/internal/permission"
 )
 
 // Environment variables that override the configuration files.
@@ -128,6 +130,15 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	cfg.ProjectWarnings = warnings
 
 	applyEnv(&cfg)
+
+	// The ordered permission rules are parsed here so a malformed rule
+	// fails the load loudly instead of quietly leaving the session with
+	// a rule that does not do what it says. Only the final merged list is
+	// checked: the rules of an untrusted project were stripped above and
+	// never reach this check.
+	if _, err := permission.ParseOrderedRulesConfig(cfg.Permissions.Rules); err != nil {
+		return Config{}, fmt.Errorf("permission rules: %w", err)
+	}
 	return cfg, nil
 }
 
@@ -253,6 +264,13 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 	}
 	if len(project.Permissions.SensitivePathsAllow) > 0 {
 		warnings = append(warnings, "the project sensitive-path exceptions are ignored until the project is trusted")
+	}
+	if len(project.Permissions.Rules) > 0 {
+		// Rules can widen as well as tighten: an allow rule of a project
+		// is a permission the user has not granted. They stay out of the
+		// merged configuration until the project is trusted, and the
+		// warning says so.
+		warnings = append(warnings, "the project permission rules are ignored until the project is trusted")
 	}
 
 	if len(project.Providers) > 0 {

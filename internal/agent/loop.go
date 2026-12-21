@@ -246,6 +246,14 @@ type Options struct {
 	// subagent are the session's tools and snapshot into the turn of the
 	// parent. It may be nil, and a session without snapshots has none.
 	Checkpointer Checkpointer
+
+	// AgentRules are the ordered permission rules of the agent that runs
+	// this loop. A subagent definition carries its own list; the main
+	// loop has none. The permission manager evaluates them before the
+	// global rules, so they amend the global policy per agent: a deny
+	// refuses even in bypass mode, and an ask asks even when the session
+	// already approved the same call.
+	AgentRules []permission.OrderedRule
 }
 
 // Loop runs requests against a model.
@@ -263,6 +271,7 @@ type Loop struct {
 	workDir    string
 	factories  *factories.Engine
 	delegated  bool
+	agentRules []permission.OrderedRule
 
 	// checkpointer receives the turn boundaries and userTurns is the
 	// number of user prompts the session has had so far. The count is
@@ -342,6 +351,7 @@ func New(opts Options) *Loop {
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
 		delegated:        opts.Delegated,
+		agentRules:       append([]permission.OrderedRule(nil), opts.AgentRules...),
 		checkpointer:     opts.Checkpointer,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
@@ -1011,6 +1021,24 @@ type ask struct {
 	Outcome *hooks.Outcome
 }
 
+// reasonedDecider is a permission manager that also reports which check
+// decided a call.
+//
+// It is implemented by permission.Policy. A Manager that only implements
+// Decide still works: its refusals carry no reason.
+type reasonedDecider interface {
+	DecideWithReason(ctx context.Context, call permission.ToolCall) (permission.Decision, string, error)
+}
+
+// withAgentRules returns the context with the ordered rules of the agent
+// of this loop, when it has any.
+func (l *Loop) withAgentRules(ctx context.Context) context.Context {
+	if len(l.agentRules) == 0 {
+		return ctx
+	}
+	return permission.WithAgentRules(ctx, l.agentRules)
+}
+
 // decide asks the permission layer, and the user when it says so.
 //
 // The request is what a third party asked for. It reaches the user with the
@@ -1024,9 +1052,19 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if tool, ok := l.tools.Get(call.Name); ok {
 		policyName = tools.PermissionName(tool)
 	}
+	ctx = l.withAgentRules(ctx)
 	toolCall := permission.ToolCall{Name: policyName, Args: call.Input, Note: request.Note}
 
-	decision, err := l.permission.Decide(ctx, toolCall)
+	var (
+		decision permission.Decision
+		reason   string
+		err      error
+	)
+	if decider, ok := l.permission.(reasonedDecider); ok {
+		decision, reason, err = decider.DecideWithReason(ctx, toolCall)
+	} else {
+		decision, err = l.permission.Decide(ctx, toolCall)
+	}
 	if err != nil {
 		return verdict{}, fmt.Errorf("permission check for %s: %w", call.Name, err)
 	}
@@ -1041,7 +1079,7 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 
 	if decision != permission.Prompt {
 		if decision == permission.Deny {
-			return verdict{Decision: decision, Reason: "permission denied: " + call.Name}, nil
+			return verdict{Decision: decision, Reason: denialMessage(call.Name, reason)}, nil
 		}
 		return verdict{Decision: decision}, nil
 	}
@@ -1051,9 +1089,15 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		// session must never approve a write by default, and a plugin
 		// that asks for a call to be refused gets the same answer: an
 		// unanswered question is a refusal.
-		return verdict{Decision: permission.Deny, Reason: denialReason(call, request)}, nil
+		if request.Outcome != nil {
+			return verdict{Decision: permission.Deny, Reason: escalatedMessage(call.Name, *request.Outcome)}, nil
+		}
+		return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}, nil
 	}
 
+	// The deciding rule travels with the call: the modal shows the rule
+	// where the decision lands.
+	toolCall.Rule = ruleLabel(reason)
 	allow, scope, err := l.approver.Approve(ctx, toolCall)
 	if err != nil {
 		return verdict{}, fmt.Errorf("approval for %s: %w", call.Name, err)
@@ -1064,19 +1108,29 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if allow {
 		return verdict{Decision: permission.Allow}, nil
 	}
-	return verdict{Decision: permission.Deny, Reason: "permission denied: " + call.Name}, nil
+	return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}, nil
 }
 
-// denialReason renders what the model reads when a call is refused and
-// nobody could decide.
-//
-// A plugin that asked for the call to be refused is named: the model has to
-// know that a third party asked, and that nobody answered.
-func denialReason(call provider.Content, request ask) string {
-	if request.Outcome == nil {
-		return "permission denied: " + call.Name
+// denialMessage renders what the model reads when a call is refused: the
+// tool and, when the permission check named one, the check that refused
+// it.
+func denialMessage(tool, reason string) string {
+	if reason == "" {
+		return "permission denied: " + tool
 	}
-	return escalatedMessage(call.Name, *request.Outcome)
+	return fmt.Sprintf("permission denied: %s (%s)", tool, reason)
+}
+
+// ruleLabel turns the reason of a permission decision into the rule the
+// approval modal shows: `rule "deny write_file"` becomes `deny write_file`.
+// A reason that names no rule is shown as it is.
+func ruleLabel(reason string) string {
+	for _, prefix := range []string{`agent rule "`, `rule "`} {
+		if strings.HasPrefix(reason, prefix) && strings.HasSuffix(reason, `"`) {
+			return reason[len(prefix) : len(reason)-1]
+		}
+	}
+	return reason
 }
 
 // runTool executes one tool and returns its output.

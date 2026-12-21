@@ -201,6 +201,14 @@ type Options struct {
 	// request sees an empty memory. The committed project layer is not
 	// touched. It may be nil.
 	WipeMemory func() error
+
+	// PermissionsInfo returns the permission configuration of the
+	// session for the /permissions modal: the mode, the global ordered
+	// rules and the allowlist counts. It is read-only, so /permissions
+	// is allowed while a request is running.
+	//
+	// It may be nil, and then /permissions says it is not available.
+	PermissionsInfo func() PermissionsInfo
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -296,6 +304,10 @@ type OpenedSession struct {
 
 	// WipeMemory deletes the memory file of the session.
 	WipeMemory func() error
+
+	// PermissionsInfo returns the permission configuration of the
+	// session for the /permissions modal.
+	PermissionsInfo func() PermissionsInfo
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -617,6 +629,10 @@ type model struct {
 
 	// memory is the modal of the long-term memory opened with /memory.
 	memory *memoryState
+
+	// permissions is the modal of the permission configuration opened
+	// with /permissions.
+	permissions *permissionsState
 
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
@@ -1022,6 +1038,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleMemoryKey(msg)
 	}
 
+	// The permissions modal owns the keyboard while it is open.
+	if m.permissions != nil {
+		return m.handlePermissionsKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -1204,6 +1225,12 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseMemoryCommand(text) {
 		return m.openMemory()
 	}
+	// A /permissions prompt opens the permission modal: it shows the
+	// mode, the global rules and the allowlist counts, and never becomes
+	// a turn either.
+	if parsePermissionsCommand(text) {
+		return m.openPermissions()
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1367,6 +1394,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.sessionsBox(width))
 	case m.memory != nil:
 		lines = overlay(lines, m.memoryBox(width))
+	case m.permissions != nil:
+		lines = overlay(lines, m.permissionsBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -1396,7 +1425,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1405,7 +1434,8 @@ func (m *model) skillHint(width int) []string {
 		// The builtins shadow a skill of the same name.
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
-			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" {
+			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
+			skill.Name == "permissions" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1606,6 +1636,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/memory")+"  "+
 			m.theme.dim.Render("view, switch off or wipe the notes the agent keeps between sessions for this project"))
+	content = append(content,
+		m.theme.accent.Render("/permissions")+"  "+
+			m.theme.dim.Render("show the permission mode, the ordered rules and the allowlist counts"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

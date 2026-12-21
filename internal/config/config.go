@@ -223,6 +223,15 @@ type PermissionConfig struct {
 	// sensitive read paths (credential stores and similar directories).
 	// They are user-only; a project cannot add one.
 	SensitivePathsAllow []string `json:"sensitive_paths_allow,omitempty"`
+
+	// Rules are the global ordered permission rules, in the DSL
+	// "<effect> <toolPattern>[(<scopePattern>)]" (allow, ask, deny;
+	// last match wins). An entry may carry several rules separated by
+	// ";". A layer that sets the list replaces the list of the layer
+	// below it. The list is parsed and validated when the configuration
+	// is loaded; malformed rules fail the load loudly, and the rules of
+	// an untrusted project are ignored until the project is trusted.
+	Rules []string `json:"rules"`
 }
 
 // AgentConfig holds the agent loop settings.
@@ -401,6 +410,12 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if len(other.Permissions.SensitivePathsAllow) > 0 {
 		out.Permissions.SensitivePathsAllow = append([]string(nil), other.Permissions.SensitivePathsAllow...)
+	}
+	if len(other.Permissions.Rules) > 0 {
+		// The rules of a higher layer replace the list of a lower layer:
+		// like the list of switched-off plugins, a merge would make the
+		// order of the two lists depend on which layer spoke last.
+		out.Permissions.Rules = append([]string(nil), other.Permissions.Rules...)
 	}
 	if other.Agent.MaxTurns != 0 {
 		out.Agent.MaxTurns = other.Agent.MaxTurns

@@ -573,6 +573,123 @@ playbook, and it says that a note never outranks the project instructions
 or the user's request. Writes are shown in the approval modal, redacted,
 reviewable in `/memory` and easy to wipe.
 
+### Permission rules
+
+Besides the four modes and the three-level allowlist, a session can carry an
+ordered list of allow / ask / deny rules, read firewall-style: the last
+matching rule wins. A rule is one line of the DSL:
+
+```
+<effect> <toolPattern> [<scopePattern>]
+```
+
+`effect` is `allow`, `ask` or `deny` (lowercase). `toolPattern` is a glob
+over tool names: `*` alone matches every tool, and a pattern with `/` is
+matched segment by segment, so `server/*` covers the tools of one MCP
+server. The optional `scopePattern` sits in parentheses and is matched
+against the targets of the call: the path for the file tools (in the
+spelling the model used and in its resolved absolute form), the segment of
+a shell command, the origin for a fetch. A path glob splits on `/`: `**`
+matches zero or more segments, `*`, `?` and character classes stay inside
+one segment. A rule without a scope pattern matches every call of its tool.
+Command scope patterns are plain wildcards (`*` matches any character,
+including `/`).
+
+```
+deny write_file                                # never write, whatever the mode
+ask shell(git *)                               # ask before git commands
+deny write_file(external:**)                   # no writes outside the project
+deny apply_patch(Program Files (x86)/**)       # spaces and parentheses are fine
+allow shell(go test *)                         # let the test suite run
+deny memory_write                              # no note without the user
+```
+
+A target outside the working directory (or the approved extra directories)
+has a second candidate with the prefix `external:`, so `external:**`
+matches every such target and an ordinary path pattern still matches its
+path.
+
+Global rules live in the configuration:
+
+```json
+{
+  "permissions": {
+    "rules": [
+      "deny write_file(external:**)",
+      "ask shell(git *)",
+      "allow shell(go test *)"
+    ]
+  }
+}
+```
+
+A higher configuration layer that sets `rules` replaces the list below it.
+The list is parsed and validated when the configuration is loaded: a
+malformed rule fails the load loudly. The rules of an untrusted project are
+ignored with a warning until the project is trusted, like its other
+privileged settings. An entry of the list may carry several rules separated
+by `;`.
+
+A subagent definition amends the global policy with its own list. Because
+the frontmatter parser is flat, the list is one string in the same DSL:
+
+```markdown
+---
+name: researcher
+description: Reads and searches; never writes
+tools: [read_file, read_files, grep, glob, ls]
+permissions: "deny write_file; deny edit_file; deny apply_patch; ask shell(git *); allow shell(ls *)"
+---
+
+You research the repository and report what you find.
+```
+
+The per-agent rules are appended after the global rules: a matching
+per-agent rule decides, and the global rules decide when the agent has no
+opinion. The rule parsing happens when the subagent is spawned, so a
+malformed rule surfaces as an error of the `task` call. The `tools` and
+`disallowed-tools` lists still apply first as tool availability — a tool
+that is not in the registry of the child cannot be called at all — and the
+ordered rules decide what the child may do with the tools it holds.
+
+The order in which a call is decided:
+
+1. allowlist deny rules;
+2. an unresolved write target;
+3. a sensitive read the user has not allowed;
+4. a write outside the allowed area;
+5. plan mode — read-only, whatever the rules say;
+6. the git write guard — always prompts, and no rule can pre-approve it;
+7. a refusal of the session;
+8. the ordered rules of the active agent (last match wins);
+9. an approval of the session;
+10. the global ordered rules of the configuration (last match wins);
+11. allowlist allow rules;
+12. the mode default.
+
+A per-agent deny therefore beats bypass mode, a session approval and an
+allowlist allow; an ask still asks when the session already approved the
+same call; plan mode, the git guard, a session refusal, a sensitive read
+and a write outside the allowed area all stand above any rule. An ordered
+allow, like an allowlist allow, never approves a write outside the allowed
+area or a memory write.
+
+A shell command is checked segment by segment on `&&`, `||`, `;`, `|` and
+newline outside single and double quotes (backslash escapes the next
+character outside single quotes). A deny in any segment refuses the whole
+command, an ask in any segment asks, and the command is allowed only when
+every segment matched an allow rule; otherwise the rules have no opinion
+and the rest of the policy decides. The split is textual, like the git
+guard: a separator hidden inside a substitution or a script is not seen.
+
+The `why` of a decision travels with it. `Policy.DecideWithReason` returns
+the deciding reason (`rule "deny write_file"`, `agent rule "ask shell(git *)"`,
+`git guard`, `mode default`, ...), a refusal to the model names the reason
+in parentheses, and the approval modal shows the deciding rule above its
+keys. `/permissions` opens a read-only modal with the current mode, the
+global rules numbered in order and the allow/deny entry counts of the
+allowlists; it is allowed while a request is running.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

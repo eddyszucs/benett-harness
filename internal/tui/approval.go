@@ -114,6 +114,12 @@ func (m *model) approvalBox(width int) []string {
 		content = append(content, m.theme.dim.Render(line))
 	}
 
+	// The deciding rule is shown where the decision lands: it is the
+	// answer to "why is this asking?".
+	if rule := strings.TrimSpace(stripControlSequences(call.Rule)); rule != "" {
+		content = append(content, m.theme.dim.Render("rule: "+rule))
+	}
+
 	if note := strings.TrimSpace(stripControlSequences(call.Note)); note != "" {
 		content = append(content, "")
 		content = append(content, m.theme.failure.Render(note))

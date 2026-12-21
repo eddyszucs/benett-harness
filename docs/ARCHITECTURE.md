@@ -98,6 +98,8 @@ benett-harness/
 │   │   ├── permission.go       # Mode, Decision, Manager
 │   │   ├── manager.go          # the policy, the decisions, the mode
 │   │   ├── allowlist.go        # read/write permissions.json
+│   │   ├── rules.go            # ordered allow/ask/deny rules, globs, per-agent rules
+│   │   ├── shellsplit.go       # split a shell command on its separators
 │   │   ├── scope.go            # what a rule may be scoped to, per tool
 │   │   ├── gitguard.go         # the git write guard
 │   │   └── errors.go
@@ -707,16 +709,30 @@ process cannot read the same files.
 
 ### Decision order
 
-1. A deny rule. A deny that cannot be evaluated refuses the call: a deny
-   that is silently dropped is worse than a deny that is too eager.
+1. A deny rule of the allowlists. A deny that cannot be evaluated refuses
+   the call: a deny that is silently dropped is worse than a deny that is
+   too eager.
 2. A write through a symbolic link or reparse point, or an unresolved write
    target. `Deny`.
 3. A sensitive read that the user has not allowed. `Deny`.
-4. Plan mode. Read-only, whatever the allowlist says, including git.
-5. The git write guard. `Prompt`, and nothing can pre-approve it.
-6. The session decisions: a refusal, then an approval.
-7. An allow rule.
-8. The mode default.
+4. A write outside the allowed area. `Deny`.
+5. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
+   including git.
+6. The git write guard. `Prompt`, and no rule can pre-approve it.
+7. A refusal of the session (a live human answer). `Deny`.
+8. The ordered rules of the active agent, last match wins. A matching rule
+   decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`.
+9. An approval of the session.
+10. The global ordered rules of the configuration, last match wins.
+11. An allow rule of the allowlists.
+12. The mode default.
+
+A per-agent rule is appended after the global rules, so it decides when it
+matches and the global rules decide when the agent has no opinion. A
+per-agent deny beats bypass mode, a session approval and an allowlist
+allow; a per-agent ask still asks after a session approval. A session
+refusal, plan mode, the git guard, a sensitive read and a write outside the
+allowed area all stand above every ordered rule.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -743,6 +759,45 @@ an approved plan leaves the plan mode, and the writes that follow it are
 allowed. The change survives the session — the harness cannot know when the
 plan is done — and the approval of one plan is not the approval of the
 next one, because the plan tool asks every time.
+
+### Ordered permission rules
+
+On top of the allowlists, every session carries an ordered list of
+`allow` / `ask` / `deny` rules in the DSL
+`<effect> <toolPattern> [(<scopePattern>)]`, last match wins:
+
+- `toolPattern` is a segment-aware glob over tool names: `*` alone matches
+  everything, `server/*` matches the tools of one MCP server.
+- A non-empty `scopePattern` is matched against the target candidates of
+  the call (the raw and resolved spellings of paths, the origin of a fetch,
+  the segment of a shell command). Path globs split on `/`: `**` matches
+  zero or more segments, `*`, `?` and character classes stay inside one
+  segment. A command scope pattern is a plain wildcard.
+- A path target outside the allowed area also has an `external:` candidate,
+  so `external:**` matches it and `external:` names the boundary.
+- A shell command is evaluated segment by segment after a quote-aware
+  textual split on `&&`, `||`, `;`, `|` and newline. Any deny refuses, any
+  ask asks, every segment must be allowed for the call to be allowed, and
+  the deciding rule is the earliest segment with the winning effect.
+- An ordered allow obeys the same guard as an allowlist allow: it never
+  approves a write outside the allowed area or a memory write.
+
+The global list is `permissions.rules` of the configuration (validated when
+the configuration is loaded; an entry may carry several `;`-separated
+rules; an untrusted project's rules are ignored with a warning). A subagent
+definition carries its own list in the `permissions` frontmatter field as a
+`;`-separated string, parsed at spawn. The loop passes the rules of the
+agent through the context (`permission.WithAgentRules`) so the `Manager`
+interface is unchanged.
+
+`Policy.DecideWithReason` returns the check that decided a call. Existing
+checks keep their labels ("allowlist deny", "git guard", "plan mode",
+"session approval", "mode default", ...); an ordered rule reports
+`rule "<raw>"` or `agent rule "<raw>"`. The agent loop uses the reason in
+the refusal message (`permission denied: write_file (agent rule "deny
+write_file")`) and in `ToolCall.Rule` so the approval modal shows the
+deciding rule. `/permissions` renders the mode, the global rules in order
+and the allowlist counts in a read-only modal.
 
 ### Allowlist format
 
@@ -1610,12 +1665,15 @@ that carries the definition — wins. Measured, not assumed: a live run with a
 project `AGENTS.md` that contradicts the definition is answered by the
 definition.
 
-**What the permission of the subagent is.** The same one as the parent: the
-same mode, the same allowlist, the same git guard, the same approval. The
-call of the `task` tool itself needs no approval of its own — it changes
-nothing, and every tool the subagent calls is decided on its own — but a
-write by the subagent asks exactly like a write by the parent asks. In an
-unattended run the write is refused.
+**What the permission of the subagent is.** The same policy as the parent:
+the same mode, the same allowlist, the same git guard, the same approval —
+amended by the ordered rules of the definition (`permissions:` in its
+frontmatter). The per-agent rules are appended after the global list, so a
+read-only researcher whose definition says `deny write_file` literally
+cannot write, even in bypass mode. The call of the `task` tool itself needs
+no approval of its own — it changes nothing, and every tool the subagent
+calls is decided on its own — but a write by the subagent asks exactly
+like a write by the parent asks. In an unattended run the write is refused.
 
 **What the depth limit is.** One: a subagent does not spawn another
 subagent. The child keeps a `task` tool that refuses, and the loop of the

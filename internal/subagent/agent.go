@@ -65,6 +65,14 @@ type Agent struct {
 	// written only through the memory tools of the agent's own file.
 	Memory string
 
+	// Permissions is the ordered permission rules of the subagent, in
+	// the compact string form of the permission DSL: rules separated by
+	// ";", each "<effect> <toolPattern>[(<scopePattern>)]". It is kept
+	// raw here and parsed when the subagent is spawned, so a malformed
+	// rule is reported then instead of being dropped at load time.
+	// Empty means the subagent has no rules of its own.
+	Permissions string
+
 	// Path is the file the subagent was read from.
 	Path string
 
@@ -131,6 +139,7 @@ func Parse(path string, data []byte) (Agent, error) {
 		DisallowedTools: frontmatter.List(fields["disallowed-tools"]),
 		Skills:          frontmatter.List(fields["skills"]),
 		Memory:          memory,
+		Permissions:     fields["permissions"],
 		Path:            path,
 		Body:            body,
 	}, nil

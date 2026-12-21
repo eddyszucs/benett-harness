@@ -447,9 +447,10 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 			}
 		},
-		Memory:       sess.MemoryState,
-		ToggleMemory: sess.ToggleMemory,
-		WipeMemory:   sess.WipeMemory,
+		Memory:          sess.MemoryState,
+		ToggleMemory:    sess.ToggleMemory,
+		WipeMemory:      sess.WipeMemory,
+		PermissionsInfo: sess.PermissionsInfo,
 	})
 }
 
@@ -1608,6 +1609,13 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 		return nil, err
 	}
 
+	// The configuration validated the rules when it was loaded; parsing
+	// them again here is how the policy gets the ordered list.
+	rules, err := permission.ParseOrderedRulesConfig(permissions.Rules)
+	if err != nil {
+		return nil, fmt.Errorf("parse permission rules: %w", err)
+	}
+
 	return permission.NewPolicy(permission.PolicyOptions{
 		Mode:           mode,
 		WorkDir:        paths.WorkDir,
@@ -1615,6 +1623,7 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 		SensitivePaths: defaultSensitivePaths(paths),
 		SensitiveAllow: canonicalPaths(permissions.SensitivePathsAllow),
 		Lists:          []permission.Allowlist{local, project, global},
+		Rules:          rules,
 		LocalPath:      paths.LocalAllowlistFile(),
 	}), nil
 }

@@ -107,6 +107,11 @@ type ToolCall struct {
 	// hook of a plugin puts its reason here, and the user decides with
 	// the reason in front of them. An empty note changes nothing.
 	Note string
+
+	// Rule is the deciding rule of the permission check, as the user
+	// reads it in the approval modal. The loop fills it before asking
+	// the approver; an empty rule changes nothing.
+	Rule string
 }
 
 // Manager decides tool calls.

@@ -53,6 +53,10 @@ type tab struct {
 	memoryFn       func() MemoryState
 	toggleMemoryFn func() (bool, error)
 	wipeMemoryFn   func() error
+	// permissionsFn reads the permission configuration of the tab for
+	// /permissions. It is read-only, so /permissions is allowed while
+	// the tab runs.
+	permissionsFn func() PermissionsInfo
 
 	loop  *agent.Loop
 	conv  *conversation
@@ -137,6 +141,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		memoryFn:       opts.Memory,
 		toggleMemoryFn: opts.ToggleMemory,
 		wipeMemoryFn:   opts.WipeMemory,
+		permissionsFn:  opts.PermissionsInfo,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -187,6 +192,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		memoryFn:       opened.Memory,
 		toggleMemoryFn: opened.ToggleMemory,
 		wipeMemoryFn:   opened.WipeMemory,
+		permissionsFn:  opened.PermissionsInfo,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,
