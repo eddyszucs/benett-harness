@@ -359,13 +359,26 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		return "", err
 	}
 
+	// Runtime reports of hooks and MCP servers belong in the conversation
+	// in the interactive session; raw stderr would land behind the
+	// alternate screen. Headless mode keeps them on stderr.
+	var notices *noticeRelay
+	if opts.Print == "" {
+		notices = newNoticeRelay()
+	}
+
 	// The session is closed once: a tab closed by the user releases it
 	// early so the picker can open it again, and the deferred close of
 	// this function then leaves it alone.
 	var closeOnce sync.Once
 	var closeErr error
 	closeSession := func(reason string) error {
-		closeOnce.Do(func() { closeErr = sess.Close(reason) })
+		closeOnce.Do(func() {
+			closeErr = sess.Close(reason)
+			if notices != nil {
+				notices.close()
+			}
+		})
 		return closeErr
 	}
 
@@ -446,21 +459,13 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	// Runtime reports of hooks and MCP servers belong in the conversation
 	// in the interactive session; raw stderr would land behind the
 	// alternate screen. Headless mode keeps them on stderr.
-	var runtimeNotices chan string
 	report := func(failure error) {
 		fmt.Fprintf(stderr, "benett: %v\n", failure)
 	}
-	if opts.Print == "" {
-		runtimeNotices = make(chan string, 16)
-		defer close(runtimeNotices)
-		report = func(failure error) {
-			select {
-			case runtimeNotices <- failure.Error():
-			default:
-				// A broken third party must not block on a full notice
-				// buffer; the startup warnings still carry the failure.
-			}
-		}
+	var runtimeNotices <-chan string
+	if notices != nil {
+		runtimeNotices = notices.channel()
+		report = notices.report
 	}
 
 	// A hook that fails while it runs is reported as it happens: the user
@@ -534,6 +539,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		ToggleMemory:    sess.ToggleMemory,
 		WipeMemory:      sess.WipeMemory,
 		PermissionsInfo: sess.PermissionsInfo,
+		HooksInfo:       sess.HooksInfo,
+		ApproveHook:     sess.ApproveHook,
+		HookNotify:      sess.HookNotify,
 	})
 }
 
@@ -804,6 +812,9 @@ type Session struct {
 	// the model.
 	Hooks *hooks.Executor
 
+	// hooksTrust is the trust store that pins the hooks of the project.
+	hooksTrust *hooks.TrustStore
+
 	// HookWarnings are the problems found while the hooks were read.
 	HookWarnings []error
 
@@ -919,6 +930,17 @@ func (s *Session) Close(reason string) error {
 		// session ends it: a child still running would call the provider
 		// and touch tools that are about to close.
 		s.Loop.CloseAgents()
+	}
+	if s.Hooks != nil {
+		// The SessionEnd hooks run while the servers and the tools of the
+		// session still exist: a handler may call an MCP server or read
+		// the working directory one last time.
+		s.Hooks.Fire(context.Background(), hooks.Request{
+			Event:     hooks.EventSessionEnd,
+			SessionID: s.SessionID,
+			WorkDir:   s.WorkDir,
+			Reason:    reason,
+		})
 	}
 	if s.Shell != nil {
 		errs = append(errs, s.Shell.Close())
@@ -1291,7 +1313,19 @@ func Build(opts Options) (result *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
+	hookTrust := hooks.NewTrustStore(paths.UserDir)
 	hookExecutor := hooks.NewExecutor(hookList, nil)
+	// A project hook runs only when its entry is approved in the trust
+	// store of the user: the project trust decides whether its hooks are
+	// loaded, and the hash pin decides whether the entry that is there now
+	// is the one the user reviewed.
+	hookExecutor.Trust = func(hook hooks.Hook) bool {
+		if hook.Source != hooks.SourceProject {
+			return true
+		}
+		return hookTrust.IsApproved(paths.WorkDir, hook.Hash())
+	}
+	hookExecutor.MCPFunc = mcpManager.CallTool
 
 	// The factories of the session are read before the loop is built: the
 	// model has to see the tools of an active playbook in the request, and
@@ -1372,6 +1406,10 @@ func Build(opts Options) (result *Session, err error) {
 		AutoReview:          autoReviewOptions(cfg.Permissions.AutoReview),
 	})
 
+	// The failures of asynchronous hooks are remarks of the session, and
+	// the loop is what shows them.
+	hookExecutor.AsyncNotice = loop.Notice
+
 	// The task tool is registered after the loop is built, because the
 	// loop is what runs the subagents. The registry is the same one the
 	// loop holds, so the tool is in the list the model sees.
@@ -1433,6 +1471,7 @@ func Build(opts Options) (result *Session, err error) {
 		Subagents:       agentRegistry,
 		Plugins:         pluginSet,
 		Hooks:           hookExecutor,
+		hooksTrust:      hookTrust,
 		HookWarnings:    hookWarnings,
 		MCP:             mcpManager,
 		MCPWarnings:     mcpWarnings,

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/limit"
@@ -37,6 +38,25 @@ type Executor struct {
 	timeout  time.Duration
 	report   func(error)
 	warnings []error
+
+	// MCPFunc calls an MCP tool named "server/tool" for an MCP hook
+	// handler. When it is nil an MCP handler is an error outcome.
+	MCPFunc func(ctx context.Context, serverTool string, args map[string]any) (text string, isError bool, err error)
+
+	// Trust reports whether a project hook is approved to run. When it is
+	// nil the pinning of project hooks is disabled, which is for tests
+	// and embedders only: the composition root always supplies one.
+	Trust func(hook Hook) bool
+
+	// AsyncNotice receives the failures of asynchronous hooks. When it
+	// is nil the report function receives them.
+	AsyncNotice func(text string)
+
+	// skippedMu guards skipped, the project hooks whose skip was already
+	// reported, so a missing approval is reported once and not on every
+	// fire.
+	skippedMu sync.Mutex
+	skipped   map[string]bool
 }
 
 // compiled is a hook with its matcher compiled.
@@ -100,28 +120,107 @@ func (e *Executor) Hooks() []Hook {
 // The hooks of PreToolUse run for the tool of the request. The hooks of the
 // other events run for every call, because they are not about a call.
 //
-// A hook that refuses a call it may not refuse is reported: the user has to
-// know that a third party asked for something.
+// A project hook that has not been approved by its hash is skipped, and the
+// skip is reported once. A hook that refuses a call it may not refuse is
+// reported: the user has to know that a third party asked for something.
+//
+// A hook marked async on an event that cannot block is started on a
+// goroutine and produces no outcome: its result is not waited for. On an
+// event that can block the async flag is ignored and the hook runs
+// synchronously, because a decision cannot be taken after the fact.
 func (e *Executor) Fire(ctx context.Context, req Request) []Outcome {
 	var outcomes []Outcome
 	for _, entry := range e.hooks {
 		if entry.hook.Event != req.Event {
 			continue
 		}
-		if req.ToolName != "" && !matchTool(entry.matcher, req.ToolName) {
+		if !e.matches(entry.matcher, req) {
+			continue
+		}
+		if e.Trust != nil && entry.hook.Source == SourceProject && !e.Trust(entry.hook) {
+			e.reportSkipped(entry.hook)
+			continue
+		}
+		if entry.hook.Async && !BlockingCapable(req.Event) {
+			hook := entry.hook
+			request := req
+			// The hook outlives the moment that fired it: a
+			// notification must not be killed because the turn it
+			// belongs to ended.
+			hookCtx := context.WithoutCancel(ctx)
+			go e.runAsync(hookCtx, hook, request)
 			continue
 		}
 		outcome := e.run(ctx, entry.hook, req)
 		outcomes = append(outcomes, outcome)
-		if outcome.Refused() && req.Event != EventPreToolUse {
+		if outcome.Refused() && !BlockingCapable(req.Event) {
 			e.reportf(fmt.Errorf("%s: %w", entry.hook.Describe(), outcome.Failure()))
 		}
 	}
 	return outcomes
 }
 
+// matches reports whether a hook runs for the request.
+//
+// The matcher is matched against the tool name for the tool events and
+// against the agent name for the subagent events. On the events that name
+// neither there is nothing to match, and every hook runs.
+func (e *Executor) matches(matcher *regexp.Regexp, req Request) bool {
+	target := req.ToolName
+	if req.Event == EventSubagentStart || req.Event == EventSubagentStop {
+		target = req.AgentName
+	}
+	if target == "" {
+		return true
+	}
+	return matchTool(matcher, target)
+}
+
+// reportSkipped reports a project hook that is not approved, once.
+func (e *Executor) reportSkipped(hook Hook) {
+	key := hook.Hash()
+	if key == "" {
+		key = string(hook.Event) + "\x00" + hook.Command + hook.MCP
+	}
+
+	e.skippedMu.Lock()
+	if e.skipped == nil {
+		e.skipped = map[string]bool{}
+	}
+	seen := e.skipped[key]
+	e.skipped[key] = true
+	e.skippedMu.Unlock()
+
+	if seen {
+		return
+	}
+	e.reportf(fmt.Errorf("project hook skipped until approved: use /hooks to review and approve the %s hook of the project", hook.Event))
+}
+
+// runAsync runs one asynchronous hook and reports its failure.
+func (e *Executor) runAsync(ctx context.Context, hook Hook, req Request) {
+	outcome := e.run(ctx, hook, req)
+	if !outcome.Refused() {
+		return
+	}
+	text := fmt.Sprintf("%s: %v", hook.Describe(), outcome.Failure())
+	if e.AsyncNotice != nil {
+		e.AsyncNotice(text)
+		return
+	}
+	e.reportf(fmt.Errorf("%s", text))
+}
+
 // run executes one hook and returns what it produced.
 func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
+	if hook.MCP != "" {
+		payloadMap, err := requestMap(req, hook)
+		if err != nil {
+			return Outcome{Hook: hook, ExitCode: -1, Err: err}
+		}
+		return e.runMCP(ctx, hook, req, payloadMap)
+	}
+
 	payload, err := json.Marshal(newRequestPayload(req, hook))
 	if err != nil {
 		return Outcome{Hook: hook, ExitCode: -1, Err: fmt.Errorf("encode the payload of the %s hook: %w", hook.Event, err)}
@@ -144,6 +243,7 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 		"CLAUDE_PROJECT_DIR="+req.WorkDir,
 		"BENNETT_SESSION_ID="+req.SessionID,
 		"BENNETT_EVENT="+string(hook.Event),
+		"BENNETT_HOOK_EVENT="+string(hook.Event),
 		"BENNETT_TOOL_NAME="+req.ToolName,
 	)
 	cmd.Stdin = strings.NewReader(string(payload))
@@ -301,6 +401,39 @@ func (e *Executor) reportf(err error) {
 	e.report(err)
 }
 
+// runMCP calls an MCP tool as a hook handler.
+//
+// The arguments of the call are the payload the hook would read on its
+// standard input, as a map. A result the server marks as an error is an exit
+// status of 1, so a refusal by a hook of the user or of the project blocks
+// exactly as a non-zero shell exit does; a failure to reach the tool is an
+// error outcome, which refuses too.
+func (e *Executor) runMCP(ctx context.Context, hook Hook, req Request, payload map[string]any) Outcome {
+	if e.MCPFunc == nil {
+		return Outcome{Hook: hook, ExitCode: -1, Err: fmt.Errorf("no MCP client for the %s hook of %s", hook.Event, hook.Describe())}
+	}
+
+	timeout := hook.Timeout
+	if timeout <= 0 {
+		timeout = e.timeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	text, isError, err := e.MCPFunc(callCtx, hook.MCP, payload)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return Outcome{Hook: hook, ExitCode: -1, Output: capOutput(text), TimedOut: true}
+		}
+		return Outcome{Hook: hook, ExitCode: -1, Output: capOutput(text), Err: err}
+	}
+	output := capOutput(text)
+	if isError {
+		return Outcome{Hook: hook, ExitCode: 1, Output: output}
+	}
+	return Outcome{Hook: hook, ExitCode: 0, Output: output}
+}
+
 // Failure renders the reason of a refusal in a sentence a model reads.
 func (o Outcome) Failure() error {
 	switch {
@@ -322,6 +455,14 @@ type requestPayload struct {
 	ToolOutput string         `json:"tool_response,omitempty"`
 	ProjectDir string         `json:"project_dir"`
 	Plugin     string         `json:"plugin,omitempty"`
+	Prompt     string         `json:"prompt,omitempty"`
+	AgentName  string         `json:"agent_name,omitempty"`
+	Brief      string         `json:"brief,omitempty"`
+	Category   string         `json:"category,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Trigger    string         `json:"trigger,omitempty"`
+	Kind       string         `json:"kind,omitempty"`
+	Result     string         `json:"result,omitempty"`
 }
 
 // newRequestPayload turns the request of a hook into what it reads.
@@ -337,7 +478,29 @@ func newRequestPayload(req Request, hook Hook) requestPayload {
 		ToolOutput: req.ToolOutput,
 		ProjectDir: req.WorkDir,
 		Plugin:     hook.Plugin,
+		Prompt:     req.Prompt,
+		AgentName:  req.AgentName,
+		Brief:      req.Brief,
+		Category:   req.Category,
+		Reason:     req.Reason,
+		Trigger:    req.Trigger,
+		Kind:       req.Kind,
+		Result:     req.Result,
 	}
+}
+
+// requestMap returns the payload of a hook as a map, for a handler that
+// sends it as the arguments of an MCP tool.
+func requestMap(req Request, hook Hook) (map[string]any, error) {
+	data, err := json.Marshal(newRequestPayload(req, hook))
+	if err != nil {
+		return nil, fmt.Errorf("encode the payload of the %s hook: %w", hook.Event, err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode the payload of the %s hook: %w", hook.Event, err)
+	}
+	return out, nil
 }
 
 // exitCode reads the status the command exited with.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/prompt"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -75,6 +76,21 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		return nil
 	}
 
+	// The PreCompact hooks may skip this compaction: a refusal of the
+	// user or of the project leaves the conversation uncompacted for now
+	// and the run goes on. A plugin may not refuse it.
+	pre := l.fireRequest(ctx, hooks.Request{Event: hooks.EventPreCompact, Trigger: "auto"})
+	if refusal := blockRefusal(pre); refusal != nil {
+		l.notice(fmt.Sprintf("compaction was skipped: the PreCompact hook of %s refused it: %s",
+			refusal.Hook.Describe(), reason(*refusal)))
+		return nil
+	}
+	if plugin := pluginOutcome(pre); plugin != nil {
+		l.notice(fmt.Sprintf(
+			"the PreCompact hook of the plugin %q refused compaction, but a plugin may not refuse it: %s",
+			plugin.Hook.Plugin, reason(*plugin)))
+	}
+
 	summary, usage, err := l.summarize(ctx, l.messages[:split], model)
 	if err != nil {
 		return err
@@ -120,6 +136,11 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 	if l.factories != nil && !l.delegated {
 		l.factories.MarkCompacted()
 	}
+
+	// The PostCompact hooks hear that the conversation was summarized.
+	// The event is informational: its failures are reported and never
+	// fail the run.
+	l.fireRequest(ctx, hooks.Request{Event: hooks.EventPostCompact, Trigger: "auto"})
 
 	return nil
 }

@@ -4,11 +4,16 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
+
+// hookContextMaxBytes caps the output of a hook that is appended to the
+// system prompt of a turn.
+const hookContextMaxBytes = 8 * 1024
 
 // NoticeSink is a sink that can show a remark of the session itself.
 //
@@ -46,23 +51,112 @@ func (l *Loop) StartSession(ctx context.Context) {
 	l.fire(ctx, hooks.EventSessionStart, provider.Content{}, "")
 }
 
+// Notice shows a remark of the session to its sink.
+//
+// The composition root uses it for remarks that start outside a loop, such
+// as the failure of an asynchronous hook.
+func (l *Loop) Notice(text string) {
+	l.notice(text)
+}
+
 // fire runs the hooks of an event and returns their refusals.
 //
 // A session without hooks runs no command: the executor is nil and the call
 // does nothing.
 func (l *Loop) fire(ctx context.Context, event hooks.Event, call provider.Content, output string) []hooks.Outcome {
-	if l.hooks == nil {
-		return nil
-	}
-
-	return l.hooks.Fire(ctx, hooks.Request{
+	return l.fireRequest(ctx, hooks.Request{
 		Event:      event,
 		ToolName:   call.Name,
 		ToolInput:  call.Input,
 		ToolOutput: output,
-		SessionID:  l.sessionID,
-		WorkDir:    l.workDir,
 	})
+}
+
+// fireRequest runs the hooks of an event with the identity of the session.
+func (l *Loop) fireRequest(ctx context.Context, req hooks.Request) []hooks.Outcome {
+	if l.hooks == nil {
+		return nil
+	}
+	req.SessionID = l.sessionID
+	req.WorkDir = l.workDir
+	return l.hooks.Fire(ctx, req)
+}
+
+// hookSourceLabel names the origin of a hook for the context block a hook
+// writes.
+func hookSourceLabel(hook hooks.Hook) string {
+	switch hook.Source {
+	case hooks.SourcePlugin:
+		if hook.Plugin != "" {
+			return fmt.Sprintf("plugin %q", hook.Plugin)
+		}
+		return "plugin"
+	case hooks.SourceProject:
+		return "project"
+	default:
+		return "user"
+	}
+}
+
+// hookContextText renders the stdout of a hook as a system block labeled by
+// the event and the source that wrote it.
+//
+// The text is capped: a hook that writes a book does not get to fill the
+// window of the model.
+func hookContextText(event hooks.Event, hook hooks.Hook, output string) string {
+	text := strings.TrimSpace(output)
+	if text == "" {
+		return ""
+	}
+	if len(text) > hookContextMaxBytes {
+		cut := hookContextMaxBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut] + "\n[truncated]"
+	}
+	return fmt.Sprintf("hook context (%s, %s):\n%s", event, hookSourceLabel(hook), text)
+}
+
+// capUTF8 cuts a text to a number of bytes without splitting a rune and
+// announces the cut.
+func capUTF8(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "\n[truncated]"
+}
+
+// todoTaskEvents classifies the changes a todo call reported.
+//
+// The todo tool replaces the whole list and answers with one line per
+// change: "added: <content>" for a new item and "moved: <content> (<from>
+// → <to>)" for a status change. A task was created when the answer added
+// one, and completed when it moved one to completed. A call that changed
+// nothing produces neither event.
+func todoTaskEvents(output string) []hooks.Event {
+	var created, completed bool
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "added: ") {
+			created = true
+		}
+		if strings.HasPrefix(line, "moved: ") && strings.HasSuffix(line, "→ completed)") {
+			completed = true
+		}
+	}
+	events := make([]hooks.Event, 0, 2)
+	if created {
+		events = append(events, hooks.EventTaskCreated)
+	}
+	if completed {
+		events = append(events, hooks.EventTaskCompleted)
+	}
+	return events
 }
 
 // blockRefusal returns the refusal that stops the call.

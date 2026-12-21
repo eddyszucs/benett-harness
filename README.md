@@ -67,12 +67,15 @@ What works today:
   mounted under the namespace `plugin/<name>`, and the harness installs
   nothing: a plugin is a directory somebody copies in. The decisions are in
   `docs/ARCHITECTURE.md` §9.
-- Hooks: shell commands in `.benett/hooks/hooks.json` and
-  `~/.benett/hooks/hooks.json`, around `SessionStart`, `PreToolUse`,
-  `PostToolUse`, `PostToolUseFailure` and `Stop`. A hook of the user or of the
-  project may refuse a call; a hook of a plugin may only ask, because a
-  third party does not take the decision away from the user. The decisions
-  are in `docs/ARCHITECTURE.md` §10.
+- Hooks: commands or MCP tool calls in `.benett/hooks/hooks.json` and
+  `~/.benett/hooks/hooks.json`, at sixteen moments of the session — from
+  `SessionStart` and `UserPromptSubmit` through tool calls, subagents,
+  compaction, permissions, notifications and `SessionEnd`. A hook of the
+  user or of the project may refuse where the moment allows it; a hook of
+  a plugin never refuses, because a third party does not take the decision
+  away from the user. Project hooks are hash-pinned: a project hook runs
+  only after its entry is reviewed and approved with `/hooks`. The
+  decisions are in `docs/ARCHITECTURE.md` §10.
 - The web: `web_fetch` reads a page and returns its readable text, and
   `web_search` searches the web — with the search of the provider when the
   provider has one, and with the search of the harness otherwise. The
@@ -128,7 +131,7 @@ session/UI correctness.
 | **Parallel agents** | `agent_spawn`, `agent_steer`, `agent_wait`, `agent_close` and `agent_list` run several subagents at once; `/agents` groups them by state (working, needs input, done, failed) to peek, steer and close; `/agent <name> <brief>` and `--agent <name> --print <brief>` dispatch one from the prompt or the command line |
 | **Worktrees** | `--worktree` runs a session in a fresh git worktree on a branch of its own, with fenced edits, include-copied untracked files, create/remove hooks and automatic cleanup (git-only) |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
-| **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
+| **Hooks** | Shell commands or MCP calls at sixteen lifecycle events (prompt, tools, subagents, compaction, permissions, notifications, session end), async where the moment allows, hash-pinned project hooks approved with `/hooks` |
 | **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool` |
 | **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
@@ -917,6 +920,120 @@ to retry it runs without a second question:
 The project `auto_review` block is ignored with a warning while the project
 is not trusted, like the project rules: approving calls without the user is
 power-expanding, so a repository may not switch it on.
+
+### Lifecycle hooks
+
+Hooks live in `~/.benett/hooks/hooks.json` (user),
+`<project>/.benett/hooks/hooks.json` (project) and
+`<plugin>/hooks/hooks.json` (plugin). A hook is a shell command or a call to
+an already-connected MCP server, attached to an event of the session:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "command": "$CLAUDE_PROJECT_DIR/scripts/frisk.sh" }
+    ],
+    "PermissionRequest": [
+      { "matcher": "shell", "mcp": "security/decide" }
+    ],
+    "Notification": [
+      { "command": "notify-send benett needs you", "async": true }
+    ]
+  }
+}
+```
+
+| Event | Fires when | Blocking |
+|---|---|---|
+| `SessionStart` | session begins, before the first request | no |
+| `UserPromptSubmit` | a user prompt is submitted, before the model sees it; not for `/btw`, command-only `/factory` answers or delegated children | yes: non-zero exit refuses the prompt; exit 0 stdout (trimmed, 8 KiB cap) is appended to the turn's system blocks as labelled hook context |
+| `PreToolUse` | before a tool runs; matcher = tool name | yes: non-zero exit refuses the call |
+| `PostToolUse` | after a tool succeeds; matcher = tool name | no |
+| `PostToolUseFailure` | after a tool fails; matcher = tool name | no |
+| `Stop` | the agent answered and waits | no |
+| `SessionEnd` | the session closes; payload carries `reason` | no |
+| `Notification` | an approval is about to be asked (`kind: "approval"`), the plan modal opens (`kind: "plan"`), or a background tab's run finishes (`kind: "background-finished"`) | no |
+| `SubagentStart` | before a subagent runs (foreground `task` or background `agent_spawn`); matcher = agent name | yes: non-zero exit aborts the spawn |
+| `SubagentStop` | after a subagent returned or failed; payload carries `result` | no |
+| `PreCompact` | before a compaction summarizes the conversation; payload `trigger: "auto"` | yes: non-zero exit skips this compaction; the run continues uncompacted |
+| `PostCompact` | after a compaction succeeded; payload `trigger: "auto"` | no |
+| `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard) |
+| `PermissionDenied` | the permission layer denied a call; payload carries `tool_name` and `reason` | no |
+| `TaskCreated` | a `todo` call added an item; payload carries the raw `tool_input` and `tool_response` | no |
+| `TaskCompleted` | a `todo` call moved an item to `completed` | no |
+
+**What a hook reads.** The request reaches a shell hook on standard input as
+JSON and an MCP hook as the arguments object. Beyond the common fields
+(`session_id`, `event`, `project_dir`, `plugin` for a plugin hook) and the
+tool fields (`tool_name`, `tool_input`, `tool_response`), the events carry
+the fields they are about: `prompt` (UserPromptSubmit), `agent_name` and
+`brief` (SubagentStart/Stop), `result` (SubagentStop), `trigger`
+(PreCompact/PostCompact), `kind` (Notification), `reason` and `category`
+(PermissionRequest/PermissionDenied), `reason` (SessionEnd). The environment
+carries `CLAUDE_PROJECT_DIR`, `BENNETT_SESSION_ID`, `BENNETT_EVENT`,
+`BENNETT_HOOK_EVENT` and `BENNETT_TOOL_NAME`, filtered the same way as for
+any hook: credential-shaped variables are dropped. The default timeout is
+30 seconds (`timeout` in seconds, capped at ten minutes).
+
+**MCP handlers.** An entry may name an MCP tool instead of a command with
+`"mcp": "server/tool"`; the arguments are the request payload as an object.
+A result the server marks as an error is exit status 1, so it refuses on a
+blocking event exactly as a non-zero shell exit does. A server that is not
+configured, is not running or does not expose the tool is an error outcome,
+which refuses a blocking event (a check that could not happen is not a check
+that passed) and is reported on a non-blocking one. Setting both `command`
+and `mcp` is a load warning and the entry is skipped.
+
+**Asynchronous hooks.** `"async": true` runs a hook on a goroutine on the
+non-blocking events; the moment returns immediately and a failure of the
+hook is shown as a notice. On the blocking-capable events (`PreToolUse`,
+`UserPromptSubmit`, `SubagentStart`, `PreCompact`, `PermissionRequest`) the
+flag is ignored and the hook runs synchronously, because a decision cannot
+be taken after the fact.
+
+**Who may refuse.** A hook of the user and a hook of the project may refuse
+where the moment is blocking-capable. A hook of a plugin is a third party
+and may never take a decision away from the user:
+
+- `PreToolUse`: a plugin's refusal does not stop the call; the call becomes
+  one the user has to approve, with the plugin's reason in the modal. An
+  unattended session refuses it; bypass mode runs it and notes the request.
+- `UserPromptSubmit`, `SubagentStart`, `PreCompact`: a plugin's refusal is a
+  notice and the prompt, spawn or compaction proceeds; on `UserPromptSubmit`
+  exit-0 stdout is still appended as plugin-labelled context.
+- `PermissionRequest`: a plugin's JSON decision is ignored entirely; the
+  human decides. A user or project hook's `approve` allows the call (`hook
+  approved (PermissionRequest)`), its `deny` refuses it with its reason; an
+  unparseable output is ignored. A hook approve never overrides the
+  git-write guard: a git write still always prompts a human.
+- Non-blocking events: exit codes never affect the flow; a failure is
+  reported as a notice at most.
+
+**Hash-pinned project hooks.** A project hook is code the user did not
+write, so the project trust decides whether the hooks are read at all, and a
+SHA-256 pin over the canonical entry (event, matcher, command or `mcp`,
+timeout and `async`) decides whether the entry that is there now is the one
+the user reviewed. Approvals live under `~/.benett/hooks/trust.json`:
+
+```json
+{
+  "version": 1,
+  "projects": {
+    "<canonical project directory>": ["<sha256 of the hook entry>"]
+  }
+}
+```
+
+A project hook whose hash is not in the store for that project is skipped,
+with a one-time notice that points at `/hooks`. `/hooks` opens a modal that
+lists every loaded hook with its event, source, matcher, handler and status
+(`active`, `skipped-unapproved` or `changed`); `a` approves the selected
+project hook, writes the trust store atomically (`0600` in a `0755`
+directory) and takes effect for the next fire. Editing the hook changes its
+hash, so it is skipped again until approved again. A hook of the user or of
+a plugin is not hash-pinned. A missing or malformed trust store approves
+nothing.
 
 ### Session tabs
 

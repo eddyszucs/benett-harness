@@ -40,9 +40,10 @@ type Manager struct {
 
 // session is one server that came up.
 type session struct {
-	server Server
-	client *Client
-	tools  []tools.Tool
+	server    Server
+	client    *Client
+	tools     []tools.Tool
+	toolNames map[string]bool
 }
 
 // NewManager returns a manager for the servers of a session.
@@ -181,7 +182,9 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 	}
 
 	exposed := make([]tools.Tool, 0, len(list))
+	toolNames := make(map[string]bool, len(list))
 	for _, def := range list {
+		toolNames[def.Name] = true
 		exposed = append(exposed, &tool{
 			server:      server.Name,
 			def:         def,
@@ -191,7 +194,41 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 		})
 	}
 
-	return startOutcome{session: &session{server: server, client: client, tools: exposed}}
+	return startOutcome{session: &session{server: server, client: client, tools: exposed, toolNames: toolNames}}
+}
+
+// CallTool calls a tool of a server by its "server/tool" name.
+//
+// It starts the servers when they are not started yet, the way the loop
+// prepares the tools before a request. The bool says that the server
+// reported the tool result as an error; an error says that the call could
+// not be made.
+func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+	serverName, toolName, ok := strings.Cut(name, "/")
+	if !ok || serverName == "" || toolName == "" {
+		return "", false, fmt.Errorf("the MCP tool %q is not named server/tool", name)
+	}
+	if err := m.Start(ctx); err != nil {
+		return "", false, err
+	}
+
+	m.mu.Lock()
+	var target *session
+	for _, s := range m.sessions {
+		if s.server.Name == serverName {
+			target = s
+			break
+		}
+	}
+	m.mu.Unlock()
+
+	if target == nil {
+		return "", false, fmt.Errorf("the MCP server %q is not running", serverName)
+	}
+	if !target.toolNames[toolName] {
+		return "", false, fmt.Errorf("the MCP server %q has no tool %q", serverName, toolName)
+	}
+	return target.client.callTool(ctx, toolName, args)
 }
 
 // failure returns the error of a server that did not come up.

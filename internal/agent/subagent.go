@@ -123,6 +123,10 @@ type SubagentRunner struct {
 	// reason the approver is.
 	sink func() SubagentSink
 
+	// notice shows a remark of the session to the user. It is a method
+	// value of the loop, so it follows the sink the interface installs.
+	notice func(string)
+
 	// usage receives the token accounting of a subagent. The spend of a
 	// child is part of the spend of the session.
 	usage func(provider.Usage)
@@ -170,6 +174,66 @@ type SubagentRunner struct {
 	sessionCancel context.CancelFunc
 }
 
+// fireRequest runs the hooks of a subagent event with the identity of the
+// session.
+func (r *SubagentRunner) fireRequest(ctx context.Context, req hooks.Request) []hooks.Outcome {
+	if r.hooks == nil {
+		return nil
+	}
+	req.SessionID = r.sessionID
+	if req.WorkDir == "" {
+		req.WorkDir = r.workDir
+	}
+	return r.hooks.Fire(ctx, req)
+}
+
+// notify shows a remark of the session to the user.
+func (r *SubagentRunner) notify(text string) {
+	if r.notice != nil {
+		r.notice(text)
+	}
+}
+
+// checkSubagentStart runs the SubagentStart hooks of a spawn.
+//
+// A refusal of the user or of the project aborts the spawn with the reason
+// of the hook in the error; a plugin may not refuse a spawn, and its refusal
+// is a notice.
+func (r *SubagentRunner) checkSubagentStart(ctx context.Context, def subagent.Agent, brief string) error {
+	outcomes := r.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventSubagentStart,
+		AgentName: def.Name,
+		Brief:     brief,
+	})
+	if refusal := blockRefusal(outcomes); refusal != nil {
+		return fmt.Errorf("the agent %q was not started: the SubagentStart hook of %s refused the spawn: %s",
+			def.Name, refusal.Hook.Describe(), reason(*refusal))
+	}
+	if plugin := pluginOutcome(outcomes); plugin != nil {
+		r.notify(fmt.Sprintf(
+			"the SubagentStart hook of the plugin %q refused the agent %q, but a plugin may not refuse a spawn: %s",
+			plugin.Hook.Plugin, def.Name, reason(*plugin)))
+	}
+	return nil
+}
+
+// fireSubagentStop runs the SubagentStop hooks when a subagent finished.
+//
+// The event is informational: the result or the error is handed over capped,
+// and the exit status of the hook changes nothing about the outcome.
+func (r *SubagentRunner) fireSubagentStop(ctx context.Context, def subagent.Agent, brief, result string, runErr error) {
+	text := result
+	if runErr != nil {
+		text = runErr.Error()
+	}
+	r.fireRequest(context.WithoutCancel(ctx), hooks.Request{
+		Event:     hooks.EventSubagentStop,
+		AgentName: def.Name,
+		Brief:     brief,
+		Result:    capUTF8(text, hookContextMaxBytes),
+	})
+}
+
 // Spawn runs a subagent and returns its final result.
 //
 // The brief is the only thing the child knows about the request: the
@@ -192,6 +256,10 @@ func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string,
 		return "", err
 	}
 
+	if err := r.checkSubagentStart(ctx, def, brief); err != nil {
+		return "", err
+	}
+
 	sink := r.sink()
 	if sink != nil {
 		sink.SubagentStarted(def.Name)
@@ -199,12 +267,14 @@ func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string,
 
 	result, usage, err := r.run(ctx, def, model, window, brief)
 	if err != nil {
+		r.fireSubagentStop(ctx, def, brief, "", err)
 		if sink != nil {
 			sink.SubagentFailed(def.Name, err)
 		}
 		return "", err
 	}
 
+	r.fireSubagentStop(ctx, def, brief, result, nil)
 	if sink != nil {
 		sink.SubagentFinished(def.Name, usage)
 	}
@@ -856,6 +926,10 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		return "", err
 	}
 
+	if err := r.checkSubagentStart(ctx, def, brief); err != nil {
+		return "", err
+	}
+
 	runCtx, cancel := context.WithCancel(r.baseContext(ctx))
 
 	h := &agentHandle{
@@ -901,6 +975,7 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		if r.usage != nil {
 			r.usage(usage)
 		}
+		r.fireSubagentStop(runCtx, def, brief, result, finalErr)
 		h.complete(result, finalErr)
 		if parent := r.sink(); parent != nil {
 			if finalErr != nil {

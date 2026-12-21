@@ -216,6 +216,20 @@ type Options struct {
 	// It may be nil, and then /permissions says it is not available.
 	PermissionsInfo func() PermissionsInfo
 
+	// HooksInfo returns the loaded hooks of the session for /hooks.
+	//
+	// It may be nil, and then /hooks says it is not available.
+	HooksInfo func() []HookInfo
+
+	// ApproveHook approves a project hook by its index in the loaded
+	// hooks, so the executor stops skipping it. It may be nil.
+	ApproveHook func(index int) error
+
+	// HookNotify reports an interface-side moment to the hooks of the
+	// session: "plan" when the plan modal opens and
+	// "background-finished" when a background tab's run finishes.
+	HookNotify func(kind string)
+
 	// Agents returns the background agents of the session for the
 	// /agents dashboard. It is polled while the dashboard is open.
 	//
@@ -335,6 +349,16 @@ type OpenedSession struct {
 	// PermissionsInfo returns the permission configuration of the
 	// session for the /permissions modal.
 	PermissionsInfo func() PermissionsInfo
+
+	// HooksInfo returns the loaded hooks of the session for /hooks.
+	HooksInfo func() []HookInfo
+
+	// ApproveHook approves a project hook by its loaded index.
+	ApproveHook func(index int) error
+
+	// HookNotify reports an interface-side moment to the hooks of the
+	// session.
+	HookNotify func(kind string)
 
 	// Agents returns the background agents of the session for /agents.
 	Agents func() []AgentView
@@ -674,6 +698,9 @@ type model struct {
 	// with /permissions.
 	permissions *permissionsState
 
+	// hooks is the modal of the hooks opened with /hooks.
+	hooks *hooksState
+
 	// agents is the modal of the background agent dashboard opened with
 	// /agents.
 	agents *agentsState
@@ -935,6 +962,9 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 		t.conv.addError(msg.err)
 		if t != m.tab {
 			t.unread = true
+			if t.hookNotifyFn != nil {
+				t.hookNotifyFn("background-finished")
+			}
 		}
 
 	case compactedMsg:
@@ -951,6 +981,9 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 		t.needsInput = false
 		if t != m.tab {
 			t.unread = true
+			if t.hookNotifyFn != nil {
+				t.hookNotifyFn("background-finished")
+			}
 		}
 
 	case subagentStartedMsg:
@@ -1037,6 +1070,9 @@ func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) {
 	if t != m.tab {
 		t.needsInput = true
 	}
+	if t.hookNotifyFn != nil {
+		t.hookNotifyFn("plan")
+	}
 }
 
 // refuseStaleRequest answers a request that arrived for a tab that was
@@ -1119,6 +1155,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// The permissions modal owns the keyboard while it is open.
 	if m.permissions != nil {
 		return m.handlePermissionsKey(msg)
+	}
+
+	// The hooks modal owns the keyboard while it is open.
+	if m.hooks != nil {
+		return m.handleHooksKey(msg)
 	}
 
 	// The agent dashboard owns the keyboard while it is open.
@@ -1314,6 +1355,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parsePermissionsCommand(text) {
 		return m.openPermissions()
 	}
+	// /hooks opens the modal of the hooks of the session: it lists the
+	// hooks and approves the project hooks that are still skipped.
+	if parseHooksCommand(text) {
+		return m.openHooks()
+	}
 	// A /agents prompt opens the background agent dashboard and never
 	// becomes a turn either.
 	if parseAgentsCommand(text) {
@@ -1494,6 +1540,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.memoryBox(width))
 	case m.permissions != nil:
 		lines = overlay(lines, m.permissionsBox(width))
+	case m.hooks != nil:
+		lines = overlay(lines, m.hooksBox(width))
 	case m.agents != nil:
 		lines = overlay(lines, m.agentsBox(width))
 	case m.help:
@@ -1525,7 +1573,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "approve-last", "agents", "agent"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "hooks", "approve-last", "agents", "agent"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1535,7 +1583,7 @@ func (m *model) skillHint(width int) []string {
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
 			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
-			skill.Name == "permissions" || skill.Name == "approve-last" ||
+			skill.Name == "permissions" || skill.Name == "hooks" || skill.Name == "approve-last" ||
 			skill.Name == "agents" || skill.Name == "agent" {
 			continue
 		}
@@ -1754,6 +1802,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/permissions")+"  "+
 			m.theme.dim.Render("show the permission mode, the ordered rules, the allowlist counts and the auto-review policy"))
+	content = append(content,
+		m.theme.accent.Render("/hooks")+"  "+
+			m.theme.dim.Render("list the hooks, review the project hooks that are skipped and approve one with [a]"))
 	content = append(content,
 		m.theme.accent.Render("/approve-last")+"  "+
 			m.theme.dim.Render("override the last auto-review denial for this session, then ask benett to retry it"))

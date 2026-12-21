@@ -59,6 +59,13 @@ type tab struct {
 	// /permissions. It is read-only, so /permissions is allowed while
 	// the tab runs.
 	permissionsFn func() PermissionsInfo
+	// hooksInfoFn lists the hooks of the tab for /hooks and approveHookFn
+	// approves a project hook by its loaded index.
+	hooksInfoFn   func() []HookInfo
+	approveHookFn func(index int) error
+	// hookNotifyFn reports an interface-side moment to the hooks of the
+	// tab: the plan modal and background-finished.
+	hookNotifyFn func(kind string)
 	// agentsFn reads the background agents of the tab for /agents, and
 	// steerAgentFn, closeAgentFn and spawnAgentFn reach them.
 	agentsFn     func() []AgentView
@@ -151,6 +158,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		toggleMemoryFn: opts.ToggleMemory,
 		wipeMemoryFn:   opts.WipeMemory,
 		permissionsFn:  opts.PermissionsInfo,
+		hooksInfoFn:    opts.HooksInfo,
+		approveHookFn:  opts.ApproveHook,
+		hookNotifyFn:   opts.HookNotify,
 		agentsFn:       opts.Agents,
 		steerAgentFn:   opts.SteerAgent,
 		closeAgentFn:   opts.CloseAgent,
@@ -207,6 +217,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		toggleMemoryFn: opened.ToggleMemory,
 		wipeMemoryFn:   opened.WipeMemory,
 		permissionsFn:  opened.PermissionsInfo,
+		hooksInfoFn:    opened.HooksInfo,
+		approveHookFn:  opened.ApproveHook,
+		hookNotifyFn:   opened.HookNotify,
 		agentsFn:       opened.Agents,
 		steerAgentFn:   opened.SteerAgent,
 		closeAgentFn:   opened.CloseAgent,

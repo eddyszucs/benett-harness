@@ -418,6 +418,7 @@ func New(opts Options) *Loop {
 		skills:           opts.Skills,
 		approver:         func() permission.Approver { return l.approver },
 		sink:             func() SubagentSink { return l.subagentSink() },
+		notice:           l.notice,
 		usage:            func(u provider.Usage) { l.addUsage(u) },
 		model:            opts.Model,
 		providerName:     opts.ProviderName,
@@ -711,6 +712,36 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		return commandResponse(answer), nil
 	}
 
+	// The prompt is about to reach the model. The UserPromptSubmit hooks
+	// run here, before the model sees anything: a refusal stops the run,
+	// and the output of a hook that passed is appended to the system
+	// blocks of this turn. A child and a command that only answered never
+	// reach this point.
+	var hookBlocks []provider.SystemBlock
+	if !l.delegated {
+		outcomes := l.fireRequest(ctx, hooks.Request{
+			Event:  hooks.EventUserPromptSubmit,
+			Prompt: prompt,
+		})
+		if refusal := blockRefusal(outcomes); refusal != nil {
+			return nil, fmt.Errorf("the UserPromptSubmit hook of %s refused the prompt: %s",
+				refusal.Hook.Describe(), reason(*refusal))
+		}
+		if plugin := pluginOutcome(outcomes); plugin != nil {
+			l.notice(fmt.Sprintf(
+				"the UserPromptSubmit hook of the plugin %q refused the prompt, but a plugin may not refuse a prompt: %s",
+				plugin.Hook.Plugin, reason(*plugin)))
+		}
+		for _, outcome := range outcomes {
+			if outcome.Refused() {
+				continue
+			}
+			if text := hookContextText(hooks.EventUserPromptSubmit, outcome.Hook, outcome.Output); text != "" {
+				hookBlocks = append(hookBlocks, provider.SystemBlock{Text: text})
+			}
+		}
+	}
+
 	// A session without skills has no commands: a message that starts
 	// with a slash is a request like any other. A subagent has no
 	// skills, so the brief of a subagent is never a command.
@@ -819,6 +850,9 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		// factories go last, and a factory that started in the middle
 		// of the turn has to reach the call that follows it.
 		systemBlocks := l.requestBlocks(skillBlock)
+		if len(hookBlocks) > 0 {
+			systemBlocks = append(systemBlocks, hookBlocks...)
+		}
 
 		req := provider.Request{
 			Model:        model,
@@ -1092,6 +1126,21 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 		l.observeToolResult(call, output, false)
 		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
+		// A call of the todo tool that changed the list is a task created
+		// or completed. The payload carries the raw input and output: the
+		// list replaces the whole list, so the exact shape is the input
+		// itself.
+		if hookCall.Name == "todo" {
+			for _, event := range todoTaskEvents(output) {
+				l.fireRequest(ctx, hooks.Request{
+					Event:      event,
+					ToolName:   hookCall.Name,
+					ToolInput:  call.Input,
+					ToolOutput: output,
+				})
+			}
+		}
+
 		result := l.result(call, output, false)
 		if err := l.recordToolResult(call, result); err != nil {
 			return nil, err
@@ -1187,15 +1236,34 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if decision == permission.Prompt && reason == permission.ReasonModeDefault &&
 		request.Note == "" && l.autoReviewActive() {
 		if result, handled := l.autoReviewPrompt(ctx, call, toolCall); handled {
+			if result.Decision == permission.Deny {
+				l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+			}
 			return result, nil
 		}
 	}
 
 	if decision != permission.Prompt {
 		if decision == permission.Deny {
-			return verdict{Decision: decision, Reason: denialMessage(call.Name, reason)}, nil
+			result := verdict{Decision: decision, Reason: denialMessage(call.Name, reason)}
+			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+			return result, nil
 		}
 		return verdict{Decision: decision}, nil
+	}
+
+	// A hook of the PermissionRequest event is asked before the human and
+	// before the unattended refusal: the user's own configuration may
+	// answer the question. In headless mode an approving hook (a hook of
+	// the user, or a project hook whose entry is hash-approved) is the
+	// user's explicit configuration answering the prompt, not a default:
+	// the fail-closed rule stays for every call no hook decided. A plugin
+	// may not answer it, and an approval never overrides the git guard.
+	if result, handled := l.permissionRequest(ctx, call, toolCall, reason); handled {
+		if result.Decision == permission.Deny {
+			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+		}
+		return result, nil
 	}
 
 	if l.approver == nil {
@@ -1203,11 +1271,26 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 		// session must never approve a write by default, and a plugin
 		// that asks for a call to be refused gets the same answer: an
 		// unanswered question is a refusal.
+		var result verdict
 		if request.Outcome != nil {
-			return verdict{Decision: permission.Deny, Reason: escalatedMessage(call.Name, *request.Outcome)}, nil
+			result = verdict{Decision: permission.Deny, Reason: escalatedMessage(call.Name, *request.Outcome)}
+		} else {
+			result = verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}
 		}
-		return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}, nil
+		l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+		return result, nil
 	}
+
+	// A call is about to wait for the user: the Notification hooks hear
+	// of it before the question reaches the modal. Only now is a human
+	// actually about to be asked: a hook that answered returned above,
+	// and a session without an approver refused above.
+	l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventNotification,
+		Kind:      "approval",
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+	})
 
 	// The deciding rule travels with the call: the modal shows the rule
 	// where the decision lands.
@@ -1222,7 +1305,92 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	if allow {
 		return verdict{Decision: permission.Allow}, nil
 	}
-	return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}, nil
+	result := verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, reason)}
+	l.firePermissionDenied(ctx, call, toolCall, result.Reason)
+	return result, nil
+}
+
+// gitGuardReason is the reason the permission layer reports for a git write
+// that always prompts.
+const gitGuardReason = "git guard"
+
+// permissionRequest asks the PermissionRequest hooks about a call that is
+// about to prompt the user.
+//
+// A JSON decision is honored only from a hook of the user or of the
+// project that ran successfully: approve allows the call, deny refuses it
+// with the reason of the hook. A plugin decision is ignored entirely, an
+// unparseable output is ignored, and an approval never allows a git write
+// (AGENTS.md §9): the human decides.
+func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, toolCall permission.ToolCall, permissionReason string) (verdict, bool) {
+	if l.hooks == nil {
+		return verdict{}, false
+	}
+
+	outcomes := l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventPermissionRequest,
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Reason:    permissionReason,
+	})
+
+	var approve *hooks.Decision
+	for i := range outcomes {
+		outcome := &outcomes[i]
+		if outcome.Hook.Source == hooks.SourcePlugin {
+			if outcome.Refused() {
+				l.notice(fmt.Sprintf(
+					"the PermissionRequest hook of the plugin %q refused the call to %s, but a plugin may not decide a permission: %s",
+					outcome.Hook.Plugin, call.Name, reason(*outcome)))
+			}
+			continue
+		}
+		decision, ok := hooks.ParseDecision(outcome.Output)
+		if !ok || outcome.Refused() {
+			if outcome.Refused() {
+				l.notice(fmt.Sprintf("the PermissionRequest hook of %s failed: %s",
+					outcome.Hook.Describe(), reason(*outcome)))
+			}
+			continue
+		}
+		switch decision.Decision {
+		case hooks.DecisionDeny:
+			why := strings.TrimSpace(decision.Reason)
+			if why == "" {
+				why = "the PermissionRequest hook refused the call"
+			}
+			return verdict{Decision: permission.Deny, Reason: denialMessage(call.Name, why)}, true
+		case hooks.DecisionApprove:
+			if approve == nil {
+				copied := decision
+				approve = &copied
+			}
+		}
+	}
+
+	if approve == nil {
+		return verdict{}, false
+	}
+	if permissionReason == gitGuardReason {
+		// A hook may not approve a git write: the hard rule of the
+		// permission layer beats a JSON decision. The hook may still
+		// deny one, above.
+		l.notice("the PermissionRequest hook approved a git write, but a git write always prompts: the user decides")
+		return verdict{}, false
+	}
+	return verdict{Decision: permission.Allow, Reason: "hook approved (PermissionRequest)"}, true
+}
+
+// firePermissionDenied runs the PermissionDenied hooks for a denied call.
+func (l *Loop) firePermissionDenied(ctx context.Context, call provider.Content, toolCall permission.ToolCall, reason string) {
+	l.fireRequest(ctx, hooks.Request{
+		Event:     hooks.EventPermissionDenied,
+		ToolName:  toolCall.Name,
+		ToolInput: call.Input,
+		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Reason:    reason,
+	})
 }
 
 // denialMessage renders what the model reads when a call is refused: the

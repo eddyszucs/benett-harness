@@ -109,15 +109,8 @@ func (o *sessionOpener) Open(sessionID string) (*tui.OpenedSession, error) {
 // wire starts the session for the interactive interface and returns the
 // values of its tab.
 func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
-	runtimeNotices := make(chan string, 16)
-	report := func(failure error) {
-		select {
-		case runtimeNotices <- failure.Error():
-		default:
-			// A broken third party must not block on a full notice
-			// buffer; the startup warnings still carry the failure.
-		}
-	}
+	notices := newNoticeRelay()
+	report := notices.report
 	sess.Hooks.SetReport(report)
 	sess.Loop.StartSession(o.ctx)
 	sess.MCP.SetReport(report)
@@ -133,7 +126,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 			if err := sess.Close("completed"); err != nil {
 				fmt.Fprintf(o.stderr, "benett: close the session: %v\n", err)
 			}
-			close(runtimeNotices)
+			notices.close()
 		})
 	}
 	o.mu.Lock()
@@ -154,7 +147,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Usage:           sess.Loop.Usage(),
 		History:         resumedHistory(sess.Transcript),
 		Notices:         warningTexts(sess.Warnings),
-		RuntimeNotices:  runtimeNotices,
+		RuntimeNotices:  notices.channel(),
 		Preview:         toolPreview(sess.Tools),
 		Skills:          sess.Skills.List(),
 		Subagents:       sess.Subagents.List(),
@@ -176,6 +169,9 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		ToggleMemory:    sess.ToggleMemory,
 		WipeMemory:      sess.WipeMemory,
 		PermissionsInfo: sess.PermissionsInfo,
+		HooksInfo:       sess.HooksInfo,
+		ApproveHook:     sess.ApproveHook,
+		HookNotify:      sess.HookNotify,
 		Close:           closeFn,
 	}, nil
 }
