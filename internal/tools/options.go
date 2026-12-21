@@ -9,8 +9,20 @@ type Option func(*toolOptions)
 // composition root.
 type toolOptions struct {
 	resolver      *workspace.Resolver
+	workDir       string
 	shellEnvAllow []string
 	shellEnv      map[string]string
+}
+
+// WithWorkDir gives a tool the working directory of its session.
+//
+// A relative path is resolved against this directory and not against the
+// directory the process happens to run in: a session in a background tab
+// runs in its own project while the process sits somewhere else.
+func WithWorkDir(workDir string) Option {
+	return func(opts *toolOptions) {
+		opts.workDir = workDir
+	}
 }
 
 // WithResolver gives a file-modifying tool the session's workspace resolver.

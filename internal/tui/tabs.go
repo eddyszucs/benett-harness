@@ -1,0 +1,411 @@
+// The tabs of the interactive session.
+//
+// A tab is one live session: its loop, its conversation, its prompt, its
+// scroll position, its run and the modal of its pending question. Several
+// tabs are open at once; the model embeds the active one so the code of the
+// session reads the same as it did with a single session.
+//
+// The tab bar sits above the status bar and shows the numbered titles, the
+// unread marker of a tab that finished a run while it was not on screen,
+// and the marker of a tab whose run is waiting for an answer.
+
+package tui
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/mcp"
+	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/plugins"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/subagent"
+	"github.com/eddyszucs/benett-harness/internal/todo"
+)
+
+// tab is one live session in the interface.
+type tab struct {
+	// sessionID is the identifier of the session and title is the label
+	// the tab bar shows.
+	sessionID string
+	title     string
+
+	loop  *agent.Loop
+	conv  *conversation
+	input inputArea
+	sink  *eventSink
+
+	approver     *approver
+	planApprover *PlanApprover
+
+	cancel  context.CancelFunc
+	runWG   sync.WaitGroup
+	running bool
+
+	usage             provider.Usage
+	contextTokens     int
+	contextUnmeasured bool
+
+	scroll int
+	lines  int
+	cache  []string
+	// cacheWidth, cacheRevision and cacheReady belong to the rendered
+	// conversation of this tab, so switching tabs never shows the stream
+	// of the previous one.
+	cacheWidth    int
+	cacheRevision int
+	cacheReady    bool
+
+	approval        *approvalRequestMsg
+	approvalPreview string
+	plan            *planState
+	planRequest     *planRequestMsg
+	side            *sideState
+	sideSeq         int
+
+	// unread marks a tab that finished a run (or failed) while it was not
+	// the active one.
+	unread bool
+	// needsInput marks a tab whose run is waiting for an answer of the
+	// user while the tab is not active.
+	needsInput bool
+
+	// The session-scoped values of the tab.
+	model          string
+	workDir        string
+	branch         string
+	contextWindow  int
+	projectTrust   string
+	profile        string
+	preview        func(call permission.ToolCall) (string, error)
+	skills         []skills.Skill
+	subagents      []subagent.Agent
+	mcpSessions    func() []mcp.Session
+	plugins        []plugins.Plugin
+	todosFn        func() []todo.Item
+	modeFn         func() string
+	runtimeNotices <-chan string
+
+	// closeFn releases the session this tab opened. It is nil for the
+	// initial tab, whose session the caller of the interface owns.
+	closeFn func()
+}
+
+// newTabFromOptions builds the first tab from the options of the session.
+func newTabFromOptions(th theme, opts Options) *tab {
+	sessionID := opts.SessionID
+	if sessionID == "" {
+		sessionID = opts.CurrentSessionID
+	}
+	t := &tab{
+		sessionID:      sessionID,
+		title:          opts.Title,
+		loop:           opts.Loop,
+		conv:           newConversation(th),
+		input:          newInputArea(defaultWidth, th),
+		sink:           newEventSink(),
+		approver:       &approver{},
+		planApprover:   opts.PlanApprover,
+		usage:          opts.Usage,
+		model:          opts.Model,
+		workDir:        opts.WorkDir,
+		branch:         opts.Branch,
+		contextWindow:  opts.ContextWindow,
+		projectTrust:   opts.ProjectTrust,
+		profile:        opts.Profile,
+		preview:        opts.Preview,
+		skills:         opts.Skills,
+		subagents:      opts.Subagents,
+		mcpSessions:    opts.MCPSessions,
+		plugins:        opts.Plugins,
+		todosFn:        opts.Todos,
+		modeFn:         opts.Mode,
+		runtimeNotices: opts.RuntimeNotices,
+		closeFn:        opts.Close,
+	}
+	t.conv.restore(opts.History)
+	for _, notice := range opts.Notices {
+		t.conv.addNote(notice)
+	}
+	if t.loop != nil {
+		t.loop.SetSink(t.sink)
+		t.loop.SetApprover(t.approver)
+	}
+	return t
+}
+
+// newOpenedTab builds a tab from a session opened by the composition root.
+func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
+	title := opened.Title
+	if title == "" {
+		title = fallbackTitle
+	}
+	t := &tab{
+		sessionID:      opened.SessionID,
+		title:          title,
+		loop:           opened.Loop,
+		conv:           newConversation(m.theme),
+		input:          newInputArea(m.width, m.theme),
+		sink:           newEventSink(),
+		approver:       &approver{},
+		planApprover:   opened.PlanApprover,
+		usage:          opened.Usage,
+		model:          opened.Model,
+		workDir:        opened.WorkDir,
+		branch:         opened.Branch,
+		contextWindow:  opened.ContextWindow,
+		projectTrust:   opened.ProjectTrust,
+		profile:        opened.Profile,
+		preview:        opened.Preview,
+		skills:         opened.Skills,
+		subagents:      opened.Subagents,
+		mcpSessions:    opened.MCPSessions,
+		plugins:        opened.Plugins,
+		todosFn:        opened.Todos,
+		modeFn:         opened.Mode,
+		runtimeNotices: opened.RuntimeNotices,
+		closeFn:        opened.Close,
+	}
+	t.input.ta.Blur()
+	t.conv.restore(opened.History)
+	for _, notice := range opened.Notices {
+		t.conv.addNote(notice)
+	}
+	if t.loop != nil {
+		t.loop.SetSink(t.sink)
+		t.loop.SetApprover(t.approver)
+	}
+	return t
+}
+
+// activateTab makes a tab the active one.
+//
+// The prompt of the previous tab loses the focus, the unread mark of the
+// new one is cleared and a question that was waiting on that tab is shown
+// as its modal. A tab with a pending modal keeps its prompt blurred.
+func (m *model) activateTab(i int) tea.Cmd {
+	if i < 0 || i >= len(m.tabs) {
+		return nil
+	}
+	if i != m.active {
+		m.input.blur()
+		m.tab = m.tabs[i]
+		m.active = i
+	}
+	t := m.tab
+	t.unread = false
+	if t.approval != nil || t.plan != nil {
+		t.needsInput = false
+		return nil
+	}
+	return t.input.focus()
+}
+
+// switchTabBy moves to the tab delta places away, wrapping at both ends.
+func (m *model) switchTabBy(delta int) tea.Cmd {
+	n := len(m.tabs)
+	if n <= 1 {
+		return nil
+	}
+	next := (m.active + delta) % n
+	if next < 0 {
+		next += n
+	}
+	return m.activateTab(next)
+}
+
+// selectTabKey activates the tab named by alt+1 .. alt+9.
+func (m *model) selectTabKey(key string) tea.Cmd {
+	digit, ok := strings.CutPrefix(key, "alt+")
+	if !ok || len(digit) != 1 || digit[0] < '1' || digit[0] > '9' {
+		return nil
+	}
+	index := int(digit[0] - '1')
+	if index >= len(m.tabs) {
+		return nil
+	}
+	return m.activateTab(index)
+}
+
+// closeActiveTab closes the active tab, or quits when it was the last one.
+func (m *model) closeActiveTab() (tea.Model, tea.Cmd) {
+	return m.closeTabAt(m.active)
+}
+
+// closeTabAt closes a tab.
+//
+// A run of the tab is canceled and waited for before the session is
+// closed: the session releases its transcript only after the run stopped.
+// Closing the last tab ends the program; the caller then closes every
+// session.
+func (m *model) closeTabAt(i int) (tea.Model, tea.Cmd) {
+	if i < 0 || i >= len(m.tabs) {
+		return m, nil
+	}
+	t := m.tabs[i]
+	m.tabs = append(m.tabs[:i], m.tabs[i+1:]...)
+
+	if t.cancel != nil {
+		t.cancel()
+	}
+	t.sink.close()
+	t.waitForRun(5 * time.Second)
+	if t.closeFn != nil {
+		t.closeFn()
+	}
+
+	if len(m.tabs) == 0 {
+		m.tab = nil
+		m.stop()
+		return m, tea.Quit
+	}
+
+	wasActive := i == m.active
+	if wasActive {
+		if i >= len(m.tabs) {
+			m.active = len(m.tabs) - 1
+		} else {
+			m.active = i
+		}
+		m.tab = m.tabs[m.active]
+		return m, m.activateTab(m.active)
+	}
+	if i < m.active {
+		m.active--
+	}
+	return m, nil
+}
+
+// tabSessionID returns the session identifier of a tab.
+//
+// The first tab falls back to the identifier in the options: a test sets
+// the options after the model was built, and the interface built by the
+// composition root always has both values.
+func (m *model) tabSessionID(t *tab) string {
+	if t == nil {
+		return ""
+	}
+	if t.sessionID != "" {
+		return t.sessionID
+	}
+	if len(m.tabs) > 0 && t == m.tabs[0] {
+		if m.opts.SessionID != "" {
+			return m.opts.SessionID
+		}
+		return m.opts.CurrentSessionID
+	}
+	return ""
+}
+
+// tabIndexBySessionID returns the index of the tab that holds a session, or
+// -1 when the session is not open.
+func (m *model) tabIndexBySessionID(id string) int {
+	if id == "" {
+		return -1
+	}
+	for i, t := range m.tabs {
+		if m.tabSessionID(t) == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// tabTitle is the label of a tab: its title, or the session identifier when
+// the session has no title yet, or a generic label for an unnamed session.
+func tabTitle(t *tab) string {
+	label := strings.Join(strings.Fields(stripControlSequences(t.title)), " ")
+	if label == "" {
+		label = strings.Join(strings.Fields(stripControlSequences(t.sessionID)), " ")
+	}
+	if label == "" {
+		label = "session"
+	}
+	return label
+}
+
+// tabBar renders the row of tabs above the status bar.
+//
+// The active tab is drawn in the accent color, the others dim; a tab that
+// finished a run while it was not on screen carries the unread marker and a
+// tab whose run waits for an answer carries the attention marker. When the
+// tabs do not fit the terminal width, the window starts at the first tab
+// that still lets the active one fit, and the titles are cut at the end.
+func (m *model) tabBar(width int) []string {
+	if len(m.tabs) == 0 {
+		return nil
+	}
+	if width < 1 {
+		width = defaultWidth
+	}
+
+	plain := make([]string, len(m.tabs))
+	for i, t := range m.tabs {
+		segment := strconv.Itoa(i+1) + " " + tabTitle(t)
+		switch {
+		case t.needsInput:
+			segment += " " + symAttention
+		case t.unread:
+			segment += " " + symUnread
+		}
+		plain[i] = segment
+	}
+
+	const sep = "  "
+	start := 0
+	for start < m.active && lineWidth(plain[start:m.active+1], sep) > width {
+		start++
+	}
+
+	// The active segment may be wider than the whole terminal: it is cut
+	// at the end and stays visible rather than being dropped.
+	if start == m.active && lipgloss.Width(plain[start]) > width {
+		plain[start] = truncateEnd(plain[start], width)
+	}
+
+	end := start
+	used := 0
+	for end < len(plain) {
+		cost := lipgloss.Width(plain[end])
+		if end > start {
+			cost += lipgloss.Width(sep)
+		}
+		if used+cost > width {
+			break
+		}
+		used += cost
+		end++
+	}
+	if end == start {
+		end = start + 1
+	}
+
+	parts := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		if i == m.active {
+			parts = append(parts, m.theme.accent.Render(plain[i]))
+			continue
+		}
+		parts = append(parts, m.theme.dim.Render(plain[i]))
+	}
+	return []string{strings.Join(parts, sep)}
+}
+
+// lineWidth is the rendered width of segments joined by a separator.
+func lineWidth(segments []string, sep string) int {
+	total := 0
+	for i, segment := range segments {
+		if i > 0 {
+			total += lipgloss.Width(sep)
+		}
+		total += lipgloss.Width(segment)
+	}
+	return total
+}

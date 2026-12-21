@@ -409,24 +409,41 @@ func TestSessionsPickerResumesTheSelectedSession(t *testing.T) {
 	seedTUISession(t, store, "20261122-153001-b2c2", "build the orders grid", base.Add(time.Minute))
 
 	m := newSessionsTestModel(t, store)
+	opened := ""
+	m.opts.OpenSession = func(id string) (*OpenedSession, error) {
+		opened = id
+		loop := newTestLoop()
+		return &OpenedSession{
+			Loop:      loop,
+			SessionID: id,
+			Title:     "Orders",
+			WorkDir:   "/work/orders",
+		}, nil
+	}
 	openSessionsModal(t, m, "/sessions")
 
-	// The newest session is not the current one: enter resumes it.
+	// The newest session is not the current one: enter opens it as a tab.
 	if m.sessions.summaries[0].ID != "20261122-153001-b2c2" {
 		t.Fatalf("the first summary is %s, want the newest", m.sessions.summaries[0].ID)
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.sessions != nil {
-		t.Fatal("the picker stayed open after resume")
+		t.Fatal("the picker stayed open after opening the session")
 	}
-	if m.result == nil || m.result.ResumeID != "20261122-153001-b2c2" {
-		t.Fatalf("result = %+v, want the selected session", m.result)
+	if opened != "20261122-153001-b2c2" {
+		t.Fatalf("opened %q, want the selected session", opened)
+	}
+	if len(m.tabs) != 2 || m.active != 1 {
+		t.Fatalf("tabs = %d active = %d, want a second active tab", len(m.tabs), m.active)
+	}
+	if m.sessionID != "20261122-153001-b2c2" || m.title != "Orders" {
+		t.Fatalf("active tab = %q %q, want the opened session", m.title, m.sessionID)
 	}
 	if cmd == nil {
-		t.Fatal("resuming produced no command")
+		t.Fatal("opening a tab produced no command")
 	}
-	if msg := cmd(); !isQuit(msg) {
-		t.Fatalf("resuming produced %T, want a quit message", msg)
+	if msg := cmd(); isQuit(msg) {
+		t.Fatal("opening a tab quit the interface")
 	}
 }
 
@@ -437,6 +454,11 @@ func TestSessionsPickerEnterOnTheCurrentSessionJustCloses(t *testing.T) {
 	seedTUISession(t, store, "20261122-153001-b2c2", "build the orders grid", base.Add(time.Minute))
 
 	m := newSessionsTestModel(t, store)
+	openCalled := false
+	m.opts.OpenSession = func(string) (*OpenedSession, error) {
+		openCalled = true
+		return nil, fmt.Errorf("should not be called")
+	}
 	openSessionsModal(t, m, "/sessions")
 
 	// The current session is the older one: move down to it.
@@ -449,8 +471,11 @@ func TestSessionsPickerEnterOnTheCurrentSessionJustCloses(t *testing.T) {
 	if m.sessions != nil {
 		t.Fatal("the picker stayed open")
 	}
-	if m.result != nil {
-		t.Errorf("result = %+v, want no resume for the current session", m.result)
+	if openCalled {
+		t.Error("the current session was opened again")
+	}
+	if len(m.tabs) != 1 || m.active != 0 {
+		t.Errorf("tabs = %d active = %d, want the current tab kept", len(m.tabs), m.active)
 	}
 	if cmd != nil && isQuit(cmd()) {
 		t.Error("closing on the current session quit the program")
@@ -467,9 +492,6 @@ func TestSessionsPickerEscapeClosesWithoutQuitting(t *testing.T) {
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.sessions != nil {
 		t.Fatal("escape did not close the picker")
-	}
-	if m.result != nil {
-		t.Errorf("result = %+v, want none", m.result)
 	}
 	if cmd != nil && isQuit(cmd()) {
 		t.Error("escape quit the program")

@@ -876,19 +876,74 @@ The subcommand is dispatched only when the first positional argument is
 
 `/sessions [query]` in the TUI (`internal/tui/sessions.go`) opens a modal
 that lists the recent sessions newest first across projects, marks the
-current one `(current)`, pins `[pin]` and archived `[archived]` (dimmed, so
-they can be unarchived), and filters live as the query is typed. Printable
-keys edit the filter; the actions use ctrl keys (`ctrl+r` rename, `ctrl+a`
-archive, `ctrl+p` pin, `ctrl+d` delete with a y/n confirmation); `enter`
-resumes and `esc` closes. The picker does not run the agent loop and adds
-nothing to the conversation or the transcript. Resuming closes the modal
-and returns `tui.Result{ResumeID}` from `tui.Run`; `app.Run` closes the
-current session, resolves the resumed session's working directory and
-trust (the explicit `--trust-project` decision is applied once, to the
-directory named on the command line), builds the session for it and runs
-the interface again. The loop runs one session at a time: multi-session
-tabs are a follow-up round and are not built here, and `Run`'s result is
-the seam they will widen.
+session of the active tab `(current)`, sessions open in a tab `[tab N]`,
+pins `[pin]` and archived `[archived]` (dimmed, so they can be
+unarchived), and filters live as the query is typed. Printable keys edit
+the filter; the actions use ctrl keys (`ctrl+r` rename, `ctrl+a` archive,
+`ctrl+p` pin, `ctrl+d` delete with a y/n confirmation); `enter` switches to
+the tab of a session that is already open or opens one that is not, and
+`esc` closes. The picker does not run the agent loop and adds nothing to
+the conversation or the transcript. Choosing a session that is not a tab
+calls `tui.Options.OpenSession`, implemented in `internal/app/tabs.go`:
+the opener resolves the session's recorded working directory, takes the
+trust decision for that project from the user trust store alone (the
+explicit `--trust-project` of the command line belongs to the directory
+named there and is never applied to a picked project), builds the session
+with the same machinery as `--resume <id>` and returns an `OpenedSession`
+with its own loop, plan approver, history, notices, runtime-notice channel
+and an idempotent `Close`. A failure keeps the picker open with the error
+in its status line. `app.Run` runs the interface once: it builds the
+initial session, passes the opener to `tui.Run`, and closes every opened
+session when the interface returns.
+
+### Tabs, event routing and working directories
+
+A tab (`internal/tui/tabs.go`) is one live session: its loop, conversation,
+prompt, scroll and render cache, running flag and cancel function, token
+counters, approval/plan/side modal state, unread and needs-input markers,
+and its session-scoped display and tool wiring. The model holds the ordered
+list of tabs and embeds the active tab, so the code of the session addresses
+the active tab directly while the others keep their own state. The active
+tab's prompt is the only one focused; switching tabs blurs the old prompt,
+clears the new tab's unread mark, and shows a pending modal of that tab if
+it has one.
+
+Every tab has its own event sink, approver and plan approver. The approver
+stamps each request with the tab identity before sending it to the Bubble
+Tea program, and each tab has its own event reader that tags every sink
+event with the tab that produced it. A foreground event updates the active
+tab exactly as a single-session model did. A background event updates that
+tab's conversation and state silently; a finished run or a failure on a
+background tab sets `unread`; an approval or plan request on a background
+tab is stored on that tab (its tool goroutine keeps waiting) and sets
+`needsInput`; the modal appears when the tab is activated. The stale
+request refusal and the "no program running" error are per tab. Closing a
+tab cancels its run, closes its sink, waits for its goroutine, calls the
+session's `Close`, and activates the next or previous tab; closing the last
+tab quits, and `app.Run` closes the sessions the opener built.
+
+The tab bar renders above the status bar whenever there is a tab and there
+is room for at least one conversation line (it is dropped at very small
+heights like the hint and the task panel). Titles are cut at the end; when
+the tabs overflow the terminal width the window starts at the first tab
+that still lets the active tab fit, so the active tab is always shown.
+Sessions are not reopened as tabs on startup: tabs are runtime-only.
+
+The working directory is a property of the session, not of the process.
+The audit found four tools or paths that resolved against the process
+directory: the shell tool's foreground and background commands did not set
+`Cmd.Dir` (`internal/tools/shell.go`, `internal/tools/shell_background.go`),
+and `read_file`, `read_files`, `ls`, `glob` and `grep` opened relative paths
+as given (`internal/tools/fs.go`, `internal/tools/read_files.go`). The write
+tools already resolved through the session's workspace resolver. Every
+built-in tool now receives `WithWorkDir` from the session's canonical
+working directory: the shell sets `Cmd.Dir` and the file tools resolve a
+relative path against that directory (the write tools keep the resolver and
+fall back to it). Hook commands also set their `Cmd.Dir` to the session's
+working directory when it exists. Permission decisions already resolved
+against the session's policy workdir and workspace resolver. The process
+chdir in `enterWorkDir` remains for the foreground session, but no tool
+correctness depends on it.
 
 ### The rebuild is exact
 
@@ -1783,9 +1838,13 @@ Views:
   kept in the conversation or the transcript, and can be copied or dismissed.
 - **Session picker** — a modal over the conversation for `/sessions
   [query]`: recent sessions across projects newest first, live filter over
-  names, titles and prompts, resume, rename, archive, pin and delete. Tabs
-  are a follow-up round; the picker resumes by closing the session and
-  returning `tui.Result{ResumeID}` to `app.Run`, which builds the next one.
+  names, titles and prompts, rename, archive, pin, delete, and enter opens
+  the session as a tab or switches to its tab when it is already open.
+- **Tab bar** — a row above the status bar with the numbered titles of the
+  live sessions: the active one in the accent color, `●` for unread, `!`
+  for a background run waiting for an answer. `alt+right`/`alt+left` (and
+  `ctrl+tab`/`ctrl+shift+tab`) cycle, `alt+1`..`alt+9` select, `ctrl+w`
+  closes; tabs are runtime-only.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, working directory, mode, context usage, branch,

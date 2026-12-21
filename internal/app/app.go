@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
@@ -130,7 +131,7 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 	defer stop()
 
 	// The working directory named on the command line is the one the
-	// command line's trust decision applies to. A session resumed from the
+	// command line's trust decision applies to. A session opened from the
 	// picker may belong to another directory, and it is trusted only when
 	// the user trusted that project before.
 	originalWorkDir := opts.WorkDir
@@ -158,15 +159,15 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 	}
 	trustStore := trust.NewStore(paths.UserDir)
 
-	// The session runs in the directory it declares. The tools resolve a
-	// relative path against the working directory of the process and the
-	// permission policy resolves the same path against the working
-	// directory of the session: without the move, a write is approved in
-	// one directory and lands in another.
+	// The session runs in the directory it declares. The process moves
+	// there for the foreground session, and the tools resolve relative
+	// paths against the captured working directory of their own session:
+	// a background tab runs in its project whatever directory the process
+	// stands in.
 	//
-	// The trust decision is made once, before the loop: the session picker
-	// resumes another session by rebuilding the session for it, and it
-	// does not ask the trust question again.
+	// The trust decision of the initial session is made once, here: the
+	// picker opens subsequent sessions as tabs, and the opener applies the
+	// trust decision of their own project from the store.
 	prepare := func(applyUserDecision bool) error {
 		opts.WorkDir = originalWorkDir
 		dirs, err := config.ResolvePaths(opts.WorkDir)
@@ -199,36 +200,39 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		return err
 	}
 
-	// The session picker can ask for another session to resume. The
-	// current session is built, run and closed before the next one is
-	// built, so its transcript lock and its shell jobs are released
-	// first. Multi-session tabs are a later round: the loop here runs one
-	// session at a time, and Result.ResumeID is the seam tabs will widen.
-	for {
-		result, runErr := runSession(ctx, stdout, stderr, opts, format)
-		if runErr != nil {
-			return runErr
-		}
-		if result == nil || result.ResumeID == "" {
-			return nil
-		}
-		id := result.ResumeID
-		opts.Resume = &id
-		if err := prepare(false); err != nil {
-			return err
-		}
+	// The session picker opens another session as a new tab of the same
+	// interface: the initial session stays alive while the chosen one is
+	// built beside it. The opener owns every session it builds and closes
+	// them after the interface returns; the initial session is closed by
+	// runSession.
+	fallbackDir := originalWorkDir
+	if fallbackDir == "" {
+		fallbackDir = initialDir
 	}
+	opener := newSessionOpener(ctx, opts, stderr, trustStore, fallbackDir)
+	runErr := runSession(ctx, stdout, stderr, opts, format, opener)
+	opener.closeAll()
+	return runErr
 }
 
 // runSession builds one session, runs it and closes it before returning.
 //
-// It returns the result of the interactive interface: a ResumeID asks Run
-// to build the session the user picked from the session list. A print run
-// returns no result.
-func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string) (result *tui.Result, err error) {
+// The first session is the initial one; any other session the user opens
+// from the picker is built by the opener and lives as long as its tab.
+func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, format string, opener *sessionOpener) (err error) {
 	sess, err := Build(opts)
 	if err != nil {
-		return nil, err
+		return err
+	}
+
+	// The session is closed once: a tab closed by the user releases it
+	// early so the picker can open it again, and the deferred close of
+	// this function then leaves it alone.
+	var closeOnce sync.Once
+	var closeErr error
+	closeSession := func(reason string) error {
+		closeOnce.Do(func() { closeErr = sess.Close(reason) })
+		return closeErr
 	}
 
 	// Every session-owned resource is closed on every path, including a
@@ -239,7 +243,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		if err != nil {
 			reason = "failed"
 		}
-		if closeErr := sess.Close(reason); closeErr != nil {
+		if closeErr := closeSession(reason); closeErr != nil {
 			fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 		}
 	}()
@@ -341,15 +345,15 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	// so their tools are there from the first one.
 	if opts.MCPEager {
 		if err := sess.MCP.Start(ctx); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
 	if opts.Print != "" {
 		if format == formatJSON {
-			return nil, runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+			return runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 		}
-		return nil, runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		return runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
 	}
 	return tui.Run(ctx, tui.Options{
 		Loop:             sess.Loop,
@@ -358,6 +362,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Branch:           sess.Branch,
 		ContextWindow:    sess.ContextWindow,
 		SessionID:        sess.SessionID,
+		Title:            sessionTitle(sess.Store, sess.SessionID),
 		Sessions:         sess.Store,
 		CurrentSessionID: sess.SessionID,
 		Usage:            sess.Loop.Usage(),
@@ -374,6 +379,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		History:          resumedHistory(sess.Transcript),
 		Notices:          warningTexts(sess.Warnings),
 		RuntimeNotices:   runtimeNotices,
+		OpenSession:      opener.Open,
+		Close: func() {
+			if closeErr := closeSession("completed"); closeErr != nil {
+				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
+			}
+		},
 	})
 }
 
@@ -382,15 +393,16 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 //
 // The paths are resolved and the configuration is read before the move, so
 // the configuration of the directory the user pointed at is the one that is
-// used. The move happens before the session is built, so the tools, the
-// shell and the MCP servers all run where the session says it runs.
+// used. The move happens before the session is built, so the environment
+// the prompt describes and the user shell match where the session runs.
 //
 // A directory that cannot be entered is an error the user sees: a session
 // that runs somewhere else than it says is worse than a session that does
 // not start.
 //
-// The move is not undone: the session owns the directory for as long as it
-// lives.
+// The tools and the shell of every session carry their own working
+// directory, so the move is for the foreground session and correctness
+// does not depend on it.
 func enterWorkDir(opts Options) error {
 	paths, err := config.ResolvePaths(opts.WorkDir)
 	if err != nil {
@@ -1287,20 +1299,24 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registr
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
 	}
+	workDir := resolver.Root()
 
 	// The background tools read and stop the jobs of this shell tool, so
 	// they share its job table.
-	shell := tools.NewShell(timeout, tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv))
+	shell := tools.NewShell(timeout, tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv), tools.WithWorkDir(workDir))
 
+	// Every file tool resolves a relative path against the working
+	// directory of the session it was built for, so a session running in
+	// a background tab never touches the tree of the active one.
 	registry := tools.NewRegistry(
-		tools.NewReadFile(),
-		tools.NewReadFiles(),
-		tools.NewWriteFile(tools.WithResolver(resolver)),
-		tools.NewEditFile(tools.WithResolver(resolver)),
-		tools.NewApplyPatch(tools.WithResolver(resolver)),
-		tools.NewLs(),
-		tools.NewGlob(),
-		tools.NewGrep(),
+		tools.NewReadFile(tools.WithWorkDir(workDir)),
+		tools.NewReadFiles(tools.WithWorkDir(workDir)),
+		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
+		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
+		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
+		tools.NewLs(tools.WithWorkDir(workDir)),
+		tools.NewGlob(tools.WithWorkDir(workDir)),
+		tools.NewGrep(tools.WithWorkDir(workDir)),
 		shell,
 		tools.NewShellOutput(shell),
 		tools.NewShellStop(shell),

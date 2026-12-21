@@ -163,7 +163,7 @@ func (m *model) askSide(question string) (tea.Model, tea.Cmd) {
 	m.side = state
 	m.input.blur()
 
-	loop := m.opts.Loop
+	loop := m.loop
 	id := state.id
 	return m, func() tea.Msg {
 		answer, err := loop.SideQuestion(ctx, question)

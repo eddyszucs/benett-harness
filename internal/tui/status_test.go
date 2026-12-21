@@ -13,7 +13,7 @@ import (
 // configuration: the number comes from the provider.
 func TestStatusBarShowsTheMeasuredContext(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.ContextWindow = 1000000
+	m.contextWindow = 1000000
 
 	m.Update(tokenUsageMsg{usage: provider.Usage{InputTokens: 45000, OutputTokens: 1200}})
 
@@ -26,7 +26,7 @@ func TestStatusBarShowsTheMeasuredContext(t *testing.T) {
 
 func TestStatusBarShowsTheSpendOfTheSession(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.ContextWindow = 1000000
+	m.contextWindow = 1000000
 
 	m.Update(tokenUsageMsg{usage: provider.Usage{InputTokens: 45000, OutputTokens: 1200}})
 	m.Update(tokenUsageMsg{usage: provider.Usage{InputTokens: 46000, OutputTokens: 800}})
@@ -61,7 +61,7 @@ func TestStatusBarStartsFromTheSpendOfAResumedSession(t *testing.T) {
 
 func TestStatusBarShowsTheSessionID(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.SessionID = "20261122-153000-a3f1"
+	m.sessionID = "20261122-153000-a3f1"
 
 	line := m.statusLine(120)
 
@@ -72,10 +72,10 @@ func TestStatusBarShowsTheSessionID(t *testing.T) {
 
 func TestTheStatusBarDropsTheLeastImportantPartsFirst(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.ContextWindow = 1000000
-	m.opts.SessionID = "20261122-153000-a3f1"
-	m.opts.Branch = "feat/benett-phase-3"
-	m.opts.Model = "minimax/MiniMax-M3.1-Flash"
+	m.contextWindow = 1000000
+	m.sessionID = "20261122-153000-a3f1"
+	m.branch = "feat/benett-phase-3"
+	m.model = "minimax/MiniMax-M3.1-Flash"
 
 	m.Update(tokenUsageMsg{usage: provider.Usage{InputTokens: 45000, OutputTokens: 1200}})
 
@@ -98,7 +98,7 @@ func TestStatusBarShowsTheActiveProfileOnlyWhenSet(t *testing.T) {
 		t.Errorf("the status bar shows a profile when none is selected: %q", line)
 	}
 
-	m.opts.Profile = "careful-review"
+	m.profile = "careful-review"
 	if line := m.statusLine(120); !strings.Contains(line, "profile careful-review") {
 		t.Errorf("the status bar = %q, want it to show the active profile", line)
 	}

@@ -233,6 +233,7 @@ func (m *model) answerPlan(approved bool) {
 	request := m.planRequest
 	m.planRequest = nil
 	m.plan = nil
+	m.needsInput = false
 
 	select {
 	case request.respond <- approved:

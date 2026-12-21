@@ -15,6 +15,11 @@ const (
 	symFailure = "✗"
 	// symPending marks content that is collapsed.
 	symPending = "⋯"
+	// symUnread marks a tab that finished something the user has not
+	// looked at yet.
+	symUnread = "●"
+	// symAttention marks a tab whose run waits for an answer.
+	symAttention = "!"
 )
 
 // theme holds every color and style of the session.

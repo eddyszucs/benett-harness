@@ -90,6 +90,7 @@ func (m *model) answerApproval(allow bool, scope permission.Scope) {
 
 	pending := m.approval
 	m.approval = nil
+	m.needsInput = false
 
 	pending.respond <- approvalResponse{allow: allow, scope: scope}
 }
@@ -144,15 +145,15 @@ func (m *model) approvalBox(width int) []string {
 	return boxLines(m.theme.box, content, width)
 }
 
-// previewOf renders what the call would change.
+// previewFor renders what the call would change in the session of a tab.
 //
 // A call that cannot be previewed shows no diff: the modal still lists the
 // arguments, and the tool reports the problem itself when it runs.
-func (m *model) previewOf(call permission.ToolCall) string {
-	if m.opts.Preview == nil {
+func previewFor(t *tab, call permission.ToolCall) string {
+	if t == nil || t.preview == nil {
 		return ""
 	}
-	preview, err := m.opts.Preview(call)
+	preview, err := t.preview(call)
 	if err != nil {
 		return ""
 	}

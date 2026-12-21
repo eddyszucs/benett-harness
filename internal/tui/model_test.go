@@ -261,10 +261,14 @@ func TestTheEventReaderReturnsTheNextEvent(t *testing.T) {
 
 	m.sink.TextDelta("hello")
 
-	msg := m.waitForEvent()()
-	delta, ok := msg.(textDeltaMsg)
+	msg := m.waitForEvent(m.tab)()
+	event, ok := msg.(tabEventMsg)
 	if !ok {
-		t.Fatalf("the reader returned %#v, want the delta of the model", msg)
+		t.Fatalf("the reader returned %#v, want an event of the tab", msg)
+	}
+	delta, ok := event.msg.(textDeltaMsg)
+	if !ok {
+		t.Fatalf("the reader returned %#v, want the delta of the model", event.msg)
 	}
 	if delta.text != "hello" {
 		t.Fatalf("the reader returned %q, want the delta of the model", delta.text)
@@ -278,8 +282,10 @@ func TestTheEventReaderQuitsWhenTheSessionEnds(t *testing.T) {
 
 	m.stop()
 
-	if msg := m.waitForEvent()(); !isQuit(msg) {
-		t.Fatalf("the reader returned %#v, want a quit message", msg)
+	if msg := m.waitForEvent(m.tab)(); msg == nil {
+		t.Fatal("the reader returned nothing when the session ended")
+	} else if _, ok := msg.(tabClosedMsg); !ok {
+		t.Fatalf("the reader returned %#v, want a closed-tab message", msg)
 	}
 }
 

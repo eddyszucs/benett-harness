@@ -105,7 +105,9 @@ What works today:
   (`sessions.max_count`). The session library adds `benett sessions`
   (list, search, show, rename, archive, pin, delete) and the `/sessions`
   picker (search, resume, rename, archive, pin, delete); archived and
-  pinned sessions are never pruned. A session can be resumed by name.
+  pinned sessions are never pruned. A session can be resumed by name. In
+  the TUI several live sessions stay open at once as tabs; tabs are
+  runtime-only and sessions persist as transcripts exactly as before.
 - Compaction: the context is measured when the provider reports usage, and
   the oldest messages are summarized when the window fills up. The task, the
   decisions, the paths and the plan survive the summary.
@@ -284,24 +286,58 @@ In the TUI, `/sessions` (or `/sessions <query>`) opens the picker:
 |---|---|
 | typing / backspace | edit the live filter |
 | up / down, pgup / pgdn | move the selection |
-| enter | resume the selected session; on the current one, just close |
+| enter | switch to the session's tab when it is open, otherwise open it as a new tab |
 | esc | close the picker without quitting |
 | ctrl+r | rename the selected session |
 | ctrl+a | archive / unarchive |
 | ctrl+p | pin / unpin |
 | ctrl+d, then y / n | delete after confirmation |
 
-The current session is marked `(current)`, pinned rows `[pin]` and archived
-rows `[archived]` dimmed (archived sessions stay in the picker so they can be
-unarchived). Every mutation is refused while a session is live. Choosing
-another session closes the current session and opens the chosen one.
+The active tab's session is marked `(current)`, sessions open in a tab are
+marked `[tab N]`, pinned rows `[pin]` and archived rows `[archived]` dimmed
+(archived sessions stay in the picker so they can be unarchived). Every
+mutation is refused while a session is live. Choosing a session that is
+already open switches to its tab; choosing one that is not opens it in a
+new tab. When a session cannot be opened, the picker stays open and shows
+the error in its status line.
 
 `benett --resume <name-or-id>` also accepts a name.
 
 Archived and pinned sessions are exempt from the automatic prune to
 `sessions.max_count`: they are never removed and do not take one of the kept
-slots, so archiving work cannot cost it its transcript. Multi-session tabs
-are a follow-up and are not built yet.
+slots, so archiving work cannot cost it its transcript.
+
+### Session tabs
+
+Several live sessions can stay open at once in the TUI as tabs. The tab bar
+sits above the status bar and shows the numbered titles: the active tab in
+the accent color, an unread marker `●` on a tab whose background run
+finished (or failed) while you were looking elsewhere, and the marker `!`
+on a tab whose background run is waiting for an approval or a plan answer.
+The modal of a background tab appears when you switch to that tab.
+
+| Key | Action |
+|---|---|
+| alt+right / ctrl+tab | next tab |
+| alt+left / ctrl+shift+tab | previous tab |
+| alt+1 … alt+9 | jump to the numbered tab |
+| ctrl+w | close the active tab; closing the last tab quits |
+
+Switching tabs cancels nothing and clears the unread mark of the tab you
+enter. Closing a tab cancels its run and waits for it before closing the
+session. The prompt of only the active tab has the keyboard.
+
+Each tab keeps its own working directory: the shell tool starts its commands
+in the directory of its session and the file tools resolve relative paths
+against it, so a background tab never reads or writes the project of the
+active tab. A session opened from the picker uses the trust decision the
+user store holds for that session's own project; `--trust-project` applies
+only to the directory named on the command line and never to a picked
+session, and the user is not asked again.
+
+Tabs are runtime-only: they are not restored when benett starts again.
+Sessions persist as transcripts as before, and opening one restores its
+history and task list.
 
 Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 `OPENROUTER_API_KEY`) or from `~/.benett/config.json`:

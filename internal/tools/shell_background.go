@@ -132,6 +132,9 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	t.mu.Unlock()
 
 	cmd := shell.Command(command)
+	if t.workDir != "" {
+		cmd.Dir = t.workDir
+	}
 	cmd.Env = env.Safe(t.envAllow, t.envValues)
 	job := &backgroundJob{cmd: cmd, done: make(chan struct{})}
 

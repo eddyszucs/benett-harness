@@ -133,6 +133,13 @@ func (e *Executor) run(ctx context.Context, hook Hook, req Request) Outcome {
 	}
 
 	cmd := shell.Command(hook.Command)
+	if req.WorkDir != "" {
+		// A hook of the session runs in the project of that session,
+		// not in whatever directory the process happens to sit in.
+		if info, statErr := os.Stat(req.WorkDir); statErr == nil && info.IsDir() {
+			cmd.Dir = req.WorkDir
+		}
+	}
 	cmd.Env = hookEnv(
 		"CLAUDE_PROJECT_DIR="+req.WorkDir,
 		"BENNETT_SESSION_ID="+req.SessionID,

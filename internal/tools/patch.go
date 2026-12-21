@@ -29,11 +29,13 @@ import (
 //	*** End Patch
 type ApplyPatch struct {
 	resolver *workspace.Resolver
+	workDir  string
 }
 
 // NewApplyPatch returns the apply_patch tool.
 func NewApplyPatch(options ...Option) *ApplyPatch {
-	return &ApplyPatch{resolver: applyOptions(options).resolver}
+	opts := applyOptions(options)
+	return &ApplyPatch{resolver: opts.resolver, workDir: opts.workDir}
 }
 
 // Name implements tools.Tool.
@@ -101,6 +103,8 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 				return "", fmt.Errorf("apply_patch: %s: %w", displayPath, err)
 			}
 			op.path = target
+		} else {
+			op.path = resolveIn(a.workDir, op.path)
 		}
 		if seen[op.path] {
 			return "", fmt.Errorf("apply_patch: %s appears more than once", displayPath)

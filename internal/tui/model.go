@@ -72,9 +72,18 @@ type Options struct {
 	SessionID string
 
 	// CurrentSessionID is the identifier of the session this interface
-	// is running. The session picker marks it and does not resume it
-	// again: it is already the session on screen.
+	// is running. The session picker marks it and does not open it again:
+	// it is already the session of the first tab.
 	CurrentSessionID string
+
+	// Title is the display title of the first tab. Empty falls back to
+	// the session identifier and then to a generic label.
+	Title string
+
+	// Close releases the session of the first tab when that tab is closed
+	// before the interface ends. It may be nil, and the caller owns the
+	// session for the lifetime of the interface.
+	Close func()
 
 	// Sessions is the store the session picker reads and edits. It may
 	// be nil, and then /sessions says that the list is not available.
@@ -147,56 +156,123 @@ type Options struct {
 	// and the modal answers with it. It may be nil, and a session without
 	// it cannot approve a plan.
 	PlanApprover *PlanApprover
+
+	// OpenSession opens a session of the library as a new tab in this
+	// interface. It is implemented by the composition root, which owns
+	// the provider, the tools and the trust store.
+	//
+	// It may be nil, and then the picker cannot open a session that is
+	// not already a tab.
+	OpenSession func(sessionID string) (*OpenedSession, error)
 }
 
-// Result is what the interactive session asks the caller to do once it has
-// closed.
-type Result struct {
-	// ResumeID names the session the user chose to resume from the
-	// session picker. Empty means the user simply quit.
-	ResumeID string
+// OpenedSession is one live session handed to the interface as a new tab.
+//
+// The interface owns the tab, not the session: the composition root builds
+// the session, wires it and closes it through Close when the tab is closed
+// or the interface ends.
+type OpenedSession struct {
+	// Loop is the agent loop of the session.
+	Loop *agent.Loop
+
+	// SessionID is the identifier of the session.
+	SessionID string
+
+	// Title is the display title of the tab: the name of the session, or
+	// its title when it has no name.
+	Title string
+
+	// WorkDir is the working directory of the session.
+	WorkDir string
+
+	// Branch is the git branch of the session, if known.
+	Branch string
+
+	// Model is the model name shown in the status bar.
+	Model string
+
+	// ContextWindow is the context window of the model in tokens.
+	ContextWindow int
+
+	// ProjectTrust is the trust label shown in the status bar.
+	ProjectTrust string
+
+	// Profile is the configuration profile selected for the session.
+	Profile string
+
+	// Usage is the token accounting of the session so far.
+	Usage provider.Usage
+
+	// History is the conversation restored from the transcript.
+	History []provider.Message
+
+	// Notices are startup remarks to show in the conversation.
+	Notices []string
+
+	// RuntimeNotices carries hook and MCP failures that happen while the
+	// session runs. It may be nil.
+	RuntimeNotices <-chan string
+
+	// Preview renders what a tool call would change.
+	Preview func(call permission.ToolCall) (string, error)
+
+	// Skills are the skills of the session.
+	Skills []skills.Skill
+
+	// Subagents are the subagents of the session.
+	Subagents []subagent.Agent
+
+	// MCPSessions returns the MCP servers of the session.
+	MCPSessions func() []mcp.Session
+
+	// Plugins are the plugins of the session.
+	Plugins []plugins.Plugin
+
+	// Todos returns the task list of the model.
+	Todos func() []todo.Item
+
+	// Mode returns the permission mode of the session.
+	Mode func() string
+
+	// PlanApprover asks the user about a plan. It belongs to this session
+	// alone.
+	PlanApprover *PlanApprover
+
+	// Close ends the session and releases everything it owns. It is
+	// idempotent: closing a tab that was already closed is safe.
+	Close func()
 }
 
 // Run starts the interactive session and blocks until the user quits.
-//
-// The result says whether the user asked to resume another session from
-// the picker; the caller builds that session and runs the interface again.
-func Run(ctx context.Context, opts Options) (*Result, error) {
+func Run(ctx context.Context, opts Options) error {
 	if opts.Loop == nil {
-		return nil, fmt.Errorf("tui: no agent loop configured")
+		return fmt.Errorf("tui: no agent loop configured")
 	}
 
 	m := newModel(ctx, opts)
 
 	// The program has to exist before the approver can reach it.
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
-	m.approver.setSend(p.Send)
-	if m.opts.PlanApprover != nil {
-		m.opts.PlanApprover.setSend(p.Send)
-	}
-
-	// The loop reports the events of a run to the sink of the TUI and
-	// asks the modal of the TUI when a tool call needs an answer.
-	opts.Loop.SetSink(m.sink)
-	opts.Loop.SetApprover(m.approver)
+	m.programSend = p.Send
+	m.wireTab(m.tab)
 
 	_, runErr := p.Run()
 	m.stop()
-	if !m.waitForRun(5 * time.Second) {
-		return nil, fmt.Errorf("tui: the run did not stop after the session ended")
+	if !m.waitForAllRuns(5 * time.Second) {
+		return fmt.Errorf("tui: the run did not stop after the session ended")
 	}
 	if runErr != nil {
-		return nil, fmt.Errorf("tui: %w", runErr)
+		return fmt.Errorf("tui: %w", runErr)
 	}
-	return m.result, nil
+	return nil
 }
 
-// waitForRun waits for the agent goroutine to return after cancellation.
-// The session closes its transcript only after this wait.
-func (m *model) waitForRun(timeout time.Duration) bool {
+// waitForRun waits for the agent goroutine of a tab to return after
+// cancellation. The session closes its transcript only after this wait.
+func (t *tab) waitForRun(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		m.runWG.Wait()
+		t.runWG.Wait()
 		close(done)
 	}()
 	select {
@@ -205,6 +281,21 @@ func (m *model) waitForRun(timeout time.Duration) bool {
 	case <-time.After(timeout):
 		return false
 	}
+}
+
+// waitForAllRuns waits for every tab's run goroutine to return.
+func (m *model) waitForAllRuns(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for _, t := range m.tabs {
+		remaining := time.Until(deadline)
+		if remaining < 0 {
+			remaining = 0
+		}
+		if !t.waitForRun(remaining) {
+			return false
+		}
+	}
+	return true
 }
 
 // The messages the event sink turns the events of a run into.
@@ -280,11 +371,32 @@ type (
 		err  error
 	}
 
-	// runtimeNoticeMsg is a hook or MCP failure from the running session.
-	runtimeNoticeMsg struct{ text string }
+	// runtimeNoticeMsg is a hook or MCP failure from a session. The tab
+	// is nil for a message delivered to the active tab directly.
+	runtimeNoticeMsg struct {
+		tab  *tab
+		text string
+	}
 
-	// runtimeNoticesClosed ends the notice reader.
-	runtimeNoticesClosed struct{}
+	// runtimeNoticesClosed ends the notice reader of a tab.
+	runtimeNoticesClosed struct{ tab *tab }
+
+	// tabEventMsg carries a sink event tagged with the tab that produced
+	// it.
+	tabEventMsg struct {
+		tab *tab
+		msg tea.Msg
+	}
+
+	// tabRequestMsg carries an approval or plan request tagged with the
+	// tab whose tool is waiting for the answer.
+	tabRequestMsg struct {
+		tab *tab
+		msg tea.Msg
+	}
+
+	// tabClosedMsg ends the event reader of a closed tab.
+	tabClosedMsg struct{ tab *tab }
 )
 
 // eventSink carries the events of a run into the Bubble Tea event loop.
@@ -292,8 +404,9 @@ type (
 // The loop calls the sink from its own goroutine, so every event is
 // pushed onto a channel and picked up by the program.
 type eventSink struct {
-	ch   chan tea.Msg
-	done chan struct{}
+	ch        chan tea.Msg
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // newEventSink returns a sink with a buffered channel.
@@ -302,6 +415,11 @@ func newEventSink() *eventSink {
 		ch:   make(chan tea.Msg, eventChannelSize),
 		done: make(chan struct{}),
 	}
+}
+
+// close ends the reader of the sink. It is safe to call more than once.
+func (s *eventSink) close() {
+	s.closeOnce.Do(func() { close(s.done) })
 }
 
 // push hands an event to the program.
@@ -395,71 +513,45 @@ func (s *eventSink) finish(resp *provider.Response) {
 }
 
 // model is the root model of the interactive session.
+//
+// The active tab is embedded: every field of a tab is reachable directly
+// on the model for the tab that owns the keyboard, and the other tabs keep
+// their own copy of the same fields.
 type model struct {
-	opts     Options
-	theme    theme
-	conv     *conversation
-	input    inputArea
-	spin     spinner.Model
-	msgs     chan tea.Msg
-	sink     *eventSink
-	approver *approver
+	*tab
+
+	opts  Options
+	theme theme
+	spin  spinner.Model
+
+	tabs   []*tab
+	active int
 
 	ctx      context.Context
-	cancel   context.CancelFunc
 	stopOnce sync.Once
-	runWG    sync.WaitGroup
 
-	running bool
-	usage   provider.Usage
-	// contextTokens is the measured size of the context: the input size
-	// the provider reported for the last call.
-	contextTokens int
-	// contextUnmeasured says that the provider did not report usage. A
-	// measured zero and an unknown size are different facts.
-	contextUnmeasured bool
-	width             int
-	height            int
-	scroll            int
-	lines             int
-	cache             []string
-	cacheWidth        int
-	cacheRevision     int
-	cacheReady        bool
-	help              bool
-	helpScroll        int
-	approval          *approvalRequestMsg
-	// approvalPreview is what the pending call would change.
-	approvalPreview string
+	// programSend reaches the running Bubble Tea program. The approver of
+	// every tab wraps its request with the identity of the tab before
+	// sending.
+	programSend func(tea.Msg)
 
-	// plan is the modal of a plan the model presented.
-	plan *planState
-
-	// planRequest is the question the plan tool is waiting for.
-	planRequest *planRequestMsg
-
-	// side is the modal of a side question asked with /btw.
-	side *sideState
+	width  int
+	height int
+	help   bool
+	// helpScroll is the first line of the help overlay that is shown.
+	helpScroll int
 
 	// sessions is the modal of the session picker opened with /sessions.
 	sessions *sessionsState
-
-	// result is what the session asks the caller to do after it closes.
-	result *Result
-
-	// sideSeq numbers the side questions of the session, so a result of
-	// a dismissed modal is not mistaken for the result of the next one.
-	sideSeq int
 
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
 }
 
-// newModel builds the model of a session.
+// newModel builds the model of a session with its first tab.
 func newModel(ctx context.Context, opts Options) *model {
 	th := newTheme()
-	sink := newEventSink()
 
 	spin := spinner.New(spinner.WithSpinner(spinner.Dot))
 	spin.Style = th.dim
@@ -467,23 +559,16 @@ func newModel(ctx context.Context, opts Options) *model {
 	m := &model{
 		opts:     opts,
 		theme:    th,
-		conv:     newConversation(th),
-		input:    newInputArea(defaultWidth, th),
 		spin:     spin,
-		msgs:     sink.ch,
-		sink:     sink,
-		approver: &approver{},
 		ctx:      ctx,
-		usage:    opts.Usage,
 		width:    defaultWidth,
 		height:   defaultHeight,
 		copyText: copyToClipboard,
 	}
-
-	m.conv.restore(opts.History)
-	for _, notice := range opts.Notices {
-		m.conv.addNote(notice)
-	}
+	first := newTabFromOptions(th, opts)
+	m.tabs = []*tab{first}
+	m.active = 0
+	m.tab = first
 
 	// The prompt holds the keyboard from the start.
 	m.input.ta.Focus()
@@ -491,174 +576,134 @@ func newModel(ctx context.Context, opts Options) *model {
 	return m
 }
 
-// Init starts the event reader and the spinner.
+// Init starts the event readers and the spinner.
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(m.waitForEvent(), m.waitForRuntimeNotice(), m.input.focus())
+	cmds := []tea.Cmd{m.waitForEvent(m.tab), m.input.focus()}
+	if cmd := m.waitForRuntimeNotice(m.tab); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
-// waitForRuntimeNotice reads one runtime report from the session.
-func (m *model) waitForRuntimeNotice() tea.Cmd {
-	if m.opts.RuntimeNotices == nil {
+// waitForRuntimeNotice reads one runtime report from the session of a tab.
+func (m *model) waitForRuntimeNotice(t *tab) tea.Cmd {
+	if t == nil || t.runtimeNotices == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		text, ok := <-m.opts.RuntimeNotices
+		text, ok := <-t.runtimeNotices
 		if !ok {
-			return runtimeNoticesClosed{}
+			return runtimeNoticesClosed{tab: t}
 		}
-		return runtimeNoticeMsg{text: text}
+		return runtimeNoticeMsg{tab: t, text: text}
 	}
 }
 
-// waitForEvent reads the next event of the run.
+// waitForEvent reads the next event of a tab.
 //
-// It returns a quit message when the session ends, so the program stops
-// even if the last event never arrives.
-func (m *model) waitForEvent() tea.Cmd {
+// It tags the event with the tab that produced it, so a background tab's
+// event lands in the conversation of that tab and not in the active one.
+func (m *model) waitForEvent(t *tab) tea.Cmd {
 	return func() tea.Msg {
 		select {
-		case msg, ok := <-m.msgs:
+		case msg, ok := <-t.sink.ch:
 			if !ok {
-				return tea.Quit()
+				return tabClosedMsg{tab: t}
 			}
-			return msg
-		case <-m.sink.done:
-			return tea.Quit()
+			return tabEventMsg{tab: t, msg: msg}
+		case <-t.sink.done:
+			return tabClosedMsg{tab: t}
 		}
 	}
 }
 
-// stop ends the session: it cancels the run and releases the goroutines
+// stop ends the session: it cancels every run and releases the goroutines
 // that wait for events.
 func (m *model) stop() {
 	m.stopOnce.Do(func() {
-		if m.cancel != nil {
-			m.cancel()
+		for _, t := range m.tabs {
+			if t.cancel != nil {
+				t.cancel()
+			}
 		}
-		close(m.sink.done)
+		for _, t := range m.tabs {
+			t.sink.close()
+		}
 	})
+}
+
+// wireTab installs the functions that let the approver of a tab reach the
+// running program with the identity of the tab.
+func (m *model) wireTab(t *tab) {
+	if m.programSend == nil || t == nil {
+		return
+	}
+	send := m.programSend
+	t.approver.setSend(func(msg tea.Msg) {
+		send(tabRequestMsg{tab: t, msg: msg})
+	})
+	if t.planApprover != nil {
+		t.planApprover.setSend(func(msg tea.Msg) {
+			send(tabRequestMsg{tab: t, msg: msg})
+		})
+	}
+}
+
+// hasTab reports whether a tab still belongs to the model.
+func (m *model) hasTab(t *tab) bool {
+	for _, candidate := range m.tabs {
+		if candidate == t {
+			return true
+		}
+	}
+	return false
 }
 
 // Update handles one message of the session.
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		m.input.ta.SetWidth(msg.Width)
+	case tabEventMsg:
+		if !m.hasTab(msg.tab) {
+			return m, nil
+		}
+		return m, m.applySinkEvent(msg.tab, msg.msg)
+
+	case tabRequestMsg:
+		if !m.hasTab(msg.tab) {
+			m.refuseStaleRequest(msg.tab, msg.msg)
+			return m, nil
+		}
+		m.applyRequestEvent(msg.tab, msg.msg)
 		return m, nil
 
-	case tea.KeyMsg:
-		return m.handleKey(msg)
-
-	case textDeltaMsg:
-		m.conv.appendAssistant(msg.text)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case toolCallStartedMsg:
-		m.conv.startTool(msg.id, msg.name)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case toolCallDeltaMsg:
-		// The arguments are rendered once they are complete.
-		return m, m.waitForEvent()
-
-	case toolCallCompletedMsg:
-		m.conv.completeTool(msg.id, msg.name, msg.args)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case toolResultMsg:
-		m.conv.finishTool(msg.id, msg.name, msg.output, msg.isError)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case tokenUsageMsg:
-		// The whole input of the call is the size of the context it
-		// carried, so the status bar shows a measurement and not a
-		// guess. An unmeasured response is not a zero-sized context.
-		if msg.usage.Unmeasured {
-			m.contextUnmeasured = true
-		} else {
-			m.contextUnmeasured = false
-			m.contextTokens = msg.usage.TotalInputTokens()
-		}
-		m.usage.InputTokens += msg.usage.TotalInputTokens()
-		m.usage.OutputTokens += msg.usage.OutputTokens
-		return m, m.waitForEvent()
-
-	case errorMsg:
-		m.running = false
-		m.approval = nil
-		m.conv.addError(msg.err)
-		return m, m.waitForEvent()
-
-	case compactedMsg:
-		m.conv.addNote(fmt.Sprintf("context compacted: %d messages summarized, %d kept", msg.replaced, msg.kept))
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case noticeMsg:
-		m.conv.addNote(msg.text)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case runFinishedMsg:
-		m.running = false
-		m.approval = nil
-		return m, m.waitForEvent()
-
-	case subagentStartedMsg:
-		m.conv.startSubagent(msg.name)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case subagentActivityMsg:
-		m.conv.subagentActivity(msg.name, msg.activity)
-		return m, m.waitForEvent()
-
-	case subagentFinishedMsg:
-		m.conv.finishSubagent(msg.name, msg.usage)
-		m.scroll = 0
-		return m, m.waitForEvent()
-
-	case subagentFailedMsg:
-		m.conv.failSubagent(msg.name, msg.err)
-		m.scroll = 0
-		return m, m.waitForEvent()
+	case tabClosedMsg:
+		return m, nil
 
 	case runtimeNoticeMsg:
-		m.conv.addNote(msg.text)
-		m.scroll = 0
-		return m, m.waitForRuntimeNotice()
+		t := msg.tab
+		if t == nil {
+			t = m.tab
+		}
+		if !m.hasTab(t) {
+			return m, nil
+		}
+		t.conv.addNote(msg.text)
+		t.scroll = 0
+		return m, m.waitForRuntimeNotice(t)
 
 	case runtimeNoticesClosed:
 		return m, nil
 
-	case approvalRequestMsg:
-		if !m.running {
-			// The run is over, so the question is stale: it is
-			// refused instead of opening a modal nobody waits for.
-			msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
-			return m, nil
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		for _, t := range m.tabs {
+			t.input.ta.SetWidth(msg.Width)
 		}
-		m.approval = &msg
-		m.approvalPreview = m.previewOf(msg.call)
-		m.input.blur()
 		return m, nil
 
-	case planRequestMsg:
-		if !m.running {
-			// The run is over, so the question is stale.
-			msg.respond <- false
-			return m, nil
-		}
-		m.planRequest = &msg
-		m.plan = newPlanState(msg.plan, m.planHeight())
-		m.input.blur()
-		return m, nil
+	case tea.KeyMsg:
+		return m.handleKey(msg)
 
 	case sideResultMsg:
 		if m.side == nil || !m.side.loading || msg.id != m.side.id {
@@ -677,8 +722,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.side.setAnswer(msg.answer, max(1, m.width-4))
 		return m, nil
 
+	case approvalRequestMsg:
+		m.applyApprovalRequest(m.tab, msg)
+		return m, nil
+
+	case planRequestMsg:
+		m.applyPlanRequest(m.tab, msg)
+		return m, nil
+
+	case textDeltaMsg, toolCallStartedMsg, toolCallDeltaMsg, toolCallCompletedMsg,
+		toolResultMsg, tokenUsageMsg, errorMsg, compactedMsg, noticeMsg,
+		runFinishedMsg, subagentStartedMsg, subagentActivityMsg,
+		subagentFinishedMsg, subagentFailedMsg:
+		return m, m.applySinkEvent(m.tab, msg)
+
 	case spinner.TickMsg:
-		if !m.running {
+		if !m.anyRunning() {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -687,6 +746,156 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// applySinkEvent updates the tab that produced a sink event and re-arms its
+// event reader.
+func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case textDeltaMsg:
+		t.conv.appendAssistant(msg.text)
+		t.scroll = 0
+
+	case toolCallStartedMsg:
+		t.conv.startTool(msg.id, msg.name)
+		t.scroll = 0
+
+	case toolCallDeltaMsg:
+		// The arguments are rendered once they are complete.
+
+	case toolCallCompletedMsg:
+		t.conv.completeTool(msg.id, msg.name, msg.args)
+		t.scroll = 0
+
+	case toolResultMsg:
+		t.conv.finishTool(msg.id, msg.name, msg.output, msg.isError)
+		t.scroll = 0
+
+	case tokenUsageMsg:
+		// The whole input of the call is the size of the context it
+		// carried, so the status bar shows a measurement and not a
+		// guess. An unmeasured response is not a zero-sized context.
+		if msg.usage.Unmeasured {
+			t.contextUnmeasured = true
+		} else {
+			t.contextUnmeasured = false
+			t.contextTokens = msg.usage.TotalInputTokens()
+		}
+		t.usage.InputTokens += msg.usage.TotalInputTokens()
+		t.usage.OutputTokens += msg.usage.OutputTokens
+
+	case errorMsg:
+		t.running = false
+		t.approval = nil
+		t.needsInput = false
+		t.conv.addError(msg.err)
+		if t != m.tab {
+			t.unread = true
+		}
+
+	case compactedMsg:
+		t.conv.addNote(fmt.Sprintf("context compacted: %d messages summarized, %d kept", msg.replaced, msg.kept))
+		t.scroll = 0
+
+	case noticeMsg:
+		t.conv.addNote(msg.text)
+		t.scroll = 0
+
+	case runFinishedMsg:
+		t.running = false
+		t.approval = nil
+		t.needsInput = false
+		if t != m.tab {
+			t.unread = true
+		}
+
+	case subagentStartedMsg:
+		t.conv.startSubagent(msg.name)
+		t.scroll = 0
+
+	case subagentActivityMsg:
+		t.conv.subagentActivity(msg.name, msg.activity)
+
+	case subagentFinishedMsg:
+		t.conv.finishSubagent(msg.name, msg.usage)
+		t.scroll = 0
+
+	case subagentFailedMsg:
+		t.conv.failSubagent(msg.name, msg.err)
+		t.scroll = 0
+	}
+	return m.waitForEvent(t)
+}
+
+// applyRequestEvent stores a question of the run of a tab and marks the tab
+// as waiting for the user when it is not the active one.
+func (m *model) applyRequestEvent(t *tab, msg tea.Msg) {
+	switch msg := msg.(type) {
+	case approvalRequestMsg:
+		m.applyApprovalRequest(t, msg)
+	case planRequestMsg:
+		m.applyPlanRequest(t, msg)
+	}
+}
+
+// applyApprovalRequest opens the approval modal of a tab, or refuses a
+// question whose run is already over.
+func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) {
+	if !t.running {
+		// The run is over, so the question is stale: it is refused
+		// instead of opening a modal nobody waits for.
+		msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
+		return
+	}
+	t.approval = &msg
+	t.approvalPreview = previewFor(t, msg.call)
+	t.input.blur()
+	if t != m.tab {
+		t.needsInput = true
+	}
+}
+
+// applyPlanRequest opens the plan modal of a tab, or refuses a question
+// whose run is already over.
+func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) {
+	if !t.running {
+		// The run is over, so the question is stale.
+		msg.respond <- false
+		return
+	}
+	t.planRequest = &msg
+	t.plan = newPlanState(msg.plan, m.planHeight())
+	t.input.blur()
+	if t != m.tab {
+		t.needsInput = true
+	}
+}
+
+// refuseStaleRequest answers a request that arrived for a tab that was
+// already closed, so the tool goroutine waiting for it is released.
+func (m *model) refuseStaleRequest(t *tab, msg tea.Msg) {
+	switch msg := msg.(type) {
+	case approvalRequestMsg:
+		select {
+		case msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}:
+		default:
+		}
+	case planRequestMsg:
+		select {
+		case msg.respond <- false:
+		default:
+		}
+	}
+}
+
+// anyRunning reports whether any tab has a request in flight.
+func (m *model) anyRunning() bool {
+	for _, t := range m.tabs {
+		if t.running {
+			return true
+		}
+	}
+	return false
 }
 
 // handleKey handles one key press.
@@ -808,6 +1017,18 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.stop()
 				return m, tea.Quit
 			}
+
+		case ActionNextTab:
+			return m, m.switchTabBy(1)
+
+		case ActionPreviousTab:
+			return m, m.switchTabBy(-1)
+
+		case ActionSelectTab:
+			return m, m.selectTabKey(msg.String())
+
+		case ActionCloseTab:
+			return m.closeActiveTab()
 		}
 	}
 
@@ -869,30 +1090,31 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		m.cancel()
 	}
 
+	t := m.tab
 	ctx, cancel := context.WithCancel(m.ctx)
-	m.cancel = cancel
+	t.cancel = cancel
 
 	prompt := text
-	m.runWG.Add(1)
+	t.runWG.Add(1)
 	go func() {
-		defer m.runWG.Done()
-		resp, err := m.opts.Loop.Run(ctx, prompt)
+		defer t.runWG.Done()
+		resp, err := t.loop.Run(ctx, prompt)
 		if err != nil {
-			m.sink.Error(err)
+			t.sink.Error(err)
 			return
 		}
-		m.sink.finish(resp)
+		t.sink.finish(resp)
 	}()
 
-	return m, tea.Batch(m.waitForEvent(), m.spin.Tick)
+	return m, tea.Batch(m.waitForEvent(t), m.spin.Tick)
 }
 
 // todos returns the task list of the model.
 func (m *model) todos() []todo.Item {
-	if m.opts.Todos == nil {
+	if m.todosFn == nil {
 		return nil
 	}
-	return m.opts.Todos()
+	return m.todosFn()
 }
 
 // planHeight is how many lines of the plan the modal shows.
@@ -963,6 +1185,10 @@ func (m *model) View() string {
 	// the steps of the work while it happens.
 	tasks := m.todoPanel(width)
 
+	// The tab bar sits above the status bar. At a terminal too short to
+	// hold the conversation, the prompt and the bar, the bar is dropped.
+	tabs := m.tabBar(width)
+
 	var lines []string
 	if !m.running && m.cacheReady && m.cacheWidth == width && m.cacheRevision == m.conv.revision {
 		lines = m.cache
@@ -982,7 +1208,11 @@ func (m *model) View() string {
 	}
 	m.lines = len(lines)
 
-	available := height - inputHeight - 1 - len(hint) - len(tasks)
+	available := height - inputHeight - 1 - len(hint) - len(tasks) - len(tabs)
+	if available < 1 {
+		tabs = nil
+		available = height - inputHeight - 1 - len(hint) - len(tasks)
+	}
 	if available < 1 {
 		available = 1
 	}
@@ -1006,6 +1236,7 @@ func (m *model) View() string {
 	out = append(out, hint...)
 	out = append(out, tasks...)
 	out = append(out, m.inputLines(inputHeight)...)
+	out = append(out, tabs...)
 	out = append(out, m.statusLine(width))
 
 	return strings.Join(out, "\n")
@@ -1030,7 +1261,7 @@ func (m *model) skillHint(width int) []string {
 			names = append(names, "/"+builtin)
 		}
 	}
-	for _, skill := range m.opts.Skills {
+	for _, skill := range m.skills {
 		// The builtins /btw and /sessions shadow a skill of the same
 		// name.
 		if skill.Name == "btw" || skill.Name == "sessions" {
@@ -1086,10 +1317,10 @@ func (m *model) inputLines(height int) []string {
 // statusLine renders the bottom line of the session.
 func (m *model) statusLine(width int) string {
 	head := make([]string, 0, 4)
-	if m.opts.Model != "" {
-		head = append(head, stripControlSequences(m.opts.Model))
+	if m.model != "" {
+		head = append(head, stripControlSequences(m.model))
 	}
-	if dir := shortenPath(m.opts.WorkDir); dir != "" {
+	if dir := shortenPath(m.workDir); dir != "" {
 		head = append(head, stripControlSequences(dir))
 	}
 	if m.running {
@@ -1106,8 +1337,8 @@ func (m *model) statusLine(width int) string {
 
 	// The profile says which configuration is active: the same binary can
 	// run with different models and modes under different profiles.
-	if m.opts.Profile != "" {
-		head = append(head, "profile "+stripControlSequences(m.opts.Profile))
+	if m.profile != "" {
+		head = append(head, "profile "+stripControlSequences(m.profile))
 	}
 
 	// The optional parts go from the least important to the most
@@ -1115,20 +1346,20 @@ func (m *model) statusLine(width int) string {
 	// terminal is too narrow: the measurement of the context and the
 	// spend of the session survive longer than the branch does.
 	optional := make([]string, 0, 5)
-	if m.opts.ProjectTrust != "" {
-		optional = append(optional, stripControlSequences(m.opts.ProjectTrust))
+	if m.projectTrust != "" {
+		optional = append(optional, stripControlSequences(m.projectTrust))
 	}
-	if m.opts.SessionID != "" {
-		optional = append(optional, "session "+stripControlSequences(m.opts.SessionID))
+	if m.sessionID != "" {
+		optional = append(optional, "session "+stripControlSequences(m.sessionID))
 	}
-	if m.opts.Branch != "" {
-		optional = append(optional, stripControlSequences(m.opts.Branch))
+	if m.branch != "" {
+		optional = append(optional, stripControlSequences(m.branch))
 	}
-	if m.opts.ContextWindow > 0 {
+	if m.contextWindow > 0 {
 		if m.contextUnmeasured {
-			optional = append(optional, "ctx ?/"+formatContextWindow(m.opts.ContextWindow))
+			optional = append(optional, "ctx ?/"+formatContextWindow(m.contextWindow))
 		} else {
-			optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.opts.ContextWindow))
+			optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.contextWindow))
 		}
 	}
 	if summary := todoSummary(m.todos()); summary != "" {
@@ -1163,10 +1394,10 @@ func (m *model) statusLine(width int) string {
 
 // mode returns the permission mode of the session.
 func (m *model) mode() string {
-	if m.opts.Mode == nil {
+	if m.modeFn == nil {
 		return ""
 	}
-	return m.opts.Mode()
+	return m.modeFn()
 }
 
 // statusText joins the parts of the status bar.
@@ -1216,10 +1447,10 @@ func (m *model) helpBox(width int) []string {
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.
-	if len(m.opts.Skills) > 0 {
+	if len(m.skills) > 0 {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Skills"))
-		for _, skill := range m.opts.Skills {
+		for _, skill := range m.skills {
 			content = append(content, m.theme.accent.Render("/"+stripControlSequences(skill.Name))+"  "+
 				m.theme.dim.Render(stripControlSequences(skill.Description)))
 		}
@@ -1227,10 +1458,10 @@ func (m *model) helpBox(width int) []string {
 
 	// The subagents are what the model may call, so the user has to know
 	// what they are.
-	if len(m.opts.Subagents) > 0 {
+	if len(m.subagents) > 0 {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Subagents"))
-		for _, agent := range m.opts.Subagents {
+		for _, agent := range m.subagents {
 			content = append(content, m.theme.accent.Render(stripControlSequences(agent.Name))+"  "+
 				m.theme.dim.Render(stripControlSequences(agent.Description)))
 		}
@@ -1239,8 +1470,8 @@ func (m *model) helpBox(width int) []string {
 	// The MCP servers are the tools of a third party. The user has to
 	// know which servers are there: a tool of a server the user forgot
 	// about is a tool the model may call.
-	if m.opts.MCPSessions != nil {
-		sessions := m.opts.MCPSessions()
+	if m.mcpSessions != nil {
+		sessions := m.mcpSessions()
 		if len(sessions) > 0 {
 			content = append(content, "")
 			content = append(content, m.theme.boxTitle.Render("MCP servers"))
@@ -1260,10 +1491,10 @@ func (m *model) helpBox(width int) []string {
 	// The plugins are bundles of components of a third party. The user has
 	// to know that they are there: a plugin that is mounted adds skills,
 	// agents, hooks and servers to the session.
-	if len(m.opts.Plugins) > 0 {
+	if len(m.plugins) > 0 {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Plugins"))
-		for _, plugin := range m.opts.Plugins {
+		for _, plugin := range m.plugins {
 			name := stripControlSequences(plugin.Name)
 			if plugin.Version != "" {
 				name += " " + stripControlSequences(plugin.Version)

@@ -5,12 +5,11 @@
 // sent), and lets the user resume one, rename it, archive it, pin it or
 // delete it.
 //
-// Enter resumes the selected session: the modal closes and the interface
-// returns Result{ResumeID}, and the caller builds the session for that
-// transcript and runs the interface again. The picker does not run the
-// agent loop, and nothing it does enters the conversation or the
-// transcript of the current session: the metadata edits are appended to
-// the transcript of the session they belong to by the store.
+// Enter opens the selected session as a tab: a session that is already open
+// is switched to, and one that is not is opened through Options.OpenSession.
+// The picker does not run the agent loop, and nothing it does enters the
+// conversation or the transcript of the current session: the metadata edits
+// are appended to the transcript of the session they belong to by the store.
 
 package tui
 
@@ -235,14 +234,46 @@ func (m *model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		m.sessions = nil
-		if summary.ID == m.opts.CurrentSessionID || summary.ID == m.opts.SessionID {
-			// The session on the screen is already the one selected.
-			return m, m.input.focus()
+		if index := m.tabIndexBySessionID(summary.ID); index >= 0 {
+			// The session is already open: switch to its tab.
+			m.sessions = nil
+			return m, m.activateTab(index)
 		}
-		m.result = &Result{ResumeID: summary.ID}
-		m.stop()
-		return m, tea.Quit
+		if m.opts.OpenSession == nil {
+			state.setStatus("cannot open the session: no session opener is available", true)
+			return m, nil
+		}
+		opened, err := m.opts.OpenSession(summary.ID)
+		if err != nil {
+			state.setStatus(fmt.Sprintf("open failed: %v", err), true)
+			return m, nil
+		}
+		if opened == nil || opened.Loop == nil {
+			state.setStatus("open failed: the session has no agent loop", true)
+			return m, nil
+		}
+		title := opened.Title
+		if title == "" {
+			title = summary.Name
+		}
+		if title == "" {
+			title = summary.Title
+		}
+		tab := m.newOpenedTab(opened, title)
+		m.tabs = append(m.tabs, tab)
+		m.sessions = nil
+		m.wireTab(tab)
+		m.active = len(m.tabs) - 1
+		m.tab = tab
+		cmds := []tea.Cmd{}
+		if cmd := m.activateTab(m.active); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		cmds = append(cmds, m.waitForEvent(tab))
+		if cmd := m.waitForRuntimeNotice(tab); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		return m, tea.Batch(cmds...)
 
 	case "ctrl+r":
 		summary, ok := state.selectedSummary()
@@ -552,8 +583,10 @@ func (m *model) sessionsRow(index int, summary session.Summary, width int) strin
 	if summary.Archived {
 		markerParts = append(markerParts, "[archived]")
 	}
-	if (m.opts.CurrentSessionID != "" && summary.ID == m.opts.CurrentSessionID) ||
-		(m.opts.SessionID != "" && summary.ID == m.opts.SessionID) {
+	if tabIndex := m.tabIndexBySessionID(summary.ID); tabIndex >= 0 {
+		markerParts = append(markerParts, fmt.Sprintf("[tab %d]", tabIndex+1))
+	}
+	if current := m.currentSessionID(); current != "" && summary.ID == current {
 		markerParts = append(markerParts, "(current)")
 	}
 
@@ -628,6 +661,21 @@ func (m *model) sessionsRow(index int, summary session.Summary, width int) strin
 		parts = append(parts, meta(workdir))
 	}
 	return strings.Join(parts, "  ")
+}
+
+// currentSessionID is the identifier of the session on screen: the session
+// of the active tab. The options keep the identifier of the first session
+// as a fallback for a model built without a tab.
+func (m *model) currentSessionID() string {
+	if m.tab != nil {
+		if id := m.tabSessionID(m.tab); id != "" {
+			return id
+		}
+	}
+	if m.opts.CurrentSessionID != "" {
+		return m.opts.CurrentSessionID
+	}
+	return m.opts.SessionID
 }
 
 // summaryLabel is the one-line display label of a session: its name, or

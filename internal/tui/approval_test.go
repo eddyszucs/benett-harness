@@ -15,7 +15,7 @@ import (
 func TestApprovalModalShowsTheDiff(t *testing.T) {
 	m := newTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
-	m.opts.Preview = func(permission.ToolCall) (string, error) {
+	m.preview = func(permission.ToolCall) (string, error) {
 		return "--- a.go\n+++ a.go\n@@ -1,1 +1,1 @@\n-old line\n+new line", nil
 	}
 	m.running = true
@@ -39,7 +39,7 @@ func TestApprovalModalShowsTheDiff(t *testing.T) {
 func TestApprovalModalSurvivesAFailingPreview(t *testing.T) {
 	m := newTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
-	m.opts.Preview = func(permission.ToolCall) (string, error) {
+	m.preview = func(permission.ToolCall) (string, error) {
 		return "", errPreview
 	}
 	m.running = true
@@ -130,7 +130,7 @@ func TestTheEscapeKeyRefusesTheCallWithoutQuitting(t *testing.T) {
 // change and not on the arguments.
 func TestTheApprovalModalShowsTheChangeOfAWrite(t *testing.T) {
 	m := newTestModel(t)
-	m.opts.Preview = func(call permission.ToolCall) (string, error) {
+	m.preview = func(call permission.ToolCall) (string, error) {
 		return "--- a.go\n+++ a.go\n-old line\n+new line", nil
 	}
 	m.running = true

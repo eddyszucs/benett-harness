@@ -47,6 +47,18 @@ const (
 
 	// ActionQuitEmpty quits when the prompt is empty.
 	ActionQuitEmpty Action = "quit-empty"
+
+	// ActionNextTab switches to the next tab.
+	ActionNextTab Action = "next-tab"
+
+	// ActionPreviousTab switches to the previous tab.
+	ActionPreviousTab Action = "previous-tab"
+
+	// ActionSelectTab switches to the tab named by the number of the key.
+	ActionSelectTab Action = "select-tab"
+
+	// ActionCloseTab closes the active tab.
+	ActionCloseTab Action = "close-tab"
 )
 
 // Binding binds the keys of a key press to what they do.
@@ -85,6 +97,10 @@ var bindings = []Binding{
 	{Keys: []string{"pgdown"}, Action: ActionScrollDown, Help: "scroll the conversation down"},
 	{Keys: []string{"ctrl+c"}, Action: ActionQuit, Help: "stop the run and quit"},
 	{Keys: []string{"ctrl+d"}, Action: ActionQuitEmpty, Help: "quit when the prompt is empty"},
+	{Keys: []string{"alt+right", "ctrl+tab"}, Action: ActionNextTab, Help: "switch to the next tab"},
+	{Keys: []string{"alt+left", "ctrl+shift+tab"}, Action: ActionPreviousTab, Help: "switch to the previous tab"},
+	{Keys: []string{"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"}, Action: ActionSelectTab, Help: "switch to the numbered tab"},
+	{Keys: []string{"ctrl+w"}, Action: ActionCloseTab, Help: "close the tab"},
 }
 
 // actionOf returns what a key press does.

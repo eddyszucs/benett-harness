@@ -37,6 +37,7 @@ const (
 type Shell struct {
 	timeout     time.Duration
 	description string
+	workDir     string
 	envAllow    []string
 	envValues   map[string]string
 
@@ -73,6 +74,7 @@ func NewShell(timeout time.Duration, options ...Option) *Shell {
 	return &Shell{
 		timeout:     timeout,
 		description: description,
+		workDir:     opts.workDir,
 		envAllow:    opts.shellEnvAllow,
 		envValues:   opts.shellEnv,
 		jobs:        map[string]*backgroundJob{},
@@ -139,6 +141,12 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	}
 
 	cmd := shell.Command(command)
+	if t.workDir != "" {
+		// The command runs in the session's directory, never in
+		// whatever directory the process happens to sit in: two live
+		// sessions with two projects must not run in each other's tree.
+		cmd.Dir = t.workDir
+	}
 	cmd.Env = env.Safe(t.envAllow, t.envValues)
 	out := limit.NewWriter(maxShellOutput)
 	cmd.Stdout = out
