@@ -108,7 +108,7 @@ func main() {
 	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
 	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
 	sessionsAll := fs.Bool("all", false, "with the sessions command, include archived sessions")
-	sessionsJSON := fs.Bool("json", false, "with the sessions, stats or doctor command, print the result as JSON (with export, write JSON instead of Markdown)")
+	sessionsJSON := fs.Bool("json", false, "with the sessions, mcp, stats or doctor command, print the result as JSON (with export, write JSON instead of Markdown)")
 	statsDays := fs.Int("days", 30, "with the stats command, how many days back to count (0 = all time)")
 	statsProject := fs.Bool("project", false, "with the stats command, count only the sessions of the working directory")
 	sessionsOut := fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout")
@@ -220,6 +220,38 @@ func main() {
 	isStatsCmd := isStatsCommand(positional, printMode.set)
 	isDoctorCmd := isDoctorCommand(positional, printMode.set)
 	isDiffCmd := isDiffCommand(positional, printMode.set)
+	isMCPCmd := isMCPCommand(positional, printMode.set)
+
+	// The mcp command is a subcommand only when the first positional
+	// argument is "mcp" and --print is not set, the same rule as sessions:
+	// `--print "mcp list"` is a task for the model.
+	if isMCPCmd {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the mcp list command\n", appName)
+			os.Exit(2)
+		}
+		if *sessionsAll || *sessionsOut != "" || *sessionsNoTools || *sessionsCodeOnly || *sessionsConversationOnly || flagWasSet(fs, "days") || *statsProject || *diffScope != "" {
+			fmt.Fprintf(os.Stderr, "%s: the flags of the sessions, stats and diff commands are not for the mcp command\n", appName)
+			os.Exit(2)
+		}
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		if err := app.RunMCPCommand(os.Stdout, os.Stdin, workDir, positional[1:], *sessionsJSON); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			if errors.Is(err, app.ErrMCPUsage) {
+				os.Exit(2)
+			}
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *sessionsAll {
 		fmt.Fprintf(os.Stderr, "%s: --all is only for the sessions command\n", appName)
@@ -510,6 +542,12 @@ func isStatsCommand(positional []string, printMode bool) bool {
 // subcommand: the positional "doctor" wins only when --print is not set.
 func isDoctorCommand(positional []string, printMode bool) bool {
 	return !printMode && len(positional) >= 1 && positional[0] == "doctor"
+}
+
+// isMCPCommand reports whether the command line asks for the mcp
+// subcommand: the positional "mcp" wins only when --print is not set.
+func isMCPCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "mcp"
 }
 
 // flagWasSet reports whether a flag was given on the command line, even

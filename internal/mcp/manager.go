@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +33,11 @@ type Manager struct {
 	// nil, and a session that does not report the failures keeps them
 	// for the caller to read.
 	report func(error)
+
+	// tokenStore holds the OAuth sign-in of the remote servers. It is nil
+	// until the composition root installs it; a server without a stored
+	// sign-in then sends no bearer token.
+	tokenStore *TokenStore
 
 	mu       sync.Mutex
 	started  bool
@@ -74,6 +81,18 @@ func (m *Manager) SetReport(report func(error)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.report = report
+}
+
+// SetTokenStore installs the store of the OAuth sign-ins of the remote
+// servers.
+//
+// It is set before the servers start, the way SetReport is: a server that
+// has a stored sign-in sends its bearer token, and a server with an oauth
+// block but no sign-in reports that it has to be authenticated first.
+func (m *Manager) SetTokenStore(store *TokenStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokenStore = store
 }
 
 // Start starts the servers that are not started yet.
@@ -252,11 +271,114 @@ func (m *Manager) failure(server Server, transport transport, err error) error {
 }
 
 // transport returns the transport of a server.
+//
+// An HTTP server with a token store gets the OAuth token sources: the
+// bearer token of its stored sign-in, refreshed before it expires, and a
+// refresh after a 401. A server without a stored sign-in and without an
+// oauth block sends exactly what it sent before.
 func (m *Manager) transport(server Server) (transport, error) {
 	if server.Stdio() {
 		return newStdioTransport(server)
 	}
-	return newHTTPTransport(server), nil
+	t := newHTTPTransport(server)
+
+	m.mu.Lock()
+	store := m.tokenStore
+	m.mu.Unlock()
+	if store != nil {
+		t.tokenSource = tokenSource(store, server)
+		t.refreshToken = refreshTokenSource(store, server)
+	}
+	return t, nil
+}
+
+// tokenRefreshWindow is how long before its expiry an access token is
+// refreshed while it is still valid.
+const tokenRefreshWindow = 60 * time.Second
+
+// staticAuthorization reports whether the server carries a static
+// Authorization header of its own.
+func staticAuthorization(server Server) bool {
+	for key := range server.Headers {
+		if strings.EqualFold(key, "Authorization") {
+			return true
+		}
+	}
+	return false
+}
+
+// notAuthenticatedError is the hint of a remote server that wants a sign-in.
+func notAuthenticatedError(server Server) error {
+	return fmt.Errorf("the MCP server %q is not authenticated: run benett mcp auth %s", server.Name, server.Name)
+}
+
+// tokenSource returns the bearer token of a stored sign-in for one server.
+//
+// A server without a stored sign-in sends no bearer token; when the server
+// declares an oauth block and has no static Authorization header to fall
+// back on, the error tells the user to authenticate. A token that is about
+// to expire is refreshed first.
+func tokenSource(store *TokenStore, server Server) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		ts, err := store.Load(server.Name)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if server.OAuth != nil && !staticAuthorization(server) {
+					return "", notAuthenticatedError(server)
+				}
+				return "", nil
+			}
+			return "", err
+		}
+		if ts.AccessToken == "" {
+			if server.OAuth != nil && !staticAuthorization(server) {
+				return "", notAuthenticatedError(server)
+			}
+			return "", nil
+		}
+		if !ts.ExpiresAt.IsZero() && time.Until(ts.ExpiresAt) < tokenRefreshWindow {
+			if ts.RefreshToken == "" {
+				return "", fmt.Errorf("the sign-in of the MCP server %q expired: run benett mcp auth %s", server.Name, server.Name)
+			}
+			refreshed, err := Refresh(ctx, store, server, ts)
+			if err != nil {
+				return "", fmt.Errorf("refresh the sign-in of the MCP server %q: %w", server.Name, err)
+			}
+			ts = refreshed
+		}
+		return ts.AccessToken, nil
+	}
+}
+
+// refreshTokenSource returns a fresh bearer token after a 401.
+//
+// It returns "" and no error when the server has no stored sign-in and no
+// oauth block: a plain HTTP server with a static header or no header keeps
+// the 401 it answered.
+func refreshTokenSource(store *TokenStore, server Server) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		ts, err := store.Load(server.Name)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if server.OAuth != nil && !staticAuthorization(server) {
+					return "", notAuthenticatedError(server)
+				}
+				return "", nil
+			}
+			return "", err
+		}
+		if ts.RefreshToken == "" {
+			if server.OAuth == nil {
+				return "", nil
+			}
+			return "", fmt.Errorf("the MCP server %q rejected the token and the sign-in has no refresh token: run benett mcp auth %s", server.Name, server.Name)
+		}
+		refreshed, err := Refresh(ctx, store, server, ts)
+		if err != nil {
+			return "", fmt.Errorf("refresh the sign-in of the MCP server %q: %w", server.Name, err)
+		}
+		return refreshed.AccessToken, nil
+	}
 }
 
 // Failures returns the servers that did not come up.

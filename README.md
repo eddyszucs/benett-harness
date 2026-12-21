@@ -62,7 +62,11 @@ What works today:
   model sees a provider-safe alias because Anthropic and OpenAI-compatible
   APIs do not accept a slash in a tool name. The client speaks both eras of
   the protocol, so it works with a server of today and with a server of last
-  year. The decisions are in `docs/ARCHITECTURE.md` §8.
+  year. Remote (HTTP) servers can sign in with OAuth (the authorization code
+  flow with PKCE and refresh through a loopback callback, with a
+  paste-the-code fallback over SSH), managed with `benett mcp add`, `auth`,
+  `logout` and `list`, token files under `~/.benett/mcp-auth/` and refresh
+  handled by the client. The decisions are in `docs/ARCHITECTURE.md` §8.
 - Plugins: a directory with a `plugin.json` in `.benett/plugins/<name>/` or in
   `~/.benett/plugins/<name>/`. Its skills, agents, hooks and MCP servers are
   mounted under the namespace `plugin/<name>`, and the harness installs
@@ -134,7 +138,7 @@ session/UI correctness.
 | **Worktrees** | `--worktree` runs a session in a fresh git worktree on a branch of its own, with fenced edits, include-copied untracked files, create/remove hooks and automatic cleanup (git-only) |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
 | **Hooks** | Shell commands or MCP calls at sixteen lifecycle events (prompt, tools, subagents, compaction, permissions, notifications, session end), async where the moment allows, hash-pinned project hooks approved with `/hooks` |
-| **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool` |
+| **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool`; OAuth sign-in (`benett mcp add/auth/logout/list`, `/mcp`), tokens in `~/.benett/mcp-auth/`, silent refresh |
 | **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
 | **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
@@ -1319,6 +1323,98 @@ The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely. A trusted project can override
 the non-secret settings in `.benett/config.json`; an untrusted project cannot.
 The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+### Remote MCP servers with OAuth
+
+An HTTP MCP server that requires sign-in uses OAuth 2.1 authorization code
+with PKCE. Manage the lifecycle from the command line:
+
+```sh
+benett mcp add docs https://docs.example.com/mcp   # add to ~/.benett/.mcp.json
+benett mcp auth docs                                # open the browser, store the token
+benett mcp list                                     # NAME, TYPE, URL/CMD, AUTH state
+benett mcp list --json                              # the same as JSON (never a token value)
+benett mcp logout docs                              # delete the stored token
+```
+
+`mcp add` writes `{"type": "http", "url": "..."}` into the user
+`.mcp.json` (mode 0600) and preserves the other servers and unknown fields
+it already has. An entry may add an optional `oauth` object:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://docs.example.com/mcp",
+      "oauth": {
+        "client_id": "my-client-id",
+        "client_secret_env": "DOCS_CLIENT_SECRET",
+        "scopes": ["mcp", "read"],
+        "auth_server_url": "https://auth.example.com",
+        "resource": "https://docs.example.com/mcp"
+      }
+    }
+  }
+}
+```
+
+Every field of `oauth` is optional. Without `client_id`, the harness
+registers itself dynamically at the `registration_endpoint` of the
+authorization server; when the server offers no registration endpoint,
+`mcp auth` fails and asks for `oauth.client_id`. A configured client secret
+is read from the environment variable named by `client_secret_env` and is
+never written to a file. Scopes default to the configured list, else the
+`scopes_supported` of the server, else `mcp`. Discovery reads the
+protected-resource metadata of the MCP server first and uses the first
+authorization server it names; when none is found, the origin of the MCP
+server is tried, and `auth_server_url` overrides the issuer. For an issuer
+the harness tries `/.well-known/oauth-authorization-server` and then
+`/.well-known/openid-configuration`.
+
+**Where the tokens live.** One file per server in
+`~/.benett/mcp-auth/<server>.json` (directory 0755, file 0600, written
+atomically through a temporary file and rename), never in a project file
+and never printed, logged or returned in an error; `list` and `/mcp` show
+the sign-in state and expiry, not the token. The server name is a single
+file name (`[A-Za-z0-9._-]`, not `.` or `..`): a name with a path
+separator is refused. The file holds the access token, refresh token,
+expiry, the client credentials and the token endpoint, so a refresh needs
+neither discovery nor registration again.
+
+**Sign-in.** `benett mcp auth <name>` opens the authorization URL in the
+browser (Windows `rundll32`, macOS `open`, Linux `xdg-open`) and listens on
+a loopback callback at `127.0.0.1:<ephemeral port>/callback`. The callback
+is checked against the `state` of the request; a mismatched state or an
+`error` from the authorization server aborts the sign-in without storing
+anything. Over SSH or in a container the browser cannot be opened, or the
+callback does not arrive in time (120 seconds): the command prints the URL
+and reads the full redirect URL or just the code from the terminal. The
+paste fallback skips the state check (the user copies the redirect from
+their own browser), while PKCE still binds the code to the verifier of this
+client at the token endpoint. `/mcp` in the TUI lists the servers and signs
+in (`a`) or logs out (`l`); its sign-in uses the loopback flow only and an
+error points at the CLI for the paste fallback.
+
+**Refresh.** A stored token that expires within 60 seconds is refreshed
+before a request, and a `401` from the server triggers one refresh and one
+replay of the same request; a second `401` is surfaced as the error. A
+refresh response that omits `refresh_token` keeps the stored one. When the
+refresh fails, the error says so and `mcp auth` is the way back.
+
+**Headers and precedence.** Static `headers` keep working exactly as before.
+A server that has both a static `Authorization` header and an OAuth token
+sends the OAuth token when a stored token exists; without a stored token it
+sends the static header. A server with an `oauth` block, no stored token and
+no static header reports `not authenticated: run benett mcp auth <name>`
+when it starts and is skipped like any broken server. A server without an
+`oauth` block and without a stored token sends exactly what it sent before.
+
+**Trust.** An untrusted project's `.mcp.json` is not read at all — its
+servers, including any `oauth` block, are ignored exactly like the other
+privileged project components; only the user file and a trusted project's
+file are listed or authenticated. Local stdio servers are unchanged and
+need no sign-in.
 
 ### Cost, usage stats and doctor
 

@@ -39,6 +39,16 @@ type httpTransport struct {
 	// legacy era carries it in a header on requests after the handshake.
 	version string
 
+	// tokenSource returns the OAuth bearer token of the server, or "" to
+	// send no bearer. It is nil when the server is not authenticated with
+	// OAuth. A stored token wins over a static Authorization header.
+	tokenSource func(ctx context.Context) (string, error)
+
+	// refreshToken returns a fresh bearer token after the server answered
+	// 401, or "" when there is nothing to refresh. It is nil when the
+	// transport does not refresh.
+	refreshToken func(ctx context.Context) (string, error)
+
 	mu sync.Mutex
 }
 
@@ -75,33 +85,62 @@ func (t *httpTransport) request(ctx context.Context, req *message) (*message, er
 }
 
 // send puts a message on the wire and returns the answer of the server.
+//
+// When the server answers 401 and the transport has a refresh source, the
+// token is refreshed and the request is replayed once: the body was built
+// as bytes, so the retry sends the same message. A second 401 is returned
+// to the caller as it is.
 func (t *httpTransport) send(ctx context.Context, req *message) (*http.Response, error) {
 	body, err := marshalMessage(req)
 	if err != nil {
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("call the MCP server: %w", err)
+	bearer := ""
+	if t.tokenSource != nil {
+		bearer, err = t.tokenSource(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("call the MCP server: %w", err)
+		}
 	}
 
-	t.setHeaders(httpReq, req)
+	for attempt := 0; ; attempt++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("call the MCP server: %w", err)
+		}
 
-	resp, err := t.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("call the MCP server: %w", err)
+		t.setHeaders(httpReq, req, bearer)
+
+		resp, err := t.client.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("call the MCP server: %w", err)
+		}
+
+		// A legacy server assigns a session with the answer of the
+		// handshake and expects it on every later request.
+		if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
+			t.mu.Lock()
+			t.session = id
+			t.mu.Unlock()
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && t.refreshToken != nil {
+			refreshed, refreshErr := t.refreshToken(ctx)
+			if refreshErr != nil {
+				_ = resp.Body.Close()
+				return nil, fmt.Errorf("call the MCP server: %w", refreshErr)
+			}
+			if refreshed != "" {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				bearer = refreshed
+				continue
+			}
+		}
+
+		return resp, nil
 	}
-
-	// A legacy server assigns a session with the answer of the
-	// handshake and expects it on every later request.
-	if id := resp.Header.Get("Mcp-Session-Id"); id != "" {
-		t.mu.Lock()
-		t.session = id
-		t.mu.Unlock()
-	}
-
-	return resp, nil
 }
 
 // notify sends a notification.
@@ -152,10 +191,14 @@ func (t *httpTransport) close() error {
 //
 // The protocol mirrors the method and the name of the tool into the
 // headers, so an intermediary can route the request without reading the
-// body, and the headers of the server are added on top.
-func (t *httpTransport) setHeaders(req *http.Request, msg *message) {
+// body, and the headers of the server are added on top. A bearer token from
+// the OAuth sign-in wins over a static Authorization header.
+func (t *httpTransport) setHeaders(req *http.Request, msg *message, bearer string) {
 	for key, value := range t.header {
 		req.Header.Set(key, value)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 
 	req.Header.Set("Content-Type", "application/json")

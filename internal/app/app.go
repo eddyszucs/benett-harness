@@ -533,6 +533,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Subagents:          sess.Subagents.List(),
 		Plugins:            sess.Plugins.List(),
 		MCPSessions:        sess.MCP.Sessions,
+		MCPServers:         sess.MCPServers,
+		MCPAuthenticate:    sess.MCPAuthenticate,
+		MCPLogout:          sess.MCPLogout,
 		Todos:              sess.Todos.Items,
 		Files:              sess.Files,
 		Mode:               sess.Mode,
@@ -1183,7 +1186,6 @@ func Build(opts Options) (result *Session, err error) {
 	projectAgentsDir := paths.ProjectAgentsDir()
 	projectPluginsDir := paths.ProjectPluginsDir()
 	projectFactoriesDir := paths.ProjectFactoriesDir()
-	projectMCPDir := paths.ProjectDir
 	projectThemesDir := paths.ProjectThemesDir()
 	if !opts.TrustedProject {
 		projectSkillsDir = ""
@@ -1191,7 +1193,6 @@ func Build(opts Options) (result *Session, err error) {
 		projectAgentsDir = ""
 		projectPluginsDir = ""
 		projectFactoriesDir = ""
-		projectMCPDir = ""
 		projectThemesDir = ""
 	}
 
@@ -1349,7 +1350,7 @@ func Build(opts Options) (result *Session, err error) {
 	// the rule only makes sense when there is a server. The manager
 	// registers their tools into the registry of the tools, and the loop
 	// has to know when to start them.
-	mcpServers, mcpWarnings, err := mcp.Load(projectMCPDir, paths.UserDir)
+	mcpServers, mcpWarnings, err := loadMCPServers(paths, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -1359,6 +1360,7 @@ func Build(opts Options) (result *Session, err error) {
 	mcpServers = append(mcpServers, pluginSet.Servers()...)
 
 	mcpManager := mcp.NewManager(mcpServers, registry, nil)
+	mcpManager.SetTokenStore(mcp.NewTokenStore(paths.MCPAuthDir()))
 
 	var resumedSkills []string
 	if transcript != nil {

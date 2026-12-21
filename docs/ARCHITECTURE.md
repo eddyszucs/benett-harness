@@ -165,6 +165,8 @@ benett-harness/
 │   │   ├── http.go             # streamable HTTP transport
 │   │   ├── manager.go          # lifecycle, tool exposure
 │   │   ├── config.go           # reading a .mcp.json
+│   │   ├── oauth.go            # discovery, registration, PKCE sign-in, refresh, OpenBrowser
+│   │   ├── oauth_store.go      # token files: load, save, delete, name validation
 │   │   ├── tool.go             # a tool of a server
 │   │   └── mcp.go              # the package doc and the shared types
 │   ├── hooks/
@@ -2009,6 +2011,46 @@ and the output it returns were written by the server, and the server is a
 third party: they may carry text that tries to steer the model. The
 description of the tool says so before the description of the server, and
 the output arrives inside the `<mcp_output>` fence of the harness — see §5.
+
+**Remote servers sign in with OAuth.** An HTTP server that requires
+sign-in uses the authorization code flow with PKCE (S256), managed from the
+command line (`benett mcp add`, `auth`, `logout`, `list`) and from `/mcp`
+in the interface:
+
+- **Discovery and registration.** The protected-resource metadata of the
+  MCP server (`/.well-known/oauth-protected-resource`) names its
+  authorization servers; the first is used, or the MCP server origin when
+  there is none, and `oauth.auth_server_url` overrides the issuer. For an
+  issuer the harness tries `/.well-known/oauth-authorization-server` and
+  then `/.well-known/openid-configuration`; the error of a failed discovery
+  names every URL tried. With `oauth.client_id` the client is
+  pre-registered and its secret comes from the environment variable named
+  by `client_secret_env`; otherwise the `registration_endpoint` is used for
+  dynamic registration, and a server with neither fails asking for
+  `oauth.client_id`.
+- **The flow.** `Authorize` listens on a loopback port
+  (`127.0.0.1:<ephemeral>/callback`), generates the verifier and state,
+  opens the authorization URL in the browser and waits for the callback. A
+  wrong state or an `error` parameter aborts without a token exchange. When
+  the browser cannot be opened or the callback times out (120 s), the paste
+  fallback prints the URL and accepts the full redirect URL or the bare
+  code (no state check; PKCE still binds the code to the verifier). The
+  token exchange reports only the OAuth error code and description of a
+  refusal, never the raw body of the answer.
+- **Storage.** Tokens live in `~/.benett/mcp-auth/<server>.json`
+  (directory 0755, file 0600, atomic temp-and-rename, one file per server,
+  the name validated as a single file-name segment). The file holds the
+  access token, the refresh token, the expiry, the client credentials and
+  the token endpoint. Tokens never go to project configuration, logs,
+  `mcp list` or errors.
+- **Refresh and precedence.** A token within 60 s of expiry is refreshed
+  before the request; a 401 triggers one refresh and one replay of the same
+  request, and a second 401 is the error. A refresh answer without a
+  refresh token keeps the stored one. A static `Authorization` header keeps
+  working; when both exist, a stored OAuth token wins.
+- **Trust.** The untrusted project `.mcp.json` is not read at all, so a
+  project server or its `oauth` block cannot start a sign-in; only the user
+  servers and a trusted project's servers are listed or authenticated.
 
 ---
 

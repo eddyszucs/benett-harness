@@ -58,6 +58,40 @@ type Server struct {
 
 	// User reports whether the server comes from the user directory.
 	User bool
+
+	// OAuth configures the browser sign-in of an HTTP server. It is nil
+	// for a server that does not declare the block; a stored token is
+	// still used when one exists.
+	OAuth *OAuthConfig
+}
+
+// OAuthConfig is the "oauth" block of an HTTP MCP server.
+//
+// Every field is optional: a server without the block, or without a
+// client_id, is registered dynamically against the registration endpoint
+// of its authorization server when it has one.
+type OAuthConfig struct {
+	// ClientID is a pre-registered client id. When set, dynamic client
+	// registration is skipped.
+	ClientID string `json:"client_id"`
+
+	// ClientSecretEnv names the environment variable that holds the
+	// client secret of a pre-registered confidential client. The value
+	// is never written to the configuration file.
+	ClientSecretEnv string `json:"client_secret_env"`
+
+	// Scopes are the scopes to request. When empty, the scopes the
+	// authorization server declares are requested, else "mcp".
+	Scopes []string `json:"scopes"`
+
+	// AuthServerURL overrides the discovery of the authorization server:
+	// when set, its well-known metadata is fetched instead of the
+	// protected-resource metadata of the MCP server.
+	AuthServerURL string `json:"auth_server_url"`
+
+	// Resource is the optional resource indicator sent with the
+	// authorization request (the audience of the token).
+	Resource string `json:"resource"`
 }
 
 // Stdio reports whether the server is a subprocess.
@@ -79,6 +113,7 @@ type fileServer struct {
 	URL      string            `json:"url"`
 	Headers  map[string]string `json:"headers"`
 	Disabled bool              `json:"disabled"`
+	OAuth    *OAuthConfig      `json:"oauth"`
 }
 
 // Load reads the MCP servers of a session.
@@ -173,6 +208,7 @@ func parse(path string, data []byte) ([]Server, error) {
 			URL:      s.URL,
 			Headers:  s.Headers,
 			Disabled: s.Disabled,
+			OAuth:    s.OAuth,
 			Path:     path,
 		})
 	}

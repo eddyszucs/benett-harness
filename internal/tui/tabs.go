@@ -159,6 +159,9 @@ type tab struct {
 	commands       []commands.Command
 	subagents      []subagent.Agent
 	mcpSessions    func() []mcp.Session
+	mcpServersFn   func() []MCPAuthState
+	mcpAuthFn      func(ctx context.Context, name string) error
+	mcpLogoutFn    func(name string) error
 	plugins        []plugins.Plugin
 	todosFn        func() []todo.Item
 	filesFn        func() []string
@@ -225,6 +228,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		commands:       opts.Commands,
 		subagents:      opts.Subagents,
 		mcpSessions:    opts.MCPSessions,
+		mcpServersFn:   opts.MCPServers,
+		mcpAuthFn:      opts.MCPAuthenticate,
+		mcpLogoutFn:    opts.MCPLogout,
 		plugins:        opts.Plugins,
 		todosFn:        opts.Todos,
 		filesFn:        opts.Files,
@@ -303,6 +309,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		commands:       opened.Commands,
 		subagents:      opened.Subagents,
 		mcpSessions:    opened.MCPSessions,
+		mcpServersFn:   opened.MCPServers,
+		mcpAuthFn:      opened.MCPAuthenticate,
+		mcpLogoutFn:    opened.MCPLogout,
 		plugins:        opened.Plugins,
 		todosFn:        opened.Todos,
 		filesFn:        opened.Files,

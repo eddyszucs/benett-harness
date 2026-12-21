@@ -177,6 +177,19 @@ type Options struct {
 	// for it, and by then the servers are up.
 	MCPSessions func() []mcp.Session
 
+	// MCPServers returns the configured MCP servers with their sign-in
+	// state for the /mcp modal. It may be nil, and then /mcp says it is
+	// not available.
+	MCPServers func() []MCPAuthState
+
+	// MCPAuthenticate signs in to one HTTP MCP server from the /mcp modal.
+	// It runs asynchronously. It may be nil.
+	MCPAuthenticate func(ctx context.Context, name string) error
+
+	// MCPLogout removes the stored sign-in of one MCP server. It may be
+	// nil.
+	MCPLogout func(name string) error
+
 	// Plugins are the plugins of the session. They are listed in the help
 	// overlay: a plugin that is mounted changes what the model may call,
 	// and a plugin that is switched off has to be visible as well.
@@ -423,6 +436,16 @@ type OpenedSession struct {
 
 	// MCPSessions returns the MCP servers of the session.
 	MCPSessions func() []mcp.Session
+
+	// MCPServers returns the configured MCP servers with their sign-in
+	// state for the /mcp modal.
+	MCPServers func() []MCPAuthState
+
+	// MCPAuthenticate signs in to one HTTP MCP server.
+	MCPAuthenticate func(ctx context.Context, name string) error
+
+	// MCPLogout removes the stored sign-in of one MCP server.
+	MCPLogout func(name string) error
 
 	// Plugins are the plugins of the session.
 	Plugins []plugins.Plugin
@@ -873,6 +896,9 @@ type model struct {
 	// with /permissions.
 	permissions *permissionsState
 
+	// mcp is the modal of the MCP servers opened with /mcp.
+	mcp *mcpState
+
 	// hooks is the modal of the hooks opened with /hooks.
 	hooks *hooksState
 
@@ -1146,6 +1172,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.doctor.loading = false
 		m.doctor.checks = msg.checks
+		return m, nil
+
+	case mcpAuthDoneMsg:
+		if m.mcp == nil {
+			// The modal was dismissed while the sign-in was running.
+			return m, nil
+		}
+		m.mcp.running = ""
+		if msg.err != nil {
+			m.mcp.setStatus(fmt.Sprintf("sign-in failed: %v", msg.err), true)
+		} else {
+			m.mcp.setStatus("signed in to "+msg.name, false)
+		}
+		m.refreshMCP()
 		return m, nil
 
 	case sideResultMsg:
@@ -1471,6 +1511,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePermissionsKey(msg)
 	}
 
+	// The MCP servers modal owns the keyboard while it is open.
+	if m.mcp != nil {
+		return m.handleMCPKey(msg)
+	}
+
 	// The usage modal owns the keyboard while it is open.
 	if m.usageModal != nil {
 		return m.handleUsageKey(msg)
@@ -1789,6 +1834,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parsePermissionsCommand(text) {
 		return m.openPermissions()
 	}
+	// /mcp opens the MCP servers modal: it lists the servers with their
+	// sign-in state and signs in or logs out from there.
+	if parseMCPCommand(text) {
+		return m.openMCP()
+	}
 	// /usage, /cost and /stats open the session usage modal: the
 	// breakdown by model, the totals and the estimated cost.
 	if parseUsageCommand(text) {
@@ -2075,6 +2125,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.memoryBox(width))
 	case m.permissions != nil:
 		lines = overlay(lines, m.permissionsBox(width))
+	case m.mcp != nil:
+		lines = overlay(lines, m.mcpBox(width))
 	case m.usageModal != nil:
 		lines = overlay(lines, m.usageBox(width))
 	case m.doctor != nil:
@@ -2115,7 +2167,7 @@ func (m *model) View() string {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
+	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2444,6 +2496,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/permissions")+"  "+
 			m.theme.dim.Render("show the permission mode, the ordered rules, the allowlist counts and the auto-review policy"))
+	content = append(content,
+		m.theme.accent.Render("/mcp")+"  "+
+			m.theme.dim.Render("show the remote MCP sign-in state, sign in with [a] or log out with [l]"))
 	content = append(content,
 		m.theme.accent.Render("/usage")+"  "+
 			m.theme.dim.Render("show the session spend by model, totals, estimated cost and context fill (/cost and /stats are aliases)"))

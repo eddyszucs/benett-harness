@@ -208,6 +208,17 @@ func (p Paths) ProjectMCPServersFile() string {
 	return filepath.Join(p.ProjectDir, ".mcp.json")
 }
 
+// MCPAuthDir returns the directory holding the OAuth tokens of the remote
+// MCP servers.
+//
+// The tokens live in the user directory and never in the project: a token
+// is the credential of the user, a repository must not carry it, and a
+// checkout must not be able to replace it. One file per server, named after
+// the server.
+func (p Paths) MCPAuthDir() string {
+	return filepath.Join(p.UserDir, "mcp-auth")
+}
+
 // UserPluginsDir returns the directory holding the plugins of the user.
 //
 // The plugins of the user are available in every project.

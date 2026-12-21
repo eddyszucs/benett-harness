@@ -76,11 +76,7 @@ type doctorMCPChecker struct{}
 
 // Check implements MCPChecker.
 func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted bool) []tui.DoctorCheck {
-	projectDir := ""
-	if trusted {
-		projectDir = paths.ProjectDir
-	}
-	servers, warnings, err := mcp.Load(projectDir, paths.UserDir)
+	servers, warnings, err := loadMCPServers(paths, trusted)
 
 	var checks []tui.DoctorCheck
 	if err != nil {
@@ -95,6 +91,7 @@ func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted b
 	}
 
 	manager := mcp.NewManager(servers, tools.NewRegistry(), nil)
+	manager.SetTokenStore(mcp.NewTokenStore(paths.MCPAuthDir()))
 	defer func() { _ = manager.Close() }()
 
 	startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
