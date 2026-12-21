@@ -30,12 +30,13 @@ import (
 type ApplyPatch struct {
 	resolver *workspace.Resolver
 	workDir  string
+	snapshot func(paths []string) error
 }
 
 // NewApplyPatch returns the apply_patch tool.
 func NewApplyPatch(options ...Option) *ApplyPatch {
 	opts := applyOptions(options)
-	return &ApplyPatch{resolver: opts.resolver, workDir: opts.workDir}
+	return &ApplyPatch{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
 }
 
 // Name implements tools.Tool.
@@ -165,6 +166,17 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 
 	if len(mutations) == 0 {
 		return "", fmt.Errorf("apply_patch: the patch contains no operations")
+	}
+
+	// Every operation was validated against the current files: the patch
+	// is about to change them, so the session snapshots all of the targets
+	// first. A hook that fails stops the patch before anything is written.
+	paths := make([]string, 0, len(mutations))
+	for _, mutation := range mutations {
+		paths = append(paths, mutation.path)
+	}
+	if err := snapshotFor(a.snapshot, paths...); err != nil {
+		return "", fmt.Errorf("apply_patch: snapshot: %w", err)
 	}
 
 	committed := make([]patchMutation, 0, len(mutations))

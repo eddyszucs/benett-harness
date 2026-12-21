@@ -102,6 +102,16 @@ func (p Paths) SessionsDir() string {
 	return filepath.Join(p.UserDir, "sessions")
 }
 
+// SnapshotsDir returns the directory holding the file snapshots that make
+// a rewind possible.
+//
+// The blobs and the checkpoints live in the user directory beside the
+// transcripts, not in the project: a snapshot is part of the memory of a
+// session, and a repository should not carry it.
+func (p Paths) SnapshotsDir() string {
+	return filepath.Join(p.UserDir, "snapshots")
+}
+
 // PromptsDir returns the directory holding the prompts the user replaced.
 //
 // A file in this directory replaces a built-in prompt: system.md replaces

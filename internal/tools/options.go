@@ -1,6 +1,10 @@
 package tools
 
-import "github.com/eddyszucs/benett-harness/internal/workspace"
+import (
+	"path/filepath"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
+)
 
 // Option configures a built-in tool without changing the Tool interface.
 type Option func(*toolOptions)
@@ -12,6 +16,21 @@ type toolOptions struct {
 	workDir       string
 	shellEnvAllow []string
 	shellEnv      map[string]string
+	snapshot      func(paths []string) error
+}
+
+// WithSnapshotHook gives the file-modifying tools a hook that runs before a
+// file is changed, so the session can snapshot the files the call is about
+// to overwrite or delete.
+//
+// The hook receives absolute paths and runs after the arguments of the call
+// were validated and before anything is written. A hook that fails stops
+// the call: the tool returns the error and the file is not changed. A nil
+// hook is a no-op, for tests and sessions without snapshots.
+func WithSnapshotHook(fn func(paths []string) error) Option {
+	return func(opts *toolOptions) {
+		opts.snapshot = fn
+	}
 }
 
 // WithWorkDir gives a tool the working directory of its session.
@@ -47,6 +66,23 @@ func WithShellEnv(allow []string, values map[string]string) Option {
 			opts.shellEnv[name] = value
 		}
 	}
+}
+
+// snapshotFor hooks runs the snapshot hook of the session with the absolute
+// target paths. A tool built without the hook returns nil.
+func snapshotFor(hook func([]string) error, paths ...string) error {
+	if hook == nil {
+		return nil
+	}
+	abs := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if resolved, err := filepath.Abs(path); err == nil {
+			abs = append(abs, resolved)
+			continue
+		}
+		abs = append(abs, path)
+	}
+	return hook(abs)
 }
 
 // applyOptions applies the options to a tool configuration.

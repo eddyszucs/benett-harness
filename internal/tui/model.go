@@ -164,6 +164,20 @@ type Options struct {
 	// It may be nil, and then the picker cannot open a session that is
 	// not already a tab.
 	OpenSession func(sessionID string) (*OpenedSession, error)
+
+	// Undo rolls back the last turn of the session: conversation and the
+	// files benett's edit tools changed. It is implemented by the
+	// composition root, which owns the transcript and the checkpoints.
+	//
+	// It may be nil, and then /undo says it is not available.
+	Undo func() (RewindResult, error)
+
+	// Redo restores the turn the last undo rolled back.
+	Redo func() (RewindResult, error)
+
+	// RewindTo rolls the session back to before the 1-based user prompt
+	// userIndex, with the given scope (both, conversation or code).
+	RewindTo func(userIndex int, scope string) (RewindResult, error)
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -237,6 +251,15 @@ type OpenedSession struct {
 	// PlanApprover asks the user about a plan. It belongs to this session
 	// alone.
 	PlanApprover *PlanApprover
+
+	// Undo rolls back the last turn of the session.
+	Undo func() (RewindResult, error)
+
+	// Redo restores the turn the last undo rolled back.
+	Redo func() (RewindResult, error)
+
+	// RewindTo rolls the session back to before a user prompt.
+	RewindTo func(userIndex int, scope string) (RewindResult, error)
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -546,6 +569,9 @@ type model struct {
 
 	// fork is the modal of the fork picker opened with /fork.
 	fork *forkState
+
+	// rewind is the modal of the rewind picker opened with /rewind.
+	rewind *rewindState
 
 	// export is the modal of the export dialog opened with /export.
 	export *exportState
@@ -929,6 +955,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleForkKey(msg)
 	}
 
+	// The rewind picker owns the keyboard while it is open.
+	if m.rewind != nil {
+		return m.handleRewindKey(msg)
+	}
+
 	// The export dialog owns the keyboard while it is open.
 	if m.export != nil {
 		return m.handleExportKey(msg)
@@ -1095,6 +1126,17 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseForkCommand(text) {
 		return m.openFork()
 	}
+	// /undo and /redo roll the last turn back and forward; /rewind picks
+	// an earlier prompt. None of them becomes a turn.
+	if parseUndoCommand(text) {
+		return m.runUndo()
+	}
+	if parseRedoCommand(text) {
+		return m.runRedo()
+	}
+	if parseRewindCommand(text) {
+		return m.openRewind()
+	}
 	// A /export prompt opens the export dialog: it saves the session as
 	// Markdown or JSON and never becomes a turn either.
 	if parseExportCommand(text) {
@@ -1253,6 +1295,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.sideBox(width))
 	case m.fork != nil:
 		lines = overlay(lines, m.forkBox(width))
+	case m.rewind != nil:
+		lines = overlay(lines, m.rewindBox(width))
 	case m.export != nil:
 		lines = overlay(lines, m.exportBox(width))
 	case m.sessions != nil:
@@ -1286,15 +1330,15 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
 	}
 	for _, skill := range m.skills {
-		// The builtins /btw, /sessions, /fork and /export shadow a skill
-		// of the same name.
-		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" || skill.Name == "export" {
+		// The builtins shadow a skill of the same name.
+		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
+			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" || skill.Name == "rewind" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1477,6 +1521,15 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/fork")+"  "+
 			m.theme.dim.Render("branch the conversation here; files on disk are not rolled back"))
+	content = append(content,
+		m.theme.accent.Render("/undo")+"  "+
+			m.theme.dim.Render("undo the last turn (conversation and files benett's edit tools changed; shell edits are not restored)"))
+	content = append(content,
+		m.theme.accent.Render("/redo")+"  "+
+			m.theme.dim.Render("bring back the turn the last undo rolled back"))
+	content = append(content,
+		m.theme.accent.Render("/rewind")+"  "+
+			m.theme.dim.Render("roll back to before an earlier prompt: both, code only or conversation only (shell edits are not restored)"))
 	content = append(content,
 		m.theme.accent.Render("/export")+"  "+
 			m.theme.dim.Render("export this session as Markdown or JSON, scrubbed for known credential patterns"))

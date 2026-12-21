@@ -71,6 +71,33 @@ const (
 	// Transcript.Usage) ignores the event: it changes how the library
 	// lists the session and not what the model saw.
 	EventSessionMetadata EventType = "session_metadata"
+
+	// EventRewind records a rollback to an earlier prompt: the
+	// conversation after TargetSeq is hidden and the files benett's own
+	// edit tools changed are restored from their checkpoints.
+	//
+	// The transcript stays append-only: the rewind is an event of its own
+	// and the projections rebuild what is live by folding the events
+	// through LiveEvents.
+	EventRewind EventType = "rewind"
+
+	// EventRewindRedo records that the most recent rewind was undone: the
+	// hidden tail of the conversation becomes live again and the files
+	// restore from the redo checkpoint the rewind captured.
+	EventRewindRedo EventType = "rewind_redo"
+)
+
+// The scopes of a rewind: what a rollback touches.
+const (
+	// ScopeBoth rolls back the conversation and the files.
+	ScopeBoth = "both"
+
+	// ScopeConversation rolls back the conversation and leaves the files
+	// as they are.
+	ScopeConversation = "conversation"
+
+	// ScopeCode restores the files and leaves the conversation as it is.
+	ScopeCode = "code"
 )
 
 // Event is one line of a transcript.
@@ -107,6 +134,32 @@ type Event struct {
 	// Metadata carries a change to the library entry of the session: its
 	// name, whether it is archived and whether it is pinned.
 	Metadata *MetadataInfo `json:"metadata,omitempty"`
+
+	// Rewind carries the details of a rewind or of a redo.
+	Rewind *RewindInfo `json:"rewind,omitempty"`
+}
+
+// RewindInfo is the payload of a rewind or a redo event.
+//
+// TargetSeq is the last sequence number the live conversation keeps: the
+// events after it are hidden until a redo restores them. Rewind to before
+// prompt N sets it to the sequence of the prompt's user_message event minus
+// one, so the prompt itself is part of the hidden tail.
+type RewindInfo struct {
+	// TargetSeq is the last sequence number kept by the rollback.
+	TargetSeq int `json:"target_seq"`
+
+	// TargetUserIndex is the 1-based index of the user prompt the
+	// rollback returns to before.
+	TargetUserIndex int `json:"target_user_index,omitempty"`
+
+	// Scope is what the rollback touches: both, conversation or code.
+	Scope string `json:"scope"`
+
+	// RedoCheckpoint is the key of the redo checkpoint captured before
+	// the files were restored. It is empty for a conversation-only
+	// rollback, which has no files to put back.
+	RedoCheckpoint string `json:"redo_checkpoint,omitempty"`
 }
 
 // SkillInfo is the name of a skill that was invoked.

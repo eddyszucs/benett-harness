@@ -116,9 +116,14 @@ func (s *Store) Export(id string, opts ExportOptions) (*Export, error) {
 		Events: make([]Event, 0, len(transcript.Events)),
 	}
 
+	// The export carries the live conversation: the events hidden by a
+	// rewind are left out, and so are the rewind events themselves — their
+	// TargetSeq points at the numbering of the source transcript, which an
+	// import renumbers. A transcript without a rewind exports exactly as
+	// before.
 	var info SessionInfo
 	haveInfo := false
-	for _, ev := range transcript.Events {
+	for _, ev := range LiveEvents(transcript.Events) {
 		if ev.Type == EventSessionMetadata && ev.Metadata != nil && ev.Metadata.Name != nil {
 			exported.Source.Name = *ev.Metadata.Name
 		}
@@ -130,7 +135,8 @@ func (s *Store) Export(id string, opts ExportOptions) (*Export, error) {
 		}
 
 		switch ev.Type {
-		case EventSessionStart, EventSessionEnd, EventSessionMetadata:
+		case EventSessionStart, EventSessionEnd, EventSessionMetadata,
+			EventRewind, EventRewindRedo:
 			continue
 		case EventToolCall, EventToolResult:
 			if !opts.IncludeTools {
@@ -362,7 +368,8 @@ func (s *Store) Import(data []byte, workDir string) (string, error) {
 	copied := make([]Event, 0, len(exported.Events))
 	for _, ev := range exported.Events {
 		switch ev.Type {
-		case EventSessionStart, EventSessionEnd, EventSessionMetadata:
+		case EventSessionStart, EventSessionEnd, EventSessionMetadata,
+			EventRewind, EventRewindRedo:
 			continue
 		}
 		kept := ev

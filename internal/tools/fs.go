@@ -195,12 +195,13 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 type WriteFile struct {
 	resolver *workspace.Resolver
 	workDir  string
+	snapshot func(paths []string) error
 }
 
 // NewWriteFile returns a write_file tool.
 func NewWriteFile(options ...Option) *WriteFile {
 	opts := applyOptions(options)
-	return &WriteFile{resolver: opts.resolver, workDir: opts.workDir}
+	return &WriteFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
 }
 
 // Name returns the tool name the model calls.
@@ -252,6 +253,12 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	} else {
 		path = resolveIn(t.workDir, path)
 	}
+	// The snapshot is taken at the point of no return: the arguments were
+	// validated, and the file is about to change. A hook that fails stops
+	// the write.
+	if err := snapshotFor(t.snapshot, path); err != nil {
+		return "", fmt.Errorf("write_file: %s: snapshot: %w", displayPath, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("write_file: %s: create parent directory: %w", path, err)
 	}
@@ -270,12 +277,13 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 type EditFile struct {
 	resolver *workspace.Resolver
 	workDir  string
+	snapshot func(paths []string) error
 }
 
 // NewEditFile returns an edit_file tool.
 func NewEditFile(options ...Option) *EditFile {
 	opts := applyOptions(options)
-	return &EditFile{resolver: opts.resolver, workDir: opts.workDir}
+	return &EditFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
 }
 
 // Name returns the tool name the model calls.
@@ -360,6 +368,11 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	updated, replacements, err := replaceInFile(string(raw), oldString, newString, replaceAll)
 	if err != nil {
 		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
+	}
+	// The snapshot runs after the replacement was validated and before the
+	// file is written: a hook that fails leaves the file untouched.
+	if err := snapshotFor(t.snapshot, path); err != nil {
+		return "", fmt.Errorf("edit_file: %s: snapshot: %w", displayPath, err)
 	}
 	mode := fs.FileMode(0o644)
 	if info, statErr := os.Stat(path); statErr == nil {

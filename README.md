@@ -411,6 +411,53 @@ for known credential patterns (best-effort redaction). `/export` is refused
 while a request is running, the same as `/fork` and `/sessions`, and a
 session without a store gets a note in the conversation.
 
+### Rewind, undo and redo
+
+Before an edit tool changes a file, the harness snapshots what it is about
+to overwrite. Typing `/undo` rolls back the last turn — the conversation
+and the files — and puts the undone prompt back in the input box ready to
+edit and resend; `/redo` brings the turn back. `/rewind` picks any earlier
+prompt and rolls back to before it, touching both the conversation and the
+files, the code only, or the conversation only.
+
+```bash
+benett sessions undo <id-or-name>                 # undo the last live turn
+benett sessions redo <id-or-name>                 # bring the last undo back
+benett sessions rewind <id-or-name> <at>          # rewind to before prompt <at> (1-based)
+benett sessions rewind <id-or-name> <at> --code-only           # files only
+benett sessions rewind <id-or-name> <at> --conversation-only   # conversation only
+```
+
+The offline verbs need a session that is not open in another process: the
+live lock is respected, and a live session is refused loudly. `--code-only`
+and `--conversation-only` are accepted only with `sessions rewind` (exit 2
+anywhere else). `undo` prints `undid <id> to before prompt <n>`, `redo`
+prints `redid <id>`, and `rewind` prints `rewound <id> to before prompt
+<n>`. In the interactive session, `/undo` and `/redo` are exact commands;
+`/rewind` opens a picker over the live prompts of the active tab where
+`enter` rewinds both, `c` the code only, `v` the conversation only, up/down
+and pgup/pgdn move, and `esc` closes. All three are refused with a note
+while a request is running. In `--print` mode there is no rewind command:
+use `benett sessions undo <id>` and then `benett --resume <id> --print ...`.
+
+Snapshots are content-addressed blobs stored under `~/.benett/snapshots`,
+one checkpoint file per turn and one redo checkpoint per rollback; the
+checkpoint is rewritten on every snapshot call, so a crash mid-turn keeps
+an honest partial checkpoint. Only the newest 100 checkpoints per session
+are kept, and blobs no checkpoint refers to are collected. A rewind is an
+append-only event in the transcript, and every projection of the session —
+the resumed messages, the token accounting, the library summary, the search,
+the fork points, the fork and the export — is folded over the live events.
+
+**Only files benett's own edit tools (`write_file`, `edit_file`,
+`apply_patch`) changed are snapshotted. A file changed by a shell command is
+not restored.** Two more limits matter: undoing overwrites manual edits made
+to a snapshotted file since the turn, and a snapshot follows the content of
+a symlink rather than the link itself (the restore writes a regular file in
+its place). A file larger than 8 MiB, or outside the session's working
+directory, is not snapshotted; the restore reports it as skipped rather
+than pretending it went back.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

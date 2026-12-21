@@ -97,6 +97,8 @@ func main() {
 	sessionsJSON := fs.Bool("json", false, "with the sessions command, print the result as JSON (with export, write JSON instead of Markdown)")
 	sessionsOut := fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout")
 	sessionsNoTools := fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results")
+	sessionsCodeOnly := fs.Bool("code-only", false, "with the sessions rewind command, restore the files and leave the conversation as it is")
+	sessionsConversationOnly := fs.Bool("conversation-only", false, "with the sessions rewind command, roll back the conversation and leave the files as they are")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -148,6 +150,19 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
 			os.Exit(2)
 		}
+		isRewind := len(positional) >= 2 && positional[1] == "rewind"
+		if *sessionsCodeOnly && !isRewind {
+			fmt.Fprintf(os.Stderr, "%s: --code-only is only for the sessions rewind command\n", appName)
+			os.Exit(2)
+		}
+		if *sessionsConversationOnly && !isRewind {
+			fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
+			os.Exit(2)
+		}
+		if *sessionsCodeOnly && *sessionsConversationOnly {
+			fmt.Fprintf(os.Stderr, "%s: --code-only and --conversation-only cannot be used together\n", appName)
+			os.Exit(2)
+		}
 		workDir := *workDir
 		if workDir == "" {
 			cwd, err := os.Getwd()
@@ -158,10 +173,12 @@ func main() {
 			workDir = cwd
 		}
 		if err := app.RunSessions(os.Stdout, workDir, positional[1:], app.SessionsOptions{
-			IncludeArchived: *sessionsAll,
-			JSON:            *sessionsJSON,
-			Out:             *sessionsOut,
-			NoTools:         *sessionsNoTools,
+			IncludeArchived:  *sessionsAll,
+			JSON:             *sessionsJSON,
+			Out:              *sessionsOut,
+			NoTools:          *sessionsNoTools,
+			CodeOnly:         *sessionsCodeOnly,
+			ConversationOnly: *sessionsConversationOnly,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			if errors.Is(err, app.ErrSessionsUsage) {
@@ -185,6 +202,14 @@ func main() {
 	}
 	if *sessionsNoTools {
 		fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
+		os.Exit(2)
+	}
+	if *sessionsCodeOnly {
+		fmt.Fprintf(os.Stderr, "%s: --code-only is only for the sessions rewind command\n", appName)
+		os.Exit(2)
+	}
+	if *sessionsConversationOnly {
+		fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
 		os.Exit(2)
 	}
 

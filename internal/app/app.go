@@ -437,6 +437,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Notices:          warningTexts(sess.Warnings),
 		RuntimeNotices:   runtimeNotices,
 		OpenSession:      opener.Open,
+		Undo:             sess.Undo,
+		Redo:             sess.Redo,
+		RewindTo:         sess.RewindTo,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
@@ -795,6 +798,10 @@ type Session struct {
 	Transcript *session.Transcript
 
 	writer *session.Writer
+
+	// checkpointer is the snapshot store of the session, bound to its id
+	// and working directory.
+	checkpointer *session.Checkpointer
 }
 
 // Close ends the session, stops the processes it owns, and writes the
@@ -875,7 +882,20 @@ func Build(opts Options) (result *Session, err error) {
 		return nil, err
 	}
 
-	registry, shellTool := buildTools(cfg, resolver)
+	// The snapshot hook has to exist when the edit tools are built, but
+	// the checkpoint store is bound to the session id, which is only known
+	// once the transcript is opened. The closure delegates to the
+	// checkpointer installed right after openSession, before any tool can
+	// run.
+	var snapshotHook func([]string) error
+	snapshot := func(paths []string) error {
+		if snapshotHook == nil {
+			return nil
+		}
+		return snapshotHook(paths)
+	}
+
+	registry, shellTool := buildTools(cfg, resolver, snapshot)
 	policy, err := buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
@@ -1004,6 +1024,11 @@ func Build(opts Options) (result *Session, err error) {
 			return nil, fmt.Errorf("session %s belongs to %s, not %s", transcript.ID, recorded, paths.WorkDir)
 		}
 	}
+
+	// The snapshots of the session are bound to its identity: the hook of
+	// the edit tools can now capture into the checkpoint store.
+	checkpointer := session.NewCheckpointer(paths.SnapshotsDir(), sessionID, paths.WorkDir)
+	snapshotHook = checkpointer.SnapshotPaths
 	if transcript != nil && transcript.Truncated {
 		warnings = append(warnings, fmt.Errorf(
 			"the session transcript was cut short; the last %d bytes were dropped", transcript.Dropped))
@@ -1187,6 +1212,7 @@ func Build(opts Options) (result *Session, err error) {
 		SessionID:           sessionID,
 		WorkDir:             paths.WorkDir,
 		Factories:           factoryEngine,
+		Checkpointer:        checkpointer,
 	})
 
 	// The task tool is registered after the loop is built, because the
@@ -1199,6 +1225,11 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	if transcript != nil {
+		// The user prompts of the live conversation number the turns of
+		// the session: a resumed session continues the numbering it had,
+		// and a compaction summary is not a prompt.
+		loop.SetUserTurns(liveUserTurns(transcript.Events))
+
 		// A resumed session continues the previous one: the messages,
 		// the token accounting and the measurement of the context all
 		// come back.
@@ -1252,6 +1283,7 @@ func Build(opts Options) (result *Session, err error) {
 		Store:          store,
 		Transcript:     transcript,
 		writer:         writer,
+		checkpointer:   checkpointer,
 	}, nil
 }
 
@@ -1402,7 +1434,7 @@ func providerNameOf(model string) string {
 // The web tools are registered here as well: the fetch is always there, and
 // the search of the harness is there when a key is configured and the
 // provider of the session does not search on its own servers.
-func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registry, *tools.Shell) {
+func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error) (*tools.Registry, *tools.Shell) {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
@@ -1419,9 +1451,9 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver) (*tools.Registr
 	registry := tools.NewRegistry(
 		tools.NewReadFile(tools.WithWorkDir(workDir)),
 		tools.NewReadFiles(tools.WithWorkDir(workDir)),
-		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
-		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
-		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir)),
+		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
 		tools.NewLs(tools.WithWorkDir(workDir)),
 		tools.NewGlob(tools.WithWorkDir(workDir)),
 		tools.NewGrep(tools.WithWorkDir(workDir)),

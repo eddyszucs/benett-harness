@@ -37,6 +37,13 @@ type tab struct {
 	sessionID string
 	title     string
 
+	// undoFn, redoFn and rewindToFn are the rewind operations of the
+	// session this tab holds. They are nil for a session built without
+	// the composition root.
+	undoFn     func() (RewindResult, error)
+	redoFn     func() (RewindResult, error)
+	rewindToFn func(userIndex int, scope string) (RewindResult, error)
+
 	loop  *agent.Loop
 	conv  *conversation
 	input inputArea
@@ -113,6 +120,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		sink:           newEventSink(),
 		approver:       &approver{},
 		planApprover:   opts.PlanApprover,
+		undoFn:         opts.Undo,
+		redoFn:         opts.Redo,
+		rewindToFn:     opts.RewindTo,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -156,6 +166,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		sink:           newEventSink(),
 		approver:       &approver{},
 		planApprover:   opened.PlanApprover,
+		undoFn:         opened.Undo,
+		redoFn:         opened.Redo,
+		rewindToFn:     opened.RewindTo,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,

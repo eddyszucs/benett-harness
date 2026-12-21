@@ -162,6 +162,9 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Todos:          sess.Todos.Items,
 		Mode:           sess.Mode,
 		PlanApprover:   sess.PlanApprover,
+		Undo:           sess.Undo,
+		Redo:           sess.Redo,
+		RewindTo:       sess.RewindTo,
 		Close:          closeFn,
 	}, nil
 }

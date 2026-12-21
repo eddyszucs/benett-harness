@@ -50,6 +50,14 @@ type SessionsOptions struct {
 	// NoTools is the --no-tools flag: with export, leave out tool calls
 	// and their results and keep only the conversation.
 	NoTools bool
+
+	// CodeOnly is the --code-only flag: with rewind, restore the files
+	// and leave the conversation as it is.
+	CodeOnly bool
+
+	// ConversationOnly is the --conversation-only flag: with rewind, roll
+	// back the conversation and leave the files as they are.
+	ConversationOnly bool
 }
 
 // RunSessions runs the sessions subcommand: listing and searching the
@@ -79,6 +87,12 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 	// RunSessions gets the same refusal as a usage error.
 	if (opts.Out != "" || opts.NoTools) && command != "export" {
 		return sessionsUsage("--out and --no-tools are only for sessions export")
+	}
+	if opts.CodeOnly && opts.ConversationOnly {
+		return sessionsUsage("--code-only and --conversation-only cannot be used together")
+	}
+	if (opts.CodeOnly || opts.ConversationOnly) && command != "rewind" {
+		return sessionsUsage("--code-only and --conversation-only are only for sessions rewind")
 	}
 
 	switch command {
@@ -196,6 +210,59 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 		}
 		return writeSessionExport(out, store, id, opts)
 
+	case "undo":
+		if len(rest) != 1 {
+			return sessionsUsage("undo needs one session (an id or a name)")
+		}
+		id, err := store.FindByNameOrID(rest[0])
+		if err != nil {
+			return err
+		}
+		n, err := offlineUndo(store, paths, id)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "undid %s to before prompt %d\n", id, n)
+		return err
+
+	case "redo":
+		if len(rest) != 1 {
+			return sessionsUsage("redo needs one session (an id or a name)")
+		}
+		id, err := store.FindByNameOrID(rest[0])
+		if err != nil {
+			return err
+		}
+		if err := offlineRedo(store, paths, id); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "redid %s\n", id)
+		return err
+
+	case "rewind":
+		if len(rest) != 2 {
+			return sessionsUsage("rewind needs a session (an id or a name) and the user-message number to rewind to before")
+		}
+		at, parseErr := strconv.Atoi(rest[1])
+		if parseErr != nil || at < 1 {
+			return sessionsUsage("the user-message number to rewind to is a positive integer, got %q", rest[1])
+		}
+		id, err := store.FindByNameOrID(rest[0])
+		if err != nil {
+			return err
+		}
+		scope := session.ScopeBoth
+		if opts.CodeOnly {
+			scope = session.ScopeCode
+		} else if opts.ConversationOnly {
+			scope = session.ScopeConversation
+		}
+		if _, err := offlineRewind(store, paths, id, at, scope); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "rewound %s to before prompt %d\n", id, at)
+		return err
+
 	case "import":
 		if len(rest) != 1 {
 			return sessionsUsage("import needs one file (a session export)")
@@ -212,7 +279,7 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 		return err
 
 	default:
-		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete, show, fork, export or import)", command)
+		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete, show, fork, export, import, undo, redo or rewind)", command)
 	}
 }
 

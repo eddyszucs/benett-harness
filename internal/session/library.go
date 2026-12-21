@@ -190,7 +190,35 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 
 	needle := strings.ToLower(strings.TrimSpace(query))
 	matched := needle == ""
-	hasTitle := false
+
+	// The conversation of the summary is folded like LiveEvents: a rewind
+	// hides the entries after its target and a redo brings them back. The
+	// metadata and the session info are applied over the raw stream, so a
+	// name survives a rollback of the conversation.
+	type scanEntry struct {
+		seq    int
+		user   bool
+		blocks []string
+	}
+	var (
+		live         []scanEntry
+		pendingTail  []scanEntry
+		pendingValid bool
+	)
+	truncate := func(targetSeq int) {
+		kept := make([]scanEntry, 0, len(live))
+		var tail []scanEntry
+		for _, e := range live {
+			if e.seq > targetSeq {
+				tail = append(tail, e)
+				continue
+			}
+			kept = append(kept, e)
+		}
+		live = kept
+		pendingTail = tail
+		pendingValid = true
+	}
 
 	reader := bufio.NewReaderSize(file, 64*1024)
 	total := 0
@@ -215,27 +243,31 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 
 			switch ev.Type {
 			case EventUserMessage:
-				summary.Messages++
-				if ev.Message == nil {
-					break
+				pendingTail, pendingValid = nil, false
+				entry := scanEntry{seq: ev.Seq, user: true}
+				if ev.Message != nil {
+					entry.blocks = append([]string(nil), ev.Message.Blocks...)
 				}
-				if !hasTitle {
-					hasTitle = true
-					if len(ev.Message.Blocks) > 0 {
-						summary.Title = truncateSummaryTitle(ev.Message.Blocks[0], summaryTitleRunes)
-					}
-				}
-				if !matched {
-					for _, block := range ev.Message.Blocks {
-						if containsFold(block, needle) {
-							matched = true
-							break
-						}
-					}
-				}
+				live = append(live, entry)
 
 			case EventAssistantMessage:
-				summary.Messages++
+				pendingTail, pendingValid = nil, false
+				live = append(live, scanEntry{seq: ev.Seq})
+
+			case EventToolCall, EventToolResult, EventCompaction, EventSkillInvocation:
+				pendingTail, pendingValid = nil, false
+
+			case EventRewind:
+				pendingTail, pendingValid = nil, false
+				if ev.Rewind != nil && ev.Rewind.Scope != ScopeCode {
+					truncate(ev.Rewind.TargetSeq)
+				}
+
+			case EventRewindRedo:
+				if ev.Rewind != nil && ev.Rewind.Scope != ScopeCode && pendingValid {
+					live = append(live, pendingTail...)
+				}
+				pendingTail, pendingValid = nil, false
 
 			case EventSessionStart:
 				if ev.Session != nil {
@@ -267,6 +299,28 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 				break
 			}
 			return Summary{}, false, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
+		}
+	}
+
+	summary.Messages = len(live)
+	hasTitle := false
+	for _, entry := range live {
+		if !entry.user {
+			continue
+		}
+		if !hasTitle {
+			hasTitle = true
+			if len(entry.blocks) > 0 {
+				summary.Title = truncateSummaryTitle(entry.blocks[0], summaryTitleRunes)
+			}
+		}
+		if !matched {
+			for _, block := range entry.blocks {
+				if containsFold(block, needle) {
+					matched = true
+					break
+				}
+			}
 		}
 	}
 
@@ -528,8 +582,14 @@ func (s *Store) ForkPoints(id string) ([]ForkPoint, error) {
 			path, maxTranscriptBytes)
 	}
 
-	var points []ForkPoint
-	index := 0
+	// The points are folded like LiveEvents: a prompt hidden by a rewind
+	// disappears from the picker, and a redo brings it back. The indices
+	// are renumbered over the live prompts, so they stay 1..N.
+	var (
+		live         []Event
+		pendingTail  []Event
+		pendingValid bool
+	)
 	total := 0
 	reader := bufio.NewReaderSize(file, 64*1024)
 	for {
@@ -549,18 +609,34 @@ func (s *Store) ForkPoints(id string) ([]ForkPoint, error) {
 				// a crash: the events before it were read completely.
 				break
 			}
-			if ev.Type == EventUserMessage {
-				index++
-				text := ""
-				if ev.Message != nil && len(ev.Message.Blocks) > 0 {
-					text = truncateSummaryTitle(ev.Message.Blocks[0], summaryTitleRunes)
+			switch ev.Type {
+			case EventUserMessage:
+				pendingTail, pendingValid = nil, false
+				live = append(live, ev)
+			case EventAssistantMessage, EventToolCall, EventToolResult,
+				EventCompaction, EventSkillInvocation:
+				pendingTail, pendingValid = nil, false
+			case EventRewind:
+				pendingTail, pendingValid = nil, false
+				if ev.Rewind != nil && ev.Rewind.Scope != ScopeCode {
+					kept := make([]Event, 0, len(live))
+					var tail []Event
+					for _, keptEv := range live {
+						if keptEv.Seq > ev.Rewind.TargetSeq {
+							tail = append(tail, keptEv)
+							continue
+						}
+						kept = append(kept, keptEv)
+					}
+					live = kept
+					pendingTail = tail
+					pendingValid = true
 				}
-				points = append(points, ForkPoint{
-					Index: index,
-					Seq:   ev.Seq,
-					Text:  text,
-					Time:  ev.Time,
-				})
+			case EventRewindRedo:
+				if ev.Rewind != nil && ev.Rewind.Scope != ScopeCode && pendingValid {
+					live = append(live, pendingTail...)
+				}
+				pendingTail, pendingValid = nil, false
 			}
 		}
 
@@ -570,6 +646,20 @@ func (s *Store) ForkPoints(id string) ([]ForkPoint, error) {
 			}
 			return nil, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
 		}
+	}
+
+	points := make([]ForkPoint, 0, len(live))
+	for _, ev := range live {
+		text := ""
+		if ev.Message != nil && len(ev.Message.Blocks) > 0 {
+			text = truncateSummaryTitle(ev.Message.Blocks[0], summaryTitleRunes)
+		}
+		points = append(points, ForkPoint{
+			Index: len(points) + 1,
+			Seq:   ev.Seq,
+			Text:  text,
+			Time:  ev.Time,
+		})
 	}
 
 	return points, nil
@@ -617,11 +707,15 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 		return "", err
 	}
 
+	// A fork copies the live conversation: the events hidden by a rewind
+	// are not part of it, and a redo brings them back into the live list.
+	live := LiveEvents(source.Events)
+
 	// Find the boundary: the index of the at-th user_message event, or
-	// the end of the transcript for a fork from the end.
+	// the end of the live conversation for a fork from the end.
 	userCount := 0
-	cut := len(source.Events)
-	for i, ev := range source.Events {
+	cut := len(live)
+	for i, ev := range live {
 		if ev.Type != EventUserMessage {
 			continue
 		}
@@ -631,7 +725,7 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 			break
 		}
 	}
-	if atUserMessage > 0 && cut == len(source.Events) && userCount < atUserMessage {
+	if atUserMessage > 0 && cut == len(live) && userCount < atUserMessage {
 		return "", fmt.Errorf("session %s: cannot fork at user message %d: the session has %d user messages",
 			id, atUserMessage, userCount)
 	}
@@ -643,7 +737,7 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 	// The fork carries the identity of the source's first non-empty
 	// session_start: its model, working directory and version.
 	var sourceInfo SessionInfo
-	for _, ev := range source.Events {
+	for _, ev := range live {
 		if ev.Type != EventSessionStart || ev.Session == nil {
 			continue
 		}
@@ -656,9 +750,10 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 
 	copied := make([]Event, 0, cut)
 	for i := 0; i < cut; i++ {
-		ev := source.Events[i]
+		ev := live[i]
 		switch ev.Type {
-		case EventSessionStart, EventSessionEnd, EventSessionMetadata:
+		case EventSessionStart, EventSessionEnd, EventSessionMetadata,
+			EventRewind, EventRewindRedo:
 			continue
 		}
 		copied = append(copied, ev)

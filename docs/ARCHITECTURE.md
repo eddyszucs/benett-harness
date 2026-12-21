@@ -1007,6 +1007,88 @@ modal's status line, the footer carries "scrubbed for known credential
 patterns", and the builtin shadows a skill named `export` in the prompt
 hint.
 
+### Rewind, undo and checkpoints
+
+`internal/session/snapshot.go` holds the snapshot store: a `Checkpointer`
+bound to `(snapshotsDir, sessionID, workDir)`. The layout under
+`<paths.SnapshotsDir()>` (`~/.benett/snapshots`) is
+`blobs/<sha256hex>` for content-addressed file contents,
+`sessions/<sessionID>/cp-<turn>.json` for the 1-based prompt checkpoints
+(`{turn, files:[{path (absolute), existed, blob, skipped}]}`) and
+`sessions/<sessionID>/redo-<key>.json` for the state captured before a file
+restore. `BeginTurn`/`EndTurn` bracket a prompt; the edit tools call the
+`tools.WithSnapshotHook` hook with absolute target paths after their own
+validation and before the first byte changes, and a failing hook aborts the
+tool with no mutation. `SnapshotPaths` captures the first state of a path in
+the turn, dedupes blobs by SHA-256, caps a file at 8 MiB (a larger or
+non-regular file is recorded `skipped`), confines paths to the working
+directory (a path outside is skipped silently), and rewrites the checkpoint
+atomically on every call so a crash mid-turn keeps a partial checkpoint.
+`RestoreTo(targetTurn)` applies the checkpoints with `turn > targetTurn`
+newest first: an entry that did not exist is removed, one that existed is
+written back with mode 0o644 (the original mode is not kept), a missing
+blob is an error naming the path while the other entries still restore, and
+the errors are joined. `CaptureRedoState`/`RestoreRedo` handle redo files;
+`AffectedPaths(targetTurn)` lists the files of the checkpoints newer than
+the target for the redo capture. `EndTurn` prunes beyond
+`DefaultKeepCheckpoints` (100) and garbage-collects blobs no checkpoint of
+any session in the directory refers to (the blob store is shared by
+sessions, so the GC scans every session directory, not only its own). The
+checkpointer holds a mutex because a subagent's tools run on the child
+goroutine during the parent's turn and share the hook.
+
+The loop owns the turn numbering: `Loop` counts user prompts (`userTurns`,
+seeded on resume from the live `user_message` events — a compaction summary
+is not a prompt — and incremented for every user message it records,
+including a factory reminder), calls `Checkpointer.BeginTurn` before the
+prompt is recorded and `EndTurn` in a defer when `Run` returns. A delegated
+loop never begins a turn: the tools of a subagent are the session's tool
+instances, so their edits snapshot into the parent's turn.
+
+A rewind is an append-only event: `EventRewind` (`rewind`) carries
+`RewindInfo{TargetSeq, TargetUserIndex, Scope, RedoCheckpoint}` and
+`EventRewindRedo` (`rewind_redo`) carries the same payload with the key of
+the redo checkpoint. `Scope` is `both`, `conversation` or `code`. The one
+fold that decides what is live is `session.LiveEvents(events)`: a
+conversation-scope rewind hides the conversation events with
+`Seq > TargetSeq` (a `code` rewind hides nothing) and a redo re-appends the
+hidden tail, but only directly after its rewind — a conversation event
+appended in between makes the redo stale and the fold ignores it, because a
+transcript is a file a user can edit. Metadata and session events apply
+regardless of the rewind position, and the rewind/redo control events
+themselves are not part of the live list. `CanRedo(events)` reports
+whether the last rewind is still redoable. Every projection — `Messages`,
+`Usage`, `ContextTokens`, `InvokedSkills`, `TodoCalls`, `WorkDir`, the
+streaming library scan (summary title, message count, search), `ForkPoints`,
+`Fork` and `Export` — folds through `LiveEvents` (the streaming scans carry
+a small live slice with the same rules). `Export` leaves the rewind control
+events out, because their `TargetSeq` refers to the numbering of the source
+transcript.
+
+There are two paths to a rollback. The live path (`internal/app/rewind.go`,
+`Session.Undo`, `Redo`, `RewindTo`) serves the TUI tabs: it reopens the
+transcript to predict the next sequence number (the redo key is
+`strconv.Itoa(lastSeq+1)`, the sequence the rewind event will carry),
+captures the redo state of the affected paths, restores the files, appends
+the rewind event through `Loop.AppendEvent` (the writer owns the sequence
+numbers), reloads `LiveEvents` and rebuilds the loop (Reset + Restore from
+the live transcript, `SetUserTurns`) when the scope touches the
+conversation. The factory ledger is historical and is not rolled back. The
+offline path (`benett sessions undo|redo|rewind`, `offlineUndo`,
+`offlineRedo`, `offlineRewind`) serves the CLI: it refuses a live session
+(`Store.CheckNotLive`, the lock file), appends the event with
+`Store.AppendEvent` (checkMutable + next sequence + `O_APPEND` + Sync,
+mirroring `appendMetadata`), and restores files through a standalone
+checkpointer built from the session's recorded `WorkDir()` (empty is an
+error). Both paths return to before prompt N with `TargetSeq` set to the
+sequence just before the turn's first event, hiding a skill invocation
+recorded just before the user message with its prompt. The TUI
+(`internal/tui/rewind.go`) wires `Options.Undo/Redo/RewindTo` /
+`OpenedSession` fields on each tab, replaces the conversation with the live
+events on a conversation scope, prefills the undone prompt on `/undo`,
+refuses all three while a request is running, and states the shell-edit
+limit in the picker footer and the help overlay.
+
 ### Tabs, event routing and working directories
 
 A tab (`internal/tui/tabs.go`) is one live session: its loop, conversation,

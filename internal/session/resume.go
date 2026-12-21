@@ -22,12 +22,18 @@ type Transcript struct {
 	Dropped int
 }
 
+// liveEvents returns the events of the transcript after the rewind fold.
+func (t *Transcript) liveEvents() []Event {
+	return LiveEvents(t.Events)
+}
+
 // Messages rebuilds the conversation of the transcript.
 //
 // The rebuild is exact: the message list of a resumed session is the
 // message list the live session had, message for message and block for
 // block. The tool calls and their results are part of it, because they
-// are part of what the model saw.
+// are part of what the model saw. The events hidden by a rewind are not
+// part of it: the conversation is rebuilt over LiveEvents.
 //
 // Two rules shape the rebuild:
 //
@@ -54,7 +60,7 @@ func (t *Transcript) Messages() []provider.Message {
 		group = nil
 	}
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		switch ev.Type {
 		case EventUserMessage:
 			flush()
@@ -139,7 +145,7 @@ func (t *Transcript) Messages() []provider.Message {
 func (t *Transcript) Usage() provider.Usage {
 	var total provider.Usage
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		var usage *Usage
 		switch ev.Type {
 		case EventAssistantMessage:
@@ -163,8 +169,9 @@ func (t *Transcript) Usage() provider.Usage {
 
 // WorkDir returns the working directory recorded by the session.
 func (t *Transcript) WorkDir() string {
-	for i := len(t.Events) - 1; i >= 0; i-- {
-		ev := t.Events[i]
+	events := t.liveEvents()
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
 		if ev.Type == EventSessionStart && ev.Session != nil && ev.Session.WorkDir != "" {
 			return ev.Session.WorkDir
 		}
@@ -180,7 +187,7 @@ func (t *Transcript) WorkDir() string {
 // measure it.
 func (t *Transcript) ContextTokens() int {
 	last := 0
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		switch ev.Type {
 		case EventAssistantMessage:
 			if ev.Message != nil && ev.Message.Usage != nil {
@@ -221,7 +228,7 @@ func (t *Transcript) InvokedSkills() []string {
 	var names []string
 	seen := map[string]bool{}
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		if ev.Type != EventSkillInvocation || ev.Skill == nil {
 			continue
 		}
@@ -247,7 +254,7 @@ func (t *Transcript) InvokedSkills() []string {
 func (t *Transcript) TodoCalls(tool string) []map[string]any {
 	var calls []map[string]any
 
-	for _, ev := range t.Events {
+	for _, ev := range t.liveEvents() {
 		if ev.Type != EventToolCall || ev.Tool == nil {
 			continue
 		}

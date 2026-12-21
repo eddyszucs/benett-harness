@@ -60,6 +60,20 @@ type CompactionSink interface {
 	Compacted(replaced, kept int)
 }
 
+// Checkpointer receives the boundaries of the turns of a session.
+//
+// The tools snapshot files themselves through the snapshot hook they were
+// built with; the loop only says when a user prompt of the session begins
+// and ends, so the checkpoints of the turn carry its 1-based number.
+type Checkpointer interface {
+	// BeginTurn starts the checkpoint turn of the 1-based user prompt.
+	BeginTurn(turn int)
+
+	// EndTurn closes the turn and prunes the checkpoints beyond the
+	// retention limit.
+	EndTurn()
+}
+
 // History is a conversation restored from a transcript.
 //
 // It carries what a resumed session needs to pick up where the previous
@@ -212,6 +226,13 @@ type Options struct {
 	// parent's. What the child does is reported to the parent as
 	// evidence for its closing checks.
 	Delegated bool
+
+	// Checkpointer records the turn boundaries for the snapshot store.
+	//
+	// A delegated loop never begins a turn of its own: the tools of a
+	// subagent are the session's tools and snapshot into the turn of the
+	// parent. It may be nil, and a session without snapshots has none.
+	Checkpointer Checkpointer
 }
 
 // Loop runs requests against a model.
@@ -229,6 +250,13 @@ type Loop struct {
 	workDir    string
 	factories  *factories.Engine
 	delegated  bool
+
+	// checkpointer receives the turn boundaries and userTurns is the
+	// number of user prompts the session has had so far. The count is
+	// seeded from the transcript of a resumed session and grows with every
+	// user_message event the loop records.
+	checkpointer Checkpointer
+	userTurns    int
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
@@ -300,6 +328,7 @@ func New(opts Options) *Loop {
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
 		delegated:        opts.Delegated,
+		checkpointer:     opts.Checkpointer,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
 		hiddenTools:      map[string]bool{},
@@ -497,6 +526,33 @@ func (l *Loop) Reset() {
 	l.messages = nil
 }
 
+// SetUserTurns sets the number of user prompts the session has had so far.
+//
+// A resumed session seeds the count from the live transcript, so the
+// checkpoint of the next prompt carries its true 1-based number. The count
+// is the number of user_message events of the live conversation: a
+// compaction summary is not a prompt and does not count.
+func (l *Loop) SetUserTurns(n int) {
+	if n < 0 {
+		n = 0
+	}
+	l.userTurns = n
+}
+
+// UserTurns returns the number of user prompts the session has had so far.
+func (l *Loop) UserTurns() int {
+	return l.userTurns
+}
+
+// AppendEvent records one event in the transcript of the session.
+//
+// It is the seam the composition root uses for the events a rewind adds: the
+// writer owns the sequence numbers, so the event goes through the loop's
+// recorder like every other event.
+func (l *Loop) AppendEvent(ev session.Event) error {
+	return l.record(ev)
+}
+
 // Run executes one user request, including every tool call it triggers, and
 // returns the final assistant response.
 //
@@ -584,6 +640,18 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	if l.factories != nil && !l.delegated {
 		l.factories.HandlePrompt(prompt, promptOrigin)
 		l.factories.TurnStart()
+	}
+
+	// The prompt is about to become a turn of the session. A subagent's
+	// run is not a turn of the session: its edits snapshot into the turn
+	// of the parent through the tools they share. /btw and a factory
+	// command that only answered returned before this point.
+	if !l.delegated {
+		l.userTurns++
+		if l.checkpointer != nil {
+			l.checkpointer.BeginTurn(l.userTurns)
+			defer l.checkpointer.EndTurn()
+		}
 	}
 
 	l.messages = append(l.messages, provider.Message{
@@ -702,6 +770,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 						Role:    provider.RoleUser,
 						Content: []provider.Content{{Type: provider.BlockText, Text: reminder}},
 					})
+					// The reminder is recorded as a user_message event, so
+					// it is a user prompt of the transcript too: the turn
+					// count and the checkpoint turn move with it, keeping
+					// the numbers of the loop and of the transcript equal.
+					if !l.delegated {
+						l.userTurns++
+						if l.checkpointer != nil {
+							l.checkpointer.BeginTurn(l.userTurns)
+						}
+					}
 					if err := l.record(session.Event{
 						Type:    session.EventUserMessage,
 						Message: &session.MessageInfo{Blocks: []string{reminder}},
