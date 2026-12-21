@@ -16,6 +16,16 @@ type wireRequest struct {
 	Temperature   *float64      `json:"temperature,omitempty"`
 	StopSequences []string      `json:"stop_sequences,omitempty"`
 	Stream        bool          `json:"stream,omitempty"`
+	Thinking      *wireThinking `json:"thinking,omitempty"`
+}
+
+// wireThinking asks the Anthropic API to reason before it answers.
+//
+// Only the Claude models accept it; MiniMax M3 thinks on its own servers
+// and has no request field of this kind, so it is never sent one.
+type wireThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens"`
 }
 
 // wireSystemBlock is one block of the system prompt.

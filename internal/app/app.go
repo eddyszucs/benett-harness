@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -530,6 +531,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		SteerAgent:       steerAgentFn,
 		CloseAgent:       closeAgentFn,
 		SpawnAgent:       spawnAgentFn,
+		ModelList:        sess.ModelList,
+		SetModel:         sess.SetModel,
+		SetEffort:        sess.SetEffort,
+		Effort:           sess.Effort,
+		Connect:          sess.Connect,
+		Providers:        sess.Providers,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
@@ -913,6 +920,10 @@ type Session struct {
 	worktree        *Worktree
 	worktreeManager *WorktreeManager
 	worktreeReport  string
+
+	// providers is the registry of the providers configured when the
+	// session was built: what is in it is what can be switched to.
+	providers *provider.Registry
 }
 
 // WorktreeReport returns what happened to the worktree of the session when
@@ -998,6 +1009,18 @@ func Build(opts Options) (result *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// The last mid-session switch of a resumed transcript sits below the
+	// --model flag and the environment and above the config model. The
+	// effort has no configuration key, so it is restored as recorded.
+	effort := ""
+	if opts.Resume != nil {
+		if switched := lastModelSwitch(paths, *opts.Resume, paths.WorkDir); switched != nil {
+			effort = switched.Effort
+			if opts.Model == "" && os.Getenv(config.EnvModel) == "" && switched.Model != "" {
+				cfg.Model = switched.Model
+			}
+		}
+	}
 	if opts.Model != "" {
 		cfg.Model = opts.Model
 	}
@@ -1010,7 +1033,7 @@ func Build(opts Options) (result *Session, err error) {
 		return nil, fmt.Errorf("permission mode %q: %w", cfg.Permissions.Mode, err)
 	}
 
-	prov, modelName, err := buildProvider(cfg)
+	prov, providers, modelName, err := buildProviders(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -1377,6 +1400,7 @@ func Build(opts Options) (result *Session, err error) {
 
 	loop := agent.New(agent.Options{
 		Provider:            prov,
+		Providers:           providers,
 		Tools:               registry,
 		Permission:          policy,
 		Recorder:            writer,
@@ -1386,6 +1410,7 @@ func Build(opts Options) (result *Session, err error) {
 		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Isolator:            isolator,
 		Model:               modelName,
+		Effort:              effort,
 		MaxTurns:            cfg.Agent.MaxTurns,
 		ContextWindow:       contextWindow,
 		CompactionThreshold: cfg.Agent.CompactionThreshold,
@@ -1396,7 +1421,7 @@ func Build(opts Options) (result *Session, err error) {
 		Subagents:           agentRegistry,
 		SubagentBlocks:      subagentBlocks,
 		ProviderName:        providerName,
-		Windows:             windowFor(cfg, prov),
+		Windows:             windowFor(cfg, providers, prov),
 		PrepareTools:        mcpManager.Start,
 		Hooks:               hookExecutor,
 		SessionID:           sessionID,
@@ -1465,6 +1490,7 @@ func Build(opts Options) (result *Session, err error) {
 	return &Session{
 		Loop:            loop,
 		Provider:        prov,
+		providers:       providers,
 		Tools:           registry,
 		Shell:           shellTool,
 		Skills:          skillRegistry,
@@ -1574,21 +1600,56 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 	return transcript, writer, transcript.ID, nil
 }
 
-// buildProvider creates the provider that serves the configured model.
-func buildProvider(cfg config.Config) (provider.Provider, string, error) {
+// buildProviders creates the provider that serves the configured model and
+// a registry of every configured provider that can be reached in this run.
+//
+// The provider of the configured model is required: a missing key is an
+// error. Any other provider without a key is simply not part of the running
+// registry, so the picker shows it unconfigured and a switch to it says to
+// run /connect.
+func buildProviders(cfg config.Config) (provider.Provider, *provider.Registry, string, error) {
 	pc, modelName, err := cfg.ResolveProvider(cfg.Model)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
 	providerName, err := cfg.ProviderNameForModel(cfg.Model)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 
+	selected, err := buildProviderClient(cfg, providerName, pc)
+	if err != nil {
+		return nil, nil, "", err
+	}
+
+	built := map[string]provider.Provider{providerName: selected}
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		if name != providerName {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		client, err := buildProviderClient(cfg, name, cfg.Providers[name])
+		if err != nil {
+			// A provider without a key or with an unusable configuration
+			// is not available in this run; it stays out of the registry.
+			continue
+		}
+		built[name] = client
+	}
+
+	return selected, provider.NewRegistry(built), modelName, nil
+}
+
+// buildProviderClient creates the client of one provider from its
+// configuration. A required key that is missing is an error.
+func buildProviderClient(cfg config.Config, providerName string, pc config.ProviderConfig) (provider.Provider, error) {
 	apiKey := cfg.APIKey(providerName)
 	if apiKey == "" && pc.RequiresAPIKey() {
-		return nil, "", fmt.Errorf(
+		return nil, fmt.Errorf(
 			"no API key for provider %q: set %s in the environment, or set auth to %q for an unauthenticated local provider",
 			providerName, keyEnvName(pc, providerName), config.AuthNone)
 	}
@@ -1605,24 +1666,39 @@ func buildProvider(cfg config.Config) (provider.Provider, string, error) {
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
 		client.SetServerWebSearch(config.WebSearchMode(pc) == config.WebSearchProvider)
-		return client, modelName, nil
+		return client, nil
 	case config.APITypeOpenAI:
-		return openai.New(apiKey, baseURL), modelName, nil
+		return openai.New(apiKey, baseURL), nil
 	default:
-		return nil, "", fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
+		return nil, fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
 	}
 }
 
 // windowFor returns the context window of a model.
 //
-// The declared window of the configuration wins over the table of the
-// provider: the configuration is what the user declared.
-func windowFor(cfg config.Config, prov provider.Provider) func(model string) int {
+// The declared window of the configuration always wins over the embedded
+// catalog, and the catalog wins over the table of the provider: the
+// configuration is what the user declared, and a wrong window would feed
+// straight into compaction.
+func windowFor(cfg config.Config, providers *provider.Registry, fallback provider.Provider) func(model string) int {
 	return func(model string) int {
 		if window := cfg.ContextWindowFor(model); window > 0 {
 			return window
 		}
-		return prov.ContextWindow(model)
+		if window, ok := provider.CatalogWindow("", model); ok {
+			return window
+		}
+		if providers != nil {
+			if p, err := providers.Get(model); err == nil {
+				if window := p.ContextWindow(model); window > 0 {
+					return window
+				}
+			}
+		}
+		if fallback != nil {
+			return fallback.ContextWindow(model)
+		}
+		return 0
 	}
 }
 

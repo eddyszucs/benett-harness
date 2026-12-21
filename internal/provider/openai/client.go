@@ -223,6 +223,9 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
+	if req.Effort != "" && provider.IsReasoningModel(req.Model) {
+		wire.ReasoningEffort = req.Effort
+	}
 	if stream && includeUsage {
 		wire.StreamOptions = &wireStreamOptions{IncludeUsage: true}
 	}

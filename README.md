@@ -1082,6 +1082,50 @@ Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 A key in the *project* configuration (`.benett/config.json`) is ignored: that
 file lives inside the repository, so it would be committed.
 
+### Provider catalogue, sign-in and mid-session model switching
+
+benett ships a small embedded provider catalogue: `anthropic`, `minimax`,
+`openai` and `openrouter`, with curated context windows for the models this
+repository documents. The catalogue works offline and is deliberately small;
+a context window declared in the configuration always wins over the catalogue,
+which wins over the provider's built-in table, because a wrong window feeds
+straight into compaction.
+
+**Sign-in is an API key or an environment variable.** Browser OAuth
+subscription flows are not implemented: paste a key or token from the
+provider console. `/connect` opens a provider picker (the catalogue plus any
+provider declared in the configuration, labelled custom) showing whether the
+key environment variable is set or a key is stored in the user config — a
+presence flag only, never a value. Choosing a provider opens a masked input
+(one bullet per rune); the pasted key is written only to
+`~/.benett/config.json` (`api_key`), atomically with mode `0600`, and never to
+the project config, a transcript, a note or a log. The provider registry is
+built at launch, so restart benett after saving.
+
+From the command line, one line of standard input is the key (it is never
+echoed):
+
+```bash
+printf '%s\n' "$OPENAI_API_KEY" | benett connect openai
+# -> openai: key saved to user config (restart benett to use it)
+```
+
+**Switching mid-session.** `/models` (or `/model` with no argument) opens a
+picker of the declared and catalogue models with their context windows and
+their source (`config` or `catalogue`); `/model <name>` switches directly by
+qualified id or unique bare name. The conversation continues — only the model
+and the context window change — and the switch is recorded as a
+`model_switch` event. A provider that is not in the running registry is
+listed but cannot be switched to until it is connected and benett restarts.
+`/effort` (picker) or `/effort off|low|medium|high` sets reasoning effort; it
+applies only where the wire format supports it: Anthropic `thinking` for
+`claude-*` models (budget 2048 / 8192 / 32768 tokens) and OpenAI
+`reasoning_effort` for `o*` and `gpt-5*` names. On any other model the setting
+is kept and nothing is sent, and the note says "not supported by <model>". The
+status line shows `effort:<level>` when an effort is set. On resume the last
+recorded switch sits below `--model` and `BENNETT_MODEL` and above the config
+model, and the recorded effort is restored.
+
 A project is not trusted by default. Its providers, endpoints, credentials,
 additional write roots, session retention, hooks, MCP servers, plugins,
 skills and agents are disabled until the user runs `benett --trust-project`

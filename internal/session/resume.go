@@ -200,6 +200,20 @@ func (t *Transcript) ContextTokens() int {
 	return last
 }
 
+// LastModelSwitch returns the model and effort recorded by the last
+// model_switch event of the live transcript, or nil when there is none.
+func (t *Transcript) LastModelSwitch() *ModelSwitchInfo {
+	var last *ModelSwitchInfo
+	for _, ev := range t.liveEvents() {
+		if ev.Type != EventModelSwitch || ev.ModelSwitch == nil {
+			continue
+		}
+		info := *ev.ModelSwitch
+		last = &info
+	}
+	return last
+}
+
 // LastSeq returns the number of the last event of the transcript.
 //
 // A session that is continued numbers its events from there.

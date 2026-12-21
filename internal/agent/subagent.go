@@ -108,11 +108,20 @@ type Isolator interface {
 // result of the child and nothing else of it.
 type SubagentRunner struct {
 	registry   *subagent.Registry
-	provider   provider.Provider
 	tools      *tools.Registry
 	permission permission.Manager
 	skills     *skills.Registry
 	hooks      *hooks.Executor
+
+	// provider, model, providerName, contextWindow and effort are getters
+	// of the parent loop: a child inherits the state of its parent at the
+	// moment it is spawned, including a mid-session model or effort
+	// switch.
+	provider      func() provider.Provider
+	model         func() string
+	providerName  func() string
+	contextWindow func() int
+	effort        func() string
 
 	// approver asks the user when the permission layer says "prompt". It
 	// is a getter because the interactive session installs the approver
@@ -131,10 +140,7 @@ type SubagentRunner struct {
 	// child is part of the spend of the session.
 	usage func(provider.Usage)
 
-	model            string
-	providerName     string
 	windows          func(model string) int
-	contextWindow    int
 	maxTurns         int
 	threshold        float64
 	keepTail         int
@@ -289,17 +295,17 @@ func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string,
 // reached from here.
 func (r *SubagentRunner) modelFor(def subagent.Agent) (model string, window int, err error) {
 	if def.Model == "" {
-		return r.model, r.contextWindow, nil
+		return r.model(), r.contextWindow(), nil
 	}
 
 	providerName, name, qualified := splitModel(def.Model)
-	if qualified && providerName != r.providerName {
+	if qualified && providerName != r.providerName() {
 		return "", 0, fmt.Errorf(
 			"the agent %q asks for the model %q, which is served by another provider",
 			def.Name, def.Model)
 	}
 
-	window = r.contextWindow
+	window = r.contextWindow()
 	if r.windows != nil {
 		if w := r.windows(name); w > 0 {
 			window = w
@@ -417,7 +423,7 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 	}
 
 	child := New(Options{
-		Provider:            r.provider,
+		Provider:            r.provider(),
 		Tools:               r.childToolsFrom(def, source),
 		HiddenTools:         []string{taskToolName},
 		Permission:          childPermission,
@@ -427,13 +433,14 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		SystemBlocks:        r.childBlocks(def),
 		MemoryBlock:         memoryBlock,
 		Model:               model,
+		Effort:              r.effort(),
 		MaxTurns:            r.maxTurns,
 		ContextWindow:       window,
 		CompactionThreshold: r.threshold,
 		KeepTail:            r.keepTail,
 		MaxToolResultBytes:  r.maxResultBytes,
 		CompactionPrompt:    r.compactionPrompt,
-		ProviderName:        r.providerName,
+		ProviderName:        r.providerName(),
 		Windows:             r.windows,
 		// The hooks of the session surround the calls of the child as
 		// well: a guard rail that a subagent walks around is not a

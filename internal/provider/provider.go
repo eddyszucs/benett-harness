@@ -175,6 +175,11 @@ type Request struct {
 	// the flag, because the pages a search finds land in the context of
 	// the model, and the harness cannot ask about each of them.
 	WebSearch bool
+
+	// Effort is the reasoning effort level of the call: "" (off), "low",
+	// "medium" or "high". A provider of a model family that does not
+	// support it ignores the field and sends nothing.
+	Effort string
 }
 
 // SystemText returns the whole system prompt as one string, whatever shape

@@ -9,6 +9,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -93,7 +94,7 @@ func TestWindowFor(t *testing.T) {
 	}
 
 	prov := &stubProvider{}
-	window := windowFor(cfg, prov)
+	window := windowFor(cfg, provider.NewRegistry(map[string]provider.Provider{"stub": prov}), prov)
 
 	cases := []struct {
 		model string

@@ -5,9 +5,11 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -256,6 +258,33 @@ func main() {
 		os.Exit(2)
 	}
 
+	// The connect command is a subcommand only when the first positional
+	// argument is "connect" and --print is not set, the same rule as
+	// sessions and diff. It reads one line with the key from stdin and
+	// never echoes it.
+	if isConnectCommand(positional, printMode.set) {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; the connect command writes the key to the user config\n", appName)
+			os.Exit(2)
+		}
+		if len(positional) != 2 {
+			fmt.Fprintf(os.Stderr, "%s: usage: benett connect <provider>\n", appName)
+			os.Exit(2)
+		}
+		providerName := positional[1]
+		key, err := readConnectKey(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			os.Exit(1)
+		}
+		if err := app.SaveAPIKey(providerName, key); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s: key saved to user config (restart benett to use it)\n", providerName)
+		return
+	}
+
 	if len(positional) > 1 {
 		fmt.Fprintf(os.Stderr, "%s: only one task can be given\n", appName)
 		os.Exit(2)
@@ -361,6 +390,26 @@ func isSessionsCommand(positional []string, printMode bool) bool {
 // subcommand: the positional "diff" wins only when --print is not set.
 func isDiffCommand(positional []string, printMode bool) bool {
 	return !printMode && len(positional) >= 1 && positional[0] == "diff"
+}
+
+// isConnectCommand reports whether the command line asks for the connect
+// subcommand: the positional "connect" wins only when --print is not set.
+func isConnectCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "connect"
+}
+
+// readConnectKey reads one line from the input, trimmed. An empty line is
+// an error: a key is never silently stored empty.
+func readConnectKey(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) && line == "" {
+		return "", fmt.Errorf("read the key from stdin: %w", err)
+	}
+	key := strings.TrimSpace(line)
+	if key == "" {
+		return "", fmt.Errorf("no key given on stdin")
+	}
+	return key, nil
 }
 
 // splitArgs separates the flags from the positional arguments.

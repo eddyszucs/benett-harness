@@ -230,6 +230,20 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		maxTokens = defaultMaxTokens
 	}
 
+	// The reasoning budget is a Claude feature. MiniMax M3 thinks on its
+	// own servers and the harness has no request knob for it, so a
+	// non-Claude model receives no thinking block at all.
+	var thinking *wireThinking
+	if budget := thinkingBudget(req.Effort); budget > 0 && provider.IsClaudeModel(req.Model) {
+		thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
+		// The API rejects max_tokens <= budget_tokens. The budget is
+		// charged to the response, so the cap has to leave room for the
+		// answer behind it.
+		if maxTokens <= budget {
+			maxTokens = budget + 4096
+		}
+	}
+
 	wire := wireRequest{
 		Model:         req.Model,
 		MaxTokens:     maxTokens,
@@ -239,6 +253,7 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		Temperature:   req.Temperature,
 		StopSequences: req.StopSequences,
 		Stream:        stream,
+		Thinking:      thinking,
 	}
 
 	payload, err := json.Marshal(wire)
@@ -246,6 +261,21 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		return nil, fmt.Errorf("anthropic: encode request: %w", err)
 	}
 	return payload, nil
+}
+
+// thinkingBudget maps an effort level to an Anthropic thinking budget in
+// tokens. Zero means no budget: off or an unknown level.
+func thinkingBudget(effort string) int {
+	switch effort {
+	case "low":
+		return 2048
+	case "medium":
+		return 8192
+	case "high":
+		return 32768
+	default:
+		return 0
+	}
 }
 
 // buildSystem encodes the system prompt.

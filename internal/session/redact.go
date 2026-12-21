@@ -164,4 +164,11 @@ func redactEvent(ev *Event) {
 		review.Reason = Redact(review.Reason)
 		ev.PermissionReview = &review
 	}
+
+	if ev.ModelSwitch != nil {
+		switched := *ev.ModelSwitch
+		switched.Model = Redact(switched.Model)
+		switched.Effort = Redact(switched.Effort)
+		ev.ModelSwitch = &switched
+	}
 }

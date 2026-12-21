@@ -247,6 +247,30 @@ type Options struct {
 	// SpawnAgent starts a background agent for the /agent command and
 	// returns its handle. It may be nil.
 	SpawnAgent func(agent, brief string) (string, error)
+
+	// ModelList returns the models of the session for the /models picker.
+	// It may be nil, and then /models says it is not available.
+	ModelList func() []ModelInfo
+
+	// SetModel switches the model of the session mid-session. It may be
+	// nil, and then the picker cannot switch.
+	SetModel func(model string) (prev string, window int, err error)
+
+	// SetEffort sets the reasoning effort level of the session: "off",
+	// "low", "medium" or "high". It may be nil.
+	SetEffort func(level string) (supported bool, err error)
+
+	// Effort returns the reasoning effort level of the session, empty
+	// when off. It may be nil.
+	Effort func() string
+
+	// Connect saves the API key of a provider to the user configuration,
+	// outside the project. It may be nil.
+	Connect func(provider, key string) error
+
+	// Providers returns the providers of the /connect picker. It may be
+	// nil, and then the embedded catalog is listed.
+	Providers func() []ProviderInfo
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -372,6 +396,24 @@ type OpenedSession struct {
 
 	// SpawnAgent starts a background agent for /agent.
 	SpawnAgent func(agent, brief string) (string, error)
+
+	// ModelList returns the models of the session for /models.
+	ModelList func() []ModelInfo
+
+	// SetModel switches the model of the session mid-session.
+	SetModel func(model string) (prev string, window int, err error)
+
+	// SetEffort sets the reasoning effort level of the session.
+	SetEffort func(level string) (supported bool, err error)
+
+	// Effort returns the reasoning effort level of the session.
+	Effort func() string
+
+	// Connect saves the API key of a provider to the user configuration.
+	Connect func(provider, key string) error
+
+	// Providers returns the providers of the /connect picker.
+	Providers func() []ProviderInfo
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -704,6 +746,16 @@ type model struct {
 	// agents is the modal of the background agent dashboard opened with
 	// /agents.
 	agents *agentsState
+
+	// models is the modal of the model picker opened with /models or
+	// /model.
+	models *modelsState
+
+	// effortPicker is the modal of the effort picker opened with /effort.
+	effortPicker *effortState
+
+	// connect is the modal of the provider picker opened with /connect.
+	connect *connectState
 
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
@@ -1167,6 +1219,21 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleAgentsKey(msg)
 	}
 
+	// The model picker owns the keyboard while it is open.
+	if m.models != nil {
+		return m.handleModelsKey(msg)
+	}
+
+	// The effort picker owns the keyboard while it is open.
+	if m.effortPicker != nil {
+		return m.handleEffortKey(msg)
+	}
+
+	// The connect modal owns the keyboard while it is open.
+	if m.connect != nil {
+		return m.handleConnectKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -1375,6 +1442,27 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseApproveLastCommand(text) {
 		return m.runApproveLast()
 	}
+	// /connect saves a provider's API key to the user config; /models,
+	// /model and /effort manage the model and the effort of the session.
+	// None of them becomes a turn.
+	if parseConnectCommand(text) {
+		return m.openConnect()
+	}
+	if parseModelsCommand(text) {
+		return m.openModels()
+	}
+	if arg, ok := parseModelCommand(text); ok {
+		if strings.TrimSpace(arg) == "" {
+			return m.openModels()
+		}
+		return m.switchModelDirect(strings.TrimSpace(arg))
+	}
+	if arg, ok := parseEffortCommand(text); ok {
+		if strings.TrimSpace(arg) == "" {
+			return m.openEffort()
+		}
+		return m.setEffortDirect(strings.TrimSpace(arg))
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1544,6 +1632,12 @@ func (m *model) View() string {
 		lines = overlay(lines, m.hooksBox(width))
 	case m.agents != nil:
 		lines = overlay(lines, m.agentsBox(width))
+	case m.models != nil:
+		lines = overlay(lines, m.modelsBox(width))
+	case m.effortPicker != nil:
+		lines = overlay(lines, m.effortBox(width))
+	case m.connect != nil:
+		lines = overlay(lines, m.connectBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -1573,7 +1667,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "hooks", "approve-last", "agents", "agent"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1584,7 +1678,8 @@ func (m *model) skillHint(width int) []string {
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
 			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
 			skill.Name == "permissions" || skill.Name == "hooks" || skill.Name == "approve-last" ||
-			skill.Name == "agents" || skill.Name == "agent" {
+			skill.Name == "agents" || skill.Name == "agent" || skill.Name == "connect" ||
+			skill.Name == "models" || skill.Name == "model" || skill.Name == "effort" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1636,9 +1731,12 @@ func (m *model) inputLines(height int) []string {
 
 // statusLine renders the bottom line of the session.
 func (m *model) statusLine(width int) string {
-	head := make([]string, 0, 4)
+	head := make([]string, 0, 5)
 	if m.model != "" {
 		head = append(head, stripControlSequences(m.model))
+	}
+	if effort := m.effort(); effort != "" {
+		head = append(head, "effort:"+stripControlSequences(effort))
 	}
 	if dir := shortenPath(m.workDir); dir != "" {
 		head = append(head, stripControlSequences(dir))
@@ -1814,6 +1912,18 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/agent <name> <brief>")+"  "+
 			m.theme.dim.Render("start a subagent in the background on the brief"))
+	content = append(content,
+		m.theme.accent.Render("/connect")+"  "+
+			m.theme.dim.Render("save a provider's API key to the user config outside the project (restart benett to use it)"))
+	content = append(content,
+		m.theme.accent.Render("/models")+"  "+
+			m.theme.dim.Render("list provider models with context windows and switch mid-session"))
+	content = append(content,
+		m.theme.accent.Render("/model [name]")+"  "+
+			m.theme.dim.Render("switch the model mid-session; the conversation continues"))
+	content = append(content,
+		m.theme.accent.Render("/effort [off|low|medium|high]")+"  "+
+			m.theme.dim.Render("set reasoning effort where the model supports it"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

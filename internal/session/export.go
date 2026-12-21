@@ -276,6 +276,17 @@ func (e *Export) Markdown() string {
 					singleLineText(ev.PermissionReview.Category),
 					singleLineText(ev.PermissionReview.Reason))
 			}
+		case EventModelSwitch:
+			if ev.ModelSwitch != nil {
+				line := "\n*Model switch"
+				if ev.ModelSwitch.Model != "" {
+					line += ": " + singleLineText(ev.ModelSwitch.Model)
+				}
+				if ev.ModelSwitch.Effort != "" {
+					line += " (effort " + singleLineText(ev.ModelSwitch.Effort) + ")"
+				}
+				b.WriteString(line + "*\n")
+			}
 		}
 	}
 

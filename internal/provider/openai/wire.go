@@ -14,6 +14,9 @@ type wireRequest struct {
 	Stop          []string           `json:"stop,omitempty"`
 	Stream        bool               `json:"stream,omitempty"`
 	StreamOptions *wireStreamOptions `json:"stream_options,omitempty"`
+	// ReasoningEffort is sent only for the reasoning model families that
+	// accept it; every other model omits the field completely.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // wireStreamOptions asks the server to include usage in the final chunk.

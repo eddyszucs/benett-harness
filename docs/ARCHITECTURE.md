@@ -410,9 +410,61 @@ fallback.
 
 ### Context windows
 
-Declared per model in config. A model with no declared window falls back to
-the provider default and logs a warning. The window drives compaction, never
-the other way round.
+Declared per model in config. A model with no declared window takes the
+embedded catalogue value (`internal/provider/catalog.go`), and a model in
+neither takes the provider's built-in table. The order is strict — declared
+config always wins over the catalogue, which wins over the provider table —
+because a wrong window feeds straight into compaction. The window drives
+compaction, never the other way round.
+
+The catalogue (`CatalogProviders`, `CatalogModels`, `CatalogWindow`) is
+embedded in the binary and curated by hand: it is not fetched from a network
+model database, so sessions work offline and a small list carries only entries
+with a reliable source. It is not the whole model list of any provider; a
+config-declared provider and its models always appear in the picker.
+
+### Sign-in and the provider registry
+
+Sign-in is an API key pasted into `/connect` (masked input) or an environment
+variable. Browser OAuth subscription flows are **not implemented**: the
+supported providers are key-based, so the user pastes a key or token from the
+provider console. `SaveAPIKey` reads `~/.benett/config.json` as a generic JSON
+object (preserving unrelated keys), creates `providers.<name>` with the
+catalogue defaults (`api_type`, `base_url`, `api_key_env`, existing fields
+preserved), sets `api_key`, and replaces the file atomically with mode 0600.
+The key lives in the user config only — never in project config, a transcript,
+a note or a log. `benett connect <provider>` does the same with one line from
+stdin and never echoes it.
+
+At Build the composition root constructs the provider of the configured model
+and a `provider.Registry` of every configured provider that has a usable
+credential (a key in the environment or user config, or `auth: "none"`).
+"Configured" in the picker means present in that running registry: a key saved
+during a session needs a restart before the provider can be switched to.
+
+### Mid-session switching and effort
+
+`Loop.SetModel` switches the model mid-session; the conversation is untouched
+and only the model and context budget of the following calls change. A
+qualified id may move to another provider in the running registry (the loop's
+provider client is replaced and the server-web-search decision resets); a
+bare id stays within the current provider. Switching to an unconfigured
+provider is an error that says to run `/connect` first. `Loop.SetEffort`
+validates `off|low|medium|high` (normalized to `""|low|medium|high`), keeps the
+setting even when the current model family does not support it, and reports
+whether it does. `provider.Request.Effort` is one additive field; subagents
+copy the parent's model, provider and effort at spawn.
+
+Effort is applied only where the wire format supports it:
+
+| Model family | Wire mapping | Notes |
+|---|---|---|
+| `claude-*` (Anthropic format) | `thinking: {type: "enabled", budget_tokens}` | Budget `low` 2048, `medium` 8192, `high` 32768; `max_tokens` is raised to `budget + 4096` when it would not exceed the budget |
+| `o*`, `gpt-5*` (OpenAI-compatible) | `reasoning_effort: "low" \| "medium" \| "high"` | Field absent when effort is off or the model is another family |
+| everything else (e.g. MiniMax M3, `gpt-4o`) | nothing sent | The loop keeps the setting; `/effort` reports "not supported by <model>" |
+
+MiniMax M3 thinking is server-side behaviour and has no request knob in
+benett, so a non-Claude Anthropic-format model is never sent a thinking block.
 
 ---
 
@@ -909,11 +961,19 @@ normalize default ports before matching. A rule with an empty target
 
 - One JSONL transcript per session under `~/.benett/sessions/<id>.jsonl`.
 - Events: `session_start`, `user_message`, `assistant_message`, `tool_call`,
-  `tool_result`, `compaction`, `session_end`, and `session_metadata`
-  (`internal/session/library.go`). `session_metadata` carries the library
+  `tool_result`, `compaction`, `skill_invocation`, `session_end`,
+  `session_metadata` (`internal/session/library.go`) and `model_switch`
+  (`ModelSwitchInfo{Model, Effort}`). `session_metadata` carries the library
   state of a session — its name, whether it is archived, whether it is
   pinned — and the resume rebuild (`Transcript.Messages`, `Transcript.Usage`)
   ignores it: it changes the library entry and not what the model saw.
+  `model_switch` is written after every mid-session model or effort change;
+  it is not a conversation event (the messages and usage are identical with
+  or without it, the live rewind fold keeps it, and exports keep it as
+  informational).
+- Resume precedence for the model: `--model` flag > `BENNETT_MODEL` > last
+  `model_switch` in the transcript > config model. The recorded effort has
+  no other source and is always restored from the last `model_switch`.
 - Resume: `benett --resume <id-or-name>` rebuilds the context from the
   transcript. A value that is not a session id is resolved as a case-
   insensitive session name (`Store.FindByNameOrID`); an unknown or ambiguous

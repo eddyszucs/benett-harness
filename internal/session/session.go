@@ -96,6 +96,15 @@ const (
 	// resume ignores it, the summary counts do not move, and the live
 	// fold keeps it.
 	EventPermissionReview EventType = "permission_review"
+
+	// EventModelSwitch records a mid-session change of the model or of
+	// the reasoning effort.
+	//
+	// It is adjacent to the conversation, not part of it: the
+	// conversation projections ignore it, the live fold keeps it, and a
+	// resumed session uses the last one to restore the model and effort
+	// the session was using.
+	EventModelSwitch EventType = "model_switch"
 )
 
 // The scopes of a rewind: what a rollback touches.
@@ -152,6 +161,20 @@ type Event struct {
 	// PermissionReview carries the audit record of an auto-review
 	// decision.
 	PermissionReview *PermReviewInfo `json:"permission_review,omitempty"`
+
+	// ModelSwitch carries the model and effort in use after a
+	// mid-session switch.
+	ModelSwitch *ModelSwitchInfo `json:"model_switch,omitempty"`
+}
+
+// ModelSwitchInfo is the payload of a model_switch event.
+type ModelSwitchInfo struct {
+	// Model is the model in use, as "provider/model".
+	Model string `json:"model,omitempty"`
+
+	// Effort is the reasoning effort level in use: "low", "medium",
+	// "high", or empty when it is off.
+	Effort string `json:"effort,omitempty"`
 }
 
 // PermReviewInfo is the payload of a permission_review event.

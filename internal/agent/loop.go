@@ -98,6 +98,12 @@ type Options struct {
 	// Provider reaches the model.
 	Provider provider.Provider
 
+	// Providers is the registry of the providers configured for the
+	// session. It lets the session switch to a model of another
+	// configured provider mid-session. It may be nil, and then a switch
+	// may only change the model within the current provider.
+	Providers *provider.Registry
+
 	// Tools is the registry the model may call.
 	Tools *tools.Registry
 
@@ -136,6 +142,11 @@ type Options struct {
 
 	// Model is the model id sent with every request.
 	Model string
+
+	// Effort is the initial reasoning effort level: "low", "medium",
+	// "high", or empty (and "off") for off. The loop keeps the setting
+	// for every model and the wire format decides whether it is sent.
+	Effort string
 
 	// MaxTurns caps the round-trips of one request. Zero means
 	// DefaultMaxTurns.
@@ -308,7 +319,9 @@ type Loop struct {
 	prepareTools     func(ctx context.Context) error
 	prepared         bool
 	model            string
+	modelProviders   *provider.Registry
 	providerName     string
+	effort           string
 	windows          func(model string) int
 	maxTurns         int
 	contextWindow    int
@@ -392,7 +405,9 @@ func New(opts Options) *Loop {
 		hiddenTools:      map[string]bool{},
 		prepareTools:     opts.PrepareTools,
 		model:            opts.Model,
+		modelProviders:   opts.Providers,
 		providerName:     opts.ProviderName,
+		effort:           normalizeEffort(opts.Effort),
 		windows:          opts.Windows,
 		maxTurns:         maxTurns,
 		contextWindow:    opts.ContextWindow,
@@ -412,7 +427,7 @@ func New(opts Options) *Loop {
 	// after the loop is built.
 	l.runner = &SubagentRunner{
 		registry:         opts.Subagents,
-		provider:         opts.Provider,
+		provider:         func() provider.Provider { return l.provider },
 		tools:            opts.Tools,
 		permission:       opts.Permission,
 		skills:           opts.Skills,
@@ -420,10 +435,11 @@ func New(opts Options) *Loop {
 		sink:             func() SubagentSink { return l.subagentSink() },
 		notice:           l.notice,
 		usage:            func(u provider.Usage) { l.addUsage(u) },
-		model:            opts.Model,
-		providerName:     opts.ProviderName,
+		model:            func() string { return l.model },
+		providerName:     func() string { return l.providerName },
+		effort:           func() string { return l.effort },
 		windows:          opts.Windows,
-		contextWindow:    opts.ContextWindow,
+		contextWindow:    func() int { return l.contextWindow },
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
@@ -588,6 +604,129 @@ func (l *Loop) Restore(history History) {
 	l.usage = history.Usage
 	l.contextTokens = history.ContextTokens
 	l.usageMu.Unlock()
+}
+
+// normalizeEffort canonicalizes an effort level: trimmed, lower case, and
+// "off" becomes the empty string.
+func normalizeEffort(level string) string {
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level == "off" {
+		return ""
+	}
+	return level
+}
+
+// SetEffort sets the reasoning effort level of the session: "low",
+// "medium", "high", or "off" (and the empty string). It reports whether
+// the family of the current model accepts an effort level at all.
+//
+// A model whose family does not support effort is not an error: the
+// setting is kept for a later switch and the wire layer sends nothing for
+// the current model.
+func (l *Loop) SetEffort(level string) (bool, error) {
+	normalized := normalizeEffort(level)
+	switch normalized {
+	case "", "low", "medium", "high":
+	default:
+		return false, fmt.Errorf("unknown effort %q: want off, low, medium or high", level)
+	}
+	l.effort = normalized
+	return provider.SupportsEffort(l.model), nil
+}
+
+// Effort returns the reasoning effort level in use: "low", "medium",
+// "high", or empty when it is off.
+func (l *Loop) Effort() string {
+	return l.effort
+}
+
+// Model returns the qualified model id in use, "provider/model".
+func (l *Loop) Model() string {
+	if l.providerName == "" || l.model == "" {
+		return l.model
+	}
+	return l.providerName + "/" + l.model
+}
+
+// ContextWindow returns the context window of the current model in tokens.
+func (l *Loop) ContextWindow() int {
+	return l.contextWindow
+}
+
+// SetModel switches the session to another model mid-session and returns
+// the previous qualified model and the context window of the new one.
+//
+// A qualified model may name another provider, and that provider has to be
+// configured in the session: switching to a provider that is not in the
+// running registry is refused with a message that names it and says to run
+// /connect first. A bare model switches within the current provider, the
+// same way a bare model resolves at launch.
+//
+// The conversation is not touched: only the model and the context budget
+// of the calls that follow change.
+func (l *Loop) SetModel(model string) (prev string, window int, err error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", 0, fmt.Errorf("no model given")
+	}
+	prev = l.Model()
+
+	nextProvider := l.providerName
+	nextModel := model
+	nextClient := l.provider
+	switched := false
+
+	if idx := strings.Index(model, "/"); idx >= 0 {
+		name := model[:idx]
+		rest := model[idx+1:]
+		if rest == "" {
+			return "", 0, fmt.Errorf("model %q names no model", model)
+		}
+		if name == l.providerName {
+			nextModel = rest
+		} else {
+			var p provider.Provider
+			ok := false
+			if l.modelProviders != nil {
+				p, ok = l.modelProviders.Lookup(name)
+			}
+			if !ok {
+				if provider.IsCatalogProvider(name) {
+					return "", 0, fmt.Errorf(
+						"provider %q is not configured in this session — run /connect first and restart benett", name)
+				}
+				return "", 0, fmt.Errorf("unknown provider %q: configure it or run /connect", name)
+			}
+			nextProvider = name
+			nextModel = rest
+			nextClient = p
+			switched = true
+		}
+	}
+
+	if nextClient == nil {
+		return "", 0, fmt.Errorf("agent: no provider configured")
+	}
+
+	l.model = nextModel
+	l.provider = nextClient
+	l.providerName = nextProvider
+	if switched {
+		// The search of a provider is a capability of that provider: the
+		// answer the user gave for the previous one does not carry over.
+		l.serverSearchAllowed = false
+		l.serverSearchDecided = false
+	}
+
+	window = l.contextWindow
+	if l.windows != nil {
+		if w := l.windows(l.Model()); w > 0 {
+			window = w
+		}
+	}
+	l.contextWindow = window
+	l.minGrowth = window / 10
+	return prev, window, nil
 }
 
 // Reset clears the conversation.
@@ -861,6 +1000,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			Messages:     l.messages,
 			Tools:        l.toolDefinitions(),
 			WebSearch:    l.allowServerSearch(ctx),
+			Effort:       l.effort,
 		}
 
 		resp, err := l.call(ctx, req)

@@ -63,6 +63,7 @@ func (l *Loop) SideQuestion(ctx context.Context, question string) (string, error
 		System:       l.systemPrompt,
 		SystemBlocks: systemBlocks,
 		Messages:     messages,
+		Effort:       l.effort,
 		// No tools: the model cannot run anything on an aside, and a tool
 		// it called would never be executed.
 	}

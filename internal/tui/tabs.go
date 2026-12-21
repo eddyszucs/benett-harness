@@ -72,6 +72,14 @@ type tab struct {
 	steerAgentFn func(handle, message string) error
 	closeAgentFn func(handle string) error
 	spawnAgentFn func(agent, brief string) (string, error)
+	// modelListFn, setModelFn, setEffortFn, effortFn, connectFn and
+	// providersFn drive /models, /model, /effort and /connect.
+	modelListFn func() []ModelInfo
+	setModelFn  func(model string) (prev string, window int, err error)
+	setEffortFn func(level string) (supported bool, err error)
+	effortFn    func() string
+	connectFn   func(provider, key string) error
+	providersFn func() []ProviderInfo
 
 	loop  *agent.Loop
 	conv  *conversation
@@ -165,6 +173,12 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		steerAgentFn:   opts.SteerAgent,
 		closeAgentFn:   opts.CloseAgent,
 		spawnAgentFn:   opts.SpawnAgent,
+		modelListFn:    opts.ModelList,
+		setModelFn:     opts.SetModel,
+		setEffortFn:    opts.SetEffort,
+		effortFn:       opts.Effort,
+		connectFn:      opts.Connect,
+		providersFn:    opts.Providers,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -224,6 +238,12 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		steerAgentFn:   opened.SteerAgent,
 		closeAgentFn:   opened.CloseAgent,
 		spawnAgentFn:   opened.SpawnAgent,
+		modelListFn:    opened.ModelList,
+		setModelFn:     opened.SetModel,
+		setEffortFn:    opened.SetEffort,
+		effortFn:       opened.Effort,
+		connectFn:      opened.Connect,
+		providersFn:    opened.Providers,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,
