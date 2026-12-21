@@ -972,10 +972,30 @@ func (l *Loop) run(ctx context.Context, prompt string) (*provider.Response, erro
 		return commandResponse(answer), nil
 	}
 
+	// An exact /compact command summarizes the conversation now and
+	// never becomes a turn. It is a builtin and shadows a skill or a
+	// custom command of the same name. Run already holds the running
+	// slot, so the fallback calls the unlocked helper and does not
+	// acquire the slot again.
+	if args, ok := parseCompactCommand(prompt); ok {
+		if strings.TrimSpace(args) != "" {
+			return nil, fmt.Errorf("usage: /compact")
+		}
+		replaced, kept, err := l.compactManual(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if replaced == 0 {
+			return commandResponse("nothing to compact yet: the conversation is shorter than the kept tail"), nil
+		}
+		return commandResponse(fmt.Sprintf("context compacted: %d messages summarized, %d kept", replaced, kept)), nil
+	}
+
 	// A message that names a custom command expands before the model
-	// sees it. The built-ins above keep their precedence (/factory and
-	// /btw win over a command of the same name), and the command comes
-	// before the skills: a command shadows a skill of the same name.
+	// sees it. The built-ins above keep their precedence (/factory,
+	// /btw and /compact win over a command of the same name), and the
+	// command comes before the skills: a command shadows a skill of the
+	// same name.
 	//
 	// A command of a project is loaded only when the project is trusted:
 	// its body runs shell blocks, so the composition root does not read

@@ -560,6 +560,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Redo:               sess.Redo,
 		RewindTo:           sess.RewindTo,
 		Diff:               sess.Diff,
+		CompactNow:         sess.Loop.Compact,
 		ApproveLast:        sess.ApproveLast,
 		Agents:             agentsFn,
 		SteerAgent:         steerAgentFn,

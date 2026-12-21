@@ -166,6 +166,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Redo:            sess.Redo,
 		RewindTo:        sess.RewindTo,
 		Diff:            sess.Diff,
+		CompactNow:      sess.Loop.Compact,
 		ApproveLast:     sess.ApproveLast,
 		Agents:          agentsFn,
 		SteerAgent:      steerAgentFn,

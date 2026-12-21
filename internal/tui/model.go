@@ -257,6 +257,11 @@ type Options struct {
 	// It may be nil, and then /diff says it is not available.
 	Diff func(scope DiffScope) (*DiffView, error)
 
+	// CompactNow summarizes the head of the conversation now for /compact.
+	// It is implemented by the composition root and is nil when the
+	// session cannot compact.
+	CompactNow func(ctx context.Context) (replaced, kept int, err error)
+
 	// ApproveLast overrides the last auto-review denial: the call is
 	// approved for this session and the tool it names is returned, so
 	// the user can ask benett to retry it. It may be nil, and then
@@ -475,6 +480,9 @@ type OpenedSession struct {
 
 	// Diff reads what a scope of the session's working directory changed.
 	Diff func(scope DiffScope) (*DiffView, error)
+
+	// CompactNow summarizes the head of the conversation now for /compact.
+	CompactNow func(ctx context.Context) (replaced, kept int, err error)
 
 	// ApproveLast overrides the last auto-review denial of the session.
 	ApproveLast func(ctx context.Context) (string, error)
@@ -1174,6 +1182,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.doctor.checks = msg.checks
 		return m, nil
 
+	case compactResultMsg:
+		if !m.hasTab(msg.tab) {
+			return m, nil
+		}
+		m.applyCompactResult(msg)
+		return m, nil
+
 	case mcpAuthDoneMsg:
 		if m.mcp == nil {
 			// The modal was dismissed while the sign-in was running.
@@ -1792,6 +1807,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if question, ok := parseSideQuestion(text); ok {
 		return m.askSide(question)
 	}
+	// An exact /compact prompt summarizes the conversation now and never
+	// becomes a turn.
+	if args, ok := parseCompactCommand(text); ok {
+		return m.runCompact(args)
+	}
 	// A /sessions prompt opens the session picker: it browses, searches
 	// and resumes past sessions and never becomes a turn either.
 	if query, ok := parseSessionsCommand(text); ok {
@@ -2167,7 +2187,7 @@ func (m *model) View() string {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
+	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2469,6 +2489,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/btw <question>")+"  "+
 			m.theme.dim.Render("side question answered from context, not kept in the thread"))
+	content = append(content,
+		m.theme.accent.Render("/compact")+"  "+
+			m.theme.dim.Render("summarize the conversation now and keep the recent tail"))
 	content = append(content,
 		m.theme.accent.Render("/sessions [query]")+"  "+
 			m.theme.dim.Render("browse, search and resume past sessions"))

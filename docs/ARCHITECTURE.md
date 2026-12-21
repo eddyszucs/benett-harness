@@ -1638,6 +1638,16 @@ plan. A summary that drops the active task is a bug, not a compromise.
 The spend of a session is the sum of the whole input and the output of every
 call, the summarization call included.
 
+`/compact` (and the exact `/compact` prompt through `Run`) asks for the same
+compaction on demand, whether or not the threshold has been reached. It shares
+`compactNow` in `internal/agent/compact.go` with the automatic trigger: the
+PreCompact and PostCompact hooks see `trigger: "manual"` instead of `"auto"`,
+a PreCompact refusal is surfaced as `ErrCompactionSkipped` (the automatic path
+keeps its notice and continues), and a conversation no longer than the kept
+tail is a no-op that does not call the summarizer. `Loop.Compact` takes the
+running slot of the loop; the fallback inside `Run` already holds it and calls
+the unlocked helper directly.
+
 ### The configuration of a session
 
 ```json
@@ -2866,8 +2876,8 @@ through the per-tab functions `Memory`/`ToggleMemory`/`WipeMemory`.
 | `Notification` | an approval is about to be asked, the plan modal opens, or a background tab's run finishes | no |
 | `SubagentStart` | before a subagent runs (foreground or background) | yes (non-zero exit aborts the spawn) |
 | `SubagentStop` | after a subagent returned or failed | no |
-| `PreCompact` | before a compaction summarizes the conversation | yes (non-zero exit skips this compaction) |
-| `PostCompact` | after a compaction succeeded | no |
+| `PreCompact` | before a compaction summarizes the conversation (trigger `auto` or `manual`) | yes (non-zero exit skips this compaction) |
+| `PostCompact` | after a compaction succeeded (trigger `auto` or `manual`) | no |
 | `PermissionRequest` | a call would prompt the user after auto-review declined | yes (stdout JSON decision) |
 | `PermissionDenied` | the permission layer denied a call | no |
 | `TaskCreated` | a `todo` call added an item | no |

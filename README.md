@@ -117,8 +117,10 @@ What works today:
   the TUI several live sessions stay open at once as tabs; tabs are
   runtime-only and sessions persist as transcripts exactly as before.
 - Compaction: the context is measured when the provider reports usage, and
-  the oldest messages are summarized when the window fills up. The task, the
-  decisions, the paths and the plan survive the summary.
+  the oldest messages are summarized when the window fills up. `/compact`
+  summarizes on demand, whether or not the threshold has been reached, and
+  reports how many messages were summarized and how many were kept. The
+  task, the decisions, the paths and the plan survive the summary.
 
 The v0.1.0 release is tagged. This branch is the hardening pass: project
 trust, path confinement, bounded tool results, provider/MCP conformance, and
@@ -1131,8 +1133,8 @@ an already-connected MCP server, attached to an event of the session:
 | `Notification` | an approval is about to be asked (`kind: "approval"`), the plan modal opens (`kind: "plan"`), or a background tab's run finishes (`kind: "background-finished"`) | no |
 | `SubagentStart` | before a subagent runs (foreground `task` or background `agent_spawn`); matcher = agent name | yes: non-zero exit aborts the spawn |
 | `SubagentStop` | after a subagent returned or failed; payload carries `result` | no |
-| `PreCompact` | before a compaction summarizes the conversation; payload `trigger: "auto"` | yes: non-zero exit skips this compaction; the run continues uncompacted |
-| `PostCompact` | after a compaction succeeded; payload `trigger: "auto"` | no |
+| `PreCompact` | before a compaction summarizes the conversation; payload `trigger` is `"auto"` (threshold) or `"manual"` (`/compact`) | yes: non-zero exit skips this compaction; the run continues uncompacted |
+| `PostCompact` | after a compaction succeeded; payload `trigger` is `"auto"` or `"manual"` | no |
 | `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard) |
 | `PermissionDenied` | the permission layer denied a call; payload carries `tool_name` and `reason` | no |
 | `TaskCreated` | a `todo` call added an item; payload carries the raw `tool_input` and `tool_response` | no |

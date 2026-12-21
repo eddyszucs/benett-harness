@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,7 +10,23 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/prompt"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/skills"
 )
+
+// ErrCompactionSkipped reports that a manual compaction was refused by the
+// PreCompact hook of the user or of the project. The conversation is left
+// uncompacted.
+var ErrCompactionSkipped = errors.New("compaction was skipped")
+
+// errCompactionSkipped is what compactNow returns when a PreCompact hook of
+// the user or of the project refused the compaction. The auto path turns it
+// into a notice and continues; the manual path exposes ErrCompactionSkipped.
+var errCompactionSkipped = errors.New("compaction was skipped")
+
+// skippedDetail returns the refusal text carried by a skipped compaction.
+func skippedDetail(err error) string {
+	return strings.TrimPrefix(err.Error(), errCompactionSkipped.Error()+": ")
+}
 
 // DefaultCompactionThreshold is the fraction of the context window that
 // triggers a compaction.
@@ -69,21 +86,74 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		return nil
 	}
 
+	_, _, err := l.compactNow(ctx, model, "auto")
+	if errors.Is(err, errCompactionSkipped) {
+		l.notice(err.Error())
+		return nil
+	}
+	return err
+}
+
+// Compact summarizes the head of the conversation now, whether or not the
+// context has reached the compaction threshold.
+//
+// It is the manual /compact path: the caller learns how many messages were
+// summarized and how many were kept. A conversation that is no longer than
+// the kept tail reports (0, len, nil) and does not call the summarizer. A
+// refusal of a PreCompact hook of the user or of the project is returned as
+// ErrCompactionSkipped.
+//
+// A turn in flight holds the running slot of the loop, and a manual
+// compaction that arrives while it runs gets errLoopBusy: two writers never
+// touch the conversation at once.
+func (l *Loop) Compact(ctx context.Context) (replaced, kept int, err error) {
+	if l.delegated {
+		return 0, 0, fmt.Errorf("compaction is not available inside a subagent")
+	}
+	if !l.running.CompareAndSwap(false, true) {
+		return 0, 0, errLoopBusy
+	}
+	defer l.running.Store(false)
+	return l.compactManual(ctx)
+}
+
+// compactManual runs a manual compaction. The caller holds the running slot
+// of the loop: Compact acquired it, and the /compact fallback of Run already
+// owns it because Run holds the slot for the whole turn.
+func (l *Loop) compactManual(ctx context.Context) (replaced, kept int, err error) {
+	if l.delegated {
+		return 0, 0, fmt.Errorf("compaction is not available inside a subagent")
+	}
+
+	replaced, kept, err = l.compactNow(ctx, l.model, "manual")
+	if errors.Is(err, errCompactionSkipped) {
+		return 0, kept, fmt.Errorf("%w: %s", ErrCompactionSkipped, skippedDetail(err))
+	}
+	return replaced, kept, err
+}
+
+// compactNow summarizes the head of the conversation. The trigger reaches
+// the PreCompact and PostCompact hooks ("auto" for the threshold gate,
+// "manual" for /compact).
+//
+// The summary is a call of its own. It cannot use a tool, and it does not
+// enter the conversation as an assistant message: it is a record, not a
+// turn.
+func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced, kept int, err error) {
 	split := l.splitPoint()
 	if split <= 0 {
 		// There is nothing to summarize: the conversation is shorter
 		// than the tail that is kept.
-		return nil
+		return 0, len(l.messages), nil
 	}
 
 	// The PreCompact hooks may skip this compaction: a refusal of the
-	// user or of the project leaves the conversation uncompacted for now
-	// and the run goes on. A plugin may not refuse it.
-	pre := l.fireRequest(ctx, hooks.Request{Event: hooks.EventPreCompact, Trigger: "auto"})
+	// user or of the project leaves the conversation uncompacted. A
+	// plugin may not refuse it.
+	pre := l.fireRequest(ctx, hooks.Request{Event: hooks.EventPreCompact, Trigger: trigger})
 	if refusal := blockRefusal(pre); refusal != nil {
-		l.notice(fmt.Sprintf("compaction was skipped: the PreCompact hook of %s refused it: %s",
-			refusal.Hook.Describe(), reason(*refusal)))
-		return nil
+		return 0, len(l.messages), fmt.Errorf("%w: the PreCompact hook of %s refused it: %s",
+			errCompactionSkipped, refusal.Hook.Describe(), reason(*refusal))
 	}
 	if plugin := pluginOutcome(pre); plugin != nil {
 		l.notice(fmt.Sprintf(
@@ -91,9 +161,13 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 			plugin.Hook.Plugin, reason(*plugin)))
 	}
 
+	if l.provider == nil {
+		return 0, len(l.messages), fmt.Errorf("agent: no provider configured")
+	}
+
 	summary, usage, err := l.summarize(ctx, l.messages[:split], model)
 	if err != nil {
-		return err
+		return 0, len(l.messages), err
 	}
 
 	l.usageMu.Lock()
@@ -108,6 +182,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		Content: []provider.Content{{Type: provider.BlockText, Text: text}},
 	}}, l.messages[split:]...)
 
+	kept = len(l.messages) - 1
 	l.lastCompaction = l.contextTokens
 
 	if err := l.record(session.Event{
@@ -115,7 +190,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		Compaction: &session.CompactionInfo{
 			Summary:  text,
 			Replaced: split,
-			Kept:     len(l.messages) - 1,
+			Kept:     kept,
 			Usage: &session.Usage{
 				Input:         usage.TotalInputTokens(),
 				Output:        usage.OutputTokens,
@@ -125,11 +200,11 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 			},
 		},
 	}); err != nil {
-		return err
+		return 0, kept, err
 	}
 
 	if sink, ok := l.sink.(CompactionSink); ok {
-		sink.Compacted(split, len(l.messages)-1)
+		sink.Compacted(split, kept)
 	}
 
 	// The head of the conversation held the playbooks that were injected
@@ -142,9 +217,19 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 	// The PostCompact hooks hear that the conversation was summarized.
 	// The event is informational: its failures are reported and never
 	// fail the run.
-	l.fireRequest(ctx, hooks.Request{Event: hooks.EventPostCompact, Trigger: "auto"})
+	l.fireRequest(ctx, hooks.Request{Event: hooks.EventPostCompact, Trigger: trigger})
 
-	return nil
+	return split, kept, nil
+}
+
+// parseCompactCommand reports whether a message is a /compact command and
+// returns the arguments that follow it.
+func parseCompactCommand(text string) (string, bool) {
+	name, args, ok := skills.ParseCommand(text)
+	if !ok || name != "compact" {
+		return "", false
+	}
+	return args, true
 }
 
 // splitPoint returns the index of the first message that is kept.
