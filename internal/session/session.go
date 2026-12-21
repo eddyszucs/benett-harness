@@ -309,6 +309,12 @@ type Usage struct {
 	// CacheCreation is the number of input tokens that were written to
 	// the cache.
 	CacheCreation int `json:"cache_creation,omitempty"`
+
+	// Model is the qualified model id that served the call, as
+	// "provider/model". An empty value marks a call recorded before the
+	// field existed; a reader falls back to the model the session
+	// declared.
+	Model string `json:"model,omitempty"`
 }
 
 // CompactionInfo records a compaction.

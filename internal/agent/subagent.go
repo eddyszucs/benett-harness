@@ -136,9 +136,10 @@ type SubagentRunner struct {
 	// value of the loop, so it follows the sink the interface installs.
 	notice func(string)
 
-	// usage receives the token accounting of a subagent. The spend of a
-	// child is part of the spend of the session.
-	usage func(provider.Usage)
+	// usage receives the token accounting of a subagent and the qualified
+	// model of the child that spent it. The spend of a child is part of
+	// the spend of the session, attributed to the model of the child.
+	usage func(model string, u provider.Usage)
 
 	windows          func(model string) int
 	maxTurns         int
@@ -314,6 +315,21 @@ func (r *SubagentRunner) modelFor(def subagent.Agent) (model string, window int,
 	return name, window, nil
 }
 
+// qualifiedModel returns the qualified "provider/model" id of a model of
+// the session's provider.
+func (r *SubagentRunner) qualifiedModel(model string) string {
+	if model == "" || strings.Contains(model, "/") {
+		return model
+	}
+	if r.providerName == nil {
+		return model
+	}
+	if name := r.providerName(); name != "" {
+		return name + "/" + model
+	}
+	return model
+}
+
 // childResult is what the goroutine of a subagent hands back.
 type childResult struct {
 	text  string
@@ -338,7 +354,7 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 	select {
 	case res := <-done:
 		if r.usage != nil {
-			r.usage(res.usage)
+			r.usage(r.qualifiedModel(model), res.usage)
 		}
 		return res.text, res.usage, res.err
 
@@ -980,7 +996,7 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		resp, runErr := child.Run(runCtx, brief)
 		result, usage, finalErr := r.completeChild(def, child, finish, resp, runErr)
 		if r.usage != nil {
-			r.usage(usage)
+			r.usage(r.qualifiedModel(model), usage)
 		}
 		r.fireSubagentStop(runCtx, def, brief, result, finalErr)
 		h.complete(result, finalErr)

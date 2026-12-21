@@ -239,6 +239,14 @@ func (p ProviderConfig) RequiresAPIKey() bool {
 type ModelConfig struct {
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int `json:"context_window"`
+
+	// PriceInputPerMTok and PriceOutputPerMTok are the prices of the
+	// model in US dollars per million input and output tokens. A positive
+	// input price declares the pair and always wins over the embedded
+	// catalog, whose prices are reference values only; zero means the
+	// price of the model is unknown.
+	PriceInputPerMTok  float64 `json:"price_input_per_mtok,omitempty"`
+	PriceOutputPerMTok float64 `json:"price_output_per_mtok,omitempty"`
 }
 
 // PermissionConfig holds the permission settings.
@@ -649,8 +657,16 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 		}
 		for name, mc := range other.Models {
 			existing, ok := out.Models[name]
-			if ok && mc.ContextWindow == 0 {
-				mc.ContextWindow = existing.ContextWindow
+			if ok {
+				if mc.ContextWindow == 0 {
+					mc.ContextWindow = existing.ContextWindow
+				}
+				if mc.PriceInputPerMTok <= 0 {
+					mc.PriceInputPerMTok = existing.PriceInputPerMTok
+				}
+				if mc.PriceOutputPerMTok <= 0 {
+					mc.PriceOutputPerMTok = existing.PriceOutputPerMTok
+				}
 			}
 			out.Models[name] = mc
 		}

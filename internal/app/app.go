@@ -546,6 +546,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		ToggleMemory:    sess.ToggleMemory,
 		WipeMemory:      sess.WipeMemory,
 		PermissionsInfo: sess.PermissionsInfo,
+		SessionUsage:    sess.SessionUsage,
+		SessionCost:     sess.Cost,
+		Doctor:          sess.Doctor,
 		HooksInfo:       sess.HooksInfo,
 		ApproveHook:     sess.ApproveHook,
 		HookNotify:      sess.HookNotify,
@@ -896,6 +899,9 @@ type Session struct {
 	// SessionID is the identifier of the session. It is what --resume
 	// takes.
 	SessionID string
+
+	// Version is the version string of the binary that built the session.
+	Version string
 
 	// Store holds the transcripts.
 	Store *session.Store
@@ -1472,6 +1478,7 @@ func Build(opts Options) (result *Session, err error) {
 		loop.Restore(agent.History{
 			Messages:      transcript.Messages(),
 			Usage:         transcript.Usage(),
+			UsageByModel:  transcript.UsageByModel(),
 			ContextTokens: transcript.ContextTokens(),
 		})
 
@@ -1518,6 +1525,7 @@ func Build(opts Options) (result *Session, err error) {
 		Paths:           paths,
 		ProjectTrusted:  opts.TrustedProject,
 		SessionID:       sessionID,
+		Version:         opts.Version,
 		Store:           store,
 		Transcript:      transcript,
 		writer:          writer,

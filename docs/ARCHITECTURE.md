@@ -2668,6 +2668,65 @@ mode.
 
 ---
 
+## 11a. Cost, usage stats and the doctor
+
+**Per-model usage accounting.** The loop keeps `usageByModel
+map[string]provider.Usage` beside the total `usage`, guarded by the same
+`usageMu` mutex. Every call that spends tokens is attributed to its qualified
+model: the main call in `call()`/`Run`, the compaction summarization call,
+`SideQuestion`, and the auto-review reviewer call. A subagent's spend is
+attributed to the child model: the runner's usage callback carries the child's
+qualified model, while the total still grows by the child's aggregate. The
+records in the transcript (`assistant_message` and `compaction` usages) carry
+`Usage.Model`; a resumed session seeds the map from the live transcript
+(`Transcript.UsageByModel`), falling back to the model in effect (the last
+`model_switch` or the `session_start` model) for history that predates the
+field, and "unknown" when nothing names a model. The transcript stores the
+total input and the cached shares, so the seed reconstructs the uncached input
+so `TotalInputTokens()` equals the recorded total.
+
+**Pricing.** `CatalogModel` carries reference list prices per million tokens
+(0 means unknown; only the Claude entries are filled). `config.ModelConfig`
+carries `price_input_per_mtok` / `price_output_per_mtok`, merged per field
+when positive. `app.PriceFor` resolves a model's price: a positive
+config-declared input price (the pair) wins, then the catalogue, then
+unpriced. Cost is `totalInputTokens × inPrice + outputTokens × outPrice`,
+which bills cache reads and writes at the input rate (`TotalInputTokens()`
+for runtime usage; the stored total for transcripts). `Session.Cost` reports a
+complete dollar figure only when every model with tokens has a price;
+`Session.SessionUsage` returns the `tui.ModelUsageView` rows for the modal and
+`Session.Doctor` runs the checks. The status bar and the `/usage` (aliases
+`/cost`, `/stats`) modal read those per-tab functions.
+
+**Stats aggregation.** `session.Store.UsageTotals(since, workDir)` aggregates
+the store without pricing: `[]ModelTotals` (model, input, output, cache
+read/creation), `[]DayTotals` (local date, input, output) and the grand total.
+Each transcript is streamed line by line (only compact usage entries are kept)
+and folded like `LiveEvents`: a conversation rewind hides the usage after its
+target, a redo restores it, and a conversation event after the rewind makes
+the redo stale. A `workDir` filter compares the recorded working directory
+canonically (links resolved, case-insensitive on Windows) and excludes a
+session that recorded none. `app.RunStats` loads the configuration for the
+prices, formats the text report (project base name only, last seven day
+buckets, unpriced note) or the JSON report (nullable `cost_usd`, no project
+name), and treats an unreadable configuration as no declared prices rather
+than losing the usage.
+
+**Doctor prober seam.** `app.RunDoctorChecks(ctx, paths, DoctorOptions)` runs
+the setup checks: config load through the trust-aware loader, per-provider
+credential presence (environment override, `api_key_env`, user-config
+`api_key`; never the value), reachability through `ProbeFunc` (default: HTTP
+GET, five second timeout, any HTTP status is reachable), MCP servers through
+`MCPChecker` (default: load user and trusted-project `.mcp.json`, start with a
+ten second budget and close again; disabled servers skipped), the sessions
+directory write probe, and the runtime info line. Tests inject `Probe` and
+`MCP`; `runDoctor` is the writer seam that maps checks to `✓`/`!`/`✗` text or
+JSON and to the exit code (`doctorExitCode`: 1 on any fail, else 0). The TUI
+`/doctor` modal calls the same checks asynchronously through
+`Options.Doctor`.
+
+---
+
 ## 12. Cross-platform strategy
 
 | Concern | Approach |

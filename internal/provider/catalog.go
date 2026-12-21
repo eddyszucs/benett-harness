@@ -59,13 +59,27 @@ type CatalogModel struct {
 	Model string
 	// ContextWindow is the model's context size in tokens.
 	ContextWindow int
+	// PriceInputPerMTok is the published list price of one million input
+	// tokens in US dollars. Zero means the price is unknown.
+	//
+	// The prices are reference values only: they are the published list
+	// prices of the provider when the entry was written, and they go
+	// stale. Verify them before relying on them for a budget. A price
+	// declared in the configuration of the user always wins over these.
+	PriceInputPerMTok float64
+	// PriceOutputPerMTok is the published list price of one million
+	// output tokens in US dollars. Zero means the price is unknown.
+	PriceOutputPerMTok float64
 }
 
 // CatalogModels is the embedded model catalog.
 var CatalogModels = []CatalogModel{
-	{Provider: "anthropic", Model: "claude-sonnet-4-5", ContextWindow: 200_000},
-	{Provider: "anthropic", Model: "claude-opus-4-1", ContextWindow: 200_000},
-	{Provider: "anthropic", Model: "claude-haiku-4-5", ContextWindow: 200_000},
+	{Provider: "anthropic", Model: "claude-sonnet-4-5", ContextWindow: 200_000, PriceInputPerMTok: 3, PriceOutputPerMTok: 15},
+	{Provider: "anthropic", Model: "claude-opus-4-1", ContextWindow: 200_000, PriceInputPerMTok: 15, PriceOutputPerMTok: 75},
+	{Provider: "anthropic", Model: "claude-haiku-4-5", ContextWindow: 200_000, PriceInputPerMTok: 1, PriceOutputPerMTok: 5},
+	// The MiniMax prices are left at zero: they are not reliably
+	// published, and zero means unknown. Declare them in the
+	// configuration to price a MiniMax session.
 	{Provider: "minimax", Model: "MiniMax-M3", ContextWindow: 1_000_000},
 	{Provider: "minimax", Model: "MiniMax-M3.1-Flash", ContextWindow: 1_000_000},
 }
@@ -90,6 +104,34 @@ func CatalogWindow(providerName, model string) (int, bool) {
 		return entry.ContextWindow, true
 	}
 	return 0, false
+}
+
+// CatalogPrice returns the catalog price of a model, in US dollars per
+// million input and output tokens.
+//
+// The model may be qualified ("anthropic/claude-sonnet-4-5") or bare, with
+// the same matching rule as CatalogWindow. ok is false when the model is not
+// in the catalog or its price is unknown (zero input price).
+//
+// The values are reference-only: the configuration of the user always wins.
+func CatalogPrice(providerName, model string) (inPerMTok, outPerMTok float64, ok bool) {
+	if qualifiedProvider, qualifiedModel, cut := strings.Cut(model, "/"); cut {
+		providerName = qualifiedProvider
+		model = qualifiedModel
+	}
+	for _, entry := range CatalogModels {
+		if entry.Model != model {
+			continue
+		}
+		if providerName != "" && entry.Provider != providerName {
+			continue
+		}
+		if entry.PriceInputPerMTok <= 0 {
+			return 0, 0, false
+		}
+		return entry.PriceInputPerMTok, entry.PriceOutputPerMTok, true
+	}
+	return 0, 0, false
 }
 
 // baseModelName returns the model id without a namespace prefix, in lower

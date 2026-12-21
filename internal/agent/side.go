@@ -82,6 +82,7 @@ func (l *Loop) SideQuestion(ctx context.Context, question string) (string, error
 	// measurement of the context does not move, because the context of the
 	// conversation did not change.
 	l.addUsage(resp.Usage)
+	l.addModelUsage(l.qualifiedModel(model), resp.Usage)
 
 	text := resp.Text()
 	if strings.TrimSpace(text) == "" {

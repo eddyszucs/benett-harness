@@ -59,6 +59,12 @@ type tab struct {
 	// /permissions. It is read-only, so /permissions is allowed while
 	// the tab runs.
 	permissionsFn func() PermissionsInfo
+	// sessionUsageFn reads the per-model usage of the tab for /usage and
+	// sessionCostFn reads its estimated cost for the status bar.
+	sessionUsageFn func() []ModelUsageView
+	sessionCostFn  func() (float64, bool)
+	// doctorFn runs the setup checks of the tab for /doctor.
+	doctorFn func(ctx context.Context) []DoctorCheck
 	// hooksInfoFn lists the hooks of the tab for /hooks and approveHookFn
 	// approves a project hook by its loaded index.
 	hooksInfoFn   func() []HookInfo
@@ -166,6 +172,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		toggleMemoryFn: opts.ToggleMemory,
 		wipeMemoryFn:   opts.WipeMemory,
 		permissionsFn:  opts.PermissionsInfo,
+		sessionUsageFn: opts.SessionUsage,
+		sessionCostFn:  opts.SessionCost,
+		doctorFn:       opts.Doctor,
 		hooksInfoFn:    opts.HooksInfo,
 		approveHookFn:  opts.ApproveHook,
 		hookNotifyFn:   opts.HookNotify,
@@ -231,6 +240,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		toggleMemoryFn: opened.ToggleMemory,
 		wipeMemoryFn:   opened.WipeMemory,
 		permissionsFn:  opened.PermissionsInfo,
+		sessionUsageFn: opened.SessionUsage,
+		sessionCostFn:  opened.SessionCost,
+		doctorFn:       opened.Doctor,
 		hooksInfoFn:    opened.HooksInfo,
 		approveHookFn:  opened.ApproveHook,
 		hookNotifyFn:   opened.HookNotify,

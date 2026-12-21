@@ -99,7 +99,9 @@ func main() {
 	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
 	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
 	sessionsAll := fs.Bool("all", false, "with the sessions command, include archived sessions")
-	sessionsJSON := fs.Bool("json", false, "with the sessions command, print the result as JSON (with export, write JSON instead of Markdown)")
+	sessionsJSON := fs.Bool("json", false, "with the sessions, stats or doctor command, print the result as JSON (with export, write JSON instead of Markdown)")
+	statsDays := fs.Int("days", 30, "with the stats command, how many days back to count (0 = all time)")
+	statsProject := fs.Bool("project", false, "with the stats command, count only the sessions of the working directory")
 	sessionsOut := fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout")
 	sessionsNoTools := fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results")
 	sessionsCodeOnly := fs.Bool("code-only", false, "with the sessions rewind command, restore the files and leave the conversation as it is")
@@ -173,6 +175,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
 			os.Exit(2)
 		}
+		if flagWasSet(fs, "days") {
+			fmt.Fprintf(os.Stderr, "%s: --days is only for the stats command\n", appName)
+			os.Exit(2)
+		}
+		if *statsProject {
+			fmt.Fprintf(os.Stderr, "%s: --project is only for the stats command\n", appName)
+			os.Exit(2)
+		}
 		workDir := *workDir
 		if workDir == "" {
 			cwd, err := os.Getwd()
@@ -198,12 +208,16 @@ func main() {
 		}
 		return
 	}
+	isStatsCmd := isStatsCommand(positional, printMode.set)
+	isDoctorCmd := isDoctorCommand(positional, printMode.set)
+	isDiffCmd := isDiffCommand(positional, printMode.set)
+
 	if *sessionsAll {
 		fmt.Fprintf(os.Stderr, "%s: --all is only for the sessions command\n", appName)
 		os.Exit(2)
 	}
-	if *sessionsJSON {
-		fmt.Fprintf(os.Stderr, "%s: --json is only for the sessions command\n", appName)
+	if *sessionsJSON && !isStatsCmd && !isDoctorCmd {
+		fmt.Fprintf(os.Stderr, "%s: --json is only for the sessions, stats and doctor commands\n", appName)
 		os.Exit(2)
 	}
 	if *sessionsOut != "" {
@@ -222,11 +236,87 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
 		os.Exit(2)
 	}
+	if flagWasSet(fs, "days") && !isStatsCmd {
+		fmt.Fprintf(os.Stderr, "%s: --days is only for the stats command\n", appName)
+		os.Exit(2)
+	}
+	if *statsProject && !isStatsCmd {
+		fmt.Fprintf(os.Stderr, "%s: --project is only for the stats command\n", appName)
+		os.Exit(2)
+	}
+	if *diffScope != "" && !isDiffCmd {
+		fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
+		os.Exit(2)
+	}
+
+	// The stats command is a subcommand only when the first positional
+	// argument is "stats" and --print is not set, the same rule as
+	// sessions: `--print "stats"` is a task for the model.
+	if isStatsCmd {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the stats command\n", appName)
+			os.Exit(2)
+		}
+		if len(positional) > 1 {
+			fmt.Fprintf(os.Stderr, "%s: stats takes no arguments (use --days and --project)\n", appName)
+			os.Exit(2)
+		}
+		if *statsDays < 0 {
+			fmt.Fprintf(os.Stderr, "%s: --days must be zero or more\n", appName)
+			os.Exit(2)
+		}
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		if err := app.RunStats(os.Stdout, workDir, *statsDays, *sessionsJSON, *statsProject); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// The doctor command is a subcommand only when the first positional
+	// argument is "doctor" and --print is not set, the same rule as
+	// sessions.
+	if isDoctorCmd {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the doctor command\n", appName)
+			os.Exit(2)
+		}
+		if len(positional) > 1 {
+			fmt.Fprintf(os.Stderr, "%s: doctor takes no arguments\n", appName)
+			os.Exit(2)
+		}
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		code, err := app.RunDoctor(os.Stdout, workDir, version, *sessionsJSON)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			os.Exit(1)
+		}
+		if code != 0 {
+			os.Exit(code)
+		}
+		return
+	}
 
 	// The diff command is a subcommand only when the first positional
 	// argument is "diff" and --print is not set, the same rule as
 	// sessions: `--print "diff"` is a task for the model.
-	if isDiffCommand(positional, printMode.set) {
+	if isDiffCmd {
 		if *format != "text" {
 			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --scope with the diff command\n", appName)
 			os.Exit(2)
@@ -252,10 +342,6 @@ func main() {
 			os.Exit(1)
 		}
 		return
-	}
-	if *diffScope != "" {
-		fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
-		os.Exit(2)
 	}
 
 	// The connect command is a subcommand only when the first positional
@@ -396,6 +482,30 @@ func isDiffCommand(positional []string, printMode bool) bool {
 // subcommand: the positional "connect" wins only when --print is not set.
 func isConnectCommand(positional []string, printMode bool) bool {
 	return !printMode && len(positional) >= 1 && positional[0] == "connect"
+}
+
+// isStatsCommand reports whether the command line asks for the stats
+// subcommand: the positional "stats" wins only when --print is not set.
+func isStatsCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "stats"
+}
+
+// isDoctorCommand reports whether the command line asks for the doctor
+// subcommand: the positional "doctor" wins only when --print is not set.
+func isDoctorCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "doctor"
+}
+
+// flagWasSet reports whether a flag was given on the command line, even
+// when its value equals the default.
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // readConnectKey reads one line from the input, trimmed. An empty line is

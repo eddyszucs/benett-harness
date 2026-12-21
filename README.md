@@ -1149,6 +1149,127 @@ The rest of the configuration lives in `~/.benett/config.json`
 the non-secret settings in `.benett/config.json`; an untrusted project cannot.
 The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+### Cost, usage stats and doctor
+
+The status bar shows the estimated cost of the session next to the token
+spend once every model that spent tokens has a known price: `tokens 45k/1k ·
+$0.0042`. A model without a known price is never shown as free: the cost
+segment is left off, and the usage view says `unpriced`.
+
+**Pricing.** Prices are US dollars per million tokens. A price declared in the
+configuration always wins over the embedded catalogue, whose prices are
+reference values only (they go stale; verify them before relying on a budget):
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "models": {
+        "claude-sonnet-4-5": {
+          "context_window": 200000,
+          "price_input_per_mtok": 3,
+          "price_output_per_mtok": 15
+        }
+      }
+    }
+  }
+}
+```
+
+A positive input price declares the pair. The catalogue carries published list
+prices for the Claude entries only; MiniMax models are left unpriced until the
+configuration declares them. A deploy overlays price fields like the context
+window: a model setting that omits the price keeps the one of the lower layer,
+and a positive price of the higher layer wins.
+
+The estimate is `total input tokens × input price + output tokens × output
+price`. The total input includes the tokens read from the cache and written to
+it, so **cache tokens are billed at the input rate**; a transcript stores the
+total input directly, and a runtime `provider.Usage` is summed with
+`TotalInputTokens()` so both paths agree.
+
+**`/usage`, `/cost`, `/stats` in the session.** The three commands open one
+read-only modal titled `Usage`: one row per model with input, output, cache
+read/write (when non-zero) and the estimated cost or `unpriced`, then the total
+tokens, the total estimated cost (listing the unpriced models), and the context
+fill with its percentage. It is a snapshot of the loop's mutex-guarded usage,
+so it is allowed while a request is running.
+
+**`benett stats` — the shareable report.**
+
+```bash
+benett stats                  # the last 30 days
+benett stats --days 7
+benett stats --days 0         # all time
+benett stats --project        # only the sessions of this working directory
+benett stats --json
+```
+
+The text report has a header (`benett stats — last 30 days` or `all time`),
+a `MODEL / IN / OUT / EST` table with `unpriced` where no price is known, the
+last seven day buckets present, and a total line with an unpriced note
+(`(+ unpriced: minimax/MiniMax-M3)`). Usage reports are shareable by design:
+the working directory is shown only as its base name in the header when
+`--project` is given (`project: <name>`), never as a path, and the JSON report
+carries no project at all. JSON shape:
+
+```json
+{
+  "days": 30,
+  "models": [
+    {
+      "model": "anthropic/claude-sonnet-4-5",
+      "input_tokens": 1100,
+      "output_tokens": 110,
+      "cache_read_tokens": 400,
+      "cache_creation_tokens": 0,
+      "cost_usd": 0.00495
+    }
+  ],
+  "total": {
+    "input_tokens": 1100,
+    "output_tokens": 110,
+    "cache_read_tokens": 400,
+    "cache_creation_tokens": 0,
+    "cost_usd": 0.00495
+  },
+  "unpriced_models": []
+}
+```
+
+`cost_usd` is `null` for an unpriced model, and the total `cost_usd` is `null`
+when any model is unpriced or none is priced. Events are counted from the live
+fold of each transcript: usage hidden by a rewind is excluded, and history
+recorded before the model field existed falls back to the model in effect (the
+last `model_switch` or the `session_start` model), or `unknown`. The report
+streams the transcripts line by line.
+
+**`benett doctor` and `/doctor`.** The checkup reports, with `✓` ok, `!` warn
+and `✗` fail:
+
+- configuration validity (user and project, with the project's trust decision;
+  warnings of an untrusted project are warn lines);
+- credential presence for every configured provider — **presence only, never
+  a value**: it says whether the key was found in the environment variable
+  (named) or the user config, never the key itself; `auth: "none"` is a warn
+  `no key (auth none)`, a loopback base URL without a key is a warn
+  `local provider without a key`, and a missing key elsewhere fails with
+  `set <ENV> or paste one with /connect`;
+- provider reachability: an HTTP GET with a five second timeout, where any HTTP
+  response (401 included) is reachable, with the status and latency; an error
+  fails as `unreachable: <err> (check network/proxy)`;
+- MCP server health: user and trusted-project servers are loaded and each is
+  started with a ten second budget. **Side effect: doctor starts the configured
+  MCP servers to check them**; disabled servers are reported and not started;
+- the sessions directory (missing: warn `will be created on first session`;
+  present: a temporary file is written and removed);
+- an info line `benett <version> · go <version> · <os>/<arch>`.
+
+`benett doctor` exits `0` when every check passed or only warned, and `1` when
+any check failed. `--json` prints `{"checks":[{"status","name","detail"},…]}`.
+`/doctor` runs the same checks asynchronously in a modal with a
+`checking… (providers, MCP)` loading line and the same `✓`/`!`/`✗` rows.
+
 ### Named configuration profiles
 
 A named profile is a small override file in `~/.benett/profiles/<name>.json`

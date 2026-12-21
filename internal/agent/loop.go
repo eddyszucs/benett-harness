@@ -88,6 +88,11 @@ type History struct {
 	// Usage is the token accounting of the previous session.
 	Usage provider.Usage
 
+	// UsageByModel is the token accounting of the previous session
+	// grouped by qualified model. It is what makes the cost of a resumed
+	// session complete.
+	UsageByModel map[string]provider.Usage
+
 	// ContextTokens is the measured size of the context of the previous
 	// session. Zero when the session never called a model.
 	ContextTokens int
@@ -338,6 +343,7 @@ type Loop struct {
 	// main loop may be adding its own, so the counters are shared.
 	usageMu        sync.Mutex
 	usage          provider.Usage
+	usageByModel   map[string]provider.Usage
 	contextTokens  int
 	lastCompaction int
 
@@ -426,15 +432,18 @@ func New(opts Options) *Loop {
 	// loop when it runs, because the interactive session installs both
 	// after the loop is built.
 	l.runner = &SubagentRunner{
-		registry:         opts.Subagents,
-		provider:         func() provider.Provider { return l.provider },
-		tools:            opts.Tools,
-		permission:       opts.Permission,
-		skills:           opts.Skills,
-		approver:         func() permission.Approver { return l.approver },
-		sink:             func() SubagentSink { return l.subagentSink() },
-		notice:           l.notice,
-		usage:            func(u provider.Usage) { l.addUsage(u) },
+		registry:   opts.Subagents,
+		provider:   func() provider.Provider { return l.provider },
+		tools:      opts.Tools,
+		permission: opts.Permission,
+		skills:     opts.Skills,
+		approver:   func() permission.Approver { return l.approver },
+		sink:       func() SubagentSink { return l.subagentSink() },
+		notice:     l.notice,
+		usage: func(model string, u provider.Usage) {
+			l.addUsage(u)
+			l.addModelUsage(model, u)
+		},
 		model:            func() string { return l.model },
 		providerName:     func() string { return l.providerName },
 		effort:           func() string { return l.effort },
@@ -547,6 +556,48 @@ func (l *Loop) addUsage(u provider.Usage) {
 	l.usageMu.Unlock()
 }
 
+// addModelUsage adds one call's accounting to the accounting of its model.
+func (l *Loop) addModelUsage(model string, u provider.Usage) {
+	l.usageMu.Lock()
+	l.addModelUsageLocked(model, u)
+	l.usageMu.Unlock()
+}
+
+// addModelUsageLocked accumulates one call into the per-model accounting.
+// The caller holds usageMu.
+func (l *Loop) addModelUsageLocked(model string, u provider.Usage) {
+	if model == "" {
+		model = "unknown"
+	}
+	if l.usageByModel == nil {
+		l.usageByModel = map[string]provider.Usage{}
+	}
+	current := l.usageByModel[model]
+	current.InputTokens += u.InputTokens
+	current.OutputTokens += u.OutputTokens
+	current.CacheReadTokens += u.CacheReadTokens
+	current.CacheCreationTokens += u.CacheCreationTokens
+	if u.Unmeasured {
+		current.Unmeasured = true
+	}
+	l.usageByModel[model] = current
+}
+
+// qualifiedModel returns the qualified "provider/model" id of a model of
+// the loop. A model that already names its provider is returned unchanged.
+func (l *Loop) qualifiedModel(model string) string {
+	if model == "" {
+		model = l.model
+	}
+	if model == "" || strings.Contains(model, "/") {
+		return model
+	}
+	if l.providerName == "" {
+		return model
+	}
+	return l.providerName + "/" + model
+}
+
 // SetApprover installs the approver that asks the user when the permission
 // layer says "prompt".
 //
@@ -583,6 +634,20 @@ func (l *Loop) Usage() provider.Usage {
 	return l.usage
 }
 
+// UsageByModel returns the token accounting of the session grouped by the
+// qualified model that served each call.
+//
+// The result is a copy: the caller may read it while the session runs.
+func (l *Loop) UsageByModel() map[string]provider.Usage {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
+	out := make(map[string]provider.Usage, len(l.usageByModel))
+	for model, usage := range l.usageByModel {
+		out[model] = usage
+	}
+	return out
+}
+
 // ContextTokens returns the measured size of the context.
 //
 // The number comes from the provider: it is the input size of the last
@@ -602,6 +667,10 @@ func (l *Loop) Restore(history History) {
 	l.messages = append(l.messages, history.Messages...)
 	l.usageMu.Lock()
 	l.usage = history.Usage
+	l.usageByModel = make(map[string]provider.Usage, len(history.UsageByModel))
+	for model, usage := range history.UsageByModel {
+		l.usageByModel[model] = usage
+	}
 	l.contextTokens = history.ContextTokens
 	l.usageMu.Unlock()
 }
@@ -1014,6 +1083,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		l.usageMu.Lock()
 		l.usage.InputTokens += resp.Usage.TotalInputTokens()
 		l.usage.OutputTokens += resp.Usage.OutputTokens
+		l.addModelUsageLocked(l.qualifiedModel(model), resp.Usage)
 		if !resp.Usage.Unmeasured {
 			l.contextTokens = resp.Usage.TotalInputTokens()
 		}
@@ -1042,6 +1112,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 					Output:        resp.Usage.OutputTokens,
 					CacheRead:     resp.Usage.CacheReadTokens,
 					CacheCreation: resp.Usage.CacheCreationTokens,
+					Model:         l.qualifiedModel(model),
 				},
 			},
 		}); err != nil {

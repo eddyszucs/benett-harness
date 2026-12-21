@@ -766,7 +766,7 @@ func TestTheSessionsFlagsOnlyApplyToTheSessionsCommand(t *testing.T) {
 		wantErr string
 	}{
 		{name: "--all alone", args: []string{"--all"}, wantErr: "--all is only for the sessions command"},
-		{name: "--json alone", args: []string{"--json"}, wantErr: "--json is only for the sessions command"},
+		{name: "--json alone", args: []string{"--json"}, wantErr: "--json is only for the sessions, stats and doctor commands"},
 		{name: "--all with --print", args: []string{"--all", "--print", "hi"}, wantErr: "--all is only for the sessions command"},
 		{name: "--format with sessions", args: []string{"--format", "json", "sessions"}, wantErr: "--format is only for --print"},
 	}

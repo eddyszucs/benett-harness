@@ -99,6 +99,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 	l.usageMu.Lock()
 	l.usage.InputTokens += usage.TotalInputTokens()
 	l.usage.OutputTokens += usage.OutputTokens
+	l.addModelUsageLocked(l.qualifiedModel(model), usage)
 	l.usageMu.Unlock()
 
 	text := fmt.Sprintf(compactionFraming, summary)
@@ -120,6 +121,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 				Output:        usage.OutputTokens,
 				CacheRead:     usage.CacheReadTokens,
 				CacheCreation: usage.CacheCreationTokens,
+				Model:         l.qualifiedModel(model),
 			},
 		},
 	}); err != nil {

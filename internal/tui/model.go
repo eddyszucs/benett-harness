@@ -271,6 +271,26 @@ type Options struct {
 	// Providers returns the providers of the /connect picker. It may be
 	// nil, and then the embedded catalog is listed.
 	Providers func() []ProviderInfo
+
+	// SessionUsage returns the per-model usage and estimated cost of the
+	// session for the /usage modal. It is read-only, so /usage is allowed
+	// while a request is running.
+	//
+	// It may be nil, and then /usage says it is not available.
+	SessionUsage func() []ModelUsageView
+
+	// SessionCost returns the estimated cost of the session and whether
+	// every model with usage had a known price. The status bar shows the
+	// dollar figure only when it is priced.
+	//
+	// It may be nil, and then the status bar shows no cost.
+	SessionCost func() (float64, bool)
+
+	// Doctor runs the setup checks for /doctor. It is executed off the
+	// interface goroutine; the result returns as a message.
+	//
+	// It may be nil, and then /doctor says it is not available.
+	Doctor func(ctx context.Context) []DoctorCheck
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -414,6 +434,16 @@ type OpenedSession struct {
 
 	// Providers returns the providers of the /connect picker.
 	Providers func() []ProviderInfo
+
+	// SessionUsage returns the per-model usage and estimated cost.
+	SessionUsage func() []ModelUsageView
+
+	// SessionCost returns the estimated cost of the session and whether
+	// it is fully priced.
+	SessionCost func() (float64, bool)
+
+	// Doctor runs the setup checks for /doctor.
+	Doctor func(ctx context.Context) []DoctorCheck
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -757,6 +787,13 @@ type model struct {
 	// connect is the modal of the provider picker opened with /connect.
 	connect *connectState
 
+	// usageModal is the modal of the session usage opened with /usage,
+	// /cost or /stats.
+	usageModal *usageState
+
+	// doctor is the modal of the health check opened with /doctor.
+	doctor *doctorState
+
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
@@ -917,6 +954,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case doctorResultMsg:
+		if m.doctor == nil {
+			// The modal was dismissed while the checks were running.
+			return m, nil
+		}
+		m.doctor.loading = false
+		m.doctor.checks = msg.checks
+		return m, nil
 
 	case sideResultMsg:
 		if m.side == nil || !m.side.loading || msg.id != m.side.id {
@@ -1209,6 +1255,16 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePermissionsKey(msg)
 	}
 
+	// The usage modal owns the keyboard while it is open.
+	if m.usageModal != nil {
+		return m.handleUsageKey(msg)
+	}
+
+	// The doctor modal owns the keyboard while it is open.
+	if m.doctor != nil {
+		return m.handleDoctorKey(msg)
+	}
+
 	// The hooks modal owns the keyboard while it is open.
 	if m.hooks != nil {
 		return m.handleHooksKey(msg)
@@ -1422,6 +1478,16 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parsePermissionsCommand(text) {
 		return m.openPermissions()
 	}
+	// /usage, /cost and /stats open the session usage modal: the
+	// breakdown by model, the totals and the estimated cost.
+	if parseUsageCommand(text) {
+		return m.openUsage()
+	}
+	// /doctor runs the setup health checks and shows the results in a
+	// modal.
+	if parseDoctorCommand(text) {
+		return m.openDoctor()
+	}
 	// /hooks opens the modal of the hooks of the session: it lists the
 	// hooks and approves the project hooks that are still skipped.
 	if parseHooksCommand(text) {
@@ -1628,6 +1694,10 @@ func (m *model) View() string {
 		lines = overlay(lines, m.memoryBox(width))
 	case m.permissions != nil:
 		lines = overlay(lines, m.permissionsBox(width))
+	case m.usageModal != nil:
+		lines = overlay(lines, m.usageBox(width))
+	case m.doctor != nil:
+		lines = overlay(lines, m.doctorBox(width))
 	case m.hooks != nil:
 		lines = overlay(lines, m.hooksBox(width))
 	case m.agents != nil:
@@ -1667,7 +1737,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1677,7 +1747,8 @@ func (m *model) skillHint(width int) []string {
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
 			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
-			skill.Name == "permissions" || skill.Name == "hooks" || skill.Name == "approve-last" ||
+			skill.Name == "permissions" || skill.Name == "usage" || skill.Name == "cost" ||
+			skill.Name == "stats" || skill.Name == "doctor" || skill.Name == "hooks" || skill.Name == "approve-last" ||
 			skill.Name == "agents" || skill.Name == "agent" || skill.Name == "connect" ||
 			skill.Name == "models" || skill.Name == "model" || skill.Name == "effort" {
 			continue
@@ -1793,6 +1864,9 @@ func (m *model) statusLine(width int) string {
 		optional = append(optional, fmt.Sprintf("tokens %s/%s",
 			formatContextWindow(m.usage.InputTokens),
 			formatContextWindow(m.usage.OutputTokens)))
+		if cost, priced := m.sessionCost(); priced {
+			optional = append(optional, formatUSD(cost))
+		}
 	}
 	hint := "ctrl+c quit · ? help"
 
@@ -1822,6 +1896,15 @@ func (m *model) mode() string {
 		return ""
 	}
 	return m.modeFn()
+}
+
+// sessionCost returns the estimated cost of the session and whether it is
+// fully priced.
+func (m *model) sessionCost() (float64, bool) {
+	if m.sessionCostFn == nil {
+		return 0, false
+	}
+	return m.sessionCostFn()
 }
 
 // autoReviewEnabled reports whether "approve for me" is on for the session.
@@ -1900,6 +1983,12 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/permissions")+"  "+
 			m.theme.dim.Render("show the permission mode, the ordered rules, the allowlist counts and the auto-review policy"))
+	content = append(content,
+		m.theme.accent.Render("/usage")+"  "+
+			m.theme.dim.Render("show the session spend by model, totals, estimated cost and context fill (/cost and /stats are aliases)"))
+	content = append(content,
+		m.theme.accent.Render("/doctor")+"  "+
+			m.theme.dim.Render("check the configuration, credential presence, provider reachability and MCP server health"))
 	content = append(content,
 		m.theme.accent.Render("/hooks")+"  "+
 			m.theme.dim.Render("list the hooks, review the project hooks that are skipped and approve one with [a]"))

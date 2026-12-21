@@ -294,6 +294,7 @@ func (l *Loop) reviewCall(ctx context.Context, call permission.ToolCall, categor
 	// grows; the measurement of the context does not move, because the
 	// context of the conversation did not change.
 	l.addUsage(resp.Usage)
+	l.addModelUsage(l.qualifiedModel(model), resp.Usage)
 
 	return parseReviewDecision(resp.Text())
 }
