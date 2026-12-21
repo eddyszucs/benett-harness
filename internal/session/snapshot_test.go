@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // createDirLink links one directory to another. On Windows, where a
@@ -557,10 +559,15 @@ func TestCheckpointerCanonicalizesSymlinkedWorkDir(t *testing.T) {
 	if err := createDirLink(link, realDir); err != nil {
 		t.Skipf("directory links are not available: %v", err)
 	}
-	canonicalReal, err := filepath.EvalSymlinks(realDir)
+	// The canonical form the edit tools hand over: produced by the
+	// workspace resolver, not filepath.EvalSymlinks, whose result keeps
+	// a different spelling (long names) than the resolver's lexical walk
+	// on Windows temp directories with 8.3 segments.
+	resolver, err := workspace.New(link, nil)
 	if err != nil {
-		t.Fatalf("eval symlinks: %v", err)
+		t.Fatalf("workspace resolver: %v", err)
 	}
+	canonicalReal := resolver.Root()
 
 	snaps := t.TempDir()
 	cp := NewCheckpointer(snaps, snapshotTestSession, link)
