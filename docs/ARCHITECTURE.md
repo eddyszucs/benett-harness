@@ -72,6 +72,7 @@ benett-harness/
 │   │       └── wire.go
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
+│   │   ├── commands.go         # custom slash commands: expansion, shell blocks, argument grammar
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
@@ -142,6 +143,8 @@ benett-harness/
 │   │   ├── skill.go            # Skill, frontmatter, directives
 │   │   ├── loader.go           # discovery across all roots
 │   │   └── inject.go           # skill content injection
+│   ├── commands/
+│   │   └── commands.go         # custom slash commands: Command, frontmatter, registry
 │   ├── subagent/
 │   │   ├── agent.go            # agent definition
 │   │   └── loader.go           # discovery
@@ -193,13 +196,15 @@ benett-harness/
          │               ├──► permission
          │               ├──► session
          │               ├──► prompt
-         │               └──► skills
+         │               ├──► skills
+         │               └──► commands
          ├──► provider
          ├──► tools
          ├──► permission
          ├──► session
          ├──► prompt
          ├──► skills
+         ├──► commands
          └──► config
 ```
 
@@ -209,6 +214,9 @@ benett-harness/
   saw, and nothing else.
 - `prompt` renders the catalog of the skills, so it knows the `skills`
   package and nothing else of it.
+- `commands` imports only `frontmatter`; `agent` owns the expansion of a
+  command body, because a shell block runs through the shell package and the
+  argument grammar belongs with the loop that receives the arguments.
 - `app` is the only package that knows every other package. It builds the
   object graph and hands the pieces to `tui` through parameters, so `tui`
   never imports `app` and no cycle can form.
@@ -1709,6 +1717,11 @@ the output arrives inside the `<mcp_output>` fence of the harness — see §5.
   sees only the `name` + `description` of every skill in the system prompt
   (cheap), and the full body is injected only when invoked. This is the
   context-budget discipline that makes many skills affordable.
+- **Custom commands** are Markdown prompt templates in `commands/<name>.md`
+  under the user or the trusted project directory. `/name` expands the body
+  into the prompt: the shell blocks run first and splice their current
+  output in, then the arguments are substituted. A command may name an agent
+  and a model to delegate to.
 - **Subagents** run in-process: own goroutine, own message list, own context
   window, own tool permission set. The parent receives a final result string.
   Subagents may not spawn further subagents (depth limit 1) — this keeps the
@@ -1816,18 +1829,68 @@ the model of another one cannot be reached from here.
 
 **What a command that is not a skill does.** A message that starts with a slash
 names a command. `/factory` (the commands of the factory engine are listed in
-§9a) and `/btw <question>` are built into the harness and shadow a skill of the
-same name. `/btw` answers a side question from the context of the session with
-the model of the session, in a modal of its own: the model is offered no tools,
-nothing of the exchange enters the conversation or the transcript, and an empty
-question is a usage error with no model call. Any other slash command that
-names no skill is an error, and the error is shown to the user. The text of
-such a message is not sent to the model as if it were a request: a command the
+§9a) and `/btw <question>` are built into the harness and shadow a skill or a
+custom command of the same name. `/btw` answers a side question from the
+context of the session with the model of the session, in a modal of its own:
+the model is offered no tools, nothing of the exchange enters the conversation
+or the transcript, and an empty question is a usage error with no model call.
+A custom command (below) is checked before the skills and shadows a skill of
+the same name. Any other slash command that names no skill and no custom
+command is an error, and the error is shown to the user. The text of such a
+message is not sent to the model as if it were a request: a command the
 harness cannot do is not something the model should answer.
 
 The catalog of the skills — the name and the description of every skill and
 nothing else — is part of the static half of the system prompt, so it is
 read once and served from the cache.
+
+### The decisions of the custom commands
+
+A custom command is a Markdown file in `~/.benett/commands/<name>.md` (the
+user) or `.benett/commands/<name>.md` (the project), parsed by the `commands`
+package. The name is the stem of the file name and must match
+`[a-z0-9][a-z0-9-]*`; the frontmatter reads `description`, `agent`, `model`
+and `argument-hint`. A project command shadows a user command of the same
+name. A missing directory is not an error; a command file that does not parse
+or has an invalid name is an error that names the file, because a file that
+looks like a command is a prompt that runs shell blocks.
+
+**Trust.** The composition root passes the project commands directory only
+when the project is trusted, exactly as it does for project skills: an
+untrusted project contributes no commands. A shell block is code execution
+wearing a prompt's clothes, so it gets the same gate as every other
+executable component of a project.
+
+**Expansion order.** `agent.Expand` runs in two steps and the order is the
+contract. First the shell blocks (`` !`command` ``) run on the raw body: each
+one runs through `shell.Command` in the working directory with the filtered
+environment (`env.Safe`), a 30 second timeout, its combined output capped at
+32 KiB with a marker, and its trailing newlines trimmed; the output replaces
+the block and is never substituted. Then the arguments are substituted into
+the text around the blocks: `$ARGUMENTS` is the raw arguments string, `$1` to
+`$9` are the words (the words respect quotes and backslash escapes; an
+unmatched quote is an error), missing words are empty, `$$` is a literal
+dollar sign and `$10` is `$1` followed by `0`. Shell blocks first means an
+argument can never become a shell block or a variable; the command line of a
+block does not see the arguments. A shell block that fails (non-zero exit,
+timeout, cancellation, unclosed backtick) fails the expansion and nothing is
+recorded, so the prompt is not sent with a hole where the output should be.
+
+**Dispatch in the loop.** `Loop.Run` checks the custom commands after the
+built-ins (`/factory`, `/btw`) and before the skills, so a built-in beats a
+command and a command beats a skill. In plan mode a command whose body holds
+a shell block is refused before anything executes. The invocation is recorded
+as a `command_invocation` event. Without `agent`, the expanded text becomes
+the prompt of the turn and the command's `model` overrides the session model
+through `modelFor`; the transcript records the expanded text as the user
+message, because that is what the model saw. With `agent`, the expanded text
+is the brief of `SubagentRunner` (with the command's `model` overriding the
+model of the definition), the transcript records the expanded user message
+and the result as an assistant message without usage (the runner accounts
+the spend of the child in the live totals, so transcript usage is best
+effort for a delegated command), and the result is returned as the answer
+of the command and sent to the sink. An unknown slash command still goes
+through `skills.Resolve` and is the same error as before.
 
 ### The decisions of the subagents
 

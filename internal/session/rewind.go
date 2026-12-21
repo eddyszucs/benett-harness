@@ -34,7 +34,7 @@ import (
 func isConversationEvent(t EventType) bool {
 	switch t {
 	case EventUserMessage, EventAssistantMessage, EventToolCall,
-		EventToolResult, EventCompaction, EventSkillInvocation:
+		EventToolResult, EventCompaction, EventSkillInvocation, EventCommandInvocation:
 		return true
 	}
 	return false
@@ -110,7 +110,7 @@ func CanRedo(events []Event) (*RewindInfo, bool) {
 		ev := &events[i]
 		switch ev.Type {
 		case EventUserMessage, EventAssistantMessage, EventToolCall,
-			EventToolResult, EventCompaction, EventSkillInvocation:
+			EventToolResult, EventCompaction, EventSkillInvocation, EventCommandInvocation:
 			pending = false
 			last = nil
 		case EventRewind:

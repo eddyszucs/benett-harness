@@ -152,6 +152,24 @@ func (p Paths) ProjectSkillsDir() string {
 	return filepath.Join(p.ProjectDir, "skills")
 }
 
+// UserCommandsDir returns the directory holding the custom slash commands
+// of the user.
+//
+// The commands of the user are available in every project.
+func (p Paths) UserCommandsDir() string {
+	return filepath.Join(p.UserDir, "commands")
+}
+
+// ProjectCommandsDir returns the directory holding the custom slash
+// commands of the project.
+//
+// A command of the project shadows a command of the user with the same
+// name, and it is loaded only when the project is trusted: a command runs
+// its shell blocks when it expands.
+func (p Paths) ProjectCommandsDir() string {
+	return filepath.Join(p.ProjectDir, "commands")
+}
+
 // UserAgentsDir returns the directory holding the subagents of the user.
 //
 // The subagents of the user are available in every project.

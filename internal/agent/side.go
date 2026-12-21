@@ -37,7 +37,7 @@ func (l *Loop) SideQuestion(ctx context.Context, question string) (string, error
 		return "", fmt.Errorf("agent: no provider configured")
 	}
 
-	model, _, err := l.modelFor(skills.Invocation{})
+	model, _, err := l.modelFor(skills.Invocation{}, "")
 	if err != nil {
 		return "", err
 	}

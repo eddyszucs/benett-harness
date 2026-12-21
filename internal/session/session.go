@@ -59,6 +59,14 @@ const (
 	// so it knows what the session lost.
 	EventSkillInvocation EventType = "skill_invocation"
 
+	// EventCommandInvocation records the invocation of a custom command.
+	//
+	// The transcript holds what the model saw: the expanded text of the
+	// command is the user_message that follows. This event keeps the
+	// name of the command that produced it, like a skill invocation keeps
+	// the name of the skill whose body is not in the transcript.
+	EventCommandInvocation EventType = "command_invocation"
+
 	// EventSessionEnd closes a session.
 	EventSessionEnd EventType = "session_end"
 
@@ -151,6 +159,9 @@ type Event struct {
 	// Skill carries the name of a skill that was invoked.
 	Skill *SkillInfo `json:"skill,omitempty"`
 
+	// Command carries the name of a custom command that was invoked.
+	Command *CommandInfo `json:"command,omitempty"`
+
 	// Metadata carries a change to the library entry of the session: its
 	// name, whether it is archived and whether it is pinned.
 	Metadata *MetadataInfo `json:"metadata,omitempty"`
@@ -220,6 +231,12 @@ type RewindInfo struct {
 // SkillInfo is the name of a skill that was invoked.
 type SkillInfo struct {
 	// Name is the name of the skill.
+	Name string `json:"name"`
+}
+
+// CommandInfo is the name of a custom command that was invoked.
+type CommandInfo struct {
+	// Name is the name of the command.
 	Name string `json:"name"`
 }
 

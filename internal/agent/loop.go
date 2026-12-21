@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -184,6 +185,13 @@ type Options struct {
 	// and a session without skills has no commands.
 	Skills *skills.Registry
 
+	// Commands holds the custom slash commands of the session. A
+	// message that starts with the name of one of them is expanded into
+	// the prompt of the turn: the arguments are substituted and the
+	// shell blocks run. A command shadows a skill of the same name. It
+	// may be nil, and a session without custom commands has none.
+	Commands *commands.Registry
+
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them. It may be nil, and a session without subagents has no
 	// task tool.
@@ -294,6 +302,7 @@ type Loop struct {
 	sink       provider.EventSink
 	recorder   Recorder
 	skills     *skills.Registry
+	commands   *commands.Registry
 	runner     *SubagentRunner
 	hooks      *hooks.Executor
 	sessionID  string
@@ -396,6 +405,7 @@ func New(opts Options) *Loop {
 		sink:             opts.Sink,
 		recorder:         opts.Recorder,
 		skills:           opts.Skills,
+		commands:         opts.Commands,
 		hooks:            opts.Hooks,
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
@@ -920,6 +930,57 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		return commandResponse(answer), nil
 	}
 
+	// A message that names a custom command expands before the model
+	// sees it. The built-ins above keep their precedence (/factory and
+	// /btw win over a command of the same name), and the command comes
+	// before the skills: a command shadows a skill of the same name.
+	//
+	// A command of a project is loaded only when the project is trusted:
+	// its body runs shell blocks, so the composition root does not read
+	// the directory otherwise and the registry holds no project command.
+	var (
+		commandPath  bool
+		commandModel string
+	)
+	if l.commands != nil {
+		if name, args, ok := skills.ParseCommand(prompt); ok {
+			if cmd, found := l.commands.Get(name); found {
+				// The plan mode is read-only, and a shell block is
+				// execution: the command is refused before anything
+				// runs.
+				if l.mode() == permission.ModePlan && HasShellBlocks(cmd.Body) {
+					return nil, fmt.Errorf("command /%s runs shell blocks, which plan mode forbids", cmd.Name)
+				}
+
+				expanded, err := Expand(ctx, l.workDir, cmd, args)
+				if err != nil {
+					return nil, err
+				}
+
+				if err := l.record(session.Event{
+					Type:    session.EventCommandInvocation,
+					Command: &session.CommandInfo{Name: cmd.Name},
+				}); err != nil {
+					return nil, err
+				}
+
+				// A command that names an agent delegates the expanded
+				// body to that agent and answers with its result.
+				if cmd.Agent != "" {
+					return l.runCommandAgent(ctx, cmd, expanded)
+				}
+
+				// The expanded text is the prompt of the turn: the
+				// model sees the expansion and its shell output, and
+				// the transcript records the expanded text for the same
+				// reason, not the command line the user typed.
+				prompt = expanded
+				commandModel = cmd.Model
+				commandPath = true
+			}
+		}
+	}
+
 	// The prompt is about to reach the model. The UserPromptSubmit hooks
 	// run here, before the model sees anything: a refusal stops the run,
 	// and the output of a hook that passed is appended to the system
@@ -952,9 +1013,11 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 
 	// A session without skills has no commands: a message that starts
 	// with a slash is a request like any other. A subagent has no
-	// skills, so the brief of a subagent is never a command.
+	// skills, so the brief of a subagent is never a command. A custom
+	// command already expanded into the prompt and is not a skill as
+	// well, even when the expansion starts with a slash.
 	var invocation skills.Invocation
-	if l.skills != nil {
+	if !commandPath && l.skills != nil {
 		resolved, err := l.skills.Resolve(prompt)
 		if err != nil {
 			return nil, err
@@ -962,7 +1025,7 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		invocation = resolved
 	}
 
-	model, window, err := l.modelFor(invocation)
+	model, window, err := l.modelFor(invocation, commandModel)
 	if err != nil {
 		return nil, err
 	}
@@ -1182,20 +1245,29 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 
 // modelFor returns the model and the context window a request carries.
 //
-// A skill may ask for another model of the same provider, and that model
-// has a window of its own. A skill may not ask for another provider: the
-// session is wired to a single backend, and a model of another backend
-// cannot be reached from here.
-func (l *Loop) modelFor(invocation skills.Invocation) (model string, window int, err error) {
-	if !invocation.Command || invocation.Skill.Model == "" {
+// A skill or a custom command may ask for another model of the same
+// provider, and that model has a window of its own. Neither may ask for
+// another provider: the session is wired to a single backend, and a model
+// of another backend cannot be reached from here.
+func (l *Loop) modelFor(invocation skills.Invocation, commandModel string) (model string, window int, err error) {
+	requested := commandModel
+	if requested == "" && invocation.Command {
+		requested = invocation.Skill.Model
+	}
+	if requested == "" {
 		return l.model, l.contextWindow, nil
 	}
 
-	provider, name, qualified := splitModel(invocation.Skill.Model)
+	provider, name, qualified := splitModel(requested)
 	if qualified && provider != l.providerName {
+		if commandModel != "" {
+			return "", 0, fmt.Errorf(
+				"the command asks for the model %q, which is served by another provider",
+				requested)
+		}
 		return "", 0, fmt.Errorf(
 			"the skill %q asks for the model %q, which is served by another provider",
-			invocation.Skill.Name, invocation.Skill.Model)
+			invocation.Skill.Name, requested)
 	}
 
 	window = l.contextWindow
@@ -1205,6 +1277,70 @@ func (l *Loop) modelFor(invocation skills.Invocation) (model string, window int,
 		}
 	}
 	return name, window, nil
+}
+
+// runCommandAgent runs the agent of a custom command on the expanded body.
+//
+// The expanded text becomes the brief of the agent, and the final result of
+// the agent is the answer of the command. The transcript records the
+// exchange as a turn: the user message is the expanded text, which is what
+// the agent was given.
+func (l *Loop) runCommandAgent(ctx context.Context, cmd commands.Command, expanded string) (*provider.Response, error) {
+	if l.runner == nil {
+		return nil, fmt.Errorf("command /%s: no subagents are configured", cmd.Name)
+	}
+
+	// The exchange is a user prompt of the transcript, so the turn
+	// counters and the checkpoints move with it exactly as they do for a
+	// turn of the main model.
+	if !l.delegated {
+		l.userTurns++
+		if l.checkpointer != nil {
+			l.checkpointer.BeginTurn(l.userTurns)
+			defer l.checkpointer.EndTurn()
+		}
+	}
+
+	// The user message is recorded before the agent runs: the transcript
+	// says what the agent was asked for, even when the agent fails.
+	l.messages = append(l.messages, provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{{Type: provider.BlockText, Text: expanded}},
+	})
+	if err := l.record(session.Event{
+		Type:    session.EventUserMessage,
+		Message: &session.MessageInfo{Blocks: []string{expanded}},
+	}); err != nil {
+		return nil, err
+	}
+
+	result, err := l.runner.spawnModel(ctx, cmd.Agent, expanded, cmd.Model)
+	if err != nil {
+		return nil, err
+	}
+
+	// The usage of the agent is added to the accounting of the session by
+	// the runner, but the transcript event carries no usage: the runner
+	// does not hand the per-call usage back to this layer. The spend is
+	// complete for the live session and best effort for a resumed one.
+	l.messages = append(l.messages, provider.Message{
+		Role:    provider.RoleAssistant,
+		Content: []provider.Content{{Type: provider.BlockText, Text: result}},
+	})
+	if err := l.record(session.Event{
+		Type:    session.EventAssistantMessage,
+		Message: &session.MessageInfo{Blocks: []string{result}},
+	}); err != nil {
+		return nil, err
+	}
+
+	// The result is the answer of the command: it reaches the sink as a
+	// model turn would, so the interface and the headless formats render
+	// it, and the response carries it for a caller that reads it.
+	if l.sink != nil && result != "" {
+		l.sink.TextDelta(result)
+	}
+	return commandResponse(result), nil
 }
 
 // splitModel splits a model string into its provider and its name.

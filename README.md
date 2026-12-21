@@ -1392,6 +1392,78 @@ changes. A project may switch the feature off with `"factories":
 {"disabled": true}` in its configuration; the limits of the block live in
 `~/.benett/config.json`.
 
+### Custom commands with live shell output
+
+A custom command is a Markdown prompt template in an ordinary file, invoked
+as `/name` like a built-in or a skill:
+
+```
+<project>/.benett/commands/<name>.md    # committed with the project, trusted projects only
+~/.benett/commands/<name>.md            # yours, in every project
+```
+
+The name of the command is the stem of the file name: lowercase letters,
+digits and dashes, starting with a letter or a digit. The frontmatter is the
+flat `key: value` block of the skills:
+
+```markdown
+---
+description: Run the house checks for a deploy and report blockers only
+argument-hint: [environment]
+agent: reviewer
+model: minimax/MiniMax-M3
+---
+
+Run the checks for $1 and review the result:
+
+!`git status --short`
+
+Report blockers only. Remember the full request: $ARGUMENTS
+```
+
+The example is invoked as `/ship-check prod`. The keys are:
+
+| Key | Meaning |
+|---|---|
+| `description` | One-line summary shown in the help overlay |
+| `agent` | Subagent to delegate the expanded body to (optional) |
+| `model` | Model to run the command (or its agent) under (optional) |
+| `argument-hint` | The hint that documents the arguments (optional) |
+
+**Arguments.** `$ARGUMENTS` is everything after the command; `$1`…`$9` are
+the words of the arguments (quoted words stay together, a backslash escapes
+the next character, an unmatched quote is an error). A word that was not
+given is the empty string, and `$$` is a literal dollar sign. Positional
+arguments are single-digit: `$10` is `$1` followed by `0`. An unknown `$foo`
+is left literal.
+
+**Shell blocks.** A backtick-bang block (`` !`command` ``) runs in the
+platform shell in the working directory when the command is expanded, and
+its current output is spliced into the prompt in place of the block. Output
+is capped at 32 KiB with a truncation marker. The blocks run **before** the
+arguments are substituted, on the raw template: an argument that contains a
+backtick stays literal text and is never executed, and the command line of a
+block does not see the arguments. A block that exits non-zero, times out
+after 30 seconds or has no closing backtick fails the expansion, and the
+prompt is not sent.
+
+**Trust and plan mode.** A shell block is code execution, so a command of the
+project is loaded only when the project is trusted: an untrusted project
+contributes no commands at all, the same rule its skills, agents and hooks
+follow. The plan mode is read-only: a command whose body holds a shell block
+is refused before anything runs.
+
+**Agent and model.** Without `agent`, the expanded text is the user prompt of
+the turn and the session model answers it. With `agent`, the expanded text is
+the brief of that subagent and its result is the answer of the command; the
+command's `model` overrides the model of the agent. A model has to be one of
+the provider of the session, exactly as for a skill.
+
+**Precedence.** A built-in command (`/btw`, `/sessions`, `/factory`, …) wins
+over a custom command of the same name, and a custom command wins over a skill
+of the same name. Anything else that starts with a slash and names no command
+or skill is still the error it always was, and is not sent to the model.
+
 ## Security
 
 Credentials never belong in this repository. benett reads them from the
@@ -1401,7 +1473,7 @@ The shell runs with a filtered environment, and the MCP and hook children do
 not inherit credential-shaped variables. The shell can still read files the
 user can read, and a child process can read the user's home directory; this
 is risk reduction, not a sandbox. A project must be explicitly trusted before
-its hooks, MCP servers, plugins, skills or agents can run.
+its hooks, MCP servers, plugins, skills, commands or agents can run.
 
 Three layers keep credentials out of the published tree:
 

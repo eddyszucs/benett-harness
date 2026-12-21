@@ -272,3 +272,15 @@ func (l *Loop) bypass() bool {
 	manager, ok := l.permission.(interface{ Mode() permission.Mode })
 	return ok && manager.Mode() == permission.ModeBypass
 }
+
+// mode returns the permission mode of the session.
+//
+// A manager that does not say is treated as the default mode: a session
+// that cannot say its mode is one that asks.
+func (l *Loop) mode() permission.Mode {
+	manager, ok := l.permission.(interface{ Mode() permission.Mode })
+	if !ok {
+		return permission.ModeDefault
+	}
+	return manager.Mode()
+}

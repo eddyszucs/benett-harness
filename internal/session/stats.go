@@ -228,7 +228,7 @@ func scanUsageEvents(path string) (scannedUsage, error) {
 					live = appendUsageEntry(live, ev, currentModel, ev.Compaction.Usage)
 				}
 
-			case EventUserMessage, EventToolCall, EventToolResult, EventSkillInvocation:
+			case EventUserMessage, EventToolCall, EventToolResult, EventSkillInvocation, EventCommandInvocation:
 				pendingTail, pendingValid = nil, false
 
 			case EventRewind:

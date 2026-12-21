@@ -12,7 +12,7 @@ import (
 )
 
 func TestUntrustedProjectContributesNoComponents(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 
 	projectDir := filepath.Join(work, config.DirName)
@@ -20,6 +20,12 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 		"---\nname: review\ndescription: Review a diff\n---\n\nReview carefully.\n")
 	writeFileIn(t, filepath.Join(projectDir, "agents", "reviewer.md"),
 		"---\nname: reviewer\ndescription: Review code\n---\n\nReview the code.\n")
+	writeFileIn(t, filepath.Join(projectDir, "commands", "ship.md"),
+		"---\ndescription: project ship\n---\n\nProject ship body.\n")
+	writeFileIn(t, filepath.Join(projectDir, "commands", "proj-only.md"),
+		"---\ndescription: project only\n---\n\nProject only body.\n")
+	writeFileIn(t, filepath.Join(home, config.DirName, "commands", "ship.md"),
+		"---\ndescription: user ship\n---\n\nUser ship body.\n")
 	writeFileIn(t, filepath.Join(projectDir, "hooks", "hooks.json"), `{"hooks":`)
 	writeFileIn(t, filepath.Join(projectDir, ".mcp.json"), `{"mcpServers":`)
 	writeFileIn(t, filepath.Join(projectDir, "plugins", "demo", "plugin.json"),
@@ -33,6 +39,17 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 
 	if _, ok := sess.Skills.Get("review"); ok {
 		t.Error("an untrusted project skill was loaded")
+	}
+	if _, ok := sess.Commands.Get("proj-only"); ok {
+		t.Error("an untrusted project command was loaded")
+	}
+	// The command of the user is the user's and is loaded in every
+	// project; the project command of the same name is not there to
+	// shadow it.
+	if ship, ok := sess.Commands.Get("ship"); !ok {
+		t.Error("a user command was not loaded in an untrusted project")
+	} else if !ship.User || !strings.Contains(ship.Body, "User ship body.") {
+		t.Errorf("ship = %+v, want the user command", ship)
 	}
 	if _, ok := sess.Subagents.Get("reviewer"); ok {
 		t.Error("an untrusted project agent was loaded")
@@ -80,6 +97,14 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 
 	if _, ok := trusted.Skills.Get("review"); !ok {
 		t.Error("a trusted project skill was not loaded")
+	}
+	if _, ok := trusted.Commands.Get("proj-only"); !ok {
+		t.Error("a trusted project command was not loaded")
+	}
+	if ship, ok := trusted.Commands.Get("ship"); !ok {
+		t.Error("the trusted project command was not loaded")
+	} else if ship.User || !strings.Contains(ship.Body, "Project ship body.") {
+		t.Errorf("ship = %+v, want the project command to shadow the user command", ship)
 	}
 	if _, ok := trusted.Subagents.Get("reviewer"); !ok {
 		t.Error("a trusted project agent was not loaded")

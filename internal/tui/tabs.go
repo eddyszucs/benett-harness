@@ -21,6 +21,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/plugins"
@@ -136,6 +137,7 @@ type tab struct {
 	profile        string
 	preview        func(call permission.ToolCall) (string, error)
 	skills         []skills.Skill
+	commands       []commands.Command
 	subagents      []subagent.Agent
 	mcpSessions    func() []mcp.Session
 	plugins        []plugins.Plugin
@@ -197,6 +199,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		profile:        opts.Profile,
 		preview:        opts.Preview,
 		skills:         opts.Skills,
+		commands:       opts.Commands,
 		subagents:      opts.Subagents,
 		mcpSessions:    opts.MCPSessions,
 		plugins:        opts.Plugins,
@@ -265,6 +268,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		profile:        opened.Profile,
 		preview:        opened.Preview,
 		skills:         opened.Skills,
+		commands:       opened.Commands,
 		subagents:      opened.Subagents,
 		mcpSessions:    opened.MCPSessions,
 		plugins:        opened.Plugins,

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
@@ -510,6 +511,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Usage:            sess.Loop.Usage(),
 		Preview:          toolPreview(sess.Tools),
 		Skills:           sess.Skills.List(),
+		Commands:         sess.Commands.List(),
 		Subagents:        sess.Subagents.List(),
 		Plugins:          sess.Plugins.List(),
 		MCPSessions:      sess.MCP.Sessions,
@@ -766,6 +768,7 @@ func projectNeedsTrust(paths config.Paths, warnings []string) bool {
 		paths.ProjectPluginsDir(),
 		paths.ProjectSkillsDir(),
 		paths.ProjectAgentsDir(),
+		paths.ProjectCommandsDir(),
 	} {
 		if _, err := os.Stat(path); err == nil {
 			return true
@@ -809,6 +812,11 @@ type Session struct {
 	// Skills holds the skills of the session. A message that starts
 	// with a slash invokes one of them.
 	Skills *skills.Registry
+
+	// Commands holds the custom slash commands of the session. A
+	// message that starts with the name of one of them is expanded into
+	// the prompt of the turn.
+	Commands *commands.Registry
 
 	// Subagents holds the subagents of the session. The task tool runs
 	// one of them.
@@ -1103,16 +1111,18 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	if !opts.TrustedProject && projectNeedsTrust(paths, cfg.ProjectWarnings) {
 		warnings = append(warnings, fmt.Errorf(
-			"the project is not trusted: its privileged configuration, skills, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
+			"the project is not trusted: its privileged configuration, skills, commands, agents, hooks, MCP servers and plugins are disabled; run benett --trust-project once to enable them"))
 	}
 
 	projectSkillsDir := paths.ProjectSkillsDir()
+	projectCommandsDir := paths.ProjectCommandsDir()
 	projectAgentsDir := paths.ProjectAgentsDir()
 	projectPluginsDir := paths.ProjectPluginsDir()
 	projectFactoriesDir := paths.ProjectFactoriesDir()
 	projectMCPDir := paths.ProjectDir
 	if !opts.TrustedProject {
 		projectSkillsDir = ""
+		projectCommandsDir = ""
 		projectAgentsDir = ""
 		projectPluginsDir = ""
 		projectFactoriesDir = ""
@@ -1196,6 +1206,15 @@ func Build(opts Options) (result *Session, err error) {
 	// The skills of the plugins are mounted into the registry of the
 	// session, under the namespace of their plugin.
 	pluginSet.MountSkills(skillRegistry)
+
+	// The custom commands of the session are read next. The directory of
+	// the project is passed only when the project is trusted, exactly as
+	// it is for the skills: a project command runs shell blocks when it
+	// expands, so an untrusted project contributes none.
+	commandRegistry, err := commands.Load(projectCommandsDir, paths.UserCommandsDir())
+	if err != nil {
+		return nil, err
+	}
 
 	// The subagents of the session are read the same way: the model has
 	// to know which agents exist before it can call one.
@@ -1424,6 +1443,7 @@ func Build(opts Options) (result *Session, err error) {
 		MaxToolResultBytes:  cfg.Agent.MaxToolResultBytes,
 		CompactionPrompt:    compactionPath,
 		Skills:              skillRegistry,
+		Commands:            commandRegistry,
 		Subagents:           agentRegistry,
 		SubagentBlocks:      subagentBlocks,
 		ProviderName:        providerName,
@@ -1501,6 +1521,7 @@ func Build(opts Options) (result *Session, err error) {
 		Tools:           registry,
 		Shell:           shellTool,
 		Skills:          skillRegistry,
+		Commands:        commandRegistry,
 		Subagents:       agentRegistry,
 		Plugins:         pluginSet,
 		Hooks:           hookExecutor,

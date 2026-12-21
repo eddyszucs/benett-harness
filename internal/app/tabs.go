@@ -150,6 +150,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		RuntimeNotices:  notices.channel(),
 		Preview:         toolPreview(sess.Tools),
 		Skills:          sess.Skills.List(),
+		Commands:        sess.Commands.List(),
 		Subagents:       sess.Subagents.List(),
 		Plugins:         sess.Plugins.List(),
 		MCPSessions:     sess.MCP.Sessions,

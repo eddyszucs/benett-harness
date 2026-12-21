@@ -254,7 +254,7 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 				pendingTail, pendingValid = nil, false
 				live = append(live, scanEntry{seq: ev.Seq})
 
-			case EventToolCall, EventToolResult, EventCompaction, EventSkillInvocation:
+			case EventToolCall, EventToolResult, EventCompaction, EventSkillInvocation, EventCommandInvocation:
 				pendingTail, pendingValid = nil, false
 
 			case EventRewind:
@@ -614,7 +614,7 @@ func (s *Store) ForkPoints(id string) ([]ForkPoint, error) {
 				pendingTail, pendingValid = nil, false
 				live = append(live, ev)
 			case EventAssistantMessage, EventToolCall, EventToolResult,
-				EventCompaction, EventSkillInvocation:
+				EventCompaction, EventSkillInvocation, EventCommandInvocation:
 				pendingTail, pendingValid = nil, false
 			case EventRewind:
 				pendingTail, pendingValid = nil, false

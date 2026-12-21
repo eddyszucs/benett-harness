@@ -20,6 +20,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/plugins"
@@ -113,6 +114,11 @@ type Options struct {
 	// Skills are the skills of the session. They are listed in the help
 	// overlay, and the prompt suggests them when it starts with a slash.
 	Skills []skills.Skill
+
+	// Commands are the custom slash commands of the session. They are
+	// listed in the help overlay with the built-ins, and the prompt
+	// suggests them when it starts with a slash.
+	Commands []commands.Command
 
 	// Subagents are the subagents of the session. They are listed in the
 	// help overlay, so the user knows what the model may call.
@@ -345,6 +351,9 @@ type OpenedSession struct {
 
 	// Skills are the skills of the session.
 	Skills []skills.Skill
+
+	// Commands are the custom slash commands of the session.
+	Commands []commands.Command
 
 	// Subagents are the subagents of the session.
 	Subagents []subagent.Agent
@@ -1723,11 +1732,29 @@ func (m *model) View() string {
 	return strings.Join(out, "\n")
 }
 
-// skillHint returns the line that suggests the skills of a command.
+// builtinCommandNames lists the built-in slash commands the prompt
+// suggests. A skill or a custom command of the same name is shadowed by the
+// built-in.
+func builtinCommandNames() []string {
+	return []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"}
+}
+
+// isBuiltinCommand reports whether name is a built-in slash command.
+func isBuiltinCommand(name string) bool {
+	for _, builtin := range builtinCommandNames() {
+		if builtin == name {
+			return true
+		}
+	}
+	return false
+}
+
+// skillHint returns the line that suggests the commands of a prompt.
 //
-// The prompt is completed while it starts with a slash: the names of the
-// skills that match it are listed above the prompt, so the user does not
-// have to remember them.
+// The prompt is completed while it starts with a slash: the built-ins, the
+// custom commands and the skills that match it are listed above the prompt,
+// so the user does not have to remember them. A built-in shadows a custom
+// command of the same name, and a custom command shadows a skill.
 func (m *model) skillHint(width int) []string {
 	text := m.input.value()
 	if !strings.HasPrefix(text, "/") {
@@ -1737,24 +1764,35 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "connect", "models", "model", "effort"} {
+	seen := map[string]bool{}
+	add := func(candidate string) {
+		if seen[candidate] {
+			return
+		}
+		seen[candidate] = true
+		names = append(names, "/"+stripControlSequences(candidate))
+	}
+	for _, builtin := range builtinCommandNames() {
 		if strings.HasPrefix(builtin, name) {
-			names = append(names, "/"+builtin)
+			add(builtin)
+		}
+	}
+	for _, command := range m.commands {
+		if isBuiltinCommand(command.Name) {
+			continue
+		}
+		if strings.HasPrefix(command.Name, name) {
+			add(command.Name)
 		}
 	}
 	for _, skill := range m.skills {
-		// The builtins shadow a skill of the same name.
-		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
-			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
-			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
-			skill.Name == "permissions" || skill.Name == "usage" || skill.Name == "cost" ||
-			skill.Name == "stats" || skill.Name == "doctor" || skill.Name == "hooks" || skill.Name == "approve-last" ||
-			skill.Name == "agents" || skill.Name == "agent" || skill.Name == "connect" ||
-			skill.Name == "models" || skill.Name == "model" || skill.Name == "effort" {
+		// The builtins and the custom commands shadow a skill of the
+		// same name.
+		if isBuiltinCommand(skill.Name) || seen[skill.Name] {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
-			names = append(names, "/"+stripControlSequences(skill.Name))
+			add(skill.Name)
 		}
 	}
 	if len(names) == 0 {
@@ -1937,6 +1975,10 @@ func formatContextWindow(tokens int) string {
 	}
 }
 
+// maxHelpCommands is how many custom commands the help overlay lists before
+// it says how many were left out.
+const maxHelpCommands = 20
+
 // helpBox renders the overlay that lists the keys.
 //
 // The list comes from the table of the keys: a binding that is not in the
@@ -2013,6 +2055,22 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/effort [off|low|medium|high]")+"  "+
 			m.theme.dim.Render("set reasoning effort where the model supports it"))
+
+	// The custom commands of the session are what the user can type in the
+	// prompt, so they belong in the Commands section beside the built-ins.
+	// A large directory is capped: a command list that pushes the keys off
+	// the help is a help nobody reads.
+	for i, command := range m.commands {
+		if i >= maxHelpCommands {
+			content = append(content, m.theme.dim.Render(fmt.Sprintf("… and %d more", len(m.commands)-i)))
+			break
+		}
+		line := m.theme.accent.Render("/" + stripControlSequences(command.Name))
+		if desc := firstLine(stripControlSequences(command.Description)); desc != "" {
+			line += "  " + m.theme.dim.Render(desc)
+		}
+		content = append(content, line)
+	}
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

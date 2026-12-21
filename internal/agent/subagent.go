@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -248,6 +249,20 @@ func (r *SubagentRunner) fireSubagentStop(ctx context.Context, def subagent.Agen
 // instructions of the project are inherited, because the child works in the
 // same project as its parent.
 func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string, error) {
+	return r.spawn(ctx, name, brief, "")
+}
+
+// spawnModel runs a subagent with a model that overrides the model of the
+// definition.
+//
+// A custom command names its agent and its model together: the command
+// overrides the model of the agent it delegates to.
+func (r *SubagentRunner) spawnModel(ctx context.Context, name, brief, model string) (string, error) {
+	return r.spawn(ctx, name, brief, model)
+}
+
+// spawn runs a subagent and returns its final result.
+func (r *SubagentRunner) spawn(ctx context.Context, name, brief, modelOverride string) (string, error) {
 	def, ok := r.registry.Get(name)
 	if !ok {
 		return "", fmt.Errorf("unknown agent %q; the agents of this session are: %s",
@@ -258,7 +273,7 @@ func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string,
 		return "", fmt.Errorf("the agent %q was given no brief", name)
 	}
 
-	model, window, err := r.modelFor(def)
+	model, window, err := r.modelFor(def, modelOverride)
 	if err != nil {
 		return "", err
 	}
@@ -293,17 +308,27 @@ func (r *SubagentRunner) Spawn(ctx context.Context, name, brief string) (string,
 // A subagent may ask for another model of the same provider, and that model
 // has a window of its own. It may not ask for another provider: the session
 // is wired to a single backend, and a model of another backend cannot be
-// reached from here.
-func (r *SubagentRunner) modelFor(def subagent.Agent) (model string, window int, err error) {
-	if def.Model == "" {
+// reached from here. An override is the model a custom command asked for
+// its agent, and it replaces the model of the definition.
+func (r *SubagentRunner) modelFor(def subagent.Agent, override string) (model string, window int, err error) {
+	if override == "" && def.Model == "" {
 		return r.model(), r.contextWindow(), nil
 	}
 
-	providerName, name, qualified := splitModel(def.Model)
+	requested := def.Model
+	wrongProvider := fmt.Sprintf(
+		"the agent %q asks for the model %q, which is served by another provider",
+		def.Name, def.Model)
+	if override != "" {
+		requested = override
+		wrongProvider = fmt.Sprintf(
+			"the command asks for the model %q of the agent %q, which is served by another provider",
+			override, def.Name)
+	}
+
+	providerName, name, qualified := splitModel(requested)
 	if qualified && providerName != r.providerName() {
-		return "", 0, fmt.Errorf(
-			"the agent %q asks for the model %q, which is served by another provider",
-			def.Name, def.Model)
+		return "", 0, errors.New(wrongProvider)
 	}
 
 	window = r.contextWindow()
@@ -944,7 +969,7 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 		return "", fmt.Errorf("the agent %q was given no brief", name)
 	}
 
-	model, window, err := r.modelFor(def)
+	model, window, err := r.modelFor(def, "")
 	if err != nil {
 		return "", err
 	}
