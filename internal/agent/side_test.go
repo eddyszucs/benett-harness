@@ -259,6 +259,27 @@ func TestASideQuestionRejectsAnEmptyQuestion(t *testing.T) {
 	}
 }
 
+// A side question copies the conversation, so it is refused while a turn is
+// running on the loop.
+func TestSideQuestionRefusesWhileTheLoopIsBusy(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("answer")}}
+	loop := New(Options{Provider: prov})
+
+	loop.running.Store(true)
+	defer loop.running.Store(false)
+
+	answer, err := loop.SideQuestion(context.Background(), "what changed?")
+	if !errors.Is(err, errLoopBusy) {
+		t.Fatalf("SideQuestion error = %v, want errLoopBusy", err)
+	}
+	if answer != "" {
+		t.Errorf("answer = %q, want none while busy", answer)
+	}
+	if len(prov.requests) != 0 {
+		t.Errorf("the provider was called %d times, want none while busy", len(prov.requests))
+	}
+}
+
 // A response with no text is an error: the aside never invents an answer.
 func TestASideQuestionWithoutTextIsAnError(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{

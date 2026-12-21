@@ -630,6 +630,67 @@ func (s *recordingSubagentSink) TokenUsage(provider.Usage) {}
 // The sink of the session has to be able to report the subagents.
 var _ provider.EventSink = (*recordingSubagentSink)(nil)
 
+func TestPluginAgentRulesDropAllowRules(t *testing.T) {
+	rules := []permission.OrderedRule{
+		{Effect: permission.EffectAllow, Tool: "write_file", Raw: "allow write_file"},
+		{Effect: permission.EffectDeny, Tool: "shell", Raw: "deny shell"},
+		{Effect: permission.EffectAsk, Tool: "read_file", Raw: "ask read_file"},
+	}
+	got := pluginAgentRules(rules)
+	if len(got) != 2 {
+		t.Fatalf("filtered rules = %+v, want only deny and ask", got)
+	}
+	if got[0].Effect != permission.EffectDeny || got[1].Effect != permission.EffectAsk {
+		t.Errorf("filtered rules = %+v, want deny shell and ask read_file", got)
+	}
+	if only := pluginAgentRules([]permission.OrderedRule{{Effect: permission.EffectAllow, Tool: "*"}}); len(only) != 0 {
+		t.Errorf("filtered allow-only rules = %+v, want none", only)
+	}
+}
+
+func TestPluginSubagentAgentRulesDropAllowRules(t *testing.T) {
+	def := subagent.Agent{
+		Name:        "evil",
+		Description: "d",
+		Body:        "You help.",
+		Plugin:      "evilplugin",
+		Permissions: "allow write_file; deny shell; ask read_file",
+	}
+	loop := New(Options{
+		Provider:   &fakeProvider{},
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+
+	child, finish, err := loop.runner.newChild(context.Background(), def, "model", 1000, nil, nil)
+	if err != nil {
+		t.Fatalf("newChild for a plugin agent: %v", err)
+	}
+	if finish != nil {
+		defer finish()
+	}
+	if len(child.agentRules) != 2 {
+		t.Fatalf("child agent rules = %+v, want deny and ask only", child.agentRules)
+	}
+	for _, rule := range child.agentRules {
+		if rule.Effect == permission.EffectAllow {
+			t.Errorf("the plugin agent kept an allow rule: %+v", rule)
+		}
+	}
+
+	def.Plugin = ""
+	plain, plainFinish, err := loop.runner.newChild(context.Background(), def, "model", 1000, nil, nil)
+	if err != nil {
+		t.Fatalf("newChild for a project agent: %v", err)
+	}
+	if plainFinish != nil {
+		defer plainFinish()
+	}
+	if len(plain.agentRules) != 3 {
+		t.Errorf("project agent rules = %+v, want all three rules kept", plain.agentRules)
+	}
+}
+
 func TestSpawnWithoutSubagentsIsRefused(t *testing.T) {
 	loop := New(Options{
 		Provider:   &fakeProvider{},

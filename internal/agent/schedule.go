@@ -421,9 +421,7 @@ func (s *Scheduler) run(ctx context.Context, driver scheduleDriver, job *Job) {
 		switch job.Kind {
 		case JobKindInterval:
 			// The stride stays anchored to the slot that fired.
-			for !job.Next.After(now) {
-				job.Next = job.Next.Add(job.Interval)
-			}
+			job.Next = nextIntervalAfter(job.Next, job.Interval, now)
 		case JobKindCron:
 			next, err := NextCron(job.Cron, now)
 			if err != nil {
@@ -448,6 +446,26 @@ func (s *Scheduler) run(ctx context.Context, driver scheduleDriver, job *Job) {
 	}
 }
 
+// nextIntervalAfter returns the first anchored slot of an interval job after
+// now. The step count is computed with arithmetic rather than a loop, so an
+// old Next with a small interval cannot spin on startup.
+func nextIntervalAfter(next time.Time, interval time.Duration, now time.Time) time.Time {
+	if interval <= 0 || next.After(now) {
+		return next
+	}
+	steps := int64(now.Sub(next)/interval) + 1
+	if steps < 1 {
+		steps = 1
+	}
+	// For real timestamps the product is the gap plus at most one interval;
+	// clamp anyway so a saturated Sub cannot overflow the multiplication.
+	const maxDuration = time.Duration(1<<63 - 1)
+	if steps > int64(maxDuration/interval) {
+		steps = int64(maxDuration / interval)
+	}
+	return next.Add(time.Duration(steps) * interval)
+}
+
 // advanceLocked moves the next run of a job past now. It returns false when
 // the job has no next run and must be dropped.
 func (s *Scheduler) advanceLocked(job *Job, now time.Time) bool {
@@ -456,9 +474,7 @@ func (s *Scheduler) advanceLocked(job *Job, now time.Time) bool {
 		if job.Interval <= 0 {
 			return false
 		}
-		for !job.Next.After(now) {
-			job.Next = job.Next.Add(job.Interval)
-		}
+		job.Next = nextIntervalAfter(job.Next, job.Interval, now)
 		return true
 	case JobKindCron:
 		next, err := NextCron(job.Cron, now)
@@ -737,12 +753,20 @@ func (s *Scheduler) loadLocked(now time.Time) []string {
 		if _, dup := s.jobs[job.ID]; dup {
 			continue
 		}
-		if !validJobKind(job.Kind) || strings.TrimSpace(job.Prompt) == "" || job.MaxRuns < 1 {
+		if !validJobKind(job.Kind) || strings.TrimSpace(job.Prompt) == "" ||
+			job.MaxRuns < 1 || job.MaxRuns > tools.MaxScheduleMaxRuns || job.Runs < 0 {
 			broken++
 			changed = true
 			continue
 		}
-		if !job.ExpiresAt.IsZero() && now.After(job.ExpiresAt) {
+		// buildJob always sets an expiry no later than now+MaxScheduleExpiry;
+		// a saved job with no expiry or one beyond that window is broken.
+		if job.ExpiresAt.IsZero() || job.ExpiresAt.After(now.Add(tools.MaxScheduleExpiry)) {
+			broken++
+			changed = true
+			continue
+		}
+		if now.After(job.ExpiresAt) {
 			expired++
 			changed = true
 			continue
@@ -764,16 +788,15 @@ func (s *Scheduler) loadLocked(now time.Time) []string {
 			}
 			job.Next = job.At
 		case JobKindInterval:
-			if job.Interval <= 0 {
+			if job.Interval < tools.MinScheduleInterval {
 				broken++
 				changed = true
 				continue
 			}
 			if job.Next.IsZero() {
 				job.Next = now.Add(job.Interval)
-			}
-			for !job.Next.After(now) {
-				job.Next = job.Next.Add(job.Interval)
+			} else {
+				job.Next = nextIntervalAfter(job.Next, job.Interval, now)
 			}
 			changed = true
 		case JobKindCron:
@@ -869,7 +892,7 @@ func validJobKind(kind JobKind) bool {
 // scheduler counts it as a run so an always-failing loop still reaches its
 // cap.
 func (l *Loop) fireScheduled(ctx context.Context, prompt string) error {
-	_, err := l.Run(ctx, prompt)
+	_, err := l.runAs(ctx, prompt, "scheduled")
 	if err != nil && !errors.Is(err, errLoopBusy) {
 		l.notice("scheduled run failed: " + err.Error())
 	}

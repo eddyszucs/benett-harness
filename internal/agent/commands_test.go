@@ -608,6 +608,82 @@ func TestPlanModeAllowsACommandWithoutShellBlocks(t *testing.T) {
 	}
 }
 
+func TestExpandRedactsShellBlockOutput(t *testing.T) {
+	secret := "sk-" + "proj-" + strings.Repeat("Ab3", 8)
+	cmd := commands.Command{Name: "ship", Body: "result: !`print`"}
+	got, err := expandWith(context.Background(), t.TempDir(), cmd, "",
+		fakeShell(nil, "token="+secret+"\n", nil))
+	if err != nil {
+		t.Fatalf("expand: %v", err)
+	}
+	if strings.Contains(got, secret) {
+		t.Errorf("the expanded prompt carries the credential: %q", got)
+	}
+	if !strings.Contains(got, session.Redacted) {
+		t.Errorf("the expanded prompt = %q, want the redaction marker", got)
+	}
+}
+
+func TestLoopCommandShellBlockChecksPermission(t *testing.T) {
+	work := t.TempDir()
+	prov := &fakeProvider{}
+	store := &recordingRecorder{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Deny},
+		Recorder:   store,
+		WorkDir:    work,
+		Commands: commandRegistry(t, "ship",
+			"---\ndescription: ship\n---\n\nState: !`echo hi > marker.txt`\n"),
+	})
+
+	_, err := loop.Run(context.Background(), "/ship")
+	if err == nil {
+		t.Fatal("Run returned no error for a denied shell block")
+	}
+	if !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("error = %q, want it to name the refusal", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, "marker.txt")); statErr == nil {
+		t.Fatal("the denied shell block ran")
+	}
+	if len(prov.requests) != 0 {
+		t.Errorf("the model was called %d times, want none", len(prov.requests))
+	}
+	if len(store.events) != 0 {
+		t.Errorf("the transcript recorded %d events, want none", len(store.events))
+	}
+}
+
+func TestLoopCommandShellBlockAsksPermissionAsShell(t *testing.T) {
+	work := t.TempDir()
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	manager := &recordingManager{decision: permission.Allow}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: manager,
+		WorkDir:    work,
+		Commands: commandRegistry(t, "ship",
+			"---\ndescription: ship\n---\n\nState: !`echo hi`\n"),
+	})
+
+	if _, err := loop.Run(context.Background(), "/ship"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(manager.calls) != 1 {
+		t.Fatalf("permission decided %d calls, want 1", len(manager.calls))
+	}
+	call := manager.calls[0]
+	if call.Name != "shell" || call.Args["command"] != "echo hi" {
+		t.Errorf("permission call = %+v, want shell with the block command", call)
+	}
+	if got := userMessage(prov.requests[0]); !strings.Contains(got, "State: hi") {
+		t.Errorf("the expanded message = %q, want the shell block output", got)
+	}
+}
+
 func TestLoopCommandShellBlockFailureSendsNothing(t *testing.T) {
 	prov := &fakeProvider{}
 	store := &recordingRecorder{}

@@ -528,6 +528,68 @@ func TestCloseAgentsCancelsEveryChild(t *testing.T) {
 	}
 }
 
+// delayedCancelProvider blocks until its context is canceled and then waits
+// briefly before returning, so a canceled child is still finishing after
+// the cancel call returns.
+type delayedCancelProvider struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (p *delayedCancelProvider) Name() string { return "delayed-cancel" }
+
+func (p *delayedCancelProvider) ContextWindow(string) int { return 1000 }
+
+func (p *delayedCancelProvider) Complete(ctx context.Context, _ provider.Request) (*provider.Response, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	time.Sleep(25 * time.Millisecond)
+	return nil, ctx.Err()
+}
+
+func TestBackgroundAgentCapIsEnforced(t *testing.T) {
+	prov := newGateProvider("never")
+	loop := agentLoop(t, prov, tools.NewRegistry(), fixedManager{decision: permission.Allow})
+	defer loop.CloseAgents()
+
+	for i := 0; i < maxBackgroundAgents; i++ {
+		if _, err := loop.SpawnAgent(context.Background(), "reviewer", "review the code"); err != nil {
+			t.Fatalf("SpawnAgent %d: %v", i+1, err)
+		}
+	}
+	_, err := loop.SpawnAgent(context.Background(), "reviewer", "one too many")
+	if err == nil {
+		t.Fatal("SpawnAgent accepted an agent over the background cap")
+	}
+	if !strings.Contains(err.Error(), "background agents") || !strings.Contains(err.Error(), "32") {
+		t.Errorf("error = %q, want it to name the background agent cap", err)
+	}
+}
+
+func TestCloseAgentsWaitsForBackgroundChildrenToStop(t *testing.T) {
+	prov := &delayedCancelProvider{started: make(chan struct{})}
+	loop := agentLoop(t, prov, tools.NewRegistry(), fixedManager{decision: permission.Allow})
+	sink := &recordingSubagentSink{}
+	loop.SetSink(sink)
+
+	if _, err := loop.SpawnAgent(context.Background(), "reviewer", "review the code"); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	select {
+	case <-prov.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the child never reached the provider")
+	}
+
+	loop.CloseAgents()
+
+	// CloseAll waits for the goroutine, so the failure event has already
+	// reached the sink by the time it returns.
+	if len(sink.failed) != 1 {
+		t.Errorf("the sink recorded %d failures after CloseAgents, want 1: CloseAll returned before the child finished", len(sink.failed))
+	}
+}
+
 func TestSessionContextCancelsBackgroundAgents(t *testing.T) {
 	prov := newGateProvider("never")
 	loop := agentLoop(t, prov, tools.NewRegistry(), fixedManager{decision: permission.Allow})

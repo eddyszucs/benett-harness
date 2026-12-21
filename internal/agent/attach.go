@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,6 +31,11 @@ const (
 	// MaxAttachmentTotalBytes is the largest amount of attachment text one
 	// prompt may carry across all of its references.
 	MaxAttachmentTotalBytes = 128 << 10
+
+	// maxAttachmentReadBytes is the hard ceiling on a text attachment before
+	// any read: the 32 KiB cap applies after the file is read and split, so
+	// without this an arbitrarily large file would be loaded whole first.
+	maxAttachmentReadBytes = 16 << 20
 
 	// maxDirectoryEntries caps how many entries a directory listing shows.
 	maxDirectoryEntries = 200
@@ -262,7 +268,9 @@ func referenceDisplayPath(workDir, resolved, typed string) string {
 // a report with a Problem and no block; expansion continues, so one stale
 // path never fails the prompt. Text is redacted before it enters the block,
 // the same way a file read is redacted before it reaches the transcript.
-func ExpandAttachments(ctx context.Context, workDir, prompt string) ([]provider.Content, []Attachment, error) {
+// A path for which denySensitive reports true is refused as "sensitive path"
+// before the filesystem is touched.
+func ExpandAttachments(ctx context.Context, workDir, prompt string, denySensitive func(path string) bool) ([]provider.Content, []Attachment, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -286,6 +294,15 @@ func ExpandAttachments(ctx context.Context, workDir, prompt string) ([]provider.
 		resolved := ResolveReferencePath(workDir, ref.Path)
 		display := referenceDisplayPath(workDir, resolved, ref.Path)
 		report := Attachment{Ref: ref.Ref, Path: display}
+
+		// A sensitive path is refused before the filesystem is touched: an
+		// attachment bypasses the read tool, and it is not a way around the
+		// sensitive-path rule of the permission layer.
+		if denySensitive != nil && denySensitive(resolved) {
+			report.Problem = "sensitive path"
+			reports = append(reports, report)
+			continue
+		}
 
 		info, err := os.Stat(resolved)
 		if err != nil {
@@ -353,9 +370,19 @@ func ExpandAttachments(ctx context.Context, workDir, prompt string) ([]provider.
 			continue
 		}
 
-		data, err := os.ReadFile(resolved)
+		if info.Size() > maxAttachmentReadBytes {
+			report.Problem = fmt.Sprintf("file too large (%s, cap 16 MiB)", formatMiB(info.Size()))
+			reports = append(reports, report)
+			continue
+		}
+		data, err := readAttachmentText(resolved)
 		if err != nil {
 			report.Problem = "could not read: " + err.Error()
+			reports = append(reports, report)
+			continue
+		}
+		if len(data) > maxAttachmentReadBytes {
+			report.Problem = fmt.Sprintf("file too large (%s, cap 16 MiB)", formatMiB(int64(len(data))))
 			reports = append(reports, report)
 			continue
 		}
@@ -440,6 +467,17 @@ func ExpandAttachments(ctx context.Context, workDir, prompt string) ([]provider.
 	}
 
 	return blocks, reports, nil
+}
+
+// readAttachmentText reads at most maxAttachmentReadBytes+1 bytes, so a file
+// that grows between the stat and the read is still bounded by the read.
+func readAttachmentText(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxAttachmentReadBytes+1))
 }
 
 // imageMediaType maps the extension of an image path to its MIME type.

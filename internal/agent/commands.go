@@ -13,6 +13,8 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/limit"
+	"github.com/eddyszucs/benett-harness/internal/sandbox"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -104,7 +106,9 @@ func expandWith(ctx context.Context, workDir string, cmd commands.Command, args 
 		if err != nil {
 			return "", fmt.Errorf("command /%s: shell block `%s` failed: %w", cmd.Name, commandLine, err)
 		}
-		b.WriteString(strings.TrimRight(capShellOutput(output), "\r\n"))
+		// The output is tool output: a credential it carries is redacted
+		// before it reaches the prompt, like the output of the shell tool.
+		b.WriteString(strings.TrimRight(session.Redact(capShellOutput(output)), "\r\n"))
 
 		rest = after[end+1:]
 	}
@@ -257,6 +261,13 @@ func capShellOutput(text string) string {
 // execution the user asked for, and it still does not inherit the
 // credentials of the harness.
 func runShellBlock(ctx context.Context, workDir, command string) (string, error) {
+	return runShellBlockSandbox(ctx, workDir, command, nil)
+}
+
+// runShellBlockSandbox runs one shell block inside the sandbox of the
+// session when there is one, mirroring the sandbox usage of the shell tool:
+// the command is wrapped before it starts and released right after.
+func runShellBlockSandbox(ctx context.Context, workDir, command string, sb *sandbox.Sandbox) (string, error) {
 	cmd := shell.Command(command)
 	if workDir != "" {
 		cmd.Dir = workDir
@@ -267,8 +278,19 @@ func runShellBlock(ctx context.Context, workDir, command string) (string, error)
 	cmd.Stdout = out
 	cmd.Stderr = out
 
+	if sb != nil {
+		if err := sb.Wrap(cmd); err != nil {
+			return "", fmt.Errorf("sandbox: %w", err)
+		}
+	}
 	if err := cmd.Start(); err != nil {
+		if sb != nil {
+			sb.Release(cmd)
+		}
 		return "", fmt.Errorf("start: %w", err)
+	}
+	if sb != nil {
+		sb.Release(cmd)
 	}
 
 	done := make(chan error, 1)

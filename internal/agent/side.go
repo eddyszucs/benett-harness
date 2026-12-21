@@ -29,6 +29,17 @@ const sideQuestionBlock = "\n<side_question>\n" +
 // compaction. That is the promise of the feature: the main thread never sees
 // the aside, not even after a resume.
 func (l *Loop) SideQuestion(ctx context.Context, question string) (string, error) {
+	// The aside reads the conversation, so it must not run while a turn is
+	// rewriting it. Run already holds the slot for a /btw builtin and calls
+	// the unlocked helper itself.
+	if l.Busy() {
+		return "", errLoopBusy
+	}
+	return l.sideQuestion(ctx, question)
+}
+
+// sideQuestion is SideQuestion with the busy guard left to the caller.
+func (l *Loop) sideQuestion(ctx context.Context, question string) (string, error) {
 	question = strings.TrimSpace(question)
 	if question == "" {
 		return "", fmt.Errorf("usage: /btw <question>")

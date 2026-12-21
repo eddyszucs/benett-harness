@@ -339,14 +339,18 @@ there are none. The `Session` carries the worktree and calls `Finish` in
 
 `@`-references expand in `internal/agent/attach.go`, on the final
 user-message text, immediately before the message is appended to the
-conversation and recorded. The order is:
+conversation and recorded. Expansion runs only for a prompt the user typed
+at the top level: a delegated child brief, a scheduled-loop prompt, a
+factory prompt and a custom-command expansion are passed through as raw
+text and keep their `@` tokens. The order is:
 
 1. `/factory` commands, `/btw` asides, custom commands and skills are
    resolved first. A `/btw` aside returns before expansion and is never
    expanded; the body and arguments of a skill go to the system block and
    keep their `@` tokens.
 2. A custom command has already expanded its shell blocks into the prompt
-   text, so any `@` reference those output also expands.
+   text; that expanded text is passed through raw, so an `@` reference
+   it carries (including one printed by a shell block) is not expanded.
 3. The prompt string is tokenised on whitespace (paths with spaces are not
    supported). `@<path>[#<range>]` resolves relative to the working
    directory, accepts absolute paths as typed, and expands a leading `~/`
@@ -358,8 +362,9 @@ conversation and recorded. The order is:
    by extension, 10 MiB cap). A failed reference is reported and skipped;
    it never fails the prompt.
 5. The user message records the prompt text and every text block verbatim,
-   and an image block as its placeholder. A subagent brief takes the same
-   path through `Loop.Run`: a child expands its own `@` references.
+   and an image block as its placeholder. A subagent brief is not expanded:
+   the child receives the raw text through `Loop.Run`, the same as a
+   scheduled-loop prompt.
 
 The parser (`ParseReferences`) is shared by the expansion and the TUI
 preview line, so the two cannot drift. The TUI lists completion candidates
