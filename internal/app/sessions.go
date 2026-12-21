@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -30,15 +31,36 @@ func sessionsUsage(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrSessionsUsage, fmt.Sprintf(format, args...))
 }
 
+// SessionsOptions configures RunSessions: the flags that belong to the
+// sessions command.
+type SessionsOptions struct {
+	// IncludeArchived is the --all flag: include archived sessions in a
+	// listing.
+	IncludeArchived bool
+
+	// JSON is the --json flag: print a listing or an entry as JSON, the
+	// fork result as a JSON object, or the export as JSON instead of
+	// Markdown.
+	JSON bool
+
+	// Out is the --out flag: with export, the file to write the export
+	// to instead of stdout.
+	Out string
+
+	// NoTools is the --no-tools flag: with export, leave out tool calls
+	// and their results and keep only the conversation.
+	NoTools bool
+}
+
 // RunSessions runs the sessions subcommand: listing and searching the
-// library, renaming, archiving, pinning, deleting and forking sessions, and
-// showing one session entry.
+// library, renaming, archiving, pinning, deleting and forking sessions,
+// exporting and importing one, and showing one session entry.
 //
 // workDir is the working directory the command was started in; the user
 // library lives at ~/.benett/sessions and does not depend on it, but the
-// paths are resolved the same way as a session's. includeArchived is the
-// --all flag and jsonOut is the --json flag.
-func RunSessions(out io.Writer, workDir string, args []string, includeArchived, jsonOut bool) error {
+// paths are resolved the same way as a session's, and an imported session
+// falls back to it when the workdir recorded in the export does not exist.
+func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOptions) error {
 	paths, err := config.ResolvePaths(workDir)
 	if err != nil {
 		return fmt.Errorf("resolve paths: %w", err)
@@ -52,12 +74,19 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		rest = args[1:]
 	}
 
+	// --out and --no-tools are options of the export verb alone. The
+	// command line refuses them elsewhere with exit 2; a direct caller of
+	// RunSessions gets the same refusal as a usage error.
+	if (opts.Out != "" || opts.NoTools) && command != "export" {
+		return sessionsUsage("--out and --no-tools are only for sessions export")
+	}
+
 	switch command {
 	case "list":
 		if len(rest) > 0 {
 			return sessionsUsage("list takes no arguments (use search <query> to filter)")
 		}
-		return writeSessionList(out, store, session.ListOptions{IncludeArchived: includeArchived}, jsonOut)
+		return writeSessionList(out, store, session.ListOptions{IncludeArchived: opts.IncludeArchived}, opts.JSON)
 
 	case "search":
 		query := strings.TrimSpace(strings.Join(rest, " "))
@@ -66,8 +95,8 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		}
 		return writeSessionList(out, store, session.ListOptions{
 			Query:           query,
-			IncludeArchived: includeArchived,
-		}, jsonOut)
+			IncludeArchived: opts.IncludeArchived,
+		}, opts.JSON)
 
 	case "rename":
 		if len(rest) < 1 {
@@ -115,7 +144,7 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		if err != nil {
 			return err
 		}
-		return writeSessionShow(out, summary, jsonOut)
+		return writeSessionShow(out, summary, opts.JSON)
 
 	case "fork":
 		if len(rest) < 1 || len(rest) > 2 {
@@ -137,7 +166,7 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		if err != nil {
 			return err
 		}
-		if jsonOut {
+		if opts.JSON {
 			atUserMessage := at
 			if atUserMessage == 0 {
 				// A fork from the end records the user-message count of
@@ -157,9 +186,66 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		_, err = fmt.Fprintf(out, "forked %s -> %s\n", id, newID)
 		return err
 
+	case "export":
+		if len(rest) != 1 {
+			return sessionsUsage("export needs one session (an id or a name)")
+		}
+		id, err := store.FindByNameOrID(rest[0])
+		if err != nil {
+			return err
+		}
+		return writeSessionExport(out, store, id, opts)
+
+	case "import":
+		if len(rest) != 1 {
+			return sessionsUsage("import needs one file (a session export)")
+		}
+		data, err := os.ReadFile(rest[0])
+		if err != nil {
+			return fmt.Errorf("read the export %s: %w", rest[0], err)
+		}
+		newID, err := store.Import(data, workDir)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "imported %s -> %s\n", rest[0], newID)
+		return err
+
 	default:
-		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete, show or fork)", command)
+		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete, show, fork, export or import)", command)
 	}
+}
+
+// writeSessionExport writes a session export, as Markdown or as JSON, to
+// stdout or to the file named by --out.
+func writeSessionExport(out io.Writer, store *session.Store, id string, opts SessionsOptions) error {
+	exported, err := store.Export(id, session.ExportOptions{IncludeTools: !opts.NoTools})
+	if err != nil {
+		return err
+	}
+
+	var data []byte
+	if opts.JSON {
+		data, err = exported.JSON()
+		if err != nil {
+			return err
+		}
+	} else {
+		data = []byte(exported.Markdown())
+	}
+
+	if opts.Out != "" {
+		if err := os.WriteFile(opts.Out, data, 0o600); err != nil {
+			return fmt.Errorf("write the export %s: %w", opts.Out, err)
+		}
+		_, err := fmt.Fprintf(out, "wrote %s (%d bytes)\n", opts.Out, len(data))
+		return err
+	}
+
+	if _, err := out.Write(data); err != nil {
+		return fmt.Errorf("write the export: %w", err)
+	}
+	return nil
 }
 
 // sessionForkResult is the JSON output of the fork command.

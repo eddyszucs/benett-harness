@@ -141,6 +141,12 @@ func redactEvent(ev *Event) {
 		ev.Compaction = &compaction
 	}
 
+	if ev.Skill != nil {
+		skill := *ev.Skill
+		skill.Name = Redact(skill.Name)
+		ev.Skill = &skill
+	}
+
 	if ev.Metadata != nil {
 		metadata := *ev.Metadata
 		if metadata.Name != nil {

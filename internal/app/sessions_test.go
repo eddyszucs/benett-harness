@@ -77,7 +77,7 @@ func TestRunSessionsListsAndSearches(t *testing.T) {
 
 	t.Run("list newest first, archived hidden", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"list"}, false, false); err != nil {
+		if err := RunSessions(&out, work, []string{"list"}, SessionsOptions{}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		got := out.String()
@@ -98,7 +98,7 @@ func TestRunSessionsListsAndSearches(t *testing.T) {
 
 	t.Run("all includes archived", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"list"}, true, false); err != nil {
+		if err := RunSessions(&out, work, []string{"list"}, SessionsOptions{IncludeArchived: true}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		got := out.String()
@@ -111,7 +111,7 @@ func TestRunSessionsListsAndSearches(t *testing.T) {
 
 	t.Run("json is an array of summaries", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, nil, false, true); err != nil {
+		if err := RunSessions(&out, work, nil, SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		var summaries []session.Summary
@@ -141,7 +141,7 @@ func TestRunSessionsListsAndSearches(t *testing.T) {
 		for _, tc := range cases {
 			var out bytes.Buffer
 			all := tc.want == "20261122-153002-c3d3"
-			if err := RunSessions(&out, work, tc.args, all, false); err != nil {
+			if err := RunSessions(&out, work, tc.args, SessionsOptions{IncludeArchived: all}); err != nil {
 				t.Fatalf("RunSessions: %v", err)
 			}
 			if !strings.Contains(out.String(), tc.want) {
@@ -150,7 +150,7 @@ func TestRunSessionsListsAndSearches(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"search", "nothing"}, false, false); err != nil {
+		if err := RunSessions(&out, work, []string{"search", "nothing"}, SessionsOptions{}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		if !strings.Contains(out.String(), "no sessions match") {
@@ -163,7 +163,7 @@ func TestRunSessionsEmptyLibrary(t *testing.T) {
 	_, work := appTestEnv(t)
 
 	var out bytes.Buffer
-	if err := RunSessions(&out, work, []string{"list"}, false, false); err != nil {
+	if err := RunSessions(&out, work, []string{"list"}, SessionsOptions{}); err != nil {
 		t.Fatalf("RunSessions: %v", err)
 	}
 	if !strings.Contains(out.String(), "no sessions") {
@@ -171,7 +171,7 @@ func TestRunSessionsEmptyLibrary(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := RunSessions(&out, work, []string{"list"}, false, true); err != nil {
+	if err := RunSessions(&out, work, []string{"list"}, SessionsOptions{JSON: true}); err != nil {
 		t.Fatalf("RunSessions: %v", err)
 	}
 	if strings.TrimSpace(out.String()) != "[]" {
@@ -188,7 +188,7 @@ func TestRunSessionsMutationsByIDOrName(t *testing.T) {
 	run := func(args ...string) error {
 		t.Helper()
 		var out bytes.Buffer
-		return RunSessions(&out, work, args, false, false)
+		return RunSessions(&out, work, args, SessionsOptions{})
 	}
 
 	if err := run("rename", "20261122-153000-a3f1", "orders", "grid"); err != nil {
@@ -224,7 +224,7 @@ func TestRunSessionsMutationsByIDOrName(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := RunSessions(&out, work, []string{"show", "orders grid"}, false, false); err != nil {
+	if err := RunSessions(&out, work, []string{"show", "orders grid"}, SessionsOptions{}); err != nil {
 		t.Fatalf("show: %v", err)
 	}
 	for _, want := range []string{"20261122-153000-a3f1", "orders grid", "first task"} {
@@ -234,7 +234,7 @@ func TestRunSessionsMutationsByIDOrName(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := RunSessions(&out, work, []string{"show", "20261122-153000-a3f1"}, false, true); err != nil {
+	if err := RunSessions(&out, work, []string{"show", "20261122-153000-a3f1"}, SessionsOptions{JSON: true}); err != nil {
 		t.Fatalf("show json: %v", err)
 	}
 	var shown session.Summary
@@ -278,7 +278,7 @@ func TestRunSessionsUsageErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := RunSessions(&out, work, tc.args, false, false)
+			err := RunSessions(&out, work, tc.args, SessionsOptions{})
 			if err == nil {
 				t.Fatal("RunSessions returned no error")
 			}

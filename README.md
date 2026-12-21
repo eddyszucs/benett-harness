@@ -352,6 +352,65 @@ and a failure stays in the modal's status line. The footer repeats the
 promise: everything before the chosen prompt is copied, and files on disk
 are not changed.
 
+### Exporting and importing a session
+
+A session can be saved as a portable document and imported back. Markdown is
+the reading format; JSON is the tooling format and the one that round-trips
+through `import`.
+
+```bash
+benett sessions export <id-or-name>                 # Markdown to stdout
+benett sessions export <id-or-name> --json          # JSON to stdout
+benett sessions export <id-or-name> --out notes.md  # write the file (mode 0600), print one line
+benett sessions export <id-or-name> --no-tools      # conversation only: no tool calls or results
+benett sessions import session.json                 # import the JSON export as a new session
+```
+
+`export` writes Markdown by default and JSON when `--json` is set. `--out
+<file>` writes the document to the file instead of stdout and prints one
+line, `wrote <path> (<n> bytes)`. `--no-tools` leaves out the tool calls and
+their results and keeps the conversation, compactions and skill invocations.
+`--out` and `--no-tools` are accepted only with `sessions export` (exit 2
+anywhere else), and `--format` is still for `--print` only: with the sessions
+command, `--json` is how you ask for JSON.
+
+**Exports are scrubbed for known credential patterns.** That is best-effort:
+the credential shapes the harness knows are replaced with `[REDACTED]` again
+as the session leaves the machine, and it is not a guarantee that nothing
+secret remains — read an export before you share it. Transcripts hold the
+conversation text only, with no reasoning/thinking blocks, so the export
+choice is whether tool calls are included, not reasoning. The exported header
+records the session's working directory as it was on this machine; that is a
+local path, so check what you are sharing.
+
+`import <file>` reads a JSON export, checks its format tag and version
+(version 1; any other version is refused with an error naming it, and a
+document over 64 MiB is refused too), and writes it as a new session. When
+the workdir recorded in the export exists on this machine the new session
+uses it; otherwise it falls back to the directory the import ran in. The
+source's name is kept, every event is redacted again on the way in, and the
+command prints one line, `imported <file> -> <new-id>`. JSON round-trips the
+conversation; Markdown is one-way (a reading format, not imported), so a
+handover does not lose the thread through the JSON.
+
+In the TUI, `/export` opens a dialog for the active tab's session:
+
+| Key | Action |
+|---|---|
+| m | Markdown (reading format, default) |
+| j | JSON (tooling format) |
+| t | include or leave out tool calls and results |
+| c | send to the clipboard (default) |
+| f | write to a file: type a path, backspace edits, enter writes it relative to the workdir, esc goes back |
+| enter | export (copies to the clipboard in clipboard mode) |
+| esc | close the dialog |
+
+The result (`copied to clipboard`, `wrote <path> (<n> bytes)`) or the error
+is shown in the dialog, and the footer carries the honest wording: scrubbed
+for known credential patterns (best-effort redaction). `/export` is refused
+while a request is running, the same as `/fork` and `/sessions`, and a
+session without a store gets a note in the conversation.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

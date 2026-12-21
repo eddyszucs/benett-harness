@@ -94,7 +94,9 @@ func main() {
 	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
 	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
 	sessionsAll := fs.Bool("all", false, "with the sessions command, include archived sessions")
-	sessionsJSON := fs.Bool("json", false, "with the sessions command, print the result as JSON")
+	sessionsJSON := fs.Bool("json", false, "with the sessions command, print the result as JSON (with export, write JSON instead of Markdown)")
+	sessionsOut := fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout")
+	sessionsNoTools := fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -136,6 +138,16 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the sessions command\n", appName)
 			os.Exit(2)
 		}
+		// --out and --no-tools are options of the export verb alone.
+		isExport := len(positional) >= 2 && positional[1] == "export"
+		if *sessionsOut != "" && !isExport {
+			fmt.Fprintf(os.Stderr, "%s: --out is only for the sessions export command\n", appName)
+			os.Exit(2)
+		}
+		if *sessionsNoTools && !isExport {
+			fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
+			os.Exit(2)
+		}
 		workDir := *workDir
 		if workDir == "" {
 			cwd, err := os.Getwd()
@@ -145,7 +157,12 @@ func main() {
 			}
 			workDir = cwd
 		}
-		if err := app.RunSessions(os.Stdout, workDir, positional[1:], *sessionsAll, *sessionsJSON); err != nil {
+		if err := app.RunSessions(os.Stdout, workDir, positional[1:], app.SessionsOptions{
+			IncludeArchived: *sessionsAll,
+			JSON:            *sessionsJSON,
+			Out:             *sessionsOut,
+			NoTools:         *sessionsNoTools,
+		}); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			if errors.Is(err, app.ErrSessionsUsage) {
 				os.Exit(2)
@@ -160,6 +177,14 @@ func main() {
 	}
 	if *sessionsJSON {
 		fmt.Fprintf(os.Stderr, "%s: --json is only for the sessions command\n", appName)
+		os.Exit(2)
+	}
+	if *sessionsOut != "" {
+		fmt.Fprintf(os.Stderr, "%s: --out is only for the sessions export command\n", appName)
+		os.Exit(2)
+	}
+	if *sessionsNoTools {
+		fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
 		os.Exit(2)
 	}
 

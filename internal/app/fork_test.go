@@ -52,7 +52,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("text output is one line naming source and fork", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", src}, false, false); err != nil {
+		if err := RunSessions(&out, work, []string{"fork", src}, SessionsOptions{}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		got := out.String()
@@ -83,7 +83,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("json reports source, new id and branch point", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", src, "2"}, false, true); err != nil {
+		if err := RunSessions(&out, work, []string{"fork", src, "2"}, SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		var got struct {
@@ -107,7 +107,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 		// A fork from the end records the user-message count plus one.
 		out.Reset()
-		if err := RunSessions(&out, work, []string{"fork", src}, false, true); err != nil {
+		if err := RunSessions(&out, work, []string{"fork", src}, SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions end fork: %v", err)
 		}
 		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
@@ -129,7 +129,7 @@ func TestRunSessionsFork(t *testing.T) {
 		}()
 
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", "orders grid"}, false, true); err != nil {
+		if err := RunSessions(&out, work, []string{"fork", "orders grid"}, SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions fork by name: %v", err)
 		}
 		var got struct {
@@ -146,7 +146,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("a branch point past the end is an operational error", func(t *testing.T) {
 		var out bytes.Buffer
-		err := RunSessions(&out, work, []string{"fork", src, "99"}, false, false)
+		err := RunSessions(&out, work, []string{"fork", src, "99"}, SessionsOptions{})
 		if err == nil {
 			t.Fatal("RunSessions returned no error for an index past the last prompt")
 		}
@@ -174,7 +174,7 @@ func TestRunSessionsForkUsageErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := RunSessions(&out, work, tt.args, false, false)
+			err := RunSessions(&out, work, tt.args, SessionsOptions{})
 			if err == nil {
 				t.Fatal("RunSessions returned no error")
 			}

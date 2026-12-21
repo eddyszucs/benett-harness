@@ -48,6 +48,7 @@ benett-harness/
 │   │   ├── plan.go             # the modal of a plan
 │   │   ├── side.go             # the modal of a side question (/btw)
 │   │   ├── sessions.go         # the modal of the session picker (/sessions)
+│   │   ├── export.go           # the modal of the export dialog (/export)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
 │   │   └── theme.go            # colors, symbols
@@ -101,6 +102,7 @@ benett-harness/
 │   │   ├── store.go            # JSONL transcript store
 │   │   ├── library.go          # summaries, metadata, search, name resolution
 │   │   ├── resume.go           # rebuild context from a transcript
+│   │   ├── export.go           # session export (Markdown/JSON) and import
 │   │   └── redact.go           # best-effort credential redaction
 │   ├── frontmatter/
 │   │   └── frontmatter.go      # the flat key: value parser, shared
@@ -950,6 +952,60 @@ failure stays in the modal's status line. The builtin shadows a skill named
 `fork` in the prompt hint. A fork copies the conversation only: files on
 disk are not rolled back, which the modal footer, the help overlay, the
 README and the `--fork` flag help all state.
+
+### Exporting and importing a session
+
+`Store.Export(id, ExportOptions)` and `Store.Import(data, workDir)`
+(`internal/session/export.go`) take a session off the machine and bring it
+back. An `Export` is a typed document (`format: "benett-session-export"`,
+`version: 1`, `source`, `events`). The source carries the session id, the
+effective metadata name, model, recorded workdir, harness version and
+`forked_from`; the events are the kept ones (`session_start`,
+`session_end` and `session_metadata` are dropped; tool calls and results
+are dropped when `IncludeTools` is false) with their payloads passed
+through `redactEvent` again. Redaction happens in `Export`, a single
+point; `Export.Markdown` renders the already-redacted document and does
+no redaction of its own. `Export.JSON` is indented, deterministic JSON and
+`Export.Markdown` uses dynamic-length code fences (one backtick longer
+than the longest run in the content, at least three) so content cannot
+break out of a fence. The Markdown header carries the note "Scrubbed for
+known credential patterns (best-effort redaction)": this is the honest
+scope, as redaction is best-effort and never a guarantee.
+
+`Import` refuses documents larger than 64 MiB, requires the exact format
+tag and version 1 (a different version is an error naming it), and treats
+the file as untrusted: session events are skipped defensively and every
+event goes through `redactEvent` again. It resolves the workdir to the
+source's recorded directory when that directory exists on this machine and
+to `workDir` (the importer's directory) when it does not. It writes the
+new transcript like a fork: a fresh id, a lock, `O_EXCL`, a new
+`session_start` (sequence 1) carrying the source model, resolved workdir
+and source harness version, the kept events renumbered from 2, the
+partial file removed and the lock released on any failure, and
+`Remember`/`RememberFor` updated. When the source has a name it is
+applied through `Rename` as a metadata event. A JSON export round-trips
+the conversation; Markdown is a one-way reading format. Transcripts store
+text blocks only (no reasoning/thinking blocks exist to include), so the
+export choice is whether tool calls are included, not reasoning.
+
+`benett sessions export <id-or-name>` writes Markdown to stdout by default
+and JSON with `--json`; `--out <file>` writes the document (mode 0600) and
+prints `wrote <path> (<n> bytes)`; `--no-tools` drops the tool exchanges.
+`benett sessions import <file>` reads the file, imports it and prints
+`imported <file> -> <new-id>`. `--out` and `--no-tools` are refused (exit
+2) outside `sessions export`, and `--format` still belongs to `--print`
+alone. The flags travel in `app.SessionsOptions` to `RunSessions`.
+
+`/export` in the TUI (`internal/tui/export.go`) opens a dialog for the
+active tab's session, with the same running guard and nil-store note as
+`/fork`. Keys: `m` Markdown, `j` JSON, `t` tools on/off, `c` clipboard,
+`f` file (enters path editing: printable keys edit the path, backspace
+deletes, `enter` writes relative to the tab's workdir with mode 0600,
+`esc` leaves the path field); `enter` exports to the clipboard via
+`copyText`, `esc` closes the dialog. Results and failures stay in the
+modal's status line, the footer carries "scrubbed for known credential
+patterns", and the builtin shadows a skill named `export` in the prompt
+hint.
 
 ### Tabs, event routing and working directories
 

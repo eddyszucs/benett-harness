@@ -679,7 +679,7 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 			ForkedFrom:          id,
 			ForkedAtUserMessage: forkedAt,
 		}
-		if err := s.writeFork(newID, info, copied); err != nil {
+		if err := s.writeTranscript(newID, info, copied); err != nil {
 			if errors.Is(err, ErrSessionExists) {
 				lastErr = err
 				continue
@@ -705,12 +705,12 @@ func (s *Store) Fork(id string, atUserMessage int) (string, error) {
 	return "", fmt.Errorf("session: no free identifier for the fork after %d attempts: %w", createAttempts, lastErr)
 }
 
-// writeFork writes the transcript of a fork and releases its lock before
-// returning.
+// writeTranscript writes the transcript of a new session (a fork or an
+// import) and releases its lock before returning.
 //
-// Any failure removes the partial file: a fork is either the whole prefix
-// or it does not exist.
-func (s *Store) writeFork(id string, info SessionInfo, events []Event) error {
+// Any failure removes the partial file: the session is either the whole
+// list of events or it does not exist.
+func (s *Store) writeTranscript(id string, info SessionInfo, events []Event) error {
 	if _, err := os.Stat(s.Path(id)); err == nil {
 		return fmt.Errorf("session %s: %w", id, ErrSessionExists)
 	}
