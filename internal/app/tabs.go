@@ -155,6 +155,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Plugins:         sess.Plugins.List(),
 		MCPSessions:     sess.MCP.Sessions,
 		Todos:           sess.Todos.Items,
+		Files:           sess.Files,
 		Mode:            sess.Mode,
 		PlanApprover:    sess.PlanApprover,
 		Undo:            sess.Undo,

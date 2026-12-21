@@ -221,8 +221,15 @@ func renderConversation(messages []provider.Message) string {
 		case provider.RoleUser:
 			b.WriteString("## user\n")
 			for _, c := range msg.Content {
-				if c.Type == provider.BlockText {
+				switch c.Type {
+				case provider.BlockText:
 					b.WriteString(c.Text)
+					b.WriteString("\n")
+				case provider.BlockImage:
+					// The summarizer reads text: an image enters the
+					// summary as the placeholder the transcript keeps,
+					// not as bytes on its way to a text-only model.
+					b.WriteString(imagePlaceholder(c))
 					b.WriteString("\n")
 				}
 			}

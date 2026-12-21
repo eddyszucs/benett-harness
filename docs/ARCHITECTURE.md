@@ -316,6 +316,38 @@ branch when commits are ahead of the base commit, and deletes the branch when
 there are none. The `Session` carries the worktree and calls `Finish` in
 `Close`; `Run` prints the report on stderr after the session ends.
 
+### Attachments and expansion order
+
+`@`-references expand in `internal/agent/attach.go`, on the final
+user-message text, immediately before the message is appended to the
+conversation and recorded. The order is:
+
+1. `/factory` commands, `/btw` asides, custom commands and skills are
+   resolved first. A `/btw` aside returns before expansion and is never
+   expanded; the body and arguments of a skill go to the system block and
+   keep their `@` tokens.
+2. A custom command has already expanded its shell blocks into the prompt
+   text, so any `@` reference those output also expands.
+3. The prompt string is tokenised on whitespace (paths with spaces are not
+   supported). `@<path>[#<range>]` resolves relative to the working
+   directory, accepts absolute paths as typed, and expands a leading `~/`
+   to the home directory.
+4. Each reference becomes a block after the prompt text block: a text
+   `<file path="..." lines="...">` block (redacted, per-file 32 KiB cap with
+   a line-boundary cut, 128 KiB total text budget), a directory listing
+   (directories first, 200-entry cap), or an image block (PNG/JPEG/GIF/WebP
+   by extension, 10 MiB cap). A failed reference is reported and skipped;
+   it never fails the prompt.
+5. The user message records the prompt text and every text block verbatim,
+   and an image block as its placeholder. A subagent brief takes the same
+   path through `Loop.Run`: a child expands its own `@` references.
+
+The parser (`ParseReferences`) is shared by the expansion and the TUI
+preview line, so the two cannot drift. The TUI lists completion candidates
+from a per-tab `Files` function: `git ls-files --cached --others
+--exclude-standard` inside a repository, otherwise a bounded walk that skips
+`.git`, `vendor` and `node_modules` (capped at 5000 paths).
+
 ### Context management
 
 - Every request carries the full message list; providers that support prompt
@@ -408,6 +440,26 @@ reason and usage.
 - Streaming: SSE with `choices[].delta`.
 - Used by OpenRouter, Groq, vLLM, Ollama, LM Studio, and any gateway that
   speaks OpenAI.
+
+### Image blocks
+
+`provider.Content` carries an additive `BlockImage` with `MediaType` (the
+MIME type) and `Data` (the raw bytes); `Text` holds the display path of the
+source file. Image blocks appear only in user requests — response parsing is
+unchanged, and the request paths of `Complete` and `Stream` share the
+translation.
+
+| Format | User-message image encoding |
+|---|---|
+| Anthropic | `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"<base64>"}}` |
+| OpenAI | content part `{"type":"image_url","image_url":{"url":"data:image/png;base64,<base64>"}}` |
+
+An OpenAI-compatible model that is text-only rejects the part provider-side;
+the run error is the provider's answer. The transcript never stores the
+bytes: recording a user message replaces the block with
+`<image path="..." media_type="..." bytes="...">`, the compaction summarizer
+reads the same placeholder, and a resumed session rebuilds the message as
+text, so an image survives only in the live conversation.
 
 ### Model routing
 

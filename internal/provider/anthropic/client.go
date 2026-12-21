@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -442,19 +443,18 @@ func buildMessages(messages []provider.Message) []wireMessage {
 		out = append(out, wireMessage{Role: "user", Content: blocks})
 	}
 
-	// addText appends a text block to the conversation as a user
+	// addBlocks appends user content blocks to the conversation as a user
 	// message, merging into the previous one when that is a user message
 	// too.
-	addText := func(text string) {
-		if text == "" {
+	addBlocks := func(blocks []any) {
+		if len(blocks) == 0 {
 			return
 		}
-		block := wireTextBlock{Type: "text", Text: text}
 		if n := len(out); n > 0 && out[n-1].Role == "user" {
-			out[n-1].Content = append(out[n-1].Content, block)
+			out[n-1].Content = append(out[n-1].Content, blocks...)
 			return
 		}
-		out = append(out, wireMessage{Role: "user", Content: []any{block}})
+		out = append(out, wireMessage{Role: "user", Content: blocks})
 	}
 
 	for _, msg := range messages {
@@ -505,12 +505,28 @@ func buildMessages(messages []provider.Message) []wireMessage {
 				out = append(out, wireMessage{Role: "assistant", Content: blocks})
 			}
 		default:
-			var text strings.Builder
-			var results []any
+			var (
+				blocks  []any
+				results []any
+			)
 			for _, c := range msg.Content {
 				switch c.Type {
 				case provider.BlockText:
-					text.WriteString(c.Text)
+					if c.Text != "" {
+						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text})
+					}
+				case provider.BlockImage:
+					if len(c.Data) == 0 || c.MediaType == "" {
+						continue
+					}
+					blocks = append(blocks, wireImageBlock{
+						Type: "image",
+						Source: wireImageSource{
+							Type:      "base64",
+							MediaType: c.MediaType,
+							Data:      base64.StdEncoding.EncodeToString(c.Data),
+						},
+					})
 				case provider.BlockToolResult:
 					// A tool result carried by a user message is still
 					// a tool result for the API.
@@ -523,7 +539,7 @@ func buildMessages(messages []provider.Message) []wireMessage {
 				}
 			}
 			addResults(results)
-			addText(text.String())
+			addBlocks(blocks)
 		}
 	}
 

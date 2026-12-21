@@ -56,6 +56,19 @@ type wireTextBlock struct {
 	Text string `json:"text"`
 }
 
+// wireImageBlock is an image attached to a user message.
+type wireImageBlock struct {
+	Type   string          `json:"type"`
+	Source wireImageSource `json:"source"`
+}
+
+// wireImageSource carries the bytes of an image as base64.
+type wireImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 // wireToolUseBlock is a tool call requested by the model.
 //
 // Input is the raw JSON object rather than a string: the API validates it

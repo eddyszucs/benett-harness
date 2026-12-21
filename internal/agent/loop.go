@@ -1070,14 +1070,18 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 		}
 	}
 
+	userContent, err := l.userContent(ctx, prompt)
+	if err != nil {
+		return nil, err
+	}
 	l.messages = append(l.messages, provider.Message{
 		Role:    provider.RoleUser,
-		Content: []provider.Content{{Type: provider.BlockText, Text: prompt}},
+		Content: userContent,
 	})
 
 	if err := l.record(session.Event{
 		Type:    session.EventUserMessage,
-		Message: &session.MessageInfo{Blocks: []string{prompt}},
+		Message: &session.MessageInfo{Blocks: recordBlocks(userContent)},
 	}); err != nil {
 		return nil, err
 	}
@@ -1243,6 +1247,28 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
 }
 
+// userContent builds the content blocks of a user message: the prompt text
+// with its @-references intact, followed by the attachment blocks the
+// references expand to.
+//
+// Expansion runs immediately before the message is appended and recorded, on
+// the final user-message text. The body of a skill and its arguments go to
+// the system block and keep their @tokens; a custom command has already
+// expanded its shell blocks into the text, so a @reference those emitted
+// expands with the rest; a /btw aside returns before this point and is never
+// expanded.
+func (l *Loop) userContent(ctx context.Context, prompt string) ([]provider.Content, error) {
+	attachments, _, err := ExpandAttachments(ctx, l.workDir, prompt)
+	if err != nil {
+		return nil, err
+	}
+
+	content := make([]provider.Content, 0, 1+len(attachments))
+	content = append(content, provider.Content{Type: provider.BlockText, Text: prompt})
+	content = append(content, attachments...)
+	return content, nil
+}
+
 // modelFor returns the model and the context window a request carries.
 //
 // A skill or a custom command may ask for another model of the same
@@ -1302,14 +1328,21 @@ func (l *Loop) runCommandAgent(ctx context.Context, cmd commands.Command, expand
 	}
 
 	// The user message is recorded before the agent runs: the transcript
-	// says what the agent was asked for, even when the agent fails.
+	// says what the agent was asked for, even when the agent fails. Its
+	// @-references expand the same way they do in a turn of the loop; the
+	// brief handed to the agent keeps the tokens, and the child expands
+	// them for itself.
+	userContent, err := l.userContent(ctx, expanded)
+	if err != nil {
+		return nil, err
+	}
 	l.messages = append(l.messages, provider.Message{
 		Role:    provider.RoleUser,
-		Content: []provider.Content{{Type: provider.BlockText, Text: expanded}},
+		Content: userContent,
 	})
 	if err := l.record(session.Event{
 		Type:    session.EventUserMessage,
-		Message: &session.MessageInfo{Blocks: []string{expanded}},
+		Message: &session.MessageInfo{Blocks: recordBlocks(userContent)},
 	}); err != nil {
 		return nil, err
 	}

@@ -1464,6 +1464,67 @@ over a custom command of the same name, and a custom command wins over a skill
 of the same name. Anything else that starts with a slash and names no command
 or skill is still the error it always was, and is not sent to the model.
 
+### File references and image attachments
+
+Type `@` at the start of a word to attach a file to that prompt. While the
+token is unfinished the prompt lists matching files above the input: Tab or
+Enter inserts the selected path, Up and Down move the selection, and Esc
+closes the list.
+
+```
+@src/auth.ts            the whole file
+@src/auth.ts#20-45      lines 20 to 45, 1-based and inclusive
+@src/auth.ts#7          line 7
+@src/auth.ts#20-        line 20 to the end
+@src/                   a directory listing
+@shot.png               an image the model can see
+@~/notes/todo.txt       a file under your home directory
+```
+
+**Grammar.** A token is a reference when it starts with `@` and has at least
+one character after it; an email address or a lone `@` is ordinary text.
+The first `#` after at least one path character starts the line range; a
+trailing `#` is part of the path. Trailing sentence punctuation (`.,;:!?`)
+after a reference is not part of the path, so `@shot.png.` still attaches
+`shot.png`; wrapping characters such as `(@file)` are not stripped. Paths are
+separated by whitespace, so a path with a space cannot be attached. A relative path resolves under the
+working directory, an absolute path is accepted as typed (reads are
+unrestricted, exactly like `read_file`), and a leading `~/` expands to the
+home directory.
+
+**What attaches.** Text files enter the prompt as a `<file path="..."
+lines="a-b">` block; a directory is listed with the directories first and a
+trailing `/`. PNG, JPEG, GIF and WebP files by extension attach as image
+blocks the model can see. A reference that cannot attach (missing file, a
+binary file with a NUL in its first 8 KiB, an invalid range, an image over
+the cap, a spent budget) is reported and skipped — it never fails the
+prompt.
+
+**Caps.** One text file adds at most 32 KiB, truncated at a line boundary
+with a `… (truncated)` marker; all text and directory attachments of one
+prompt share a 128 KiB budget, and later references are refused once it is
+spent. A directory listing shows at most 200 entries with a marker. One
+image is capped at 10 MiB.
+
+**Preview.** When the prompt carries references, one dim line above the
+prompt previews each one: `@x.go (lines 20-45) · @shot.png (image, 1.2 MB) ·
+@missing (not found)`.
+
+**Privacy and resume.** An attachment is a read: its text is passed through
+the same credential redaction as a tool output and a transcript event before
+it reaches the model and the transcript, and the `@` tokens stay in the
+recorded prompt text. Image bytes are sent to the model as pixels and are
+never stored in the transcript: the transcript and the compaction summarizer
+see a placeholder `<image path="shot.png" media_type="image/png"
+bytes="12345">` instead. A resumed session therefore keeps the text
+attachments and the image placeholders as text; re-attach an image after a
+resume. A model that cannot see images rejects the image part provider-side,
+which surfaces as a run error. `/btw` asides are not expanded, and the
+arguments a skill receives keep their `@` tokens in the system block while
+the user message expands them. Pasting or dragging a path into the terminal
+works as text (prefix it with `@`); clipboard-image paste is not supported,
+because terminals disagree on how it is delivered.
+
 ## Security
 
 Credentials never belong in this repository. benett reads them from the

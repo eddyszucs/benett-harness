@@ -516,6 +516,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Plugins:          sess.Plugins.List(),
 		MCPSessions:      sess.MCP.Sessions,
 		Todos:            sess.Todos.Items,
+		Files:            sess.Files,
 		Mode:             sess.Mode,
 		ProjectTrust:     projectTrustLabel(sess.ProjectTrusted, projectNeedsTrust(sess.Paths, sess.Config.ProjectWarnings)),
 		Profile:          sess.Config.Profile,

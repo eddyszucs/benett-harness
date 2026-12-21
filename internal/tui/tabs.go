@@ -142,6 +142,7 @@ type tab struct {
 	mcpSessions    func() []mcp.Session
 	plugins        []plugins.Plugin
 	todosFn        func() []todo.Item
+	filesFn        func() []string
 	modeFn         func() string
 	runtimeNotices <-chan string
 
@@ -204,6 +205,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		mcpSessions:    opts.MCPSessions,
 		plugins:        opts.Plugins,
 		todosFn:        opts.Todos,
+		filesFn:        opts.Files,
 		modeFn:         opts.Mode,
 		runtimeNotices: opts.RuntimeNotices,
 		closeFn:        opts.Close,
@@ -273,6 +275,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		mcpSessions:    opened.MCPSessions,
 		plugins:        opened.Plugins,
 		todosFn:        opened.Todos,
+		filesFn:        opened.Files,
 		modeFn:         opened.Mode,
 		runtimeNotices: opened.RuntimeNotices,
 		closeFn:        opened.Close,

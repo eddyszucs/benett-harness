@@ -1,5 +1,7 @@
 package openai
 
+import "encoding/json"
+
 // The wire types below mirror the OpenAI chat completions format. They
 // exist so the JSON tags live in one place and the translation to the
 // shared provider types stays readable.
@@ -27,12 +29,42 @@ type wireStreamOptions struct {
 // wireMessage is one chat message.
 //
 // Content is a pointer so an empty string is still sent, instead of the
-// field being dropped from the message.
+// field being dropped from the message. A user message that carries an
+// image sends its content as an array of parts (Parts) instead.
 type wireMessage struct {
-	Role       string         `json:"role"`
-	Content    *string        `json:"content,omitempty"`
-	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Role       string            `json:"role"`
+	Content    *string           `json:"content,omitempty"`
+	Parts      []wireContentPart `json:"-"`
+	ToolCalls  []wireToolCall    `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+}
+
+// MarshalJSON writes content as a string, or as an array of parts when the
+// message carries parts.
+func (m wireMessage) MarshalJSON() ([]byte, error) {
+	type alias wireMessage
+	if len(m.Parts) == 0 {
+		return json.Marshal(alias(m))
+	}
+	return json.Marshal(struct {
+		alias
+		Content []wireContentPart `json:"content"`
+	}{
+		alias:   alias(m),
+		Content: m.Parts,
+	})
+}
+
+// wireContentPart is one part of a multi-part user message.
+type wireContentPart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+}
+
+// wireImageURL carries an image as a data URI.
+type wireImageURL struct {
+	URL string `json:"url"`
 }
 
 // wireToolCall is a tool call requested by the model.

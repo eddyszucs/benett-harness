@@ -147,6 +147,14 @@ type Options struct {
 	// It may be nil, and a session without a task list has no panel.
 	Todos func() []todo.Item
 
+	// Files returns the candidate paths of the working directory for the
+	// @-file completion of the prompt.
+	//
+	// It is called when an @-token opens, once per activation. It may be
+	// nil, and then the prompt offers no completion; an @-reference still
+	// expands when the prompt is sent.
+	Files func() []string
+
 	// Mode returns the permission mode of the session. The status bar
 	// shows it, because the mode decides what the model may do and it
 	// can change while the session runs: an approved plan leaves the plan
@@ -366,6 +374,10 @@ type OpenedSession struct {
 
 	// Todos returns the task list of the model.
 	Todos func() []todo.Item
+
+	// Files returns the candidate paths of the working directory for the
+	// @-file completion of the prompt.
+	Files func() []string
 
 	// Mode returns the permission mode of the session.
 	Mode func() string
@@ -1321,6 +1333,27 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// The @-completion owns the keys that pick a candidate while the list
+	// is open: Tab and Enter accept the selected path, Up and Down move the
+	// selection instead of walking the history, and Esc closes the list.
+	if m.completionActive() {
+		switch msg.String() {
+		case "tab", "enter":
+			m.acceptCompletion()
+			return m, nil
+		case "up":
+			m.moveCompletion(-1)
+			return m, nil
+		case "down":
+			m.moveCompletion(1)
+			return m, nil
+		case "esc":
+			m.input.dismissedToken = m.input.completion.tokenStart
+			m.input.completion = nil
+			return m, nil
+		}
+	}
+
 	// The table of the keys decides what a key does. A key that is not in
 	// the table belongs to the prompt.
 	action, bound := actionOf(msg.String())
@@ -1337,12 +1370,14 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// arrow key moves the cursor there.
 			if m.input.empty() || m.input.cursorAtStart() {
 				m.input.historyPrev()
+				m.refreshCompletion()
 				return m, nil
 			}
 
 		case ActionHistoryNext:
 			if m.input.empty() || m.input.cursorAtStart() {
 				m.input.historyNext()
+				m.refreshCompletion()
 				return m, nil
 			}
 
@@ -1410,6 +1445,7 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.update(msg)
+	m.refreshCompletion()
 	return m, cmd
 }
 
@@ -1641,9 +1677,10 @@ func (m *model) View() string {
 	inputHeight := m.input.height()
 	m.input.ta.SetHeight(inputHeight)
 
-	// The hint sits between the conversation and the prompt, and it is
-	// only there while the prompt names a skill.
-	hint := m.skillHint(width)
+	// The hint sits between the conversation and the prompt: the slash
+	// command suggestion, the @-file completion list, or the preview line
+	// of the attachments of the prompt.
+	hint := m.promptHints(width)
 
 	// The task list of the model sits above the prompt: the user watches
 	// the steps of the work while it happens.

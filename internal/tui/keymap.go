@@ -87,6 +87,7 @@ type Binding struct {
 var bindings = []Binding{
 	{Keys: []string{"enter"}, Action: ActionSend, Help: "send the prompt"},
 	{Keys: []string{"alt+enter", "ctrl+j"}, Help: "insert a newline"},
+	{Keys: []string{"tab"}, Help: "accept the selected @ file reference"},
 	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
 	{Keys: []string{"ctrl+o"}, Action: ActionToggleOutput, Help: "show the output of the last tool call"},

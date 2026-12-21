@@ -56,6 +56,14 @@ const (
 	// because the provider checks the shape of the conversation it gets
 	// back, and a dropped block is a hole in it.
 	BlockOpaque = "opaque"
+
+	// BlockImage is an image attached to a user message.
+	//
+	// It only ever travels in a request: a provider that can see images
+	// reads MediaType and Data, and the transcript stores a placeholder
+	// instead of the bytes. The harness adds attachments as user content
+	// blocks, so a response never carries one.
+	BlockImage = "image"
 )
 
 // Content is one block of a message.
@@ -91,6 +99,13 @@ type Content struct {
 	// domain list. The block is sent back as it came, because the
 	// provider checks that a call and its result are paired.
 	Raw json.RawMessage
+
+	// MediaType and Data describe a BlockImage: the MIME type of the
+	// image ("image/png", "image/jpeg", ...) and its raw bytes. For an
+	// image block Text holds the display path of the source file, which
+	// is what the transcript placeholder names.
+	MediaType string
+	Data      []byte
 }
 
 // Message is one turn of the conversation.

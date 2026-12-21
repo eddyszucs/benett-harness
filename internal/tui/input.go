@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textarea"
@@ -20,6 +21,12 @@ type inputArea struct {
 	ta      textarea.Model
 	history []string
 	histIdx int
+
+	// completion is the open @-file candidate list of the prompt.
+	completion *completionState
+	// dismissedToken is the rune offset of an @-token whose completion
+	// the user closed with Esc or accepted; -1 when none is dismissed.
+	dismissedToken int
 }
 
 // newInputArea builds the prompt editor.
@@ -59,7 +66,7 @@ func newInputArea(width int, th theme) inputArea {
 	ta.SetWidth(width)
 	ta.SetHeight(1)
 
-	return inputArea{ta: ta, histIdx: -1}
+	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1}
 }
 
 // value returns the content of the prompt.
@@ -76,6 +83,67 @@ func (i *inputArea) empty() bool {
 func (i *inputArea) reset() {
 	i.ta.Reset()
 	i.histIdx = -1
+	i.completion = nil
+	i.dismissedToken = -1
+}
+
+// cursorOffset returns the cursor position of the prompt as a rune offset
+// into its value.
+func (i *inputArea) cursorOffset() int {
+	value := i.ta.Value()
+	lines := strings.Split(value, "\n")
+	row := i.ta.Line()
+	if row < 0 {
+		row = 0
+	}
+	if row >= len(lines) {
+		row = len(lines) - 1
+	}
+	offset := 0
+	for k := 0; k < row; k++ {
+		offset += utf8.RuneCountInString(lines[k]) + 1
+	}
+	offset += i.ta.LineInfo().CharOffset
+	total := utf8.RuneCountInString(value)
+	if offset > total {
+		offset = total
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return offset
+}
+
+// setValueWithCursor replaces the value of the prompt and puts the cursor at
+// the given rune offset.
+func (i *inputArea) setValueWithCursor(value string, cursor int) {
+	lines := strings.Split(value, "\n")
+	total := utf8.RuneCountInString(value)
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > total {
+		cursor = total
+	}
+
+	targetRow := len(lines) - 1
+	col := utf8.RuneCountInString(lines[targetRow])
+	remaining := cursor
+	for row, line := range lines {
+		n := utf8.RuneCountInString(line)
+		if remaining <= n {
+			targetRow = row
+			col = remaining
+			break
+		}
+		remaining -= n + 1
+	}
+
+	i.ta.SetValue(value)
+	for i.ta.Line() > targetRow {
+		i.ta.CursorUp()
+	}
+	i.ta.SetCursor(col)
 }
 
 // cursorAtStart reports whether the cursor of the prompt sits at its very
