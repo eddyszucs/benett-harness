@@ -130,25 +130,29 @@ type DiffView struct {
 func (v *DiffView) RenderText() string {
 	var b strings.Builder
 	for _, f := range v.Files {
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\n", f.Path, f.Path)
+		// The path, note, header and lines come from files a third party
+		// may have written: the output goes to a terminal, so control
+		// sequences are removed the same way the viewer removes them.
+		path := stripControlSequences(f.Path)
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\n", path, path)
 		if f.Binary {
-			fmt.Fprintf(&b, "Binary files differ: %s\n", f.Path)
+			fmt.Fprintf(&b, "Binary files differ: %s\n", path)
 		}
 		if f.UntrackedTooLarge {
-			fmt.Fprintf(&b, "... %s: not shown (untracked file larger than 256 KiB)\n", f.Path)
+			fmt.Fprintf(&b, "... %s: not shown (untracked file larger than 256 KiB)\n", path)
 		}
 		if f.Note != "" {
-			fmt.Fprintf(&b, "... %s: %s\n", f.Path, f.Note)
+			fmt.Fprintf(&b, "... %s: %s\n", path, stripControlSequences(f.Note))
 		}
 		for _, h := range f.Hunks {
-			b.WriteString(h.Header)
+			b.WriteString(stripControlSequences(h.Header))
 			b.WriteByte('\n')
 			for _, l := range h.Lines {
 				b.WriteByte(l.Kind)
 				if l.Kind == '\\' {
 					b.WriteByte(' ')
 				}
-				b.WriteString(l.Text)
+				b.WriteString(stripControlSequences(l.Text))
 				b.WriteByte('\n')
 			}
 		}

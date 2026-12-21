@@ -20,6 +20,35 @@ func newTestLoop() *agent.Loop {
 	return agent.New(agent.Options{Provider: &stubProvider{reply: "the answer"}})
 }
 
+// busyTestLoop returns a loop with a turn in flight until the test ends. The
+// turn runs on the loop alone, the way a scheduled loop does: it does not
+// raise the running flag of the interface.
+func busyTestLoop(t *testing.T) *agent.Loop {
+	t.Helper()
+
+	started := make(chan struct{}, 1)
+	loop := agent.New(agent.Options{Provider: &blockingSideProvider{started: started}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = loop.Run(ctx, "scheduled prompt")
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the blocking provider never started")
+	}
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return loop
+}
+
 // addTestTab appends a tab with its own stubbed loop and returns it.
 func addTestTab(m *model, id, title string) *tab {
 	opened := &OpenedSession{

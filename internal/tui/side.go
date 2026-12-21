@@ -144,9 +144,10 @@ func parseSideQuestion(text string) (string, bool) {
 func (m *model) askSide(question string) (tea.Model, tea.Cmd) {
 	text := m.input.value()
 
-	if m.running {
+	if m.running || m.loopBusy() {
 		// One request at a time: the aside waits for the run to end, the
-		// same way a second request does.
+		// same way a second request does. A scheduled run is a turn of the
+		// loop too, even though it never raises the running flag.
 		m.conv.addNote("the side question was not asked: a request is running")
 		m.scroll = 0
 		return m, nil

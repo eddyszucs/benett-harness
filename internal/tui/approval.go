@@ -83,6 +83,10 @@ func (a *approver) Approve(ctx context.Context, call permission.ToolCall) (bool,
 }
 
 // answer sends the decision of the user back to the waiting run.
+//
+// The answer is for the call on screen only: the next queued question of the
+// tab takes the modal when one is waiting, so the user keeps deciding without
+// the modal closing and reopening between calls.
 func (m *model) answerApproval(allow bool, scope permission.Scope) {
 	if m.approval == nil {
 		return
@@ -90,9 +94,27 @@ func (m *model) answerApproval(allow bool, scope permission.Scope) {
 
 	pending := m.approval
 	m.approval = nil
+	m.approvalPreview = ""
 	m.needsInput = false
 
 	pending.respond <- approvalResponse{allow: allow, scope: scope}
+	m.promoteApproval(m.tab)
+}
+
+// promoteApproval shows the next queued approval request of a tab, if any.
+func (m *model) promoteApproval(t *tab) {
+	if t == nil || t.approval != nil || len(t.approvals) == 0 {
+		return
+	}
+
+	next := t.approvals[0]
+	t.approvals = t.approvals[1:]
+	t.approval = &next
+	t.approvalPreview = previewFor(t, next.call)
+	t.input.blur()
+	if t != m.tab {
+		t.needsInput = true
+	}
 }
 
 // approvalBox renders the modal that asks the user about a tool call.

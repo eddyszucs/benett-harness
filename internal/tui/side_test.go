@@ -63,6 +63,26 @@ func (p *sideQuestionProvider) Complete(ctx context.Context, req provider.Reques
 // ContextWindow implements provider.Provider.
 func (p *sideQuestionProvider) ContextWindow(string) int { return 1000 }
 
+// A turn of a scheduled loop does not raise the running flag, but the aside
+// still needs the loop to itself: /btw refuses while the loop is busy.
+func TestSideQuestionRefusesABusyLoop(t *testing.T) {
+	loop := busyTestLoop(t)
+	m := newTestModel(t)
+	m.loop = loop
+	if m.running || !m.loopBusy() {
+		t.Fatalf("running = %v busy = %v, want an idle model over a busy loop", m.running, m.loopBusy())
+	}
+
+	sendPrompt(t, m, "/btw which file was that?")
+
+	if m.side != nil {
+		t.Fatal("the side modal opened while the loop had a turn in flight")
+	}
+	if view := m.View(); !strings.Contains(view, "the side question was not asked: a request is running") {
+		t.Errorf("the guard note is missing:\n%s", view)
+	}
+}
+
 // A /btw prompt opens the modal in the loading state, the result fills the
 // answer, and nothing of the aside enters the conversation.
 func TestABtwCommandOpensTheSideModal(t *testing.T) {

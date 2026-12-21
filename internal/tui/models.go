@@ -202,7 +202,7 @@ func parseConnectCommand(text string) bool {
 // session, so it is refused while a request is running, the same guard as
 // the other session commands.
 func (m *model) openModels() (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("finish the current request first")
 		m.scroll = 0
 		return m, nil
@@ -290,7 +290,7 @@ func (m *model) handleModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // switchModelDirect handles /model <name>: it resolves the name against the
 // models of the session and switches to the one it names.
 func (m *model) switchModelDirect(name string) (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("finish the current request first")
 		m.scroll = 0
 		return m, nil
@@ -380,7 +380,7 @@ func (m *model) noteModelSwitched(entry ModelInfo, window int) {
 
 // openEffort opens the effort picker.
 func (m *model) openEffort() (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("finish the current request first")
 		m.scroll = 0
 		return m, nil
@@ -451,7 +451,7 @@ func (m *model) handleEffortKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // setEffortDirect handles /effort <level>.
 func (m *model) setEffortDirect(level string) (tea.Model, tea.Cmd) {
-	if m.running {
+	if m.running || m.loopBusy() {
 		m.conv.addNote("finish the current request first")
 		m.scroll = 0
 		return m, nil

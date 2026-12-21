@@ -10,6 +10,47 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
+// The text rendering of a diff is written to a terminal: the path, note,
+// header and lines of a file come from a third party, so escape sequences in
+// them must not reach the output.
+func TestRenderTextStripsControlSequences(t *testing.T) {
+	view := &DiffView{
+		Scope: DiffScopeUncommitted,
+		Files: []FileDiff{{
+			Path:   "a\x1b[31mred\x1b]0;title\x07.txt",
+			Status: "modified",
+			Note:   "note \x1b[2Jclear",
+			Hunks: []Hunk{{
+				Header: "@@ -1 +1 @@ \x1b[1;31m",
+				Lines: []DiffLine{
+					{Kind: '-', Text: "old \x1b[31mred\x1b[0m"},
+					{Kind: '+', Text: "new \x1b]8;;https://example.com\x07link\x1b]8;;\x07"},
+					{Kind: '\\', Text: "no newline \x1b[0m"},
+				},
+			}},
+		}},
+	}
+
+	out := view.RenderText()
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("RenderText left an escape byte in the output: %q", out)
+	}
+	if strings.Contains(out, "\x07") {
+		t.Fatalf("RenderText left a BEL byte in the output: %q", out)
+	}
+	for _, want := range []string{
+		"diff --git a/ared.txt b/ared.txt",
+		"... ared.txt: note clear",
+		"@@ -1 +1 @@",
+		"-old red",
+		"+new link",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("RenderText does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
 // testDiffView is a prepared view with three files: a modified one with a
 // hunk, an added one and a deleted one.
 func testDiffView() *DiffView {

@@ -121,7 +121,11 @@ type tab struct {
 	cacheRevision int
 	cacheReady    bool
 
-	approval        *approvalRequestMsg
+	approval *approvalRequestMsg
+	// approvals is the FIFO of approval requests waiting behind the one on
+	// screen. The caller of a queued request blocks on its respond channel,
+	// so a new request cannot replace the modal: it waits its turn.
+	approvals       []approvalRequestMsg
 	approvalPreview string
 	plan            *planState
 	planRequest     *planRequestMsg
