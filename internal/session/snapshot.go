@@ -312,6 +312,58 @@ func (c *Checkpointer) RestoreRedo(key string) (restored, skipped []string, err 
 	return dedupeStrings(restored), dedupeStrings(skipped), errors.Join(errs...)
 }
 
+// LatestCheckpoint returns the newest numbered checkpoint of the session:
+// the one with the highest turn number. A session that has no checkpoint
+// yet has none and no error.
+func (c *Checkpointer) LatestCheckpoint() (*Checkpoint, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	checkpoints, err := c.checkpointsLocked()
+	if err != nil {
+		return nil, err
+	}
+	if len(checkpoints) == 0 {
+		return nil, nil
+	}
+	newest := checkpoints[0]
+	for _, cp := range checkpoints[1:] {
+		if cp.Turn > newest.Turn {
+			newest = cp
+		}
+	}
+	return &newest, nil
+}
+
+// ReadBlob returns the content of a snapshot blob by its SHA-256 hash.
+func (c *Checkpointer) ReadBlob(hash string) ([]byte, error) {
+	if !validBlobHash(hash) {
+		return nil, fmt.Errorf("snapshot: invalid blob hash %q", hash)
+	}
+	data, err := os.ReadFile(filepath.Join(c.dir, snapshotBlobDir, hash))
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: read the blob %s: %w", hash, err)
+	}
+	return data, nil
+}
+
+// validBlobHash reports whether a string is a SHA-256 hash: 64 lower-case
+// hex digits, nothing else, so it cannot leave the blob directory.
+func validBlobHash(hash string) bool {
+	if len(hash) != 64 {
+		return false
+	}
+	for _, r := range hash {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PruneCheckpoints keeps the newest keep numbered checkpoints of the
 // session and removes the older ones, then removes the blobs that no
 // remaining checkpoint of this session — and of any other session in the

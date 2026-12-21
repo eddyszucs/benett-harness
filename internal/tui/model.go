@@ -178,6 +178,13 @@ type Options struct {
 	// RewindTo rolls the session back to before the 1-based user prompt
 	// userIndex, with the given scope (both, conversation or code).
 	RewindTo func(userIndex int, scope string) (RewindResult, error)
+
+	// Diff reads what a scope of the working directory changed. It is
+	// implemented by the composition root and is read-only: /diff is
+	// allowed while a request is running.
+	//
+	// It may be nil, and then /diff says it is not available.
+	Diff func(scope DiffScope) (*DiffView, error)
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -260,6 +267,9 @@ type OpenedSession struct {
 
 	// RewindTo rolls the session back to before a user prompt.
 	RewindTo func(userIndex int, scope string) (RewindResult, error)
+
+	// Diff reads what a scope of the session's working directory changed.
+	Diff func(scope DiffScope) (*DiffView, error)
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -572,6 +582,9 @@ type model struct {
 
 	// rewind is the modal of the rewind picker opened with /rewind.
 	rewind *rewindState
+
+	// diff is the modal of the diff viewer opened with /diff.
+	diff *diffState
 
 	// export is the modal of the export dialog opened with /export.
 	export *exportState
@@ -960,6 +973,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleRewindKey(msg)
 	}
 
+	// The diff viewer owns the keyboard while it is open.
+	if m.diff != nil {
+		return m.handleDiffKey(msg)
+	}
+
 	// The export dialog owns the keyboard while it is open.
 	if m.export != nil {
 		return m.handleExportKey(msg)
@@ -1137,6 +1155,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseRewindCommand(text) {
 		return m.openRewind()
 	}
+	// A /diff prompt opens the diff reviewer: it reads the working tree
+	// and never becomes a turn either.
+	if parseDiffCommand(text) {
+		return m.openDiff()
+	}
 	// A /export prompt opens the export dialog: it saves the session as
 	// Markdown or JSON and never becomes a turn either.
 	if parseExportCommand(text) {
@@ -1297,6 +1320,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.forkBox(width))
 	case m.rewind != nil:
 		lines = overlay(lines, m.rewindBox(width))
+	case m.diff != nil:
+		lines = overlay(lines, m.diffBox(width))
 	case m.export != nil:
 		lines = overlay(lines, m.exportBox(width))
 	case m.sessions != nil:
@@ -1330,7 +1355,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1338,7 +1363,8 @@ func (m *model) skillHint(width int) []string {
 	for _, skill := range m.skills {
 		// The builtins shadow a skill of the same name.
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
-			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" || skill.Name == "rewind" {
+			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
+			skill.Name == "rewind" || skill.Name == "diff" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1530,6 +1556,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/rewind")+"  "+
 			m.theme.dim.Render("roll back to before an earlier prompt: both, code only or conversation only (shell edits are not restored)"))
+	content = append(content,
+		m.theme.accent.Render("/diff")+"  "+
+			m.theme.dim.Render("review what changed: scopes, split view, hunk jump and mark-reviewed (last turn = edit-tool snapshots)"))
 	content = append(content,
 		m.theme.accent.Render("/export")+"  "+
 			m.theme.dim.Render("export this session as Markdown or JSON, scrubbed for known credential patterns"))

@@ -458,6 +458,63 @@ its place). A file larger than 8 MiB, or outside the session's working
 directory, is not snapshotted; the restore reports it as skipped rather
 than pretending it went back.
 
+### Diff review
+
+Type `/diff` to review what changed before committing. The viewer is
+full-screen and read-only, and it is allowed while a request is running: a
+diff is a snapshot of the working tree, and watching what the agent already
+wrote is exactly when a review helps.
+
+| Scope | What it compares |
+|---|---|
+| `uncommitted` (default) | the working tree against `HEAD`: staged and unstaged tracked changes, plus untracked files |
+| `committed` | `base..HEAD`: the commits of the branch only, no working tree changes and no untracked files |
+| `base` | the working tree against the merge-base of `HEAD` and the base branch: committed plus uncommitted tracked changes, without untracked files |
+| `all` | the `base` scope plus the untracked files — it differs from `base` only by the untracked section |
+| `last-turn` | what the last turn changed through benett's own edit tools, from the session's latest checkpoint |
+
+The base branch resolves in this order: the upstream of the current branch,
+then `origin/HEAD`, then the local `main`, then `master`; when none exists
+the viewer names what it tried.
+
+In the viewer `s` cycles the scopes (`1`..`5` pick one directly), `[` and `]`
+move between files, `up`/`down` and `pgup`/`pgdn` scroll, `n`/`N` jump to the
+next and previous hunk, `v` toggles split and unified view, `r` (or space)
+marks the current file reviewed, and `esc` closes. Reviewed files are dimmed,
+counted in the header, and skipped by the file navigation while any file is
+still unreviewed. The split view pairs the lines of a change block in order —
+git does not record which line became which, so the pairing is approximate.
+
+The same view is on the command line, as unified text:
+
+```bash
+benett diff                              # uncommitted changes (the default)
+benett diff --scope committed            # base..HEAD
+benett diff --scope base                 # merge-base..working tree, tracked
+benett diff --scope all                  # base plus untracked files
+benett diff --scope last-turn            # the latest edit-tool checkpoint
+```
+
+`--scope` is accepted only with the `diff` command (exit 2 anywhere else),
+an unknown scope exits 2, and a directory that is not a git repository is an
+error for the CLI (exit 1). `benett --print "diff"` is a task for the model,
+not the subcommand. `last-turn` on the command line reads the most recent
+session for the working directory; with no session it prints the
+no-checkpoint marker.
+
+**Truncation is explicit.** A file stops at 400 diff lines, a view holds at
+most 200 files and 512 KiB of parsed lines, and an untracked file larger than
+256 KiB is named as a placeholder instead of being read. Every cap leaves a
+marker: `… truncated (N more lines not shown)` on the file, a
+`view truncated` note in the footer, `Binary files differ: <path>` for a
+binary file. A cut-off diff never reads as the whole change.
+
+**The last-turn limit is the rewind limit:** only files `write_file`,
+`edit_file` and `apply_patch` changed are snapshotted. A file edited by a
+shell command is invisible to `last-turn`, and the footer says so. An entry
+that was skipped at snapshot time (larger than 8 MiB) is shown with a note,
+not guessed at.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

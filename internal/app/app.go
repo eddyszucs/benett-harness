@@ -440,6 +440,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Undo:             sess.Undo,
 		Redo:             sess.Redo,
 		RewindTo:         sess.RewindTo,
+		Diff:             sess.Diff,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)

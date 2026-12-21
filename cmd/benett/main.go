@@ -99,6 +99,7 @@ func main() {
 	sessionsNoTools := fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results")
 	sessionsCodeOnly := fs.Bool("code-only", false, "with the sessions rewind command, restore the files and leave the conversation as it is")
 	sessionsConversationOnly := fs.Bool("conversation-only", false, "with the sessions rewind command, roll back the conversation and leave the files as they are")
+	diffScope := fs.String("scope", "", "with the diff command, what to compare: uncommitted, committed, base, all or last-turn (default uncommitted)")
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -163,6 +164,10 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: --code-only and --conversation-only cannot be used together\n", appName)
 			os.Exit(2)
 		}
+		if *diffScope != "" {
+			fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
+			os.Exit(2)
+		}
 		workDir := *workDir
 		if workDir == "" {
 			cwd, err := os.Getwd()
@@ -210,6 +215,41 @@ func main() {
 	}
 	if *sessionsConversationOnly {
 		fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
+		os.Exit(2)
+	}
+
+	// The diff command is a subcommand only when the first positional
+	// argument is "diff" and --print is not set, the same rule as
+	// sessions: `--print "diff"` is a task for the model.
+	if isDiffCommand(positional, printMode.set) {
+		if *format != "text" {
+			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --scope with the diff command\n", appName)
+			os.Exit(2)
+		}
+		if len(positional) > 1 {
+			fmt.Fprintf(os.Stderr, "%s: diff takes no arguments (use --scope)\n", appName)
+			os.Exit(2)
+		}
+		workDir := *workDir
+		if workDir == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+				os.Exit(1)
+			}
+			workDir = cwd
+		}
+		if _, err := app.RunDiff(os.Stdout, workDir, *diffScope); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+			if errors.Is(err, app.ErrDiffUsage) {
+				os.Exit(2)
+			}
+			os.Exit(1)
+		}
+		return
+	}
+	if *diffScope != "" {
+		fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
 		os.Exit(2)
 	}
 
@@ -289,6 +329,12 @@ func main() {
 // for the model, the same way a positional task and --print already relate.
 func isSessionsCommand(positional []string, printMode bool) bool {
 	return !printMode && len(positional) >= 1 && positional[0] == "sessions"
+}
+
+// isDiffCommand reports whether the command line asks for the diff
+// subcommand: the positional "diff" wins only when --print is not set.
+func isDiffCommand(positional []string, printMode bool) bool {
+	return !printMode && len(positional) >= 1 && positional[0] == "diff"
 }
 
 // splitArgs separates the flags from the positional arguments.

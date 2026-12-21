@@ -43,6 +43,10 @@ type tab struct {
 	undoFn     func() (RewindResult, error)
 	redoFn     func() (RewindResult, error)
 	rewindToFn func(userIndex int, scope string) (RewindResult, error)
+	// diffFn reads what a scope of the session's working directory or
+	// last turn changed. It is read-only, so /diff is allowed while the
+	// tab runs.
+	diffFn func(scope DiffScope) (*DiffView, error)
 
 	loop  *agent.Loop
 	conv  *conversation
@@ -123,6 +127,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		undoFn:         opts.Undo,
 		redoFn:         opts.Redo,
 		rewindToFn:     opts.RewindTo,
+		diffFn:         opts.Diff,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -169,6 +174,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		undoFn:         opened.Undo,
 		redoFn:         opened.Redo,
 		rewindToFn:     opened.RewindTo,
+		diffFn:         opened.Diff,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,

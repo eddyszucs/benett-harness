@@ -1089,6 +1089,87 @@ events on a conversation scope, prefills the undone prompt on `/undo`,
 refuses all three while a request is running, and states the shell-edit
 limit in the picker footer and the help overlay.
 
+### The diff review service
+
+`internal/app/diff.go` computes a `DiffView` for one of five scopes
+(`uncommitted`, `committed`, `base`, `all`, `last-turn`). The data types
+live in `internal/tui/diff.go` and are aliased in `internal/app/diff.go`,
+the same shape as `RewindResult`, because the interface may not import the
+composition root. `computeDiff(ctx, workDir, sessionID, snapshotsDir,
+scope)` is a pure function of its inputs: `git rev-parse --git-dir` failing
+returns `DiffView{NotGit: true}` (a fact for the interface, not an error),
+git failures are wrapped with the stderr trimmed to 500 characters, and
+`git diff` is called with `--no-color --no-ext-diff` and
+`core.quotepath=false`.
+
+The scopes are deliberately distinct and named honestly:
+
+- `uncommitted` = `git diff HEAD` (or the empty tree when the repository
+  has no commit yet) plus the untracked files.
+- `committed` = `git diff <baseRef>..HEAD`.
+- `base` = `git diff <merge-base(HEAD, baseRef)>`: committed plus
+  uncommitted tracked changes, without untracked files.
+- `all` = the `base` scope plus the untracked files. `base` and `all`
+  differ only by the untracked section.
+- `last-turn` = the latest `cp-<n>.json` checkpoint of the session
+  (`Checkpointer.LatestCheckpoint`, `ReadBlob`): before is the blob (or
+  absent), after is the file on disk now (or absent), diffed with two temp
+  files in one `os.MkdirTemp` directory and `git diff --no-index`; a
+  skipped checkpoint entry becomes a `FileDiff` with `Truncated` and a
+  `Note`. No checkpoint sets `NoCheckpoint` and the UI/CLI print the
+  shell-edit caveat.
+
+The base ref resolves as: upstream of the current branch
+(`@{u}`) -> `origin/HEAD` -> local `main` -> `master`; unresolved is an
+error listing what was tried. The merge-base is `git merge-base HEAD
+<baseRef>`. Untracked files come from `git ls-files --others
+--exclude-standard -z` (already sorted by git), each diffed against
+`/dev/null`; an untracked file above 256 KiB is an `UntrackedTooLarge`
+placeholder. One unified-diff parser feeds every scope (all chunks share
+one builder, so the caps span them): `diff --git`, `---`/`+++` with
+`/dev/null` -> added/deleted, `new file mode`/`deleted file mode`,
+`Binary files ... differ` -> `Binary`, `@@` hunks, and
+`\ No newline at end of file` stored as a line of kind `'\\'`.
+
+The caps are constants in the file and set `Truncated`:
+
+- per file: 400 lines including hunk headers; the dropped lines are
+  counted in `LinesDropped` and `FileDiff.Truncated` is set;
+- per view: 200 files and 512 KiB of parsed lines; hitting either sets
+  `DiffView.Truncated` and stops adding to the view.
+
+`DiffView.RenderText` walks the parsed structures (it does not pretend to
+reproduce git's exact output) and prints `diff --git` headers, hunk headers,
+prefixed lines, and an explicit marker per binary, oversized, truncated or
+skipped file plus a view-level truncation line. `RunDiff(out, workDir,
+scope)` is the CLI entry: unknown scope wraps `ErrDiffUsage` (exit 2), a
+non-repository returns an error naming the working directory (exit 1), and
+`last-turn` picks the most recent session for the working directory via
+`Store.LatestFor`. `Session.Diff(scope)` wires the same computation to the
+session's working directory, identifier and `SnapshotsDir()`; the
+composition root passes it as `Options.Diff` / `OpenedSession.Diff`, and
+each tab carries its own `diffFn`.
+
+`cmd/benett` dispatches the positional `diff` only when `--print` is not
+set (same rule as `sessions`); `--scope` is rejected with exit 2 anywhere
+else, and `diff` takes no positional arguments. `--format` with `diff` is
+exit 2.
+
+The viewer (`internal/tui/diff.go`) is a modal overlay sized to the
+available conversation height: the title line carries scope, base ref,
+counts and mode; the file header carries `i/n [x] path (status)`; the body
+is the current file's rows, hard-truncated to the inner width so no row
+wraps (split columns are each truncated and padded). Keys: `s` cycles
+`uncommitted -> committed -> base -> all -> last-turn`, `1`..`5` select a
+scope directly (a reload resets the selection; a failed reload stays in the
+status line and keeps the previous view), `[`/`]` move between files
+(skipping reviewed files while any is unreviewed), `up`/`down`/`pgup`/`pgdn`
+scroll, `n`/`N` jump between hunk headers, `v` toggles split/unified, `r`
+or space toggles reviewed, `esc` closes. The footer lists the keys, the
+last-turn shell caveat and the view truncation note. `NotGit` renders as an
+explanation, not an error dump. The `/diff` builtin is offered by the
+prompt hint and shadows a skill named `diff`, like the other builtins.
+
 ### Tabs, event routing and working directories
 
 A tab (`internal/tui/tabs.go`) is one live session: its loop, conversation,
@@ -2033,6 +2114,11 @@ Views:
   [query]`: recent sessions across projects newest first, live filter over
   names, titles and prompts, rename, archive, pin, delete, and enter opens
   the session as a tab or switches to its tab when it is already open.
+- **Diff viewer** — a full-height modal for `/diff`: scope cycle
+  (uncommitted, committed, base, all, last-turn), file navigation with
+  hunk jump, split or unified view, mark-reviewed with a counter, and
+  explicit markers for every cut-off; read-only, so it is allowed while a
+  request is running.
 - **Tab bar** — a row above the status bar with the numbered titles of the
   live sessions: the active one in the accent color, `●` for unread, `!`
   for a background run waiting for an answer. `alt+right`/`alt+left` (and
