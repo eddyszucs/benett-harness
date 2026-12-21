@@ -44,6 +44,25 @@ type SubagentSink interface {
 	SubagentFailed(name string, err error)
 }
 
+// SubagentMemory is the memory offered to the subagents that opt in with
+// "memory: project".
+//
+// The composition root builds it over the memory store, the project key and
+// the enabled check of the session, so the agent package knows nothing
+// about the store. A subagent that does not opt in never receives a block
+// and never receives the tools, and the main memory tools of the parent
+// never leak into a child: a child's memory is its own file, reached only
+// through the tools this builds for it.
+type SubagentMemory struct {
+	// Block returns the bounded recollection block of one agent, or ""
+	// when the agent has no notes or the session's memory is off.
+	Block func(agent string) string
+
+	// Tools returns the memory tools bound to the agent's own file. The
+	// caller applies the allowlist and denylist of the definition.
+	Tools func(agent string) []tools.Tool
+}
+
 // SubagentRunner runs the subagents of a session.
 //
 // A subagent runs in-process: its own goroutine, its own message list, its
@@ -92,6 +111,10 @@ type SubagentRunner struct {
 	// factories is the factory engine of the parent. The child reports
 	// its work to it and is never injected.
 	factories *factories.Engine
+
+	// subagentMemory is the memory offered to the subagents that opt in.
+	// It may be nil, and then no subagent keeps a memory.
+	subagentMemory *SubagentMemory
 }
 
 // Spawn runs a subagent and returns its final result.
@@ -197,6 +220,15 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 
 // runChild runs the loop of the subagent and returns its result.
 func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, error) {
+	// A child that opted into memory of its own gets the bounded index
+	// of its own file as a recollection block, rendered on every call of
+	// the child so a write made during the run is seen by the next one.
+	var memoryBlock func() string
+	if def.Memory == "project" && r.subagentMemory != nil && r.subagentMemory.Block != nil {
+		agentName := def.Name
+		memoryBlock = func() string { return r.subagentMemory.Block(agentName) }
+	}
+
 	child := New(Options{
 		Provider:            r.provider,
 		Tools:               r.childTools(def),
@@ -205,6 +237,7 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		Approver:            r.approver(),
 		Sink:                &childSink{name: def.Name, sink: r.sink()},
 		SystemBlocks:        r.childBlocks(def),
+		MemoryBlock:         memoryBlock,
 		Model:               model,
 		MaxTurns:            r.maxTurns,
 		ContextWindow:       window,
@@ -287,11 +320,23 @@ var childFactoryTools = map[string]bool{
 	"factory_brief": true,
 }
 
+// childMemoryTools are the memory tools of the parent that a subagent never
+// inherits.
+//
+// The main memory belongs to the session: a child that received the parent's
+// memory tools would read and write the notes of the main thread. A child
+// that opts in with "memory: project" gets separate tools bound to its own
+// file, built by childTools.
+var childMemoryTools = map[string]bool{
+	"memory_write": true,
+	"memory_read":  true,
+}
+
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
 // may call, and a deny wins over an allow. Without either, the child gets
-// every tool of the session.
+// every tool of the session — except the ones the parent keeps for itself.
 //
 // The task tool is never the real one: the depth limit is one, and a
 // subagent does not spawn another subagent. The child keeps a task tool
@@ -302,6 +347,11 @@ var childFactoryTools = map[string]bool{
 //
 // The factory tools are not in the registry of the child at all: they are
 // the parent's, and a tool that is absent cannot be called.
+//
+// The main memory tools are not inherited either. A child whose definition
+// says "memory: project" gets its own memory_write and memory_read bound to
+// the agent's own file, subject to the same allowlist and denylist; every
+// other child has no memory tools at all.
 func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
 	var list []tools.Tool
 
@@ -309,13 +359,22 @@ func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
 		if tool.Name() == taskToolName {
 			continue
 		}
-		if childFactoryTools[tool.Name()] {
+		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {
 			continue
 		}
 		list = append(list, tool)
+	}
+
+	if def.Memory == "project" && r.subagentMemory != nil && r.subagentMemory.Tools != nil {
+		for _, tool := range r.subagentMemory.Tools(def.Name) {
+			if tool == nil || !def.Allows(tool.Name()) {
+				continue
+			}
+			list = append(list, tool)
+		}
 	}
 
 	if def.Allows(taskToolName) {

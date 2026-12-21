@@ -178,6 +178,19 @@ type Options struct {
 	// it has no use for either catalog.
 	SubagentBlocks []provider.SystemBlock
 
+	// MemoryBlock returns the recollection block of the session: the
+	// bounded index of the notes the agent kept in earlier sessions. It
+	// is called before every model call, so /memory and memory_write take
+	// effect on the next request, and it returns "" when the memory is
+	// empty or switched off. It may be nil, and a session without memory
+	// injects nothing.
+	MemoryBlock func() string
+
+	// SubagentMemory is the memory offered to subagents whose definition
+	// opts in with "memory: project". It may be nil, and then no subagent
+	// keeps a memory of its own.
+	SubagentMemory *SubagentMemory
+
 	// PrepareTools is called before the tool definitions of a request
 	// are built, once per session.
 	//
@@ -260,6 +273,7 @@ type Loop struct {
 
 	systemPrompt     string
 	systemBlocks     []provider.SystemBlock
+	memoryBlock      func() string
 	hiddenTools      map[string]bool
 	prepareTools     func(ctx context.Context) error
 	prepared         bool
@@ -331,6 +345,7 @@ func New(opts Options) *Loop {
 		checkpointer:     opts.Checkpointer,
 		systemPrompt:     opts.SystemPrompt,
 		systemBlocks:     opts.SystemBlocks,
+		memoryBlock:      opts.MemoryBlock,
 		hiddenTools:      map[string]bool{},
 		prepareTools:     opts.PrepareTools,
 		model:            opts.Model,
@@ -375,6 +390,7 @@ func New(opts Options) *Loop {
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
+		subagentMemory:   opts.SubagentMemory,
 	}
 
 	return l

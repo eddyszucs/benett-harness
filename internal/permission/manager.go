@@ -19,6 +19,7 @@ var readOnlyTools = map[string]bool{
 	"glob":         true,
 	"grep":         true,
 	"shell_output": true,
+	"memory_read":  true,
 }
 
 // editTools mutate the working tree.
@@ -253,6 +254,14 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 		}
 		rules := p.rulesFor(call)
 		if len(rules) == 0 {
+			if memoryWriteTools[call.Name] {
+				// A memory write has no scope a rule can carry, and
+				// an unscoped rule would approve every future note
+				// unseen. "Allow always" is honored for this session
+				// only.
+				p.sessionAllow[key] = true
+				return nil
+			}
 			// The call has no target to scope the rule to, and an
 			// unscoped rule would approve every future call of the
 			// tool. Failing loudly is better than persisting a rule
@@ -309,6 +318,13 @@ func (p *Policy) denied(call ToolCall, scope callScope) bool {
 // A rule may never approve a write that leaves the working directory:
 // "allow always" on one file must not unlock the rest of the disk.
 func (p *Policy) allowed(call ToolCall, scope callScope) bool {
+	// The memory store is a persistence channel: an allow rule must not
+	// pre-approve a note the user has not seen, so the call asks unless
+	// the mode itself approves edits. "Allow for this session" works, and
+	// "allow always" degrades to it in Remember.
+	if memoryWriteTools[call.Name] {
+		return false
+	}
 	for _, rule := range p.allowRules() {
 		if !p.covers(rule, call, scope) {
 			continue
@@ -338,6 +354,11 @@ func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
 		case readOnlyTools[call.Name]:
 			return Allow
 		case selfApprovedTools[call.Name]:
+			return Allow
+		case memoryWriteTools[call.Name]:
+			// A memory write is an edit-class tool: the memory lives
+			// in the user directory, outside the working tree, so it
+			// does not take the path-confinement branch below.
 			return Allow
 		case editTools[call.Name]:
 			if p.writesInsideAllowedArea(call) {

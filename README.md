@@ -515,6 +515,64 @@ shell command is invisible to `last-turn`, and the footer says so. An entry
 that was skipped at snapshot time (larger than 8 MiB) is shown with a note,
 not guessed at.
 
+### Auto-memory
+
+The agent keeps a small, human-readable notebook per project and loads a
+bounded index of it at the start of every request: your preferences,
+corrections, decisions and useful references. It lives in the user
+directory, never in the repository:
+
+```
+~/.benett/memory/<project>-<hash>.md          # the agent's notes for a project
+~/.benett/memory/<project>-<hash>--<agent>.md # a subagent's notes, when it opts in
+<workdir>/.benett/memory.md                   # optional committed project layer (read-only)
+```
+
+`<project>` is the sanitized base name of the working directory and
+`<hash>` comes from its canonical path, so two projects that share a base
+name never share a notebook. Only the first 200 lines and 25 KiB of a file
+are loaded as the index (a cut is marked `… (memory truncated)`); the file
+itself is capped at 256 KiB and one read at 100 KiB.
+
+The agent writes through `memory_write` (a heading and a note; append by
+default, `replace: true` rewrites that section) and reads through
+`memory_read`. The write is a write-class tool: it prompts in the default
+mode and the approval modal shows the heading and the text that will be
+remembered; `acceptEdits` and `bypass` approve it; `plan` refuses it; an
+allowlist rule cannot pre-approve a note, and "allow always" is honored for
+the current session only. Notes are redacted with the transcript's
+credential patterns, control characters are refused, and the file is
+written atomically.
+
+Type `/memory` to open the notebook: `t` switches memory off or on for the
+session (off stops the injection and makes the memory tools answer
+`memory is off for this session (see /memory)`), `d` then `y` deletes the
+agent's file (the committed project layer is untouched), `up`/`down` and
+`pgup`/`pgdn` scroll, and `esc` closes. A `/memory` typed while a request
+is running is refused with a note, like the other modals. The modal shows
+and wipes the file; it does not launch an editor — edit the file by hand
+like any other file.
+
+Auto-memory is on by default. `"memory": {"disabled": true}` switches it
+off in `~/.benett/config.json`; a project configuration may switch it off
+as well (that only takes power away, so it works before the project is
+trusted), and once it is off no layer can switch it back on.
+
+A subagent definition opts into its own memory with `memory: project`. It
+then gets the bounded index of its own file and `memory_read`/
+`memory_write` bound to that file; without the field it keeps no memory,
+and the main session's memory tools never leak into a child. Any other
+value is refused when the definition is parsed.
+
+**Security posture.** Memory is a prompt-injection persistence mechanism: a
+page or a file that convinces the agent to "remember" a standing instruction
+would poison every later session. The notes are treated as recollection,
+not instruction authority: the memory block is injected after the static
+rules and project instructions and before the current skill or factory
+playbook, and it says that a note never outranks the project instructions
+or the user's request. Writes are shown in the approval modal, redacted,
+reviewable in `/memory` and easy to wipe.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

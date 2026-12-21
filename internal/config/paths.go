@@ -97,6 +97,15 @@ func (p Paths) LocalAllowlistFile() string {
 	return filepath.Join(p.ProjectDir, "permissions.local.json")
 }
 
+// MemoryDir returns the directory holding the agent's long-term memory.
+//
+// The memory lives in the user directory and not in the project: a
+// repository should not carry what the agent learned about its user, and a
+// file inside a checkout could be committed or pushed by accident.
+func (p Paths) MemoryDir() string {
+	return filepath.Join(p.UserDir, "memory")
+}
+
 // SessionsDir returns the directory holding the session transcripts.
 func (p Paths) SessionsDir() string {
 	return filepath.Join(p.UserDir, "sessions")

@@ -169,17 +169,37 @@ func stringArgument(input map[string]any, key string) string {
 
 // requestBlocks builds the system prompt of the next call.
 //
-// The static blocks come first, then the body of an invoked skill, and the
-// playbooks of the active factories last. The order is the precedence: the
-// nearest instruction has the last word, and the playbook states that it
-// wins over the project instructions — a position alone does not carry it.
+// The static blocks come first, then the memory recollection block, then
+// the body of an invoked skill, and the playbooks of the active factories
+// last.
+//
+// The memory goes after the static instructions and before the skill and
+// factory blocks on purpose. Memory is recollection, not instruction
+// authority: it is untrusted text saved in an earlier session (and possibly
+// written because of a page the model read), so it must never be the
+// nearest or freshest word in front of the model. The static blocks carry
+// the rules of the session and the instructions of the project, and the
+// memory block itself says that those win and that a note is not an
+// instruction. The body of the skill the user invoked now and the playbook
+// of the active factory are the instructions of this turn and carry the
+// last word, after the recollection.
+//
+// The memory block is rendered for every call and not once per run: /memory
+// may switch the memory off or wipe it while the session runs, and the next
+// request has to see the change.
 //
 // The factory block is rendered for every call and not once per run: the
 // digest window is computed from the calls that were made, and a factory
 // that started in the middle of the turn has to reach the call after it.
 func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
-	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+2)
+	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+3)
 	blocks = append(blocks, l.systemBlocks...)
+
+	if l.memoryBlock != nil {
+		if block := l.memoryBlock(); block != "" {
+			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+		}
+	}
 
 	if skillBlock != "" {
 		blocks = append(blocks, provider.SystemBlock{Text: skillBlock})

@@ -47,6 +47,12 @@ type tab struct {
 	// last turn changed. It is read-only, so /diff is allowed while the
 	// tab runs.
 	diffFn func(scope DiffScope) (*DiffView, error)
+	// memoryFn reads the long-term memory of the session for /memory;
+	// toggleMemoryFn switches it off or on and wipeMemoryFn deletes the
+	// memory file of the session.
+	memoryFn       func() MemoryState
+	toggleMemoryFn func() (bool, error)
+	wipeMemoryFn   func() error
 
 	loop  *agent.Loop
 	conv  *conversation
@@ -128,6 +134,9 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		redoFn:         opts.Redo,
 		rewindToFn:     opts.RewindTo,
 		diffFn:         opts.Diff,
+		memoryFn:       opts.Memory,
+		toggleMemoryFn: opts.ToggleMemory,
+		wipeMemoryFn:   opts.WipeMemory,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -175,6 +184,9 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		redoFn:         opened.Redo,
 		rewindToFn:     opened.RewindTo,
 		diffFn:         opened.Diff,
+		memoryFn:       opened.Memory,
+		toggleMemoryFn: opened.ToggleMemory,
+		wipeMemoryFn:   opened.WipeMemory,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,

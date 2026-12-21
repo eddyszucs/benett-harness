@@ -24,6 +24,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
+	"github.com/eddyszucs/benett-harness/internal/memory"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/plugins"
 	"github.com/eddyszucs/benett-harness/internal/prompt"
@@ -446,6 +447,9 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
 			}
 		},
+		Memory:       sess.MemoryState,
+		ToggleMemory: sess.ToggleMemory,
+		WipeMemory:   sess.WipeMemory,
 	})
 }
 
@@ -803,6 +807,10 @@ type Session struct {
 	// checkpointer is the snapshot store of the session, bound to its id
 	// and working directory.
 	checkpointer *session.Checkpointer
+
+	// memory is the long-term memory of the session: the store file of
+	// the project and the switch /memory toggles.
+	memory *memorySession
 }
 
 // Close ends the session, stops the processes it owns, and writes the
@@ -906,6 +914,13 @@ func Build(opts Options) (result *Session, err error) {
 	// the tool and the panel share it.
 	taskList := todo.NewList()
 
+	// The long-term memory of the session: a file per project in the user
+	// directory, outside the checkout. The switch starts from the
+	// configuration; /memory toggles it while the session runs.
+	memoryStore := memory.NewStore(paths.MemoryDir())
+	memoryKey := memory.ProjectKey(paths.WorkDir)
+	sessionMemory := newMemorySession(memoryStore, memoryKey, paths.WorkDir, cfg.Memory.Disabled)
+
 	// The warnings of the session are shown before the first request: a
 	// tool the model may ask for and that is not there is a tool the user
 	// has to know about.
@@ -942,6 +957,21 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	if err := registry.Register(tools.NewPlan(planApprover, planDecider)); err != nil {
 		return nil, fmt.Errorf("register the plan tool: %w", err)
+	}
+
+	// The memory tools exist only when memory is on for the session: with
+	// memory switched off the model is not offered a tool that can only
+	// refuse. A session that toggles memory off with /memory keeps the
+	// tools, and they refuse with the reason.
+	if !cfg.Memory.Disabled {
+		if err := registry.Register(tools.NewMemoryWrite(
+			tools.WithMemory(memoryStore, memoryKey, sessionMemory.enabled))); err != nil {
+			return nil, fmt.Errorf("register the memory_write tool: %w", err)
+		}
+		if err := registry.Register(tools.NewMemoryRead(
+			tools.WithMemory(memoryStore, memoryKey, sessionMemory.enabled))); err != nil {
+			return nil, fmt.Errorf("register the memory_read tool: %w", err)
+		}
 	}
 
 	// The search of the harness is the one that works with every
@@ -1196,6 +1226,8 @@ func Build(opts Options) (result *Session, err error) {
 		Recorder:            writer,
 		SystemPrompt:        systemPrompt.Text(),
 		SystemBlocks:        systemBlocks,
+		MemoryBlock:         sessionMemory.mainBlock,
+		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Model:               modelName,
 		MaxTurns:            cfg.Agent.MaxTurns,
 		ContextWindow:       contextWindow,
@@ -1285,6 +1317,7 @@ func Build(opts Options) (result *Session, err error) {
 		Transcript:     transcript,
 		writer:         writer,
 		checkpointer:   checkpointer,
+		memory:         sessionMemory,
 	}, nil
 }
 

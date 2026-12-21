@@ -286,6 +286,14 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 		warnings = append(warnings, "the project factory settings are ignored until the project is trusted")
 	}
 
+	if project.Memory.Disabled {
+		// Switching the memory off only takes power away: a project may
+		// do it before it is trusted. The merge only ORs the flag, so
+		// this can switch a memory off but never switch one on that the
+		// user disabled.
+		out.Memory.Disabled = true
+	}
+
 	return out, warnings
 }
 

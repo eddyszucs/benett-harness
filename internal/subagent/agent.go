@@ -59,6 +59,12 @@ type Agent struct {
 	// prompt of the subagent.
 	Skills []string
 
+	// Memory is the memory scope of the subagent. Empty means the
+	// subagent keeps no memory of its own; "project" gives it a memory
+	// file of its own for this project, injected as a bounded block and
+	// written only through the memory tools of the agent's own file.
+	Memory string
+
 	// Path is the file the subagent was read from.
 	Path string
 
@@ -107,6 +113,16 @@ func Parse(path string, data []byte) (Agent, error) {
 			path, isolation)
 	}
 
+	// A memory scope the build does not implement is refused like an
+	// unimplemented isolation: a definition that asks to keep notes and
+	// silently keeps none would mislead the user about what persists.
+	memory := fields["memory"]
+	if memory != "" && memory != "project" {
+		return Agent{}, fmt.Errorf(
+			"agent %s: the memory %q is not supported in this build (want \"project\"), so the subagent was skipped",
+			path, memory)
+	}
+
 	return Agent{
 		Name:            name,
 		Description:     fields["description"],
@@ -114,6 +130,7 @@ func Parse(path string, data []byte) (Agent, error) {
 		Tools:           frontmatter.List(fields["tools"]),
 		DisallowedTools: frontmatter.List(fields["disallowed-tools"]),
 		Skills:          frontmatter.List(fields["skills"]),
+		Memory:          memory,
 		Path:            path,
 		Body:            body,
 	}, nil

@@ -166,6 +166,9 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Redo:           sess.Redo,
 		RewindTo:       sess.RewindTo,
 		Diff:           sess.Diff,
+		Memory:         sess.MemoryState,
+		ToggleMemory:   sess.ToggleMemory,
+		WipeMemory:     sess.WipeMemory,
 		Close:          closeFn,
 	}, nil
 }

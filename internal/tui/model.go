@@ -185,6 +185,22 @@ type Options struct {
 	//
 	// It may be nil, and then /diff says it is not available.
 	Diff func(scope DiffScope) (*DiffView, error)
+
+	// Memory returns the long-term memory of the session for the /memory
+	// modal: the file path, its content and whether memory is on. It is
+	// implemented by the composition root.
+	//
+	// It may be nil, and then /memory says it is not available.
+	Memory func() MemoryState
+
+	// ToggleMemory switches the memory of the session off or on and
+	// returns the new disabled state. It may be nil.
+	ToggleMemory func() (bool, error)
+
+	// WipeMemory deletes the memory file of the session, so the next
+	// request sees an empty memory. The committed project layer is not
+	// touched. It may be nil.
+	WipeMemory func() error
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -270,6 +286,16 @@ type OpenedSession struct {
 
 	// Diff reads what a scope of the session's working directory changed.
 	Diff func(scope DiffScope) (*DiffView, error)
+
+	// Memory returns the long-term memory of the session for /memory.
+	Memory func() MemoryState
+
+	// ToggleMemory switches the memory of the session off or on and
+	// returns the new disabled state.
+	ToggleMemory func() (bool, error)
+
+	// WipeMemory deletes the memory file of the session.
+	WipeMemory func() error
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -588,6 +614,9 @@ type model struct {
 
 	// export is the modal of the export dialog opened with /export.
 	export *exportState
+
+	// memory is the modal of the long-term memory opened with /memory.
+	memory *memoryState
 
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
@@ -988,6 +1017,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleSessionsKey(msg)
 	}
 
+	// The memory modal owns the keyboard while it is open.
+	if m.memory != nil {
+		return m.handleMemoryKey(msg)
+	}
+
 	if m.help {
 		switch msg.String() {
 		case "esc", "?":
@@ -1165,6 +1199,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseExportCommand(text) {
 		return m.openExport()
 	}
+	// A /memory prompt opens the memory modal: it shows, switches off or
+	// wipes the long-term memory and never becomes a turn either.
+	if parseMemoryCommand(text) {
+		return m.openMemory()
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1326,6 +1365,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.exportBox(width))
 	case m.sessions != nil:
 		lines = overlay(lines, m.sessionsBox(width))
+	case m.memory != nil:
+		lines = overlay(lines, m.memoryBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -1355,7 +1396,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1364,7 +1405,7 @@ func (m *model) skillHint(width int) []string {
 		// The builtins shadow a skill of the same name.
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
-			skill.Name == "rewind" || skill.Name == "diff" {
+			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1562,6 +1603,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/export")+"  "+
 			m.theme.dim.Render("export this session as Markdown or JSON, scrubbed for known credential patterns"))
+	content = append(content,
+		m.theme.accent.Render("/memory")+"  "+
+			m.theme.dim.Render("view, switch off or wipe the notes the agent keeps between sessions for this project"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

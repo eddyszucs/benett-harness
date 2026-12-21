@@ -47,6 +47,9 @@ type Config struct {
 	// Factories holds the settings of the factory playbooks.
 	Factories FactoriesConfig `json:"factories"`
 
+	// Memory holds the settings of the agent's long-term memory.
+	Memory MemoryConfig `json:"memory"`
+
 	// ProjectWarnings holds project settings that were ignored because the
 	// project is not trusted. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
@@ -77,6 +80,22 @@ type FactoriesConfig struct {
 	// SamplePrompts are the prompts of the intent dry run of /factory
 	// check. Empty means the built-in ones.
 	SamplePrompts []string `json:"sample_prompts,omitempty"`
+}
+
+// MemoryConfig holds the settings of the agent's long-term memory.
+//
+// Auto-memory is on by default: the agent keeps a small human-readable
+// notebook per project and loads a bounded index of it into every new
+// session. The notes live in the user directory, never in the repository,
+// and /memory opens, switches off or wipes them.
+type MemoryConfig struct {
+	// Disabled switches the memory off for the session.
+	//
+	// The setting only ever takes power away, so it is merged with OR: a
+	// layer may switch the memory off and no later layer can switch it
+	// back on. A project configuration may therefore switch the memory
+	// off even while the project is not trusted.
+	Disabled bool `json:"disabled"`
 }
 
 // WebConfig holds the settings of the web tools.
@@ -442,6 +461,12 @@ func (c Config) merge(other Config, from fileScope) Config {
 		// It takes power away, and a project that switches the factories
 		// off is honored without asking.
 		out.Factories.Disabled = true
+	}
+	if other.Memory.Disabled {
+		// The memory is on by default, and a layer that switches it off
+		// keeps it off: whichever layer said "disabled" wins, so a
+		// project can never re-enable a memory the user switched off.
+		out.Memory.Disabled = true
 	}
 	if other.Factories.MaxBlockTokens != 0 {
 		out.Factories.MaxBlockTokens = other.Factories.MaxBlockTokens

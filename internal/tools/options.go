@@ -3,6 +3,7 @@ package tools
 import (
 	"path/filepath"
 
+	"github.com/eddyszucs/benett-harness/internal/memory"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -17,6 +18,10 @@ type toolOptions struct {
 	shellEnvAllow []string
 	shellEnv      map[string]string
 	snapshot      func(paths []string) error
+	memory        *memory.Store
+	memoryKey     string
+	memoryAgent   string
+	memoryEnabled func() bool
 }
 
 // WithSnapshotHook gives the file-modifying tools a hook that runs before a
@@ -53,6 +58,28 @@ func WithWorkDir(workDir string) Option {
 func WithResolver(resolver *workspace.Resolver) Option {
 	return func(opts *toolOptions) {
 		opts.resolver = resolver
+	}
+}
+
+// WithMemory gives a memory tool the store of the user, the key of the
+// project and the check that says whether memory is on for the session.
+//
+// The check is called when the tool runs and not when it is built: /memory
+// may switch the memory off in the middle of a session, and a tool that
+// still writes after that would be a tool that ignored the user.
+func WithMemory(store *memory.Store, key string, enabled func() bool) Option {
+	return func(opts *toolOptions) {
+		opts.memory = store
+		opts.memoryKey = key
+		opts.memoryEnabled = enabled
+	}
+}
+
+// WithMemoryAgent binds a memory tool to the agent's own memory file instead
+// of the main memory of the session.
+func WithMemoryAgent(agent string) Option {
+	return func(opts *toolOptions) {
+		opts.memoryAgent = agent
 	}
 }
 

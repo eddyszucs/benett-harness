@@ -25,6 +25,7 @@ func TestParse(t *testing.T) {
 				"tools: [read_file, grep, shell]\n" +
 				"disallowed-tools: [write_file]\n" +
 				"skills: [review]\n" +
+				"memory: project\n" +
 				"---\n\n" +
 				"You review code.\n",
 			want: Agent{
@@ -34,6 +35,7 @@ func TestParse(t *testing.T) {
 				Tools:           []string{"read_file", "grep", "shell"},
 				DisallowedTools: []string{"write_file"},
 				Skills:          []string{"review"},
+				Memory:          "project",
 				Body:            "You review code.\n",
 			},
 		},
@@ -81,6 +83,11 @@ func TestParse(t *testing.T) {
 			content: "---\nname: reviewer\ndescription: d\nisolation: worktree\n---\n",
 			wantErr: "isolation",
 		},
+		{
+			name:    "a memory scope this build does not support",
+			content: "---\nname: reviewer\ndescription: d\nmemory: shared\n---\n",
+			wantErr: "memory",
+		},
 	}
 
 	for _, tt := range tests {
@@ -120,6 +127,9 @@ func TestParse(t *testing.T) {
 			}
 			if !equalStrings(got.Skills, tt.want.Skills) {
 				t.Errorf("skills = %v, want %v", got.Skills, tt.want.Skills)
+			}
+			if got.Memory != tt.want.Memory {
+				t.Errorf("memory = %q, want %q", got.Memory, tt.want.Memory)
 			}
 		})
 	}
