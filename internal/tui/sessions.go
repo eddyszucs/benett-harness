@@ -259,21 +259,8 @@ func (m *model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if title == "" {
 			title = summary.Title
 		}
-		tab := m.newOpenedTab(opened, title)
-		m.tabs = append(m.tabs, tab)
 		m.sessions = nil
-		m.wireTab(tab)
-		m.active = len(m.tabs) - 1
-		m.tab = tab
-		cmds := []tea.Cmd{}
-		if cmd := m.activateTab(m.active); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		cmds = append(cmds, m.waitForEvent(tab))
-		if cmd := m.waitForRuntimeNotice(tab); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		return m, tea.Batch(cmds...)
+		return m, m.appendOpenedTab(opened, title)
 
 	case "ctrl+r":
 		summary, ok := state.selectedSummary()

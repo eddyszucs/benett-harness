@@ -896,6 +896,61 @@ in its status line. `app.Run` runs the interface once: it builds the
 initial session, passes the opener to `tui.Run`, and closes every opened
 session when the interface returns.
 
+### Forking a session
+
+`Store.Fork(id, atUserMessage)` (`internal/session/library.go`) copies the
+conversation of a session up to a branch point into a new transcript and
+leaves the source file untouched (it is opened read-only and may be live).
+`atUserMessage` is the 1-based index of the first user message the fork
+excludes: everything before it is copied. Zero means the end of the
+session (every event is copied), and the recorded
+`forked_at_user_message` is then the source's user-message count plus one.
+A negative index or one past the last user message is an error naming the
+count. The fork's first event is its own `session_start` (sequence 1)
+carrying the source's model, working directory and version plus
+`forked_from` and `forked_at_user_message`; the copied events follow,
+renumbered sequentially from 2. The source's `session_start`,
+`session_end` and `session_metadata` events are excluded: the fork has its
+own start and begins unnamed, unarchived and unpinned, so a name lookup
+stays unambiguous. Usage, compaction, tool and skill events are copied
+verbatim. Re-encoding is safe because the source was redacted when it was
+written and the writer redacts every event again.
+
+The boundary is a user-message event, so it never splits a tool call from
+its result in a healthy transcript: a user prompt is only written after
+the turn before it finished. A source that was cut short by a crash is
+read with the same tolerance as a resume (the partial tail is dropped), and
+any half exchange it carried is dropped by the existing sanitize step when
+the fork rebuilds. The new transcript is written under a fresh id with
+`O_EXCL` and its own lock; any failure while writing removes the partial
+file and releases the lock, the source is never modified, and
+`Remember`/`RememberFor` point at the fork like `Create`. `ForkPoints(id)`
+streams the user messages of a session (readable while it is live) into
+`ForkPoint{Index, Seq, Text, Time}` entries with the first block truncated
+like a summary title, for the picker.
+
+`benett sessions fork <id-or-name> [at]` resolves the target by id or name
+and prints `forked <source> -> <new-id>` (or a JSON object with
+`forked_from`, `id`, `at_user_message`). `benett --fork [id-or-name]`
+resolves the source like `--resume` (id or name; bare means the most recent
+session for the working directory), reads a named source's recorded working
+directory before the configuration probe (the same rule as resume), forks
+from the end only after `enterWorkDir`'s configuration probe has passed,
+and then resumes the new session through the normal path. `--fork` with
+`--resume` is refused with exit 2 at the command and is an error in `app.Run`
+and `app.Build` too.
+
+`/fork` in the TUI (`internal/tui/fork.go`) opens a picker of the active
+tab's fork points plus an end entry, defaulting to the most recent prompt
+(or the end entry when there are none). Up/down and pgup/pgdn move; `enter`
+calls `Store.Fork` and opens the result as a new active tab through
+`Options.OpenSession` (`appendOpenedTab`), leaving the original session and
+tab untouched; `esc` closes without forking; a store, opener or nil-opener
+failure stays in the modal's status line. The builtin shadows a skill named
+`fork` in the prompt hint. A fork copies the conversation only: files on
+disk are not rolled back, which the modal footer, the help overlay, the
+README and the `--fork` flag help all state.
+
 ### Tabs, event routing and working directories
 
 A tab (`internal/tui/tabs.go`) is one live session: its loop, conversation,

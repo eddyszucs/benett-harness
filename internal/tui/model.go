@@ -544,6 +544,9 @@ type model struct {
 	// sessions is the modal of the session picker opened with /sessions.
 	sessions *sessionsState
 
+	// fork is the modal of the fork picker opened with /fork.
+	fork *forkState
+
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
@@ -918,6 +921,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleSideKey(msg)
 	}
 
+	// The fork picker owns the keyboard while it is open too.
+	if m.fork != nil {
+		return m.handleForkKey(msg)
+	}
+
 	// The session picker owns the keyboard while it is open.
 	if m.sessions != nil {
 		return m.handleSessionsKey(msg)
@@ -1074,6 +1082,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if query, ok := parseSessionsCommand(text); ok {
 		return m.openSessions(query)
 	}
+	// A /fork prompt opens the fork picker: it branches the conversation
+	// at an earlier prompt and never becomes a turn either.
+	if parseForkCommand(text) {
+		return m.openFork()
+	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
 		return m, nil
@@ -1225,6 +1238,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.planBox(width))
 	case m.side != nil:
 		lines = overlay(lines, m.sideBox(width))
+	case m.fork != nil:
+		lines = overlay(lines, m.forkBox(width))
 	case m.sessions != nil:
 		lines = overlay(lines, m.sessionsBox(width))
 	case m.help:
@@ -1256,15 +1271,15 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions"} {
+	for _, builtin := range []string{"btw", "sessions", "fork"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
 	}
 	for _, skill := range m.skills {
-		// The builtins /btw and /sessions shadow a skill of the same
-		// name.
-		if skill.Name == "btw" || skill.Name == "sessions" {
+		// The builtins /btw, /sessions and /fork shadow a skill of the
+		// same name.
+		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1444,6 +1459,9 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/sessions [query]")+"  "+
 			m.theme.dim.Render("browse, search and resume past sessions"))
+	content = append(content,
+		m.theme.accent.Render("/fork")+"  "+
+			m.theme.dim.Render("branch the conversation here; files on disk are not rolled back"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

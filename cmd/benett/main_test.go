@@ -20,6 +20,7 @@ import (
 type testFlags struct {
 	fs      *flag.FlagSet
 	resume  *optionalString
+	fork    *optionalString
 	print   *optionalString
 	model   *string
 	profile *string
@@ -33,6 +34,7 @@ func newFlagSet() *testFlags {
 
 	f := &testFlags{fs: fs}
 	f.resume = &optionalString{}
+	f.fork = &optionalString{}
 	f.print = &optionalString{}
 	f.model = fs.String("model", "", "model to use")
 	f.profile = fs.String("profile", "", "configuration profile to layer over the user config")
@@ -41,6 +43,7 @@ func newFlagSet() *testFlags {
 	f.eager = fs.Bool("mcp-eager", false, "start the MCP servers at startup")
 
 	fs.Var(f.resume, "resume", "resume a session by id")
+	fs.Var(f.fork, "fork", "fork a session by id; without an id, the most recent one")
 	fs.Var(f.print, "print", "run one task non-interactively and print the reply")
 	return f
 }
@@ -188,6 +191,72 @@ func TestTheResumeFlagAloneMeansTheMostRecentSession(t *testing.T) {
 	}
 	if fs.resume.value != "" {
 		t.Errorf("the session = %q, want the most recent one", fs.resume.value)
+	}
+}
+
+// TestTheForkFlagTakesTheSessionID pins the destination and bare forms of
+// --fork: with a value it names the source session, and alone it takes no
+// argument and means the most recent session.
+func TestTheForkFlagTakesTheSessionID(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		wantFork  string
+		wantPrint string
+	}{
+		{
+			name:      "with a session id",
+			args:      []string{"--fork", "20261122-153000-a3f1", "--print", "write the file"},
+			wantFork:  "20261122-153000-a3f1",
+			wantPrint: "write the file",
+		},
+		{
+			name:      "with a session name",
+			args:      []string{"--fork", "Orders Grid", "--print", "write the file"},
+			wantFork:  "Orders Grid",
+			wantPrint: "write the file",
+		},
+		{
+			name:      "with an inline value",
+			args:      []string{"--fork=20261122-153000-a3f1", "--print", "hi"},
+			wantFork:  "20261122-153000-a3f1",
+			wantPrint: "hi",
+		},
+		{
+			name:      "alone is the most recent session",
+			args:      []string{"--fork", "--print", "write the file"},
+			wantFork:  "",
+			wantPrint: "write the file",
+		},
+		{
+			name:      "alone at the end of the command line",
+			args:      []string{"--print", "write the file", "--fork"},
+			wantFork:  "",
+			wantPrint: "write the file",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := newFlagSet()
+
+			flags, positional := splitArgs(fs.fs, tt.args)
+			if err := fs.fs.Parse(flags); err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if len(positional) != 0 {
+				t.Errorf("the positional arguments = %v, want none", positional)
+			}
+			if !fs.fork.set {
+				t.Fatal("the fork flag was not set")
+			}
+			if fs.fork.value != tt.wantFork {
+				t.Errorf("the fork session = %q, want %q", fs.fork.value, tt.wantFork)
+			}
+			if fs.print.value != tt.wantPrint {
+				t.Errorf("the task = %q, want %q", fs.print.value, tt.wantPrint)
+			}
+		})
 	}
 }
 
@@ -641,6 +710,83 @@ func TestTheSessionsFlagsOnlyApplyToTheSessionsCommand(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tc.wantErr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestTheForkFlagRoutesToTheSessionPath checks that a lone --fork reaches
+// the session path and fails on the configuration probe, not on flag
+// parsing or on a missing source session.
+func TestTheForkFlagRoutesToTheSessionPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	code, _, stderr := runMainOutput(t, "--fork", "--profile", "../escape", "--print", "hi")
+	if code != 1 {
+		t.Fatalf("the exit code = %d, want 1 (stderr %q)", code, stderr)
+	}
+	if !strings.Contains(stderr, "invalid profile name") {
+		t.Errorf("stderr = %q, want the configuration probe to refuse the profile first", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".benett", "sessions")); !os.IsNotExist(err) {
+		t.Errorf("a bare --fork touched the sessions directory before the probe (err = %v)", err)
+	}
+
+	t.Run("named source with a bad profile leaves the source alone", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+		seedMainSession(t, home, "20261122-153000-a3f1", "the task")
+
+		code, _, stderr := runMainOutput(t, "--fork", "20261122-153000-a3f1", "--profile", "../escape", "--print", "hi")
+		if code != 1 {
+			t.Fatalf("the exit code = %d, want 1 (stderr %q)", code, stderr)
+		}
+		if !strings.Contains(stderr, "invalid profile name") {
+			t.Errorf("stderr = %q, want the configuration probe to refuse the profile first", stderr)
+		}
+		entries, err := os.ReadDir(filepath.Join(home, ".benett", "sessions"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var transcripts int
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".jsonl") {
+				transcripts++
+			}
+		}
+		if transcripts != 1 {
+			t.Errorf("transcripts = %d, want only the source: no fork before the probe", transcripts)
+		}
+	})
+}
+
+// TestTheForkAndResumeFlagsAreMutuallyExclusive checks the command line
+// refusal: the two flags name competing sources of the conversation.
+func TestTheForkAndResumeFlagsAreMutuallyExclusive(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+
+	for _, args := range [][]string{
+		{"--fork", "20261122-153000-a3f1", "--resume", "20261122-153001-b2c2"},
+		{"--resume", "--fork"},
+		{"--fork=20261122-153000-a3f1", "--resume=20261122-153001-b2c2"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			code, _, stderr := runMainOutput(t, args...)
+			if code != 2 {
+				t.Fatalf("the exit code = %d, want 2 (stderr %q)", code, stderr)
+			}
+			for _, want := range []string{"--fork", "--resume"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want it to name %s", stderr, want)
+				}
 			}
 		})
 	}

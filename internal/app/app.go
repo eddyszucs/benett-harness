@@ -91,6 +91,18 @@ type Options struct {
 	// session; an empty string resumes the most recent one.
 	Resume *string
 
+	// Fork names the session to fork before the run. The conversation up
+	// to the end of that session is copied into a new session, which the
+	// run then continues; the source is left untouched. A nil value does
+	// not fork; an empty string forks the most recent session for the
+	// working directory. Fork and Resume are mutually exclusive, and
+	// Run consumes Fork before Build sees the new session as Resume.
+	//
+	// A fork copies the conversation only: files on disk are whatever
+	// they currently are, because forking does not roll back file
+	// changes.
+	Fork *string
+
 	// MCPEager starts the MCP servers at the startup of the session
 	// instead of when the session first needs their tools.
 	MCPEager bool
@@ -112,6 +124,10 @@ type Options struct {
 
 // Run executes a benett session.
 func Run(stdout, stderr io.Writer, opts Options) error {
+	if opts.Fork != nil && opts.Resume != nil {
+		return fmt.Errorf("--fork and --resume cannot be used together")
+	}
+
 	format := opts.Format
 	if format == "" {
 		format = formatText
@@ -177,6 +193,22 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		if err := restoreResumeWorkDir(&opts, dirs); err != nil {
 			return err
 		}
+
+		// A named fork resolves its source before the configuration
+		// probe: the source's recorded working directory decides which
+		// project's configuration is loaded, exactly as --resume does. A
+		// bare fork waits until after the probe, so a configuration error
+		// is still reported before a missing session could be.
+		namedFork := ""
+		if opts.Fork != nil && *opts.Fork != "" {
+			store := session.NewStore(dirs.SessionsDir())
+			source, err := prepareForkSource(store, &opts)
+			if err != nil {
+				return err
+			}
+			namedFork = source
+		}
+
 		if opts.WorkDir == "" {
 			opts.WorkDir = initialDir
 		}
@@ -194,7 +226,32 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 				opts.TrustedProject = true
 			}
 		}
-		return enterWorkDir(opts)
+		if err := enterWorkDir(opts); err != nil {
+			return err
+		}
+
+		// The fork is written only after the configuration probe passed:
+		// a missing profile or a bad configuration fails before anything
+		// is copied. The new session is then resumed through the normal
+		// path. A fork copies the conversation only: files on disk are
+		// not rolled back.
+		if opts.Fork != nil {
+			store := session.NewStore(dirs.SessionsDir())
+			source := namedFork
+			if source == "" {
+				source, err = prepareForkSource(store, &opts)
+				if err != nil {
+					return err
+				}
+			}
+			newID, err := store.Fork(source, 0)
+			if err != nil {
+				return err
+			}
+			opts.Resume = &newID
+			opts.Fork = nil
+		}
+		return nil
 	}
 	if err := prepare(true); err != nil {
 		return err
@@ -436,16 +493,75 @@ func restoreResumeWorkDir(opts *Options, paths config.Paths) error {
 		return nil
 	}
 	store := session.NewStore(paths.SessionsDir())
-	resume := *opts.Resume
-	if !session.ValidID(resume) {
-		id, err := store.FindByNameOrID(resume)
-		if err != nil {
-			return err
-		}
-		resume = id
-		*opts.Resume = id
+	resume, err := resolveSessionRef(store, *opts.Resume, "")
+	if err != nil {
+		return err
 	}
+	*opts.Resume = resume
 	transcript, err := store.Open(resume)
+	if err != nil {
+		return err
+	}
+	recorded := transcript.WorkDir()
+	if recorded == "" {
+		return nil
+	}
+	if opts.WorkDir == "" {
+		opts.WorkDir = recorded
+		return nil
+	}
+	if !sameWorkDir(opts.WorkDir, recorded) {
+		return fmt.Errorf("session %s belongs to %s, not %s; pass the recorded working directory",
+			transcript.ID, recorded, opts.WorkDir)
+	}
+	return nil
+}
+
+// resolveSessionRef resolves a session reference to a session id.
+//
+// An empty reference is the most recent session for workDir, a valid id is
+// itself, and any other string is a session name resolved through the
+// library. It is a read-only lookup: the caller decides whether to open,
+// resume or fork the session it names.
+func resolveSessionRef(store *session.Store, ref, workDir string) (string, error) {
+	if ref == "" {
+		return store.LatestFor(workDir)
+	}
+	if session.ValidID(ref) {
+		return ref, nil
+	}
+	return store.FindByNameOrID(ref)
+}
+
+// prepareForkSource resolves the session a --fork names (an id, a name, or
+// empty for the most recent session of the working directory) and applies
+// the same working-directory rule as --resume: an unnamed directory takes
+// the source's recorded one, and a different explicit directory is refused.
+// It only reads the store; the fork is written after the configuration
+// probe passes.
+func prepareForkSource(store *session.Store, opts *Options) (string, error) {
+	ref := ""
+	if opts.Fork != nil {
+		ref = *opts.Fork
+	}
+	source, err := resolveSessionRef(store, ref, opts.WorkDir)
+	if err != nil {
+		return "", err
+	}
+	if err := applyForkWorkDir(store, source, opts); err != nil {
+		return "", err
+	}
+	if opts.Fork != nil {
+		*opts.Fork = source
+	}
+	return source, nil
+}
+
+// applyForkWorkDir gives a fork its source's recorded working directory
+// when the run did not name one, and refuses an explicit different
+// directory, the same rule --resume follows.
+func applyForkWorkDir(store *session.Store, source string, opts *Options) error {
+	transcript, err := store.Open(source)
 	if err != nil {
 		return err
 	}
@@ -709,6 +825,10 @@ func (s *Session) Close(reason string) error {
 // while the session lives: the caller closes the session, which writes the
 // session_end event and releases the file.
 func Build(opts Options) (result *Session, err error) {
+	if opts.Fork != nil && opts.Resume != nil {
+		return nil, fmt.Errorf("--fork and --resume cannot be used together")
+	}
+
 	var writer *session.Writer
 	defer func() {
 		if err != nil && writer != nil {
@@ -1189,21 +1309,9 @@ func openSession(store *session.Store, resume *string, info session.SessionInfo)
 		return nil, writer, id, nil
 	}
 
-	id := *resume
-	if id == "" {
-		latest, err := store.LatestFor(info.WorkDir)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		id = latest
-	} else if !session.ValidID(id) {
-		// A resume value that is not an id names a session; the store
-		// resolves the name against the names of the sessions.
-		resolved, err := store.FindByNameOrID(id)
-		if err != nil {
-			return nil, nil, "", err
-		}
-		id = resolved
+	id, err := resolveSessionRef(store, *resume, info.WorkDir)
+	if err != nil {
+		return nil, nil, "", err
 	}
 
 	transcript, err := store.Open(id)

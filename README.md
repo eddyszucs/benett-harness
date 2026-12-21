@@ -307,6 +307,51 @@ Archived and pinned sessions are exempt from the automatic prune to
 `sessions.max_count`: they are never removed and do not take one of the kept
 slots, so archiving work cannot cost it its transcript.
 
+### Forking a session
+
+A fork copies a conversation up to a chosen point into a new session and
+leaves the original untouched; the two sessions then diverge independently.
+The messages, tool calls and results, compactions and token accounting
+before the branch point are copied, and the fork starts unnamed, unarchived
+and unpinned.
+
+**A fork copies the conversation only. Files on disk are whatever they
+currently are — a fork does not roll back file changes.**
+
+```bash
+benett sessions fork <id-or-name>          # fork from the end (copy everything)
+benett sessions fork <id-or-name> 2        # fork before the 2nd user prompt
+benett sessions fork <id-or-name> --json   # {"forked_from":…,"id":…,"at_user_message":…}
+benett --fork <id-or-name> [--print …]     # fork from the end and run the new session
+benett --fork [--print …]                  # fork the most recent session and run it
+```
+
+`sessions fork` prints one line, `forked <source> -> <new-id>`. The optional
+number is the 1-based index of the user prompt to branch **before**:
+everything before that prompt is copied and the prompt itself is not. A
+number past the last prompt is an error naming the count; a missing or
+non-numeric number is a usage error. A fork keeps the source's model,
+working directory and version in its own `session_start` event, along with
+`forked_from` and `forked_at_user_message` (for a fork from the end that is
+the source's user-message count plus one).
+
+`--fork` resolves its value like `--resume` (an id, or a session name; bare
+means the most recent session for the working directory), always forks from
+the end, and then runs the new session in place of a resume. `--fork` and
+`--resume` cannot be combined (exit 2). The configuration of the target
+project is loaded before any fork is written, so a missing profile or a bad
+configuration fails without copying anything.
+
+In the TUI, `/fork` opens a picker over the prompts of the active tab's
+session plus an "end of session — copy everything" entry. The selection
+starts on the most recent prompt (retrying the last turn is the common
+case) and moves with up / down and pgup / pgdn. `enter` creates the fork and
+opens it as a new tab through the normal opener; the original session and
+the current tab stay untouched. `esc` closes the picker without forking,
+and a failure stays in the modal's status line. The footer repeats the
+promise: everything before the chosen prompt is copied, and files on disk
+are not changed.
+
 ### Session tabs
 
 Several live sessions can stay open at once in the TUI as tabs. The tab bar

@@ -185,6 +185,26 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 	return t
 }
 
+// appendOpenedTab adds a session opened by the composition root to the
+// interface as a new active tab. The tabs that were already open, and the
+// session of each one, stay as they were.
+func (m *model) appendOpenedTab(opened *OpenedSession, fallbackTitle string) tea.Cmd {
+	tab := m.newOpenedTab(opened, fallbackTitle)
+	m.tabs = append(m.tabs, tab)
+	m.wireTab(tab)
+	m.active = len(m.tabs) - 1
+	m.tab = tab
+	cmds := []tea.Cmd{}
+	if cmd := m.activateTab(m.active); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	cmds = append(cmds, m.waitForEvent(tab))
+	if cmd := m.waitForRuntimeNotice(tab); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
+}
+
 // activateTab makes a tab the active one.
 //
 // The prompt of the previous tab loses the focus, the unread mark of the

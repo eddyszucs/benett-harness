@@ -474,3 +474,290 @@ func (s *Store) FindByNameOrID(nameOrID string) (string, error) {
 			len(matches), ref, strings.Join(matches, ", "))
 	}
 }
+
+// ForkPoint is one place a session can be forked: the prompt at a 1-based
+// user-message index.
+type ForkPoint struct {
+	// Index is the 1-based user-message number this point forks before:
+	// the message itself is not part of the fork.
+	Index int `json:"index"`
+
+	// Seq is the sequence number of the user_message event.
+	Seq int `json:"seq"`
+
+	// Text is the first block of the message, truncated to 80 runes with
+	// an ellipsis, the same way a summary title is.
+	Text string `json:"text"`
+
+	// Time is when the user message was recorded.
+	Time time.Time `json:"time"`
+}
+
+// ForkPoints returns the user messages of a session as fork points, in
+// chronological order.
+//
+// The scan is streaming and read-only, so a live session can be listed too;
+// a transcript cut short by a crash keeps its readable prefix, the same
+// tolerance the library scan has. The first block of each message is what
+// the picker shows, truncated like a summary title.
+func (s *Store) ForkPoints(id string) ([]ForkPoint, error) {
+	if id == "" {
+		return nil, fmt.Errorf("session: the id of the session to list fork points of is empty")
+	}
+	if !ValidID(id) {
+		return nil, fmt.Errorf("session: invalid session id %q", id)
+	}
+
+	path := s.Path(id)
+	file, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("session: no session %q in %s", id, s.dir)
+		}
+		return nil, fmt.Errorf("session: open the transcript %s: %w", id, err)
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("session: stat the transcript %s: %w", path, err)
+	}
+	if info.Size() > maxTranscriptBytes {
+		return nil, fmt.Errorf(
+			"session: the transcript %s is larger than the %d-byte read limit",
+			path, maxTranscriptBytes)
+	}
+
+	var points []ForkPoint
+	index := 0
+	total := 0
+	reader := bufio.NewReaderSize(file, 64*1024)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		total += len(line)
+		if total > maxTranscriptBytes {
+			return nil, fmt.Errorf(
+				"session: the transcript %s is larger than the %d-byte read limit",
+				path, maxTranscriptBytes)
+		}
+
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed != "" {
+			var ev Event
+			if unmarshalErr := json.Unmarshal([]byte(trimmed), &ev); unmarshalErr != nil {
+				// A partial line at the end of a transcript cut short by
+				// a crash: the events before it were read completely.
+				break
+			}
+			if ev.Type == EventUserMessage {
+				index++
+				text := ""
+				if ev.Message != nil && len(ev.Message.Blocks) > 0 {
+					text = truncateSummaryTitle(ev.Message.Blocks[0], summaryTitleRunes)
+				}
+				points = append(points, ForkPoint{
+					Index: index,
+					Seq:   ev.Seq,
+					Text:  text,
+					Time:  ev.Time,
+				})
+			}
+		}
+
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
+		}
+	}
+
+	return points, nil
+}
+
+// Fork copies the conversation of a session up to a branch point into a
+// new session and returns the identifier of the new session.
+//
+// atUserMessage is the 1-based index of the first user message the fork
+// does not include: everything before it is copied. Zero means the end of
+// the session, copying every event, and the recorded ForkedAtUserMessage is
+// then the source's user-message count plus one. A negative index and an
+// index past the last user message are errors.
+//
+// The boundary is the start of a user message, so it never splits a tool
+// call from its result in a healthy transcript: a user prompt is written
+// only after the turn before it finished. A source that was cut short by a
+// crash is read with the same tolerance as a resume, and a half exchange it
+// carried is dropped by the sanitize step when the fork is rebuilt. The
+// source is only read: it is opened read-only, and a live session is fine to
+// fork.
+//
+// The fork starts with its own session_start event (sequence 1) carrying
+// the source's model, working directory and version, plus the source id and
+// the branch point. The copied events are renumbered from 2. The source's
+// session_start, session_end and session_metadata events are left behind:
+// the fork has its own start and begins unnamed, unarchived and unpinned, so
+// a name lookup stays unambiguous. Every copied event was redacted when it
+// was written, and re-encoding goes through the writer that redacts again:
+// nothing new is exposed. A failure while writing removes the partial
+// transcript and releases the new lock; the source is never modified.
+func (s *Store) Fork(id string, atUserMessage int) (string, error) {
+	if atUserMessage < 0 {
+		return "", fmt.Errorf("session: cannot fork at user message %d: the index starts at 1", atUserMessage)
+	}
+	if id == "" {
+		return "", fmt.Errorf("session: the id of the session to fork is empty")
+	}
+	if !ValidID(id) {
+		return "", fmt.Errorf("session: invalid session id %q", id)
+	}
+
+	source, err := s.Open(id)
+	if err != nil {
+		return "", err
+	}
+
+	// Find the boundary: the index of the at-th user_message event, or
+	// the end of the transcript for a fork from the end.
+	userCount := 0
+	cut := len(source.Events)
+	for i, ev := range source.Events {
+		if ev.Type != EventUserMessage {
+			continue
+		}
+		userCount++
+		if atUserMessage > 0 && userCount == atUserMessage {
+			cut = i
+			break
+		}
+	}
+	if atUserMessage > 0 && cut == len(source.Events) && userCount < atUserMessage {
+		return "", fmt.Errorf("session %s: cannot fork at user message %d: the session has %d user messages",
+			id, atUserMessage, userCount)
+	}
+	forkedAt := atUserMessage
+	if forkedAt == 0 {
+		forkedAt = userCount + 1
+	}
+
+	// The fork carries the identity of the source's first non-empty
+	// session_start: its model, working directory and version.
+	var sourceInfo SessionInfo
+	for _, ev := range source.Events {
+		if ev.Type != EventSessionStart || ev.Session == nil {
+			continue
+		}
+		if ev.Session.Model == "" && ev.Session.WorkDir == "" && ev.Session.Version == "" {
+			continue
+		}
+		sourceInfo = *ev.Session
+		break
+	}
+
+	copied := make([]Event, 0, cut)
+	for i := 0; i < cut; i++ {
+		ev := source.Events[i]
+		switch ev.Type {
+		case EventSessionStart, EventSessionEnd, EventSessionMetadata:
+			continue
+		}
+		copied = append(copied, ev)
+	}
+
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return "", fmt.Errorf("session: create the sessions directory: %w", err)
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < createAttempts; attempt++ {
+		newID := NewID(time.Now())
+		info := SessionInfo{
+			ID:                  newID,
+			Model:               sourceInfo.Model,
+			WorkDir:             sourceInfo.WorkDir,
+			Version:             sourceInfo.Version,
+			ForkedFrom:          id,
+			ForkedAtUserMessage: forkedAt,
+		}
+		if err := s.writeFork(newID, info, copied); err != nil {
+			if errors.Is(err, ErrSessionExists) {
+				lastErr = err
+				continue
+			}
+			return "", err
+		}
+
+		// The fork is the session that was opened last, both globally and
+		// for the working directory it records, the same way Create
+		// remembers a new session.
+		if err := s.Remember(newID); err != nil {
+			_ = os.Remove(s.Path(newID))
+			return "", err
+		}
+		if info.WorkDir != "" {
+			if err := s.RememberFor(info.WorkDir, newID); err != nil {
+				_ = os.Remove(s.Path(newID))
+				return "", err
+			}
+		}
+		return newID, nil
+	}
+	return "", fmt.Errorf("session: no free identifier for the fork after %d attempts: %w", createAttempts, lastErr)
+}
+
+// writeFork writes the transcript of a fork and releases its lock before
+// returning.
+//
+// Any failure removes the partial file: a fork is either the whole prefix
+// or it does not exist.
+func (s *Store) writeFork(id string, info SessionInfo, events []Event) error {
+	if _, err := os.Stat(s.Path(id)); err == nil {
+		return fmt.Errorf("session %s: %w", id, ErrSessionExists)
+	}
+
+	lock, err := s.acquireLock(id)
+	if err != nil {
+		if _, statErr := os.Stat(s.Path(id) + ".lock"); statErr == nil {
+			// Another writer is creating the same identifier: draw again.
+			return fmt.Errorf("session %s: %w", id, ErrSessionExists)
+		}
+		return err
+	}
+
+	file, err := os.OpenFile(s.Path(id), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		releaseLock(lock)
+		if os.IsExist(err) {
+			return fmt.Errorf("session %s: %w", id, ErrSessionExists)
+		}
+		return fmt.Errorf("session: create the transcript %s: %w", id, err)
+	}
+
+	cleanup := func() {
+		_ = file.Close()
+		releaseLock(lock)
+		_ = os.Remove(s.Path(id))
+	}
+
+	w := &Writer{file: file, encoder: json.NewEncoder(file), lockPath: lock}
+	if err := w.Record(Event{Type: EventSessionStart, Session: &info}); err != nil {
+		cleanup()
+		return err
+	}
+	for _, ev := range events {
+		// Record renumbers the sequence from 1 and redacts the event on
+		// the way in: the copied events keep their type, time and payload.
+		if err := w.Record(ev); err != nil {
+			cleanup()
+			return err
+		}
+	}
+
+	if err := file.Close(); err != nil {
+		releaseLock(lock)
+		_ = os.Remove(s.Path(id))
+		return fmt.Errorf("session: close the transcript %s: %w", id, err)
+	}
+	releaseLock(lock)
+	return nil
+}

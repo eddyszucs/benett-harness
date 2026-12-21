@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -30,8 +31,8 @@ func sessionsUsage(format string, args ...any) error {
 }
 
 // RunSessions runs the sessions subcommand: listing and searching the
-// library, renaming, archiving, pinning and deleting sessions, and showing
-// one session entry.
+// library, renaming, archiving, pinning, deleting and forking sessions, and
+// showing one session entry.
 //
 // workDir is the working directory the command was started in; the user
 // library lives at ~/.benett/sessions and does not depend on it, but the
@@ -116,9 +117,72 @@ func RunSessions(out io.Writer, workDir string, args []string, includeArchived, 
 		}
 		return writeSessionShow(out, summary, jsonOut)
 
+	case "fork":
+		if len(rest) < 1 || len(rest) > 2 {
+			return sessionsUsage("fork needs a session (an id or a name) and optionally a user-message number")
+		}
+		at := 0
+		if len(rest) == 2 {
+			n, parseErr := strconv.Atoi(rest[1])
+			if parseErr != nil || n < 1 {
+				return sessionsUsage("the user-message number to fork at is a positive integer, got %q", rest[1])
+			}
+			at = n
+		}
+		id, err := store.FindByNameOrID(rest[0])
+		if err != nil {
+			return err
+		}
+		newID, err := store.Fork(id, at)
+		if err != nil {
+			return err
+		}
+		if jsonOut {
+			atUserMessage := at
+			if atUserMessage == 0 {
+				// A fork from the end records the user-message count of
+				// the source plus one: the first message not included.
+				points, pointErr := store.ForkPoints(id)
+				if pointErr != nil {
+					return pointErr
+				}
+				atUserMessage = len(points) + 1
+			}
+			return writeSessionForkJSON(out, sessionForkResult{
+				ForkedFrom:    id,
+				ID:            newID,
+				AtUserMessage: atUserMessage,
+			})
+		}
+		_, err = fmt.Fprintf(out, "forked %s -> %s\n", id, newID)
+		return err
+
 	default:
-		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete or show)", command)
+		return sessionsUsage("unknown sessions command %q (want list, search, rename, archive, unarchive, pin, unpin, delete, show or fork)", command)
 	}
+}
+
+// sessionForkResult is the JSON output of the fork command.
+type sessionForkResult struct {
+	// ForkedFrom is the identifier of the source session.
+	ForkedFrom string `json:"forked_from"`
+
+	// ID is the identifier of the new session.
+	ID string `json:"id"`
+
+	// AtUserMessage is the 1-based index of the first user message the
+	// fork excludes; for a fork from the end it is the source count + 1.
+	AtUserMessage int `json:"at_user_message"`
+}
+
+// writeSessionForkJSON writes the result of a fork as one JSON object.
+func writeSessionForkJSON(out io.Writer, result sessionForkResult) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(result); err != nil {
+		return fmt.Errorf("write the fork as JSON: %w", err)
+	}
+	return nil
 }
 
 // writeSessionList writes a list of session summaries, as a table or as a

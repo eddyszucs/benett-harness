@@ -140,6 +140,16 @@ type SessionInfo struct {
 	// Reason says how a session ended. It is only written on
 	// session_end.
 	Reason string `json:"reason,omitempty"`
+
+	// ForkedFrom is the identifier of the session this session was forked
+	// from. It is written on the session_start event of a fork.
+	ForkedFrom string `json:"forked_from,omitempty"`
+
+	// ForkedAtUserMessage is the 1-based index of the first user message
+	// the fork does not include: the fork holds everything before it. For
+	// a fork from the end of the session it is the source's user-message
+	// count plus one. It is zero on a session that is not a fork.
+	ForkedAtUserMessage int `json:"forked_at_user_message,omitempty"`
 }
 
 // MessageInfo is a message of the conversation.

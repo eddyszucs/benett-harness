@@ -78,6 +78,8 @@ func main() {
 	fs.Var(printMode, "print", "run one task non-interactively and print the reply")
 	resumeMode := &optionalString{}
 	fs.Var(resumeMode, "resume", "resume a session by id; without an id, the most recent one")
+	forkMode := &optionalString{}
+	fs.Var(forkMode, "fork", "fork a session by id (copies the conversation only, not files on disk); without an id, the most recent one")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
@@ -166,6 +168,13 @@ func main() {
 		os.Exit(2)
 	}
 
+	// A run either resumes one session or forks one into a new session:
+	// the two flags name competing sources of the conversation.
+	if forkMode.set && resumeMode.set {
+		fmt.Fprintf(os.Stderr, "%s: --fork and --resume cannot be used together\n", appName)
+		os.Exit(2)
+	}
+
 	// The task comes from the positional argument or from --print. The
 	// positional form wins, because it is the more explicit of the two.
 	task := printMode.value
@@ -206,6 +215,14 @@ func main() {
 	if resumeMode.set {
 		id := resumeMode.value
 		opts.Resume = &id
+	}
+
+	// The fork is optional too: a value names the source session, and
+	// without one the most recent session is forked. The fork always
+	// copies the whole conversation up to the end.
+	if forkMode.set {
+		id := forkMode.value
+		opts.Fork = &id
 	}
 
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {
