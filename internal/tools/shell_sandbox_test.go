@@ -12,6 +12,18 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
+// TestMain lets the Linux sandbox tests run the hidden launcher through
+// the test binary: the shell tool's sandbox wrap rewrites the command to
+// this executable with the __sandbox subcommand, exactly as in the
+// sandbox package's tests. Without it the re-exec runs the whole test
+// suite again instead of the launcher.
+func TestMain(m *testing.M) {
+	if sandbox.Main(os.Args) {
+		return
+	}
+	os.Exit(m.Run())
+}
+
 // scratchOutsideTemp returns a directory outside the temp directory, because
 // the temp directory is always writable and cannot show that the shell
 // sandbox refuses a write. It lives under the home directory and is removed
