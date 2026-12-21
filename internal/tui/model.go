@@ -215,6 +215,24 @@ type Options struct {
 	//
 	// It may be nil, and then /permissions says it is not available.
 	PermissionsInfo func() PermissionsInfo
+
+	// Agents returns the background agents of the session for the
+	// /agents dashboard. It is polled while the dashboard is open.
+	//
+	// It may be nil, and then /agents says it is not available.
+	Agents func() []AgentView
+
+	// SteerAgent sends an instruction to a running background agent of
+	// the session. It may be nil.
+	SteerAgent func(handle, message string) error
+
+	// CloseAgent cancels a running background agent or discards a
+	// finished one. It may be nil.
+	CloseAgent func(handle string) error
+
+	// SpawnAgent starts a background agent for the /agent command and
+	// returns its handle. It may be nil.
+	SpawnAgent func(agent, brief string) (string, error)
 }
 
 // OpenedSession is one live session handed to the interface as a new tab.
@@ -317,6 +335,19 @@ type OpenedSession struct {
 	// PermissionsInfo returns the permission configuration of the
 	// session for the /permissions modal.
 	PermissionsInfo func() PermissionsInfo
+
+	// Agents returns the background agents of the session for /agents.
+	Agents func() []AgentView
+
+	// SteerAgent sends an instruction to a running background agent.
+	SteerAgent func(handle, message string) error
+
+	// CloseAgent cancels a running background agent or discards a
+	// finished one.
+	CloseAgent func(handle string) error
+
+	// SpawnAgent starts a background agent for /agent.
+	SpawnAgent func(agent, brief string) (string, error)
 
 	// Close ends the session and releases everything it owns. It is
 	// idempotent: closing a tab that was already closed is safe.
@@ -643,6 +674,10 @@ type model struct {
 	// with /permissions.
 	permissions *permissionsState
 
+	// agents is the modal of the background agent dashboard opened with
+	// /agents.
+	agents *agentsState
+
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
@@ -842,6 +877,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spin, cmd = m.spin.Update(msg)
 		return m, cmd
+
+	case agentsTickMsg:
+		// The dashboard polls the handles of the session while it is
+		// open. A tick that arrives after the modal closed ends the
+		// chain instead of starting another one: no ticker leaks.
+		if m.agents == nil {
+			return m, nil
+		}
+		m.refreshAgents()
+		return m, agentsTick()
 	}
 
 	return m, nil
@@ -937,12 +982,35 @@ func (m *model) applyRequestEvent(t *tab, msg tea.Msg) {
 	}
 }
 
+// tabHasLiveWork reports whether a tab still has work that can wait for an
+// answer: its main run is in flight, or a background agent of the tab is
+// working or waiting for input. A request with no live work anywhere on the
+// tab is stale and is refused.
+func (m *model) tabHasLiveWork(t *tab) bool {
+	if t == nil {
+		return false
+	}
+	if t.running {
+		return true
+	}
+	if t.agentsFn == nil {
+		return false
+	}
+	for _, view := range t.agentsFn() {
+		if view.State == agentStateWorking || view.State == agentStateNeedsInput {
+			return true
+		}
+	}
+	return false
+}
+
 // applyApprovalRequest opens the approval modal of a tab, or refuses a
-// question whose run is already over.
+// question whose work is already over.
 func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) {
-	if !t.running {
-		// The run is over, so the question is stale: it is refused
-		// instead of opening a modal nobody waits for.
+	if !m.tabHasLiveWork(t) {
+		// No run and no background agent is alive, so the question is
+		// stale: it is refused instead of opening a modal nobody waits
+		// for.
 		msg.respond <- approvalResponse{allow: false, scope: permission.ScopeOnce}
 		return
 	}
@@ -955,10 +1023,11 @@ func (m *model) applyApprovalRequest(t *tab, msg approvalRequestMsg) {
 }
 
 // applyPlanRequest opens the plan modal of a tab, or refuses a question
-// whose run is already over.
+// whose work is already over.
 func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) {
-	if !t.running {
-		// The run is over, so the question is stale.
+	if !m.tabHasLiveWork(t) {
+		// No run and no background agent is alive, so the question is
+		// stale.
 		msg.respond <- false
 		return
 	}
@@ -1050,6 +1119,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// The permissions modal owns the keyboard while it is open.
 	if m.permissions != nil {
 		return m.handlePermissionsKey(msg)
+	}
+
+	// The agent dashboard owns the keyboard while it is open.
+	if m.agents != nil {
+		return m.handleAgentsKey(msg)
 	}
 
 	if m.help {
@@ -1240,6 +1314,16 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parsePermissionsCommand(text) {
 		return m.openPermissions()
 	}
+	// A /agents prompt opens the background agent dashboard and never
+	// becomes a turn either.
+	if parseAgentsCommand(text) {
+		return m.openAgents()
+	}
+	// A /agent prompt starts a background agent and never becomes a turn
+	// either.
+	if agentName, brief, ok := parseAgentCommand(text); ok {
+		return m.runAgent(agentName, brief)
+	}
 	// /approve-last overrides the last auto-review denial for the session
 	// and never becomes a turn either.
 	if parseApproveLastCommand(text) {
@@ -1410,6 +1494,8 @@ func (m *model) View() string {
 		lines = overlay(lines, m.memoryBox(width))
 	case m.permissions != nil:
 		lines = overlay(lines, m.permissionsBox(width))
+	case m.agents != nil:
+		lines = overlay(lines, m.agentsBox(width))
 	case m.help:
 		lines = overlay(lines, m.scrolledHelp(width))
 	}
@@ -1439,7 +1525,7 @@ func (m *model) skillHint(width int) []string {
 	name, _, _ := skills.ParseCommand(text)
 
 	var names []string
-	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "approve-last"} {
+	for _, builtin := range []string{"btw", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "approve-last", "agents", "agent"} {
 		if strings.HasPrefix(builtin, name) {
 			names = append(names, "/"+builtin)
 		}
@@ -1449,7 +1535,8 @@ func (m *model) skillHint(width int) []string {
 		if skill.Name == "btw" || skill.Name == "sessions" || skill.Name == "fork" ||
 			skill.Name == "export" || skill.Name == "undo" || skill.Name == "redo" ||
 			skill.Name == "rewind" || skill.Name == "diff" || skill.Name == "memory" ||
-			skill.Name == "permissions" || skill.Name == "approve-last" {
+			skill.Name == "permissions" || skill.Name == "approve-last" ||
+			skill.Name == "agents" || skill.Name == "agent" {
 			continue
 		}
 		if strings.HasPrefix(skill.Name, name) {
@@ -1670,6 +1757,12 @@ func (m *model) helpBox(width int) []string {
 	content = append(content,
 		m.theme.accent.Render("/approve-last")+"  "+
 			m.theme.dim.Render("override the last auto-review denial for this session, then ask benett to retry it"))
+	content = append(content,
+		m.theme.accent.Render("/agents")+"  "+
+			m.theme.dim.Render("background agents by state: peek, steer or close one without leaving the main session"))
+	content = append(content,
+		m.theme.accent.Render("/agent <name> <brief>")+"  "+
+			m.theme.dim.Render("start a subagent in the background on the brief"))
 
 	// The skills are part of what the user can do, so they belong in the
 	// help: a skill the user does not know about is a skill nobody uses.

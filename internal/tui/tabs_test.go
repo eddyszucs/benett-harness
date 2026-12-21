@@ -419,6 +419,58 @@ func TestStaleRequestOfABackgroundTabIsRefused(t *testing.T) {
 	}
 }
 
+// An approval from a background agent of a background tab waits on its tab
+// and is shown on activation, like the question of a running tab.
+func TestBackgroundAgentApprovalOnABackgroundTabWaitsForActivation(t *testing.T) {
+	m := newTabsModel(t)
+	two := addTestTab(m, "two", "two")
+	two.agentsFn = func() []AgentView {
+		return []AgentView{{ID: "agent-1", Agent: "editor", State: agentStateWorking}}
+	}
+
+	respond := make(chan approvalResponse, 1)
+	m.Update(tabRequestMsg{tab: two, msg: approvalRequestMsg{
+		call:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}},
+		respond: respond,
+	}})
+
+	if two.approval == nil {
+		t.Fatal("the agent request was not stored on its background tab")
+	}
+	if !two.needsInput {
+		t.Fatal("the request on a background tab did not set needsInput")
+	}
+	if m.approval != nil {
+		t.Fatal("the modal of a background tab opened on the active tab")
+	}
+	if strings.Contains(m.View(), "Approval required") {
+		t.Errorf("the background modal is visible on the active tab:\n%s", m.View())
+	}
+	if !strings.Contains(m.View(), symAttention) {
+		t.Errorf("the tab bar does not show the attention marker:\n%s", m.View())
+	}
+
+	m.Update(keyAltRight())
+	if two.needsInput {
+		t.Error("needsInput was not cleared when the modal was presented")
+	}
+	if m.approval == nil || !strings.Contains(m.View(), "Approval required") {
+		t.Fatalf("the modal is not shown on its tab:\n%s", m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m.approval != nil {
+		t.Fatal("the modal stayed open after the answer")
+	}
+	select {
+	case resp := <-respond:
+		if !resp.allow || resp.scope != permission.ScopeOnce {
+			t.Fatalf("answer = %+v, want allow once", resp)
+		}
+	default:
+		t.Fatal("the waiting agent did not receive an answer")
+	}
+}
+
 func TestBackgroundEventsLandInTheirConversation(t *testing.T) {
 	m := newTabsModel(t)
 	two := addTestTab(m, "two", "two")

@@ -38,6 +38,7 @@ benett-harness/
 ├── internal/
 │   ├── app/                    # composition root, startup/shutdown, wiring
 │   │   ├── app.go              # Build, Run, the session, the print mode
+│   │   ├── agents.go           # background agent wiring for the dashboard
 │   │   ├── worktree.go         # worktree manager, worktree hooks, the subagent isolator
 │   │   ├── sessions.go         # the `benett sessions` subcommand
 │   │   └── ...
@@ -51,6 +52,7 @@ benett-harness/
 │   │   ├── sessions.go         # the modal of the session picker (/sessions)
 │   │   ├── export.go           # the modal of the export dialog (/export)
 │   │   ├── memory.go           # the modal of the long-term memory (/memory)
+│   │   ├── agents.go           # the background agent dashboard (/agents, /agent)
 │   │   ├── todo.go             # the panel of the task list
 │   │   ├── keymap.go           # the one table of the keys of the session
 │   │   └── theme.go            # colors, symbols
@@ -73,7 +75,7 @@ benett-harness/
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
-│   │   ├── subagent.go         # subagent runner (in-process)
+│   │   ├── subagent.go         # subagent runner (in-process, foreground + background handles)
 │   │   └── hooks.go            # the hooks around the calls of the model
 │   ├── tools/
 │   │   ├── tool.go             # Tool interface, schema helpers
@@ -91,6 +93,7 @@ benett-harness/
 │   │   ├── todo.go             # the task list of the model
 │   │   ├── plan.go             # the plan and the way out of the plan mode
 │   │   ├── task.go             # spawn a subagent
+│   │   ├── agent.go            # agent_spawn / agent_steer / agent_wait / agent_close / agent_list
 │   │   └── memory.go           # memory_read / memory_write: the long-term notes
 │   ├── todo/                   # the task list, shared by the tool and the panel
 │   │   └── todo.go
@@ -433,6 +436,11 @@ the other way round.
 | `web_fetch` | Fetch a page and return its readable text |
 | `web_search` | Search the web: the search of the provider, or the search of the harness |
 | `task` | Spawn a subagent |
+| `agent_spawn` | Start a subagent in the background and return its handle |
+| `agent_steer` | Queue an instruction for a running background agent |
+| `agent_wait` | Wait for a background agent and return its result |
+| `agent_close` | Cancel a running background agent or discard a finished handle |
+| `agent_list` | List the background agents with their handles and states |
 | `todo` | Write the task list of the model |
 | `plan` | Present a plan and wait for the decision of the user |
 | `factory_step` | Record progress on a step of an active factory playbook |
@@ -771,7 +779,11 @@ because the call itself changes nothing and every tool the subagent calls
 is decided on its own, with the same policy and the same approval as a tool
 of the session. Approving the spawn would approve a write the user has not
 seen yet. A deny rule still refuses it, and plan mode still refuses it —
-plan mode is read-only, and a subagent may plan.
+plan mode is read-only, and a subagent may plan. The background agent tools
+are in the same class: `agent_spawn` starts a child whose own calls each go
+through the policy, and `agent_steer`, `agent_wait`, `agent_close` and
+`agent_list` only reach the agents of the session. An approval prompt of a
+background child goes to the same approver as the main thread.
 
 The `todo` tool and the `plan` tool are in the same class: they change the
 state of the session and nothing else. The plan asks the user in a modal of
@@ -1640,13 +1652,65 @@ the output arrives inside the `<mcp_output>` fence of the harness — see §5.
 - **Subagents** run in-process: own goroutine, own message list, own context
   window, own tool permission set. The parent receives a final result string.
   Subagents may not spawn further subagents (depth limit 1) — this keeps the
-  recursion bounded and the TUI comprehensible.
+  recursion bounded and the TUI comprehensible. The main session can also
+  spawn several of them in the background (`agent_spawn`), steer, wait on and
+  close them, and watch them in the `/agents` dashboard.
 - **Plugins** are directories with a `plugin.json`. Mounting a plugin mounts
   its skills, agents, hooks and MCP servers, all namespaced `plugin/<name>`.
   A plugin is mounted when the session starts and stays mounted for the
   session: there is no hot unmount, because a plugin that is switched off
   takes its hooks with it and the hooks of a running session cannot be
   pulled out from under a call.
+
+### Background agents, steering and the dashboard
+
+A background agent is the same child a `task` call runs, with a handle and
+its own lifetime. `SubagentRunner.SpawnBackground` validates the agent and
+brief, builds the child (rules, isolated environment, filtered tools, system
+prompt) before returning the handle — a spawn that cannot start is an error,
+not a handle that fails later — and then runs `child.Run` on its own
+goroutine. The child derives from the **session** context installed by
+`Loop.StartSession` (falling back to the call context, then a background
+context, for tests), so it outlives the turn that spawned it.
+`Loop.CloseAgents` cancels every handle and the session context, and
+`Session.Close` calls it before closing the tools and the transcript.
+
+Each handle carries its state, its last 50 activity lines (oldest dropped),
+its result or error, and the child loop. The state is derived: `done` or
+`failed` once terminal, `needs-input` while a counting approver wrapper has
+a pending `Approve`, `working` otherwise. The handle's sink wraps the child
+sink to record the same one-line activities the session sees, and the
+approver wrapper forwards to the session approver (an absent approver still
+refuses). On completion the child's usage is added to the session once,
+the handle is marked, its `done` channel closes and the `SubagentFinished` /
+`SubagentFailed` event reaches the session sink. Closing a running handle
+cancels its context; when the child returns it becomes `failed`, and closing
+it again discards it. `List` snapshots the handles in spawn order.
+
+**Steering.** `Loop.EnqueueSteer` appends to a bounded queue (32 messages,
+oldest dropped); blank text is ignored. The loop drains the queue at the top
+of every turn after the first, so a steer never precedes the first model
+call: a message that arrives before the child starts is part of the brief.
+Each drained message becomes a `user` message of the conversation and, when
+the loop has a recorder, a `user_message` event. A delegated child has no
+recorder, so recording is a no-op there.
+
+The five `tools/agent.go` tools sit behind a consumer-side
+`AgentController` interface implemented by `*agent.Loop`; the runner's
+fields are unchanged from the foreground path except for the handle table.
+`childToolsFrom` filters all five names out of the children's registries,
+preserving the depth limit. `--agent <name> --print <brief>` is
+`Loop.RunAgent`: it validates the agent before touching the conversation,
+appends and records the brief as a `user` message (with the turn bookkeeping
+of a prompt), then runs the foreground `Spawn` with the call context; nothing
+of the child's conversation enters the transcript.
+
+The dashboard (`tui/agents.go`) polls `Agents()` on a one-second `tea.Tick`
+while it is open; a tick that arrives after the modal closed schedules no
+next tick, so no ticker leaks. It groups by state in the order working,
+needs-input, done, failed, keeps the selection on the same handle across
+refreshes, and the peek view shows the last 15 activities, the result or
+error, and a steer line that calls `SteerAgent`.
 
 ### The decisions of the skills
 

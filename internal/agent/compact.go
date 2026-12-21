@@ -80,8 +80,10 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) er
 		return err
 	}
 
+	l.usageMu.Lock()
 	l.usage.InputTokens += usage.TotalInputTokens()
 	l.usage.OutputTokens += usage.OutputTokens
+	l.usageMu.Unlock()
 
 	text := fmt.Sprintf(compactionFraming, summary)
 	l.messages = append([]provider.Message{{

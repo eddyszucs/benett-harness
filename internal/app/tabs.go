@@ -140,6 +140,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 	o.closers = append(o.closers, closeFn)
 	o.mu.Unlock()
 
+	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, o.ctx)
 	return &tui.OpenedSession{
 		Loop:            sess.Loop,
 		SessionID:       sess.SessionID,
@@ -167,6 +168,10 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		RewindTo:        sess.RewindTo,
 		Diff:            sess.Diff,
 		ApproveLast:     sess.ApproveLast,
+		Agents:          agentsFn,
+		SteerAgent:      steerAgentFn,
+		CloseAgent:      closeAgentFn,
+		SpawnAgent:      spawnAgentFn,
 		Memory:          sess.MemoryState,
 		ToggleMemory:    sess.ToggleMemory,
 		WipeMemory:      sess.WipeMemory,

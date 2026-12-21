@@ -37,6 +37,12 @@ func (l *Loop) notice(text string) {
 //
 // A session without hooks runs no command.
 func (l *Loop) StartSession(ctx context.Context) {
+	// The background agents of the session derive from the context of the
+	// session, not from the turn that spawns them: a child that outlived
+	// a turn would go on working after the session is gone.
+	if l.runner != nil {
+		l.runner.SetSessionContext(ctx)
+	}
 	l.fire(ctx, hooks.EventSessionStart, provider.Content{}, "")
 }
 

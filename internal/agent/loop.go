@@ -320,9 +320,19 @@ type Loop struct {
 
 	messages []provider.Message
 
+	// usageMu guards the token accounting of the session. A background
+	// agent finishes on its own goroutine and adds its spend while the
+	// main loop may be adding its own, so the counters are shared.
+	usageMu        sync.Mutex
 	usage          provider.Usage
 	contextTokens  int
 	lastCompaction int
+
+	// steerMu guards the steer queue of the loop. A steer arrives from
+	// the parent or the user while the loop runs its turn, and the loop
+	// drains the queue between turns.
+	steerMu    sync.Mutex
+	steerQueue []string
 
 	// serverSearchAllowed is the answer of the user about the web search
 	// of the provider, and serverSearchDecided says that the question was
@@ -514,8 +524,10 @@ func (l *Loop) prepare(ctx context.Context) error {
 // The spend of a child is part of the spend of the session: the tokens left
 // the machine, even though the conversation of the child stays in the child.
 func (l *Loop) addUsage(u provider.Usage) {
+	l.usageMu.Lock()
 	l.usage.InputTokens += u.InputTokens
 	l.usage.OutputTokens += u.OutputTokens
+	l.usageMu.Unlock()
 }
 
 // SetApprover installs the approver that asks the user when the permission
@@ -549,6 +561,8 @@ func (l *Loop) Messages() []provider.Message {
 // It is the sum of the accounting of every call the session made, and it
 // is what the status bar shows as the spend of the session.
 func (l *Loop) Usage() provider.Usage {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
 	return l.usage
 }
 
@@ -557,6 +571,8 @@ func (l *Loop) Usage() provider.Usage {
 // The number comes from the provider: it is the input size of the last
 // call, which is the size of the context that produced it.
 func (l *Loop) ContextTokens() int {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
 	return l.contextTokens
 }
 
@@ -567,8 +583,10 @@ func (l *Loop) ContextTokens() int {
 // context, so the compaction trigger knows where the session stands.
 func (l *Loop) Restore(history History) {
 	l.messages = append(l.messages, history.Messages...)
+	l.usageMu.Lock()
 	l.usage = history.Usage
 	l.contextTokens = history.ContextTokens
+	l.usageMu.Unlock()
 }
 
 // Reset clears the conversation.
@@ -601,6 +619,52 @@ func (l *Loop) UserTurns() int {
 // recorder like every other event.
 func (l *Loop) AppendEvent(ev session.Event) error {
 	return l.record(ev)
+}
+
+// maxSteerQueue is how many steers a loop keeps pending before the oldest
+// is dropped. A child that never asks the model again must not accumulate
+// messages without bound.
+const maxSteerQueue = 32
+
+// EnqueueSteer queues an instruction for the next turn of the loop.
+//
+// The message is delivered as a user message before the next model call
+// that follows the current turn. Blank text is ignored; the queue is
+// bounded so a child that never comes back cannot grow it without end.
+func (l *Loop) EnqueueSteer(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	l.steerMu.Lock()
+	defer l.steerMu.Unlock()
+	if len(l.steerQueue) >= maxSteerQueue {
+		copy(l.steerQueue, l.steerQueue[1:])
+		l.steerQueue = l.steerQueue[:len(l.steerQueue)-1]
+	}
+	l.steerQueue = append(l.steerQueue, text)
+}
+
+// drainSteer moves the queued steers into the conversation as user
+// messages and records them when the loop has a recorder.
+func (l *Loop) drainSteer() error {
+	l.steerMu.Lock()
+	queue := l.steerQueue
+	l.steerQueue = nil
+	l.steerMu.Unlock()
+
+	for _, text := range queue {
+		l.messages = append(l.messages, provider.Message{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{{Type: provider.BlockText, Text: text}},
+		})
+		if err := l.record(session.Event{
+			Type:    session.EventUserMessage,
+			Message: &session.MessageInfo{Blocks: []string{text}},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run executes one user request, including every tool call it triggers, and
@@ -727,6 +791,16 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 	}()
 
 	for turn := 0; turn < l.maxTurns; turn++ {
+		// A steer that arrived while the previous turn ran reaches the
+		// model as a user message before the next call. The first call is
+		// not preceded by a steer: a message that arrives before the
+		// child started is part of the brief.
+		if turn > 0 {
+			if err := l.drainSteer(); err != nil {
+				return nil, err
+			}
+		}
+
 		// The tools of the session may not all be there yet: the MCP
 		// servers are started when the session first needs them, and
 		// their tools appear in the list below.
@@ -763,15 +837,18 @@ func (l *Loop) Run(ctx context.Context, prompt string) (*provider.Response, erro
 			return nil, fmt.Errorf("the provider returned no response")
 		}
 
+		l.usageMu.Lock()
 		l.usage.InputTokens += resp.Usage.TotalInputTokens()
 		l.usage.OutputTokens += resp.Usage.OutputTokens
+		if !resp.Usage.Unmeasured {
+			l.contextTokens = resp.Usage.TotalInputTokens()
+		}
+		l.usageMu.Unlock()
 		if resp.Usage.Unmeasured {
 			if !l.usageWarned {
 				l.usageWarned = true
 				l.notice("the provider did not report token usage; context measurement and compaction are unavailable for this session")
 			}
-		} else {
-			l.contextTokens = resp.Usage.TotalInputTokens()
 		}
 
 		content := normalizeContent(resp.Content)

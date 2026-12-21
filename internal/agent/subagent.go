@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/tools"
@@ -155,6 +158,16 @@ type SubagentRunner struct {
 	// "isolation: worktree". It may be nil, and then a subagent that asks
 	// for isolation fails to spawn with a message that says so.
 	isolator Isolator
+
+	// mu guards the handles of the background agents and the context they
+	// derive from. The handles live for the session: their children run
+	// while the parent keeps working.
+	mu            sync.Mutex
+	handles       map[string]*agentHandle
+	order         []string
+	seq           int
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
 }
 
 // Spawn runs a subagent and returns its final result.
@@ -260,12 +273,29 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 
 // runChild runs the loop of the subagent and returns its result.
 func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, error) {
+	child, finish, err := r.newChild(ctx, def, model, window,
+		&childSink{name: def.Name, sink: r.sink()}, r.approver())
+	if err != nil {
+		return "", provider.Usage{}, err
+	}
+	resp, runErr := child.Run(ctx, brief)
+	return r.completeChild(def, child, finish, resp, runErr)
+}
+
+// newChild builds the loop of a subagent and returns it with the cleanup
+// of its isolated environment, if any.
+//
+// The sink and the approver are the ones of the caller: a foreground
+// subagent reports through the child sink and asks the approver of the
+// session; a background agent reports through a sink bound to its handle
+// and asks through an approver that counts the pending questions.
+func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model string, window int, sink provider.EventSink, approver permission.Approver) (*Loop, func() (string, error), error) {
 	// The ordered permission rules of the definition are parsed here, at
 	// spawn: a malformed rule surfaces as an error of the task call
 	// instead of silently leaving the agent without its guardrails.
 	agentRules, err := permission.ParseOrderedRulesString(def.Permissions)
 	if err != nil {
-		return "", provider.Usage{}, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"the agent %q has malformed permission rules: %w", def.Name, err)
 	}
 
@@ -290,7 +320,7 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 
 	if def.Isolation == "worktree" {
 		if r.isolator == nil {
-			return "", provider.Usage{}, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"the agent %q asks for worktree isolation, which is not available in this session",
 				def.Name)
 		}
@@ -300,10 +330,10 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		}
 		iso, err := r.isolator.Create(ctx, def.Name, parentMode)
 		if err != nil {
-			return "", provider.Usage{}, fmt.Errorf("the agent %q could not get a worktree: %w", def.Name, err)
+			return nil, nil, fmt.Errorf("the agent %q could not get a worktree: %w", def.Name, err)
 		}
 		if iso == nil || iso.Permission == nil {
-			return "", provider.Usage{}, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"the agent %q could not get a worktree: the isolator returned an incomplete environment", def.Name)
 		}
 		if iso.Tools != nil {
@@ -322,8 +352,8 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		HiddenTools:         []string{taskToolName},
 		Permission:          childPermission,
 		AgentRules:          agentRules,
-		Approver:            r.approver(),
-		Sink:                &childSink{name: def.Name, sink: r.sink()},
+		Approver:            approver,
+		Sink:                sink,
 		SystemBlocks:        r.childBlocks(def),
 		MemoryBlock:         memoryBlock,
 		Model:               model,
@@ -349,7 +379,13 @@ func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model
 		Delegated: true,
 	})
 
-	resp, err := child.Run(ctx, brief)
+	return child, finish, nil
+}
+
+// completeChild finishes a subagent: it collects the usage, cleans up the
+// isolated environment and turns the response of the child into the result
+// the parent reads.
+func (r *SubagentRunner) completeChild(def subagent.Agent, child *Loop, finish func() (string, error), resp *provider.Response, err error) (string, provider.Usage, error) {
 	usage := child.Usage()
 
 	// The isolated checkout is finished once the child is done, on every
@@ -446,6 +482,20 @@ var childMemoryTools = map[string]bool{
 	"memory_read":  true,
 }
 
+// childAgentTools are the background agent tools a subagent never receives.
+//
+// The depth limit is one: a subagent does not spawn another subagent, and a
+// child that could spawn one in the background would walk around the limit
+// just as surely as one that called the task tool. The tools are not in the
+// registry of the child at all: a tool that is absent cannot be called.
+var childAgentTools = map[string]bool{
+	"agent_spawn": true,
+	"agent_steer": true,
+	"agent_wait":  true,
+	"agent_close": true,
+	"agent_list":  true,
+}
+
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
@@ -485,7 +535,7 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool)
 		if tool.Name() == taskToolName {
 			continue
 		}
-		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] {
+		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {
@@ -621,4 +671,557 @@ func activityOf(name string, args map[string]any) string {
 		}
 	}
 	return name
+}
+
+// The states of a background agent handle.
+const (
+	// agentStateWorking is a child that runs with no question pending.
+	agentStateWorking = "working"
+	// agentStateNeedsInput is a child waiting for the user to answer an
+	// approval prompt.
+	agentStateNeedsInput = "needs-input"
+	// agentStateDone is a child that returned its result.
+	agentStateDone = "done"
+	// agentStateFailed is a child that failed or was canceled.
+	agentStateFailed = "failed"
+)
+
+// maxAgentActivities is how many activity lines a handle keeps. The oldest
+// lines are dropped: the dashboard peeks at what the child is doing now,
+// and a list that grows without bound is a leak of the session.
+const maxAgentActivities = 50
+
+// HandleView is the snapshot of one background agent handle.
+type HandleView struct {
+	// ID is the handle the model and the user use to reach the agent.
+	ID string
+
+	// Agent is the name of the subagent definition.
+	Agent string
+
+	// Brief is the first line of the brief.
+	Brief string
+
+	// State is one of working, needs-input, done or failed.
+	State string
+
+	// StartedAt is when the agent was spawned.
+	StartedAt time.Time
+
+	// Activities are the last tool calls of the child, oldest first.
+	Activities []string
+
+	// Result is the final result of the child, set when it finished.
+	Result string
+
+	// Err is the failure of the child, set when it failed.
+	Err string
+}
+
+// agentHandle is one background agent of a session.
+type agentHandle struct {
+	id        string
+	agent     string
+	brief     string
+	startedAt time.Time
+
+	mu               sync.Mutex
+	state            string
+	result           string
+	err              error
+	activities       []string
+	waitingApprovals int
+	child            *Loop
+	cancel           context.CancelFunc
+	done             chan struct{}
+}
+
+// stateLocked returns the state of the handle. The caller holds h.mu.
+func (h *agentHandle) stateLocked() string {
+	if h.state != "" {
+		return h.state
+	}
+	if h.waitingApprovals > 0 {
+		return agentStateNeedsInput
+	}
+	return agentStateWorking
+}
+
+// addActivity records one line of activity, dropping the oldest line when
+// the cap is reached.
+func (h *agentHandle) addActivity(line string) {
+	if line == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.activities) >= maxAgentActivities {
+		copy(h.activities, h.activities[1:])
+		h.activities = h.activities[:len(h.activities)-1]
+	}
+	h.activities = append(h.activities, line)
+}
+
+// beginApproval records that the child is waiting for an answer.
+func (h *agentHandle) beginApproval() {
+	h.mu.Lock()
+	h.waitingApprovals++
+	h.mu.Unlock()
+}
+
+// endApproval records that the answer arrived.
+func (h *agentHandle) endApproval() {
+	h.mu.Lock()
+	if h.waitingApprovals > 0 {
+		h.waitingApprovals--
+	}
+	h.mu.Unlock()
+}
+
+// complete records the terminal state of the handle and releases the waiters.
+func (h *agentHandle) complete(result string, err error) {
+	h.mu.Lock()
+	if err != nil {
+		h.state = agentStateFailed
+		h.err = err
+	} else {
+		h.state = agentStateDone
+		h.result = result
+	}
+	close(h.done)
+	h.mu.Unlock()
+}
+
+// SetSessionContext installs the context the background agents of the
+// session derive from.
+//
+// A background agent outlives the turn that spawned it, so it cannot derive
+// from the tool call: it derives from the session, and CloseAll cancels the
+// whole family when the session ends.
+func (r *SubagentRunner) SetSessionContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base, cancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	if r.sessionCancel != nil {
+		r.sessionCancel()
+	}
+	r.sessionCtx = base
+	r.sessionCancel = cancel
+	r.mu.Unlock()
+}
+
+// baseContext is the context a background agent derives from.
+//
+// The session context wins; without one, the context of the call is the
+// fallback, and without that a background context. A test that builds a
+// runner without a session context can still spawn an agent.
+func (r *SubagentRunner) baseContext(ctx context.Context) context.Context {
+	r.mu.Lock()
+	base := r.sessionCtx
+	r.mu.Unlock()
+	if base != nil {
+		return base
+	}
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+// SpawnBackground starts a subagent in the background and returns the
+// handle that names it.
+//
+// The call validates the agent and builds the child before it returns, so
+// a spawn that cannot start is an error and not a handle that fails later.
+// The child then runs on its own goroutine: the parent keeps working, and
+// the result is collected with Wait. The spend of the child is added to the
+// spend of the session when it finishes, and its approval prompts go to the
+// approver of the session: the user answers them like the prompts of the
+// main thread.
+func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string) (string, error) {
+	def, ok := r.registry.Get(name)
+	if !ok {
+		return "", fmt.Errorf("unknown agent %q; the agents of this session are: %s",
+			name, strings.Join(r.registry.Names(), ", "))
+	}
+
+	if strings.TrimSpace(brief) == "" {
+		return "", fmt.Errorf("the agent %q was given no brief", name)
+	}
+
+	model, window, err := r.modelFor(def)
+	if err != nil {
+		return "", err
+	}
+
+	runCtx, cancel := context.WithCancel(r.baseContext(ctx))
+
+	h := &agentHandle{
+		agent:     def.Name,
+		brief:     brief,
+		startedAt: time.Now(),
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+
+	sink := &handleSink{
+		childSink: childSink{name: def.Name, sink: r.sink()},
+		handle:    h,
+	}
+	approver := &handleApprover{handle: h, inner: r.approver()}
+
+	child, finish, err := r.newChild(runCtx, def, model, window, sink, approver)
+	if err != nil {
+		cancel()
+		return "", err
+	}
+	h.mu.Lock()
+	h.child = child
+	h.mu.Unlock()
+
+	r.mu.Lock()
+	r.seq++
+	h.id = fmt.Sprintf("agent-%d", r.seq)
+	if r.handles == nil {
+		r.handles = map[string]*agentHandle{}
+	}
+	r.handles[h.id] = h
+	r.order = append(r.order, h.id)
+	r.mu.Unlock()
+
+	if parent := r.sink(); parent != nil {
+		parent.SubagentStarted(def.Name)
+	}
+
+	go func() {
+		resp, runErr := child.Run(runCtx, brief)
+		result, usage, finalErr := r.completeChild(def, child, finish, resp, runErr)
+		if r.usage != nil {
+			r.usage(usage)
+		}
+		h.complete(result, finalErr)
+		if parent := r.sink(); parent != nil {
+			if finalErr != nil {
+				parent.SubagentFailed(def.Name, finalErr)
+			} else {
+				parent.SubagentFinished(def.Name, usage)
+			}
+		}
+	}()
+
+	return h.id, nil
+}
+
+// lookupHandle returns the handle named by id.
+func (r *SubagentRunner) lookupHandle(handleID string) (*agentHandle, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h, ok := r.handles[handleID]
+	if !ok {
+		return nil, fmt.Errorf("unknown agent handle %q", handleID)
+	}
+	return h, nil
+}
+
+// Steer queues an instruction for a running background agent.
+//
+// The message reaches the child as a user message before its next model
+// call. An unknown or finished handle is an error: a steer to an agent that
+// is no longer listening would be silently lost.
+func (r *SubagentRunner) Steer(handleID, message string) error {
+	h, err := r.lookupHandle(handleID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("the steer message for %s is empty", handleID)
+	}
+
+	h.mu.Lock()
+	state := h.stateLocked()
+	child := h.child
+	h.mu.Unlock()
+
+	if state == agentStateDone || state == agentStateFailed {
+		return fmt.Errorf("the agent %s is already %s; it cannot be steered", handleID, state)
+	}
+	if child == nil {
+		return fmt.Errorf("the agent %s has no loop to steer", handleID)
+	}
+
+	child.EnqueueSteer(message)
+	h.addActivity("steer: " + firstLine(message))
+	return nil
+}
+
+// Wait blocks until a background agent finishes and returns its result.
+//
+// The wait ends early when ctx is canceled: the child keeps running, and
+// the caller learns that the wait was interrupted, not that the child
+// failed.
+func (r *SubagentRunner) Wait(ctx context.Context, handleID string) (string, error) {
+	h, err := r.lookupHandle(handleID)
+	if err != nil {
+		return "", err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	select {
+	case <-h.done:
+	case <-ctx.Done():
+		return "", fmt.Errorf("waiting for the agent %s: %w", handleID, ctx.Err())
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.err != nil {
+		return "", h.err
+	}
+	return h.result, nil
+}
+
+// Close stops a running background agent or discards a finished one.
+//
+// A running handle is canceled: its child sees the cancellation and the
+// handle becomes failed when the child returns. A finished handle is
+// removed from the list, so the dashboard forgets it.
+func (r *SubagentRunner) Close(handleID string) error {
+	r.mu.Lock()
+	h, ok := r.handles[handleID]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("unknown agent handle %q", handleID)
+	}
+	h.mu.Lock()
+	terminal := h.state == agentStateDone || h.state == agentStateFailed
+	h.mu.Unlock()
+	if !terminal {
+		h.cancel()
+		r.mu.Unlock()
+		return nil
+	}
+	delete(r.handles, handleID)
+	for i, id := range r.order {
+		if id == handleID {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			break
+		}
+	}
+	r.mu.Unlock()
+	h.cancel()
+	return nil
+}
+
+// List returns the background agents of the session, in spawn order.
+func (r *SubagentRunner) List() []HandleView {
+	r.mu.Lock()
+	handles := make([]*agentHandle, 0, len(r.order))
+	for _, id := range r.order {
+		if h, ok := r.handles[id]; ok {
+			handles = append(handles, h)
+		}
+	}
+	r.mu.Unlock()
+
+	views := make([]HandleView, 0, len(handles))
+	for _, h := range handles {
+		h.mu.Lock()
+		view := HandleView{
+			ID:         h.id,
+			Agent:      h.agent,
+			Brief:      firstLine(h.brief),
+			State:      h.stateLocked(),
+			StartedAt:  h.startedAt,
+			Result:     h.result,
+			Activities: append([]string(nil), h.activities...),
+		}
+		if h.err != nil {
+			view.Err = h.err.Error()
+			view.Result = ""
+		}
+		h.mu.Unlock()
+		views = append(views, view)
+	}
+	return views
+}
+
+// CloseAll cancels every background agent of the session and the session
+// context they derive from.
+//
+// The session calls it when it closes: an agent that outlived the session
+// would keep calling the provider and touching tools that are already
+// closed.
+func (r *SubagentRunner) CloseAll() {
+	r.mu.Lock()
+	cancel := r.sessionCancel
+	handles := make([]*agentHandle, 0, len(r.handles))
+	for _, h := range r.handles {
+		handles = append(handles, h)
+	}
+	r.mu.Unlock()
+
+	for _, h := range handles {
+		h.cancel()
+	}
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// firstLine returns the first non-empty line of a text, trimmed.
+func firstLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// handleSink reports what a background agent does to its handle as well as
+// to the sink of the session.
+type handleSink struct {
+	childSink
+	handle *agentHandle
+}
+
+// ToolCallCompleted implements provider.EventSink.
+func (s *handleSink) ToolCallCompleted(id, name string, args map[string]any) {
+	s.handle.addActivity(activityOf(name, args))
+	s.childSink.ToolCallCompleted(id, name, args)
+}
+
+// handleApprover routes the approval prompts of a background child to the
+// approver of the session and records that the child is waiting for an
+// answer.
+type handleApprover struct {
+	handle *agentHandle
+	inner  permission.Approver
+}
+
+// Approve implements permission.Approver.
+//
+// A session without an approver (a headless run) refuses the call, the same
+// way the loop refuses it when the approver is nil.
+func (a *handleApprover) Approve(ctx context.Context, call permission.ToolCall) (bool, permission.Scope, error) {
+	if a.inner == nil {
+		return false, permission.ScopeOnce, nil
+	}
+	a.handle.beginApproval()
+	defer a.handle.endApproval()
+	return a.inner.Approve(ctx, call)
+}
+
+// SpawnAgent starts a background subagent and returns its handle.
+func (l *Loop) SpawnAgent(ctx context.Context, name, brief string) (string, error) {
+	if l.runner == nil {
+		return "", fmt.Errorf("agents: no subagents are configured")
+	}
+	return l.runner.SpawnBackground(ctx, name, brief)
+}
+
+// SteerAgent queues an instruction for a running background agent.
+func (l *Loop) SteerAgent(handle, message string) error {
+	if l.runner == nil {
+		return fmt.Errorf("agents: no subagents are configured")
+	}
+	return l.runner.Steer(handle, message)
+}
+
+// WaitAgent waits for a background agent and returns its result.
+func (l *Loop) WaitAgent(ctx context.Context, handle string) (string, error) {
+	if l.runner == nil {
+		return "", fmt.Errorf("agents: no subagents are configured")
+	}
+	return l.runner.Wait(ctx, handle)
+}
+
+// CloseAgent cancels a running background agent or discards a finished one.
+func (l *Loop) CloseAgent(handle string) error {
+	if l.runner == nil {
+		return fmt.Errorf("agents: no subagents are configured")
+	}
+	return l.runner.Close(handle)
+}
+
+// AgentHandles returns the background agents of the session.
+func (l *Loop) AgentHandles() []HandleView {
+	if l.runner == nil {
+		return nil
+	}
+	return l.runner.List()
+}
+
+// AgentInfos returns the background agents as the agent_list tool and the
+// dashboard read them.
+func (l *Loop) AgentInfos() []tools.AgentInfo {
+	views := l.AgentHandles()
+	if len(views) == 0 {
+		return nil
+	}
+	infos := make([]tools.AgentInfo, 0, len(views))
+	for _, view := range views {
+		infos = append(infos, tools.AgentInfo{
+			ID:         view.ID,
+			Agent:      view.Agent,
+			Brief:      view.Brief,
+			State:      view.State,
+			Activities: append([]string(nil), view.Activities...),
+			Result:     view.Result,
+			Err:        view.Err,
+		})
+	}
+	return infos
+}
+
+// CloseAgents cancels every background agent of the session.
+func (l *Loop) CloseAgents() {
+	if l.runner != nil {
+		l.runner.CloseAll()
+	}
+}
+
+// RunAgent runs one subagent on the brief and returns its result.
+//
+// It is the seam of --agent: the brief becomes a user message of the
+// session and is recorded, the child runs with ctx, and the session stays
+// resumable with the request that was delegated in its conversation. The
+// agent is looked up before anything is recorded or the provider is called,
+// so an unknown name is a command line mistake and not a turn.
+func (l *Loop) RunAgent(ctx context.Context, name, brief string) (string, error) {
+	if l.runner == nil {
+		return "", fmt.Errorf("agent: no subagents are configured")
+	}
+	if _, ok := l.runner.registry.Get(name); !ok {
+		return "", fmt.Errorf("unknown agent %q; the agents of this session are: %s",
+			name, strings.Join(l.runner.registry.Names(), ", "))
+	}
+	if strings.TrimSpace(brief) == "" {
+		return "", fmt.Errorf("the agent %q was given no brief", name)
+	}
+
+	l.messages = append(l.messages, provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{{Type: provider.BlockText, Text: brief}},
+	})
+	if err := l.record(session.Event{
+		Type:    session.EventUserMessage,
+		Message: &session.MessageInfo{Blocks: []string{brief}},
+	}); err != nil {
+		return "", err
+	}
+
+	if !l.delegated {
+		l.userTurns++
+		if l.checkpointer != nil {
+			l.checkpointer.BeginTurn(l.userTurns)
+			defer l.checkpointer.EndTurn()
+		}
+	}
+
+	return l.runner.Spawn(ctx, name, brief)
 }

@@ -125,6 +125,7 @@ session/UI correctness.
 | **Permissions** | Four modes, a three-level allowlist, an approval modal, path confinement, and a git-write guard |
 | **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
 | **Subagents** | Markdown-defined agents, each with its own context window and tool set, run in-process by the `task` tool; `isolation: worktree` runs one in its own git checkout |
+| **Parallel agents** | `agent_spawn`, `agent_steer`, `agent_wait`, `agent_close` and `agent_list` run several subagents at once; `/agents` groups them by state (working, needs input, done, failed) to peek, steer and close; `/agent <name> <brief>` and `--agent <name> --print <brief>` dispatch one from the prompt or the command line |
 | **Worktrees** | `--worktree` runs a session in a fresh git worktree on a branch of its own, with fenced edits, include-copied untracked files, create/remove hooks and automatic cleanup (git-only) |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
 | **Hooks** | Shell commands around `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `Stop` |
@@ -194,6 +195,7 @@ benett "add a test"         # one-shot, non-interactive
 benett --print "add a test" # the same, spelled out
 benett --print "add a test" --quiet # the answer only, no tool results
 benett --print "add a test" --format json # the run as one JSON event per line
+benett --print "review the auth changes" --agent reviewer # delegate the task to one subagent; the task is its brief
 benett --model minimax/MiniMax-M3.1-Flash
 benett --profile careful-review # layer ~/.benett/profiles/careful-review.json over the user config
 benett -p careful-review      # the short spelling of --profile
@@ -652,6 +654,67 @@ subagent shares the working tree of its parent. The child's edits in a
 worktree are **not** rewind-snapshotted: the checkpointer of the session is
 confined to the working directory of the parent, and the worktree lives
 outside it. Use the kept branch and the git diff to review or merge the work.
+
+### Parallel agents and the dashboard
+
+A subagent can run in the background while the main thread keeps working.
+Several can run at once, and each is a thread the model (or you) can steer,
+wait on or close, not a fire-and-forget call.
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `agent_spawn` | `agent`, `brief` | Start a subagent in the background and return its handle at once (`spawned agent-1 (reviewer)`) |
+| `agent_steer` | `handle`, `message` | Queue an instruction; it reaches the child as a user message before its next model call |
+| `agent_wait` | `handle` | Block until the agent finishes and return its result (the same text `task` returns) |
+| `agent_close` | `handle` | Cancel a running agent, or discard a finished handle and its result |
+| `agent_list` | — | One line per agent: handle, agent, state and the first line of the brief |
+
+The `task` tool is unchanged and still runs one subagent to completion.
+**The depth limit is still one:** a subagent never receives the background
+agent tools (nor the real `task` tool), so a child cannot spawn another child
+in the background. The background tools are always registered on the main
+session, even without any subagent definitions: `agent_list` reports an empty
+list and `agent_spawn` refuses an unknown name with the names that exist.
+
+**The dashboard.** Type `/agents` to open the agent view of the active tab.
+Agents are grouped in order — **Working**, **Needs input**, **Done**,
+**Failed** — and empty groups are omitted. `up`/`down` (and `pgup`/`pgdn`)
+move across the agent rows; group headers are not selectable. `enter` opens a
+peek view of the selected agent: its last 15 activity lines, its result when
+done or its error when failed, and a steer line at the bottom where printable
+keys and backspace edit the message and `enter` sends it (the status line
+says `steer sent` or names the failure; the peek stays open). `x` closes the
+selected agent — cancel if it is still running, discard if it is finished; in
+the peek view `x` closes the agent while the steer line is empty and is a
+letter of the message once you have started typing. `esc` walks back from
+the peek to the list and from the list to the session. The dashboard is
+allowed while a request is running and refreshes itself every second while
+it is open; the tick stops when the modal closes. A child waiting on an
+approval prompt shows as **needs-input** until you answer it, and the
+approval itself goes through the same modal as any other prompt.
+
+**From the prompt.** `/agent <name> <brief>` spawns a background agent without
+a turn of the main model and notes `spawned <handle> (<agent>) — /agents to
+watch`; a missing name or brief shows the usage, and a request in flight
+refuses the spawn with a note like the other session-changing commands.
+
+**From the command line.** `benett --print "<brief>" --agent <name>` runs
+that subagent on the task as its brief and prints its result like a print
+answer (text or `--format json`, where the usual `subagent_*` events are
+emitted before the final `text`). `--agent` requires `--print` (exit 2
+without it), and an unknown agent fails before any model call with the list
+of agents of the session (exit 1). The delegation is one-shot: the brief is
+recorded as a user message of the session, so `--resume` continues a session
+whose transcript shows what was delegated, but nothing of the child's own
+conversation enters that transcript.
+
+**Watch the spend and the prompts.** Parallel agents multiply both: every
+child is a full conversation with its own context window, and its tokens are
+added to the spend of the session once it finishes. Each child's own tool
+calls are decided on its own and prompt the user exactly like the main
+thread, so N children can raise several approval requests at once; the
+dashboard's **Needs input** group is how you see which one is waiting.
+Background agents are canceled when the session closes.
 
 ### Permission rules
 

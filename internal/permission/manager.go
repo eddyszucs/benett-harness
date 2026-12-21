@@ -44,6 +44,12 @@ var editTools = map[string]bool{
 // and the same approval as a tool of the session. Approving the spawn
 // would approve a write the user has not seen yet.
 //
+// The background agent tools are in that class too: the call of
+// agent_spawn starts a subagent and changes nothing on the machine, and
+// every tool the child calls is decided on its own with the same policy
+// and the same approval as a tool of the session. agent_steer, agent_wait,
+// agent_close and agent_list only reach the agents of the session.
+//
 // The task list and the plan are the same shape: they change the state of
 // the session and nothing else. The plan asks the user in a modal of its
 // own, so a second question about the same plan would be noise.
@@ -53,6 +59,11 @@ var editTools = map[string]bool{
 // has in its system prompt. None of them does anything on the machine.
 var selfApprovedTools = map[string]bool{
 	"task":          true,
+	"agent_spawn":   true,
+	"agent_steer":   true,
+	"agent_wait":    true,
+	"agent_close":   true,
+	"agent_list":    true,
 	"todo":          true,
 	"plan":          true,
 	"factory_step":  true,

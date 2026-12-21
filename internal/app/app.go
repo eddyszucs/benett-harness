@@ -75,6 +75,11 @@ type Options struct {
 	// stdout. Empty means the interactive session.
 	Print string
 
+	// Agent names the subagent --agent runs on the print task: the task
+	// is the brief of that agent, and its result is printed like the
+	// answer of the model. Empty runs the main model as usual.
+	Agent string
+
 	// Format selects the output format of a headless run: formatText
 	// ("text", the default when empty) writes the answer of the model,
 	// and formatJSON ("json") writes one JSON event per line. Any other
@@ -159,6 +164,9 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 	default:
 		return fmt.Errorf("unknown output format %q (want %s or %s)",
 			opts.Format, formatText, formatJSON)
+	}
+	if opts.Agent != "" && opts.Print == "" {
+		return fmt.Errorf("--agent requires a print task")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -478,10 +486,11 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 
 	if opts.Print != "" {
 		if format == formatJSON {
-			return "", runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+			return "", runPrintJSON(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 		}
-		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Quiet)
+		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 	}
+	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, ctx)
 	return "", tui.Run(ctx, tui.Options{
 		Loop:             sess.Loop,
 		Model:            sess.Model,
@@ -512,6 +521,10 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		RewindTo:         sess.RewindTo,
 		Diff:             sess.Diff,
 		ApproveLast:      sess.ApproveLast,
+		Agents:           agentsFn,
+		SteerAgent:       steerAgentFn,
+		CloseAgent:       closeAgentFn,
+		SpawnAgent:       spawnAgentFn,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
@@ -901,6 +914,12 @@ func (s *Session) WorktreeReport() string {
 // session_end event.
 func (s *Session) Close(reason string) error {
 	var errs []error
+	if s.Loop != nil {
+		// A background agent outlives the turn that spawned it, so the
+		// session ends it: a child still running would call the provider
+		// and touch tools that are about to close.
+		s.Loop.CloseAgents()
+	}
 	if s.Shell != nil {
 		errs = append(errs, s.Shell.Close())
 	}
@@ -1362,6 +1381,22 @@ func Build(opts Options) (result *Session, err error) {
 		}
 	}
 
+	// The background agent tools are always registered on the main
+	// session: agent_list reports an empty list, and agent_spawn with an
+	// unknown name refuses with the agents of the session. A child never
+	// receives them: the depth limit is one.
+	for _, tool := range []tools.Tool{
+		tools.NewAgentSpawn(loop),
+		tools.NewAgentSteer(loop),
+		tools.NewAgentWait(loop),
+		tools.NewAgentClose(loop),
+		tools.NewAgentList(loop),
+	} {
+		if err := registry.Register(tool); err != nil {
+			return nil, fmt.Errorf("register the %s tool: %w", tool.Name(), err)
+		}
+	}
+
 	if transcript != nil {
 		// The user prompts of the live conversation number the turns of
 		// the session: a resumed session continues the numbering it had,
@@ -1784,7 +1819,10 @@ func canonicalPaths(paths []string) []string {
 }
 
 // runPrint runs one task non-interactively and writes the answer to stdout.
-func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet ...bool) error {
+//
+// When agent is not empty the task is the brief of that subagent: the main
+// model is not called and the result of the subagent is the answer.
+func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet ...bool) error {
 	quietOutput := len(quiet) > 0 && quiet[0]
 	sink := &printSink{out: stdout, notes: stderr, quiet: quietOutput}
 	sess.Loop.SetSink(sink)
@@ -1793,6 +1831,19 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 	// the model, and a script that reads it should not have to strip a
 	// header off it.
 	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
+
+	if agent != "" {
+		result, err := sess.Loop.RunAgent(ctx, agent, task)
+		if err != nil {
+			return err
+		}
+		// The text of a child is not streamed to the session sink, so the
+		// result is printed here when the subagent returned one.
+		if !sink.wrote && result != "" {
+			fmt.Fprintln(stdout, result)
+		}
+		return nil
+	}
 
 	resp, err := sess.Loop.Run(ctx, task)
 	if err != nil {
@@ -1814,12 +1865,29 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 // carries only the event stream. A run that fails ends its stream with an
 // error event and still returns the error; a run that succeeds ends it
 // with run_finished, and nothing follows either terminator.
-func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task string, quiet bool) error {
+//
+// When agent is not empty the task is the brief of that subagent and the
+// stream carries its life as the subagent events, followed by the text of
+// its result.
+func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet bool) error {
 	sink := newJSONSink(stdout, sess.SessionID, quiet)
 	sess.Loop.SetSink(sink)
 	sink.Session()
 
 	fmt.Fprintf(stderr, "session %s\n", sess.SessionID)
+
+	if agent != "" {
+		result, err := sess.Loop.RunAgent(ctx, agent, task)
+		if err != nil {
+			sink.Failure(err)
+			return err
+		}
+		if result != "" {
+			sink.TextDelta(result)
+		}
+		sink.RunFinished()
+		return nil
+	}
 
 	resp, err := sess.Loop.Run(ctx, task)
 	if err != nil {

@@ -456,7 +456,7 @@ func TestRunPrintJSONWritesTheStream(t *testing.T) {
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false); err != nil {
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", "", false); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
 
@@ -492,7 +492,7 @@ func TestRunPrintJSONEmitsTheFinalAnswerOfAProviderThatStreamsNothing(t *testing
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false); err != nil {
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", "", false); err != nil {
 		t.Fatalf("the run failed: %v", err)
 	}
 
@@ -521,7 +521,7 @@ func TestRunPrintJSONEndsAFailedRunWithAnError(t *testing.T) {
 	var out, errOut bytes.Buffer
 	sess := stubSession(t, prov, "20260101-120000-abc")
 
-	err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", false)
+	err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", "", false)
 	if err == nil {
 		t.Fatal("the run returned no error")
 	}

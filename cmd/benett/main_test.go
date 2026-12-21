@@ -506,6 +506,16 @@ func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
 			args:    []string{"--format", "json"},
 			wantErr: "--format json requires --print",
 		},
+		{
+			name:    "the agent flag without a print task",
+			args:    []string{"--agent", "reviewer"},
+			wantErr: "--agent requires --print",
+		},
+		{
+			name:    "the agent flag with a positional brief but no print",
+			args:    []string{"--agent", "reviewer", "review the code"},
+			wantErr: "--agent requires --print",
+		},
 	}
 
 	for _, tt := range tests {
@@ -521,6 +531,65 @@ func TestTheCommandRefusesWhatItCannotRun(t *testing.T) {
 				t.Errorf("the standard error = %q, want it to contain %q", stderr, tt.wantErr)
 			}
 		})
+	}
+}
+
+// TestTheAgentFlagFailsForAnUnknownAgentBeforeAnyModelCall checks the
+// --agent flag: an agent that does not exist is refused before the model is
+// called, and the refusal names the agents of the session.
+//
+// The provider of the session points at a closed local port: a model call
+// would fail with a connection error, so the refusal has to come first.
+func TestTheAgentFlagFailsForAnUnknownAgentBeforeAnyModelCall(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BENNETT_PROFILE", "")
+	t.Setenv("BENNETT_MODEL", "")
+	t.Setenv("BENNETT_PERMISSION_MODE", "")
+	t.Setenv("MINIMAX_API_KEY", "")
+
+	if err := os.MkdirAll(filepath.Join(home, ".benett"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := `{
+	  "model": "local/qwen",
+	  "providers": {
+	    "local": {
+	      "api_type": "openai",
+	      "base_url": "http://127.0.0.1:1/v1",
+	      "auth": "none",
+	      "models": {"qwen": {"context_window": 32768}}
+	    }
+	  }
+	}`
+	if err := os.WriteFile(filepath.Join(home, ".benett", "config.json"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	agentDir := filepath.Join(work, ".benett", "agents")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "reviewer.md"),
+		[]byte("---\nname: reviewer\ndescription: Reviews code\n---\n\nYou review code.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runMainOutput(t,
+		"--workdir", work, "--trust-project", "--agent", "ghost", "--print", "review the code")
+	if code != 1 {
+		t.Fatalf("the exit code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, `unknown agent "ghost"`) {
+		t.Errorf("the standard error = %q, want it to refuse the unknown agent", stderr)
+	}
+	if !strings.Contains(stderr, "reviewer") {
+		t.Errorf("the standard error = %q, want it to list the agents of the session", stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want nothing: the agent did not run", stdout)
 	}
 }
 

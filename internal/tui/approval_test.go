@@ -197,6 +197,161 @@ func TestAStaleApprovalRequestIsRefused(t *testing.T) {
 	}
 }
 
+// A background agent of an idle tab is live work: its approval reaches the
+// modal and the answer goes back to the waiting child.
+func TestBackgroundAgentApprovalShowsOnAnIdleTab(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		key   string
+		allow bool
+	}{
+		{name: "allow", key: "y", allow: true},
+		{name: "deny", key: "n", allow: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.agentsFn = func() []AgentView {
+				return []AgentView{
+					{ID: "agent-1", Agent: "editor", State: agentStateWorking},
+				}
+			}
+
+			respond := make(chan approvalResponse, 1)
+			m.Update(approvalRequestMsg{
+				call:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}},
+				respond: respond,
+			})
+
+			if m.approval == nil {
+				t.Fatal("the approval modal did not open for a background agent")
+			}
+			if !strings.Contains(m.View(), "Approval required") {
+				t.Errorf("the screen does not show the approval modal:\n%s", m.View())
+			}
+			select {
+			case resp := <-respond:
+				t.Fatalf("the waiting agent was answered before the user decided: %+v", resp)
+			default:
+			}
+
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tt.key)})
+			if m.approval != nil {
+				t.Fatal("the modal stayed open after the answer")
+			}
+			select {
+			case resp := <-respond:
+				if resp.allow != tt.allow {
+					t.Errorf("allow = %v, want %v", resp.allow, tt.allow)
+				}
+				if resp.scope != permission.ScopeOnce {
+					t.Errorf("scope = %v, want once", resp.scope)
+				}
+			default:
+				t.Fatal("the waiting agent did not receive an answer")
+			}
+		})
+	}
+}
+
+// Liveness for a request of an idle tab follows the background agents: a
+// working or waiting one keeps the question alive, a finished one does not.
+func TestApprovalLivenessFollowsTheBackgroundAgents(t *testing.T) {
+	cases := []struct {
+		name   string
+		agents func() []AgentView
+		want   bool
+	}{
+		{name: "no agent function", agents: nil, want: false},
+		{name: "no agents", agents: func() []AgentView { return nil }, want: false},
+		{name: "a working agent", agents: func() []AgentView {
+			return []AgentView{{ID: "agent-1", Agent: "editor", State: agentStateWorking}}
+		}, want: true},
+		{name: "an agent waiting for input", agents: func() []AgentView {
+			return []AgentView{{ID: "agent-1", Agent: "editor", State: agentStateNeedsInput}}
+		}, want: true},
+		{name: "a done agent", agents: func() []AgentView {
+			return []AgentView{{ID: "agent-1", Agent: "editor", State: agentStateDone, Result: "ok"}}
+		}, want: false},
+		{name: "a failed agent", agents: func() []AgentView {
+			return []AgentView{{ID: "agent-1", Agent: "editor", State: agentStateFailed, Err: "boom"}}
+		}, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.agentsFn = tc.agents
+
+			respond := make(chan approvalResponse, 1)
+			m.Update(approvalRequestMsg{
+				call:    permission.ToolCall{Name: "write_file"},
+				respond: respond,
+			})
+
+			if tc.want {
+				if m.approval == nil {
+					t.Fatal("the modal did not open although the tab has live background work")
+				}
+				return
+			}
+			if m.approval != nil {
+				t.Fatal("the modal opened for a question with no live work")
+			}
+			select {
+			case resp := <-respond:
+				if resp.allow {
+					t.Fatal("the stale question was allowed")
+				}
+			default:
+				t.Fatal("the stale question was not answered")
+			}
+		})
+	}
+}
+
+// The approval modal keeps the keyboard over the agent dashboard when both
+// would be on screen: the question is answered first.
+func TestApprovalWinsOverTheAgentDashboard(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.agentsFn = func() []AgentView {
+		return []AgentView{{ID: "agent-1", Agent: "editor", Brief: "write a.go", State: agentStateWorking}}
+	}
+	sendPrompt(t, m, "/agents")
+	if m.agents == nil {
+		t.Fatal("the agent dashboard did not open")
+	}
+
+	respond := make(chan approvalResponse, 1)
+	m.Update(approvalRequestMsg{
+		call:    permission.ToolCall{Name: "write_file", Args: map[string]any{"path": "a.go"}},
+		respond: respond,
+	})
+	if m.approval == nil {
+		t.Fatal("the approval modal did not open over the dashboard")
+	}
+	if view := m.View(); !strings.Contains(view, "Approval required") {
+		t.Errorf("the screen does not show the approval modal:\n%s", view)
+	}
+
+	// Escape answers the approval (deny) instead of closing the dashboard.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.approval != nil {
+		t.Fatal("escape did not answer the approval")
+	}
+	if m.agents == nil {
+		t.Error("escape closed the dashboard instead of answering the approval")
+	}
+	select {
+	case resp := <-respond:
+		if resp.allow {
+			t.Fatal("escape allowed the call")
+		}
+	default:
+		t.Fatal("the waiting agent did not receive an answer")
+	}
+}
+
 // The approver carries the answer of the modal back to the run: the run
 // is on its own goroutine and knows nothing about the keyboard.
 func TestTheApproverCarriesTheAnswerToTheRun(t *testing.T) {

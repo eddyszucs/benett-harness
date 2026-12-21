@@ -59,6 +59,12 @@ type tab struct {
 	// /permissions. It is read-only, so /permissions is allowed while
 	// the tab runs.
 	permissionsFn func() PermissionsInfo
+	// agentsFn reads the background agents of the tab for /agents, and
+	// steerAgentFn, closeAgentFn and spawnAgentFn reach them.
+	agentsFn     func() []AgentView
+	steerAgentFn func(handle, message string) error
+	closeAgentFn func(handle string) error
+	spawnAgentFn func(agent, brief string) (string, error)
 
 	loop  *agent.Loop
 	conv  *conversation
@@ -145,6 +151,10 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		toggleMemoryFn: opts.ToggleMemory,
 		wipeMemoryFn:   opts.WipeMemory,
 		permissionsFn:  opts.PermissionsInfo,
+		agentsFn:       opts.Agents,
+		steerAgentFn:   opts.SteerAgent,
+		closeAgentFn:   opts.CloseAgent,
+		spawnAgentFn:   opts.SpawnAgent,
 		usage:          opts.Usage,
 		model:          opts.Model,
 		workDir:        opts.WorkDir,
@@ -197,6 +207,10 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		toggleMemoryFn: opened.ToggleMemory,
 		wipeMemoryFn:   opened.WipeMemory,
 		permissionsFn:  opened.PermissionsInfo,
+		agentsFn:       opened.Agents,
+		steerAgentFn:   opened.SteerAgent,
+		closeAgentFn:   opened.CloseAgent,
+		spawnAgentFn:   opened.SpawnAgent,
 		usage:          opened.Usage,
 		model:          opened.Model,
 		workDir:        opened.WorkDir,
