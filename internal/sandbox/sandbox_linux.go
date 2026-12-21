@@ -64,7 +64,7 @@ func probeABI(level Level, network bool, abi int) error {
 	}
 	if abi < 3 {
 		return fmt.Errorf(
-			"Landlock ABI %d cannot fence truncate(2) writes (they need ABI 3, Linux 6.2+); pass --sandbox full to run without a sandbox", abi)
+			"landlock ABI %d cannot fence truncate(2) writes (they need ABI 3, Linux 6.2+); pass --sandbox full to run without a sandbox", abi)
 	}
 	if !network && abi < 4 {
 		return fmt.Errorf(
