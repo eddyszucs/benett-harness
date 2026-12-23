@@ -3,27 +3,99 @@ package agent
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
 func TestBoundToolResultCapsAndAnnounces(t *testing.T) {
-	got := boundToolResult(strings.Repeat("a", 100), 20)
-	if !strings.Contains(got, "truncated 80 bytes") {
-		t.Fatalf("the result does not announce its cut: %q", got)
+	cases := []struct {
+		name       string
+		output     string
+		limit      int
+		wantKept   string
+		wantMarker string
+	}{
+		{
+			name:       "keeps the head and the tail",
+			output:     strings.Repeat("H", 13) + strings.Repeat("M", 80) + strings.Repeat("T", 7),
+			limit:      20,
+			wantKept:   strings.Repeat("H", 13) + "\n… [truncated 80 bytes, middle omitted]\n" + strings.Repeat("T", 7),
+			wantMarker: "truncated 80 bytes, middle omitted",
+		},
+		{
+			name:       "a limit of one keeps the tail",
+			output:     "abc",
+			limit:      1,
+			wantKept:   "\n… [truncated 2 bytes, middle omitted]\nc",
+			wantMarker: "truncated 2 bytes, middle omitted",
+		},
 	}
-	if len(got) > 20+len("\n… [truncated 80 bytes]") {
-		t.Fatalf("the result is too large: %d bytes", len(got))
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := boundToolResult(tc.output, tc.limit)
+			if got != tc.wantKept {
+				t.Fatalf("boundToolResult = %q, want %q", got, tc.wantKept)
+			}
+			if !strings.Contains(got, tc.wantMarker) {
+				t.Errorf("the result does not announce its cut: %q", got)
+			}
+		})
 	}
 }
 
 func TestBoundToolResultDoesNotSplitUTF8(t *testing.T) {
-	got := boundToolResult(strings.Repeat("é", 20), 5)
-	if !strings.Contains(got, "truncated") {
-		t.Fatalf("the result was not cut: %q", got)
+	// At limit 8 the head cuts at byte 5 and the tail starts at byte 37 of a
+	// 40-byte run of two-byte runes: both cuts fall inside a rune.
+	got := boundToolResult(strings.Repeat("é", 20), 8)
+	if !strings.Contains(got, "truncated 34 bytes, middle omitted") {
+		t.Fatalf("the result was not cut as expected: %q", got)
+	}
+	if !utf8.ValidString(got) {
+		t.Errorf("the cut left invalid UTF-8: %q", got)
 	}
 	if strings.ContainsRune(got, '\uFFFD') {
 		t.Errorf("the cut split a rune: %q", got)
+	}
+	if !strings.HasPrefix(got, "éé") {
+		t.Errorf("the head is %q, want two whole runes", got[:8])
+	}
+	if !strings.HasSuffix(got, "é") {
+		t.Errorf("the tail does not end with one whole rune: %q", got)
+	}
+}
+
+func TestBoundToolResultInvalidUTF8InMiddleDoesNotGutSegments(t *testing.T) {
+	// The head cut is 200 bytes and the tail cut is 100 bytes at limit 300.
+	// Both segments carry invalid bytes in the middle of valid text: one
+	// sanitization pass drops only the invalid bytes, keeping the valid text
+	// on both sides instead of stripping back to the nearest clean edge.
+	headRaw := strings.Repeat("H", 10) + "\xff\xfe" + strings.Repeat("K", 188)
+	tailRaw := strings.Repeat("T", 45) + strings.Repeat("U", 45) + "\xff" + "TAIL-END!"
+	output := headRaw + strings.Repeat("M", 64*1024) + tailRaw
+	if len(headRaw) != 200 || len(tailRaw) != 100 {
+		t.Fatalf("test segments are %d/%d bytes, want 200/100", len(headRaw), len(tailRaw))
+	}
+
+	got := boundToolResult(output, 300)
+
+	if !utf8.ValidString(got) {
+		t.Errorf("the result is not valid UTF-8")
+	}
+	if strings.ContainsRune(got, '\uFFFD') {
+		t.Errorf("the result carries a replacement rune")
+	}
+	if !strings.Contains(got, "truncated") {
+		t.Errorf("the result was not cut: %q", got)
+	}
+	wantHead := strings.Repeat("H", 10) + strings.Repeat("K", 188)
+	if !strings.HasPrefix(got, wantHead) {
+		t.Errorf("the head lost valid text around the invalid bytes: %q", got[:min(len(got), 40)])
+	}
+	wantTail := strings.Repeat("T", 45) + strings.Repeat("U", 45) + "TAIL-END!"
+	if !strings.HasSuffix(got, wantTail) {
+		t.Errorf("the tail lost valid text around the invalid bytes: %q", got[max(0, len(got)-40):])
 	}
 }
 

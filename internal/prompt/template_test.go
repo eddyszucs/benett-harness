@@ -20,6 +20,11 @@ func TestThePromptCarriesTheRuleOfTheMcpServersOnlyWithServers(t *testing.T) {
 		if !strings.Contains(built.Text(), "<mcp>") {
 			t.Errorf("the prompt has no rule about the MCP servers:\n%s", built.Text())
 		}
+		for _, want := range []string{"search_tools", "always_load"} {
+			if !strings.Contains(built.Text(), want) {
+				t.Errorf("the prompt does not mention %q for the MCP servers:\n%s", want, built.Text())
+			}
+		}
 	})
 
 	t.Run("without servers", func(t *testing.T) {

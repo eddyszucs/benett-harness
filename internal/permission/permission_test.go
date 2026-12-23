@@ -7,6 +7,69 @@ import (
 	"testing"
 )
 
+func TestSearchToolsIsSelfApprovedWithoutApprovingLoadedTools(t *testing.T) {
+	work := t.TempDir()
+
+	cases := []struct {
+		name  string
+		mode  Mode
+		tool  string
+		args  map[string]any
+		lists []Allowlist
+		want  Decision
+	}{
+		{
+			name: "default mode self-approves search_tools",
+			mode: ModeDefault,
+			tool: "search_tools",
+			args: map[string]any{"query": "srv/tool"},
+			want: Allow,
+		},
+		{
+			name: "plan mode allows search_tools",
+			mode: ModePlan,
+			tool: "search_tools",
+			args: map[string]any{"query": "srv/tool"},
+			want: Allow,
+		},
+		{
+			name: "plan mode denies a loaded MCP tool",
+			mode: ModePlan,
+			tool: "srv/tool",
+			args: map[string]any{},
+			want: Deny,
+		},
+		{
+			name: "default mode asks for a loaded MCP tool",
+			mode: ModeDefault,
+			tool: "srv/tool",
+			args: map[string]any{},
+			want: Prompt,
+		},
+		{
+			name:  "a deny rule of search_tools wins",
+			mode:  ModeDefault,
+			tool:  "search_tools",
+			args:  map[string]any{"query": "srv/tool"},
+			lists: []Allowlist{{Deny: []Rule{{Tool: "search_tools"}}}},
+			want:  Deny,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{Mode: tc.mode, WorkDir: work, Lists: tc.lists})
+			got, err := p.Decide(context.Background(), ToolCall{Name: tc.tool, Args: tc.args})
+			if err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestModeDefaults(t *testing.T) {
 	work := t.TempDir()
 

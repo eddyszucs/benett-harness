@@ -231,6 +231,11 @@ func (t *ShellOutput) Description() string {
 		"whether it is still running and how it ended."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: the
+// job table of the shell is guarded by its mutex and every job guards its
+// own output buffer.
+func (t *ShellOutput) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema implements tools.Tool.
 func (t *ShellOutput) Schema() map[string]any {
 	return map[string]any{

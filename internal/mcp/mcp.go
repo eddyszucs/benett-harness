@@ -59,6 +59,10 @@ const (
 	methodInitialized = "notifications/initialized"
 	methodToolsList   = "tools/list"
 	methodToolsCall   = "tools/call"
+
+	// methodToolsListChanged is the notification a server sends when the
+	// set of its tools changed.
+	methodToolsListChanged = "notifications/tools/list_changed"
 )
 
 // The JSON-RPC error codes this build reasons about.
@@ -156,6 +160,16 @@ type clientInfo struct {
 // implementation is the name and the version of this harness.
 var implementation = clientInfo{Name: "benett", Version: "0.1.0"}
 
+// ToolAnnotations are the hints a server gives about a tool.
+//
+// A hint is not a permission: the read-only hint only says that a tool may
+// be scheduled beside another call, and it never bypasses the approval of
+// the user.
+type ToolAnnotations struct {
+	// ReadOnlyHint reports whether the tool only reads.
+	ReadOnlyHint bool `json:"readOnlyHint,omitempty"`
+}
+
 // Tool is one tool of a server.
 type Tool struct {
 	// Name is the name of the tool inside its server.
@@ -173,6 +187,9 @@ type Tool struct {
 
 	// OutputSchema is the JSON Schema of the result. It is optional.
 	OutputSchema map[string]any `json:"outputSchema,omitempty"`
+
+	// Annotations are the optional hints of the server about the tool.
+	Annotations ToolAnnotations `json:"annotations,omitempty"`
 }
 
 // contentBlock is one block of the result of a tool.

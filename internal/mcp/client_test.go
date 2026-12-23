@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,10 +30,37 @@ type fakeTransport struct {
 
 	// logLines are the lines the server wrote that were not messages.
 	logLines []string
+
+	// handler is the function called with the method of a notification
+	// the fake server pushes.
+	handler func(string)
+
+	// blockTools, when non-nil, makes a tools/list request wait until the
+	// channel is closed or receives a value before it is answered. Nil
+	// means the request is not gated.
+	blockTools chan struct{}
+
+	// toolsListCalls counts the tools/list requests the client sent.
+	toolsListCalls atomic.Int32
 }
+
+// notificationSource is implemented by the fake transport: a test fires a
+// server notification through it.
+var _ notificationSource = (*fakeTransport)(nil)
 
 func (t *fakeTransport) request(ctx context.Context, req *message) (*message, error) {
 	t.requests = append(t.requests, req)
+
+	if req.Method == methodToolsList {
+		t.toolsListCalls.Add(1)
+		if gate := t.blockTools; gate != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-gate:
+			}
+		}
+	}
 
 	if t.fail != nil {
 		return nil, t.fail
@@ -70,6 +98,18 @@ func (t *fakeTransport) logs() []string { return t.logLines }
 func (t *fakeTransport) setProtocolVersion(string) {}
 
 func (t *fakeTransport) close() error { return nil }
+
+func (t *fakeTransport) setNotificationHandler(fn func(method string)) {
+	t.handler = fn
+}
+
+// setTools replaces the answer of tools/list.
+func (t *fakeTransport) setTools(list ...Tool) {
+	t.answers[methodToolsList] = []*message{result(listResult{
+		ResultType: "complete",
+		Tools:      list,
+	})}
+}
 
 // result builds a message that carries a result.
 func result(value any) *message {

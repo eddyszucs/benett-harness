@@ -83,6 +83,7 @@ benett-harness/
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
+│   │   ├── prune.go            # old tool results pruned to a placeholder before a request
 │   │   ├── subagent.go         # subagent runner (in-process, foreground + background handles)
 │   │   └── hooks.go            # the hooks around the calls of the model
 │   ├── tools/
@@ -102,6 +103,8 @@ benett-harness/
 │   │   ├── plan.go             # the plan and the way out of the plan mode
 │   │   ├── task.go             # spawn a subagent
 │   │   ├── agent.go            # agent_spawn / agent_steer / agent_wait / agent_close / agent_list
+│   │   ├── validate.go         # argument validation against the tool schema
+│   │   ├── search_tools.go     # search_tools: the deferred catalog and the loading search
 │   │   └── memory.go           # memory_read / memory_write: the long-term notes
 │   ├── todo/                   # the task list, shared by the tool and the panel
 │   │   └── todo.go
@@ -259,14 +262,20 @@ user input
          │
          ├─► model returned tool calls?
          │     ├─ no  → finalize: persist session, fire Stop hook, return
-         │     └─ yes → for each tool call:
-         │            ├─ permission.Decide(name, args)
-         │            │     ├─ allow ─► run
-         │            │     ├─ deny  ─► feed error back to the model
-         │            │     └─ prompt─► TUI approval dialog
-         │            ├─ PreToolUse hook (may block)
-         │            ├─ execute
-         │            └─ PostToolUse / PostToolUseFailure hook
+         │     └─ yes → partition the calls into batches (a run of
+         │            consecutive concurrency-safe calls is one batch,
+         │            every other call is a batch of its own); for each batch:
+         │            ├─ for each call, in order:
+         │            │     ├─ record the call in the transcript
+         │            │     ├─ unloaded deferred tool → error, point at search_tools
+         │            │     ├─ validate the args → error, PostToolUseFailure
+         │            │     ├─ PreToolUse hook (may block)
+         │            │     └─ permission.Decide(name, args)
+         │            │           ├─ allow ─► run
+         │            │           ├─ deny  ─► feed error back to the model
+         │            │           └─ prompt─► TUI approval dialog
+         │            ├─ execute the approved calls (a safe batch runs together)
+         │            └─ PostToolUse / PostToolUseFailure hook, results in call order
          │
          └─► append tool results as tool-role messages
 ```
@@ -372,6 +381,101 @@ from a per-tab `Files` function: `git ls-files --cached --others
 --exclude-standard` inside a repository, otherwise a bounded walk that skips
 `.git`, `vendor` and `node_modules` (capped at 5000 paths).
 
+### Deferred tools and `search_tools`
+
+A server with many tools would fill the context of the model with schemas it
+never reads. The tools of an MCP server are therefore **deferred** by
+default: they stay registered, but their schemas are withheld from the
+provider's tool definitions until the model loads them — and a call made
+before loading fails with an error that points at `search_tools`. The
+built-in tools stay eager; `"always_load": true` on a server in `.mcp.json`
+opts its tools out of deferral.
+
+`search_tools` (`internal/tools/search_tools.go`) is the client-side tool
+that does the loading. It is always eager, self-approved, and allowed in the
+plan mode, because loading a schema changes nothing on the machine. Its
+arguments are `query` (required) and `limit` (default 5, clamped to 1–20).
+An exact match of the wire name or the display name (`server/tool`) wins
+alone; otherwise BM25 ranks the deferred tools that are not loaded yet over
+their names, their descriptions and the property names and descriptions of
+their schemas. Already-loaded tools are left out of the corpus, so a
+repeated search does not report them again. It is in memory, rebuilt on
+every search, with no network and no embeddings. The hits are marked loaded
+before the result returns, so the next request carries their schemas; the
+result carries the third-party notice, the name, the description and the full
+schema JSON of every hit. A query with no hit says so, names the servers
+that were searched and suggests a retry with a server or tool name.
+
+The loaded state is a set on the `Loop`, sticky for the session. It is **not**
+rebuilt from the transcript on resume: a resumed session starts with every
+deferred tool unloaded and the model searches again. A tool removed by a
+refresh of its server (§8, a `tools/list_changed` notification) is pruned
+from the set on the next request.
+
+**The catalog.** `Loop.Options.DeferredBlock` — `mcp.Manager.CatalogBlock`
+and `tools.DeferredCatalog`, wired by the composition root — is appended by
+`requestBlocks` before every model call, the same pattern as `MemoryBlock`.
+It has one line per not-yet-loaded deferred tool:
+`server/tool —` and the first sentence of the description (third-party
+notice stripped, whitespace collapsed, capped at 120 runes). Loading is not
+approval: the permission prompt of an MCP tool is unchanged. A call to a
+deferred tool that is not loaded fails with an error result that says the
+tool exists but is not loaded and points at `search_tools` — not "unknown
+tool" — and runs no `PreToolUse` hook and no permission check; like a tool
+error, it fires `PostToolUseFailure`. The suggestion for an unknown name
+gives the same pointer.
+
+**Subagents.** A child receives its allowlist-filtered deferred tools in the
+deferred state, plus its own `search_tools`, bound to the child's own loaded
+set, when the definition allows it (an allowlist must name `search_tools`; a
+deny wins) and the child has a deferred, offered tool to load; the allowlist
+still decides which deferred tools the child has at all, and the child's
+deferred catalog is shown only then. The parent's `search_tools` is never
+inherited, and the loaded sets of parent and child are independent.
+
+### Argument validation
+
+`tools.ValidateArgs` (`internal/tools/validate.go`) checks the arguments of
+a call against `Tool.Schema()`: `required`, `type` (`string`, `number`,
+`integer`, `boolean`, `array`, `object`), `enum`, nested properties, `items`
+and `additionalProperties: false` when it is declared. A schema that is
+empty or unknown is a no-op — a key the validator does not understand is not
+a reason to refuse a call. `additionalProperties: false` is not enforced
+when the schema declares its fields only through composition keywords
+(`allOf`, `anyOf`, `oneOf`, `$ref`) the validator does not read: rejecting
+every key would refuse a valid call. The validator is as tolerant as the
+argument helpers of the tools have always been: a null value for an
+optional (non-required) argument is treated as absent, the strings `"true"`
+and `"false"` satisfy a boolean argument, string enum membership is
+case-insensitive and trims surrounding whitespace (matching the argument
+normalization tools already apply, e.g. `loop_create`'s `kind`), and a
+boolean enum member accepts the strings `"true"` and `"false"`.
+
+The check runs after the call is recorded and before the `PreToolUse` hooks
+and the permission layer: an invalid call never prompts the user and never
+runs a `PreToolUse` hook. The failure is an error result `<tool>: <precise
+message>` that fires `PostToolUseFailure`. A call naming no registered tool
+is refused at the same gate with `unknown tool: <name>` (with a suggestion
+when a close name exists), firing `PostToolUseFailure` and running no
+`PreToolUse` hook and no permission check.
+
+### Parallel batches
+
+A tool may declare `tools.ConcurrencySafe` (`ConcurrencySafe(args) bool`);
+a tool that does not implement it is sequential. The built-ins that declare
+`true` are `read_file`, `read_files`, `ls`, `glob`, `grep`, `shell_output`,
+`memory_read`, `web_fetch` and `web_search`. `shell` stays sequential in v1
+(a known limitation). A tool of an MCP server declares `true` only when the
+server's `annotations.readOnlyHint` is `true`; that is a scheduling hint
+only and never a permission bypass.
+
+For one response, consecutive safe calls form a batch and run concurrently,
+bounded at 10 workers; every other call is a batch of its own. The hooks and
+the permission check of a batch's calls are evaluated sequentially, in call
+order, and run before that batch executes. Each call is recorded before it
+runs, and the result messages come back in the order the model made the
+calls.
+
 ### Context management
 
 - Every request carries the full message list; providers that support prompt
@@ -388,6 +492,13 @@ from a per-tab `Files` function: `git ls-files --cached --others
   is a bug.
 - A tool result that exceeds a size cap is truncated with a marker rather
   than silently cut.
+- Before every model call, old tool results are micro-pruned in memory
+  (`internal/agent/prune.go`): the results of the latest turn (after the last
+  assistant `tool_use` message) are always kept whole; among the results of
+  earlier turns, the five most recent are kept and older ones larger than 4096
+  bytes are replaced by a placeholder that names the tool and the byte count
+  and says to call it again if needed. The transcript on disk is untouched. It
+  sits below the 70% compaction.
 
 ### The system prompt
 
@@ -774,6 +885,7 @@ provider-aware family check.
 | `agent_list` | List the background agents with their handles and states |
 | `todo` | Write the task list of the model |
 | `plan` | Present a plan and wait for the decision of the user |
+| `search_tools` | Load the schemas of deferred MCP tools by name or description |
 | `factory_step` | Record progress on a step of an active factory playbook |
 | `factory_show` | Return a playbook and force a full injection of it |
 | `factory_brief` | Return the steps a subagent's brief must carry |
@@ -788,6 +900,21 @@ The three factory tools are offered only while a factory is active: a tool
 that says "no factory is active" is a call the model wastes. They change
 the state of the session and nothing else, so they are in the class of
 `todo` and `plan` — no approval of their own, and the plan mode allows them.
+
+`search_tools` loads the schemas of deferred tools — every tool of an MCP
+server unless the server sets `"always_load": true` — into the tool
+definitions of the next request (see §3, "Deferred tools and
+`search_tools`"). Loading is not approval: the loaded tool is still prompted
+like any other MCP tool. It is in the class of `todo` and `plan` — no
+approval of its own, and the plan mode allows it.
+
+The tools that declare `tools.ConcurrencySafe` may run as one parallel batch
+within a response: `read_file`, `read_files`, `ls`, `glob`, `grep`,
+`shell_output`, `memory_read`, `web_fetch` and `web_search`. `shell` stays
+sequential in v1 (a known limitation), and a tool of an MCP server is
+schedulable beside others only when the server marks it `annotations.readOnlyHint`
+— a scheduling hint only, never a permission bypass. The batching is in §3,
+"Parallel batches".
 
 ### The web tools
 
@@ -1054,9 +1181,14 @@ without saying so reads as the whole change.
 
 ### Tool results
 
-Every result is a string plus optional structured metadata. Large results are
-truncated with an explicit `… [truncated N bytes]` marker. Errors returned to
-the model are phrased as actionable facts, not stack traces.
+Every result is a string plus optional structured metadata. A large result is
+bounded after redaction: `boundToolResult` keeps the head (about two thirds)
+and the tail (about one third) and omits the middle, with an explicit
+`… [truncated N bytes, middle omitted]` marker, cut on UTF-8 boundaries.
+Errors returned to the model are phrased as actionable facts, not stack
+traces. Old tool results in the conversation are additionally micro-pruned
+before a model call (§3, Context management); the transcript on disk keeps
+them.
 
 ---
 
@@ -2131,6 +2263,11 @@ project's `profile` field with a warning.
 - Tools are named `server/tool` in the configuration and in diagnostics; on
   the provider wire they use a provider-safe alias, because a slash is not a
   valid Anthropic or OpenAI-compatible tool name.
+- The tools of a server are deferred by default: registered, but their
+  schemas stay out of the provider's tool definitions until the model loads
+  them with `search_tools`, and a call made before loading fails with an
+  error that points at `search_tools`. `"always_load": true` on the server
+  opts out.
 - Server stdout that is not valid JSON-RPC is captured as the server's log
   channel and shown in the TUI, not parsed.
 - A server that fails to start is reported and skipped; it never blocks
@@ -2189,6 +2326,42 @@ shortest provider maximum, and a truncated or rewritten name carries a short
 hash of the original so two tools cannot collide. The original spelling stays
 in the description and diagnostics. A model that forgets the server and calls
 the bare name receives an error naming the alias that does exist.
+
+**The tools of a server are deferred by default.** Every tool an MCP server
+exposes is registered as deferred: named in the catalog block of the system
+prompt, but its schema is withheld from the provider's tool definitions
+until the model loads it with `search_tools`, and a call made before loading
+fails with an error that points at `search_tools` (see §3, "Deferred tools
+and `search_tools`"). A server whose `.mcp.json` entry sets
+`"always_load": true` (the `always_load` field) opts out, and its tools are
+offered eagerly; the built-in tools are never deferred. The loaded state is
+sticky for the session and is not rebuilt from the transcript on resume.
+`annotations.readOnlyHint` is a scheduling hint for parallel batches only —
+it never bypasses permission, and loading a schema changes no permission
+decision: the prompt of an MCP tool is the same before and after it is
+loaded.
+
+**A server that changes its tools.** A server may send
+`notifications/tools/list_changed`. On a **stdio** server the notification
+is seen end to end: the harness re-lists that server's tools and replaces
+them in the registry in place — the tools that remain keep their slot and
+their loaded-by-name state, the tools that disappeared leave the registry
+(and the loaded set on the next request), and the order of the registry
+stays stable. On an **HTTP** server the limitation is plain: the client
+never opens the standalone GET event stream of the protocol, so it sees
+only a notification that rides the event-stream response of a request; a
+`list_changed` pushed on the standalone stream is not received. Refreshes are
+single-flight per server: a notification that arrives while a refresh of that
+server is in flight is dropped, which also breaks self-trigger loops where a
+refresh's own `tools/list` response carries the notification.
+
+**What doctor reports.** For each MCP server, `benett doctor` prints the
+tool count and the estimated schema tokens, split into deferred and eager
+definitions (`provider.EstimateTokens`: the JSON bytes divided by four, an
+estimate and not a tokenizer). It warns when the eager definitions of an
+`always_load` server exceed about 20k estimated tokens: those are the
+schemas that deferral would withhold, and `always_load` sends them on every
+request.
 
 **A batch file is not a program.** On Windows a `.cmd` or a `.bat` is run
 by the command interpreter, and the interpreter does not unquote its
@@ -3468,7 +3641,9 @@ credential presence (environment override, `api_key_env`, user-config
 `api_key`; never the value), reachability through `ProbeFunc` (default: HTTP
 GET, five second timeout, any HTTP status is reachable), MCP servers through
 `MCPChecker` (default: load user and trusted-project `.mcp.json`, start with a
-ten second budget and close again; disabled servers skipped), the sessions
+ten second budget and close again; disabled servers skipped; each server
+reports its tool count with the deferred/eager split and the estimated schema
+tokens, §8), the sessions
 directory write probe, and the runtime info line. Tests inject `Probe` and
 `MCP`; `runDoctor` is the writer seam that maps checks to `✓`/`!`/`✗` text or
 JSON and to the exit code (`doctorExitCode`: 1 on any fail, else 0). The TUI

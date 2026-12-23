@@ -60,6 +60,10 @@ type Server struct {
 	// server is read but never started.
 	Disabled bool
 
+	// AlwaysLoad reports whether the tools of this server are offered
+	// eagerly, never deferred.
+	AlwaysLoad bool
+
 	// Path is the file the server was read from.
 	Path string
 
@@ -113,14 +117,15 @@ type file struct {
 
 // fileServer is one server in the file.
 type fileServer struct {
-	Type     string            `json:"type"`
-	Command  string            `json:"command"`
-	Args     []string          `json:"args"`
-	Env      map[string]string `json:"env"`
-	URL      string            `json:"url"`
-	Headers  map[string]string `json:"headers"`
-	Disabled bool              `json:"disabled"`
-	OAuth    *OAuthConfig      `json:"oauth"`
+	Type       string            `json:"type"`
+	Command    string            `json:"command"`
+	Args       []string          `json:"args"`
+	Env        map[string]string `json:"env"`
+	URL        string            `json:"url"`
+	Headers    map[string]string `json:"headers"`
+	Disabled   bool              `json:"disabled"`
+	AlwaysLoad bool              `json:"always_load"`
+	OAuth      *OAuthConfig      `json:"oauth"`
 }
 
 // Load reads the MCP servers of a session.
@@ -207,16 +212,17 @@ func parse(path string, data []byte) ([]Server, error) {
 		}
 
 		out = append(out, Server{
-			Name:     name,
-			Type:     s.Type,
-			Command:  s.Command,
-			Args:     s.Args,
-			Env:      s.Env,
-			URL:      s.URL,
-			Headers:  s.Headers,
-			Disabled: s.Disabled,
-			OAuth:    s.OAuth,
-			Path:     path,
+			Name:       name,
+			Type:       s.Type,
+			Command:    s.Command,
+			Args:       s.Args,
+			Env:        s.Env,
+			URL:        s.URL,
+			Headers:    s.Headers,
+			Disabled:   s.Disabled,
+			AlwaysLoad: s.AlwaysLoad,
+			OAuth:      s.OAuth,
+			Path:       path,
 		})
 	}
 

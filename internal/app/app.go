@@ -1565,6 +1565,7 @@ func Build(opts Options) (result *Session, err error) {
 		SystemPrompt:          systemPrompt.Text(),
 		SystemBlocks:          systemBlocks,
 		MemoryBlock:           sessionMemory.mainBlock,
+		DeferredBlock:         mcpManager.CatalogBlock,
 		SubagentMemory:        subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Isolator:              isolator,
 		Sandbox:               sandboxEnv,
@@ -1594,9 +1595,26 @@ func Build(opts Options) (result *Session, err error) {
 		Scheduler:             scheduler,
 	})
 
+	// The loaded set of the deferred tools belongs to the loop; the
+	// manager asks it per request to keep the schemas of these loaded
+	// tools out of the catalog.
+	mcpManager.SetLoaded(loop.IsLoaded)
+
 	// The failures of asynchronous hooks are remarks of the session, and
 	// the loop is what shows them.
 	hookExecutor.AsyncNotice = loop.Notice
+
+	// The search tool loads the schemas of deferred MCP tools. It is
+	// registered even in a session without MCP servers: its answer then
+	// says there are no deferred tools, and the wiring does not depend on
+	// whether a server is configured.
+	if err := registry.Register(tools.NewSearchTools(
+		func() []tools.Tool { return registry.List() },
+		loop.MarkLoaded,
+		loop.IsLoaded,
+	)); err != nil {
+		return nil, fmt.Errorf("register the search_tools tool: %w", err)
+	}
 
 	// The task tool is registered after the loop is built, because the
 	// loop is what runs the subagents. The registry is the same one the

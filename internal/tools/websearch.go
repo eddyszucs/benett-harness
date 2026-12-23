@@ -109,6 +109,11 @@ func (s *WebSearch) Description() string {
 		"Use web_fetch to read the page a hit points at."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// keeps only an immutable searcher and count, and the bundled searcher uses
+// an http.Client, which is safe for concurrent use.
+func (s *WebSearch) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema returns the JSON Schema of the arguments.
 func (s *WebSearch) Schema() map[string]any {
 	return map[string]any{

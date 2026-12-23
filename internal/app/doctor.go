@@ -15,6 +15,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/trust"
 	"github.com/eddyszucs/benett-harness/internal/tui"
@@ -90,7 +91,8 @@ func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted b
 		return checks
 	}
 
-	manager := mcp.NewManager(servers, tools.NewRegistry(), nil)
+	reg := tools.NewRegistry()
+	manager := mcp.NewManager(servers, reg, nil)
 	manager.SetTokenStore(mcp.NewTokenStore(paths.MCPAuthDir()))
 	defer func() { _ = manager.Close() }()
 
@@ -114,12 +116,9 @@ func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted b
 			})
 			continue
 		}
-		if session, ok := started[server.Name]; ok {
-			checks = append(checks, tui.DoctorCheck{
-				Status: tui.DoctorOK,
-				Name:   name,
-				Detail: fmt.Sprintf("started (%d tools)", session.Tools),
-			})
+		if _, ok := started[server.Name]; ok {
+			deferredDefs, eagerDefs := doctorDefsForServer(reg, servers, server.Name)
+			checks = append(checks, doctorMCPStartedCheck(server, deferredDefs, eagerDefs))
 			continue
 		}
 		detail := "did not start (check the server command and its logs)"
@@ -132,6 +131,76 @@ func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted b
 		checks = append(checks, tui.DoctorCheck{Status: tui.DoctorFail, Name: name, Detail: detail})
 	}
 	return checks
+}
+
+// doctorDefsForServer collects the tool definitions of one server from the
+// registry, split into deferred and eager definitions.
+//
+// A server name may be a prefix of another (a plugin "plugin" and a server
+// "plugin/demo" inside it), so a tool of "plugin/demo/tool" starts with the
+// prefix of both. The longest server name in servers that prefixes the
+// display name owns the tool.
+func doctorDefsForServer(reg *tools.Registry, servers []mcp.Server, name string) (deferredDefs, eagerDefs []provider.ToolDefinition) {
+	if reg == nil {
+		return nil, nil
+	}
+	for _, t := range reg.List() {
+		if !doctorOwnsTool(tools.DisplayName(t), name, servers) {
+			continue
+		}
+		def := provider.ToolDefinition{
+			Name:        t.Name(),
+			Description: t.Description(),
+			InputSchema: t.Schema(),
+		}
+		if tools.IsDeferred(t) {
+			deferredDefs = append(deferredDefs, def)
+		} else {
+			eagerDefs = append(eagerDefs, def)
+		}
+	}
+	return deferredDefs, eagerDefs
+}
+
+// doctorOwnsTool reports whether a tool display name belongs to the server
+// named name among servers: the longest server name whose "<name>/" prefix
+// matches owns it.
+func doctorOwnsTool(display, name string, servers []mcp.Server) bool {
+	if !strings.HasPrefix(display, name+"/") {
+		return false
+	}
+	for _, server := range servers {
+		if server.Name == name || len(server.Name) <= len(name) {
+			continue
+		}
+		if strings.HasPrefix(display, server.Name+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+// doctorMCPStartedCheck renders the doctor line of one started server from
+// its deferred and eager tool definitions.
+//
+// The deferrable definitions are the schemas that deferral would withhold.
+// For an always_load server the tools are eager, so every eager definition
+// is deferrable and its tokens are the ones sent on every request.
+func doctorMCPStartedCheck(server mcp.Server, deferredDefs, eagerDefs []provider.ToolDefinition) tui.DoctorCheck {
+	deferredTokens := provider.EstimateTokens(deferredDefs)
+	eagerTokens := provider.EstimateTokens(eagerDefs)
+	check := tui.DoctorCheck{
+		Name: "mcp " + server.Name,
+		Detail: fmt.Sprintf("started (%d tools: %d deferred, %d eager, ~%d schema tokens)",
+			len(deferredDefs)+len(eagerDefs), len(deferredDefs), len(eagerDefs), deferredTokens+eagerTokens),
+	}
+	if server.AlwaysLoad && eagerTokens > 20000 {
+		check.Status = tui.DoctorWarn
+		check.Detail += fmt.Sprintf("; ~%d tokens of deferrable tool schemas are sent on every request because always_load is set — remove it to defer them", eagerTokens)
+		return check
+	}
+	check.Status = tui.DoctorOK
+	return check
 }
 
 // RunDoctorChecks walks the setup and returns one line per check: the

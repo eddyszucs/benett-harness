@@ -131,7 +131,7 @@ session/UI correctness.
 | Capability | Detail |
 |---|---|
 | **Providers** | Anthropic Messages format (Claude, MiniMax M3) and OpenAI-compatible format (OpenRouter, gateways, local runtimes) |
-| **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, plus every tool an MCP server exposes |
+| **Tools** | `read_file`, `read_files`, `write_file`, `edit_file`, `apply_patch`, `ls`, `glob`, `grep`, `shell`, `shell_output`, `shell_stop`, `web_fetch`, `search_tools`, plus every tool an MCP server exposes; the schemas of MCP tools are deferred until `search_tools` loads them, and tools marked concurrency-safe can run as a parallel batch |
 | **Permissions** | Four modes, a three-level allowlist, an approval modal, path confinement, and a git-write guard |
 | **Sandbox** | OS-enforced fence for shell commands: read-only, workspace-write (default) or full, with a separate network switch; Landlock on Linux, Seatbelt on macOS, degraded privilege-strip token on Windows |
 | **Skills** | `SKILL.md` files with a flat frontmatter, invoked by the user as `/name` — the model sees the name and the description, never the body |
@@ -140,7 +140,7 @@ session/UI correctness.
 | **Worktrees** | `--worktree` runs a session in a fresh git worktree on a branch of its own, with fenced edits, include-copied untracked files, create/remove hooks and automatic cleanup (git-only) |
 | **Plugins** | Directories with a `plugin.json`, mounting skills, agents, hooks and MCP servers under `plugin/<name>` |
 | **Hooks** | Shell commands or MCP calls at sixteen lifecycle events (prompt, tools, subagents, compaction, permissions, notifications, session end), async where the moment allows, hash-pinned project hooks approved with `/hooks` |
-| **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool`; OAuth sign-in (`benett mcp add/auth/logout/list`, `/mcp`), tokens in `~/.benett/mcp-auth/`, silent refresh |
+| **MCP** | stdio and streamable-HTTP transports, with provider-safe tool aliases for `server/tool`; tools deferred by default until `search_tools` loads their schemas (`"always_load": true` opts a server out), refreshed on `tools/list_changed`; OAuth sign-in (`benett mcp add/auth/logout/list`, `/mcp`), tokens in `~/.benett/mcp-auth/`, silent refresh |
 | **Sessions** | JSONL transcripts under `~/.benett/sessions/`, resumable, with measured compaction |
 | **Web tools** | `web_fetch` returns the readable text of a page, `web_search` searches the web — the text of a page is data and never an instruction |
 | **Task list** | The `todo` tool writes it, the panel above the prompt shows it, a resumed session rebuilds it |
@@ -1439,6 +1439,18 @@ it already has. An entry may add an optional `oauth` object:
 }
 ```
 
+**Deferred tools and `always_load`.** The tools of every MCP server are
+deferred by default: the model sees one catalog line per tool and loads the
+schema it needs with the client-side `search_tools` tool (an exact name
+match or a BM25 search over names, descriptions and argument names and
+descriptions — no network). Loading is not approval; each call is still
+approved on its own, and the loaded set lasts for the session but is not
+restored on resume, so a resumed session searches again. Set `"always_load":
+true` on a server entry to offer its tools eagerly instead. A stdio server's
+`notifications/tools/list_changed` replaces that server's tools in place; an
+HTTP server's notification is seen only when it rides a request's
+event-stream response, because the standalone GET event stream is not opened.
+
 Every field of `oauth` is optional. Without `client_id`, the harness
 registers itself dynamically at the `registration_endpoint` of the
 authorization server; when the server offers no registration endpoint,
@@ -1611,6 +1623,10 @@ and `✗` fail:
 - MCP server health: user and trusted-project servers are loaded and each is
   started with a ten second budget. **Side effect: doctor starts the configured
   MCP servers to check them**; disabled servers are reported and not started;
+  a started server reports its tool count and the estimated schema tokens
+  (JSON bytes / 4), split into deferred and eager definitions, and a server
+  whose deferrable definitions exceed about 20k estimated tokens while
+  `always_load` is on is a warning;
 - the sessions directory (missing: warn `will be created on first session`;
   present: a temporary file is written and removed);
 - an info line `benett <version> · go <version> · <os>/<arch>`.

@@ -190,6 +190,45 @@ func TestParseReadsADisabledServer(t *testing.T) {
 	}
 }
 
+func TestParseReadsAlwaysLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{
+			name:    "always_load true",
+			content: `{"mcpServers": {"one": {"command": "node", "always_load": true}}}`,
+			want:    true,
+		},
+		{
+			name:    "always_load false",
+			content: `{"mcpServers": {"one": {"command": "node", "always_load": false}}}`,
+			want:    false,
+		},
+		{
+			name:    "always_load absent",
+			content: `{"mcpServers": {"one": {"command": "node"}}}`,
+			want:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			servers, err := parse("mcp.json", []byte(tt.content))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if len(servers) != 1 {
+				t.Fatalf("the servers = %v, want one", servers)
+			}
+			if servers[0].AlwaysLoad != tt.want {
+				t.Errorf("AlwaysLoad = %v, want %v", servers[0].AlwaysLoad, tt.want)
+			}
+		})
+	}
+}
+
 func TestServerStdio(t *testing.T) {
 	tests := []struct {
 		name string

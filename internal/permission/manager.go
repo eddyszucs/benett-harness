@@ -65,6 +65,11 @@ var editTools = map[string]bool{
 // each call a scheduled prompt makes is decided and approved on its own:
 // approving the schedule would approve every write a future run might ask
 // for, which is exactly what an unattended turn must not have.
+//
+// search_tools only loads the schema of a deferred tool into the tool
+// definitions: it changes the session state and nothing on the machine, and
+// loading a schema is not approval to call the tool. Every call of a loaded
+// tool is decided and approved on its own.
 var selfApprovedTools = map[string]bool{
 	"task":           true,
 	"agent_spawn":    true,
@@ -81,6 +86,7 @@ var selfApprovedTools = map[string]bool{
 	"loop_list":      true,
 	"loop_delete":    true,
 	"loop_mark_done": true,
+	"search_tools":   true,
 }
 
 // planModeTools are the tools the plan mode allows besides the reads.
@@ -92,7 +98,8 @@ var selfApprovedTools = map[string]bool{
 // record and read a playbook, which is the same kind of state. The schedule
 // tools are the list of the commitments of the session; a scheduled turn
 // still obeys the plan mode, so a loop created while planning cannot write
-// either.
+// either. search_tools only loads a schema into the definitions; the call of
+// the loaded tool still obeys the plan mode and is denied there.
 var planModeTools = map[string]bool{
 	"todo":           true,
 	"plan":           true,
@@ -103,6 +110,7 @@ var planModeTools = map[string]bool{
 	"loop_list":      true,
 	"loop_delete":    true,
 	"loop_mark_done": true,
+	"search_tools":   true,
 }
 
 // unscopedApprovalTools have no target but are safe to approve as a whole

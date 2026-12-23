@@ -5,14 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/mcp"
+	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
@@ -340,4 +345,190 @@ func TestRunDoctorOutputAndExitCode(t *testing.T) {
 			t.Errorf("doctorExitCode(fail) = %d, want 1", code)
 		}
 	})
+}
+
+// TestDoctorDefsForServerAttributesToolsToTheLongestServerName checks that a
+// plugin server nested in another server name owns its tools and the outer
+// server does not collect them.
+func TestDoctorDefsForServerAttributesToolsToTheLongestServerName(t *testing.T) {
+	registry := tools.NewRegistry(
+		doctorFakeTool{name: "plugin_demo_tool", display: "plugin/demo/tool"},
+		doctorFakeTool{name: "plugin_other", display: "plugin/other", deferred: true},
+		doctorFakeTool{name: "unrelated", display: "unrelated/tool"},
+	)
+	servers := []mcp.Server{{Name: "plugin"}, {Name: "plugin/demo"}}
+
+	tests := []struct {
+		name         string
+		server       string
+		wantDeferred []string
+		wantEager    []string
+	}{
+		{
+			name:         "the nested server owns the nested tool",
+			server:       "plugin/demo",
+			wantEager:    []string{"plugin_demo_tool"},
+			wantDeferred: nil,
+		},
+		{
+			name:         "the outer server keeps only its own tool",
+			server:       "plugin",
+			wantEager:    nil,
+			wantDeferred: []string{"plugin_other"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deferredDefs, eagerDefs := doctorDefsForServer(registry, servers, tt.server)
+			if got := defNames(deferredDefs); !slices.Equal(got, tt.wantDeferred) {
+				t.Errorf("deferred defs = %v, want %v", got, tt.wantDeferred)
+			}
+			if got := defNames(eagerDefs); !slices.Equal(got, tt.wantEager) {
+				t.Errorf("eager defs = %v, want %v", got, tt.wantEager)
+			}
+			for _, def := range append(append([]provider.ToolDefinition(nil), deferredDefs...), eagerDefs...) {
+				if def.Name == "plugin_demo_tool" && tt.server != "plugin/demo" {
+					t.Errorf("the nested tool reached the server %q", tt.server)
+				}
+				if def.Description == "" || def.InputSchema == nil {
+					t.Errorf("the provider definition of %q is incomplete: %+v", def.Name, def)
+				}
+			}
+		})
+	}
+}
+
+// doctorFakeTool is a registry tool for the doctor attribution test.
+type doctorFakeTool struct {
+	name     string
+	display  string
+	deferred bool
+}
+
+var _ tools.Tool = doctorFakeTool{}
+var _ tools.DisplayNamer = doctorFakeTool{}
+var _ tools.Deferred = doctorFakeTool{}
+
+func (t doctorFakeTool) Name() string { return t.name }
+func (t doctorFakeTool) Description() string {
+	return "the description of " + t.name
+}
+func (t doctorFakeTool) Schema() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{}}
+}
+func (t doctorFakeTool) Run(context.Context, map[string]any) (string, error) { return "", nil }
+func (t doctorFakeTool) DisplayName() string                                 { return t.display }
+func (t doctorFakeTool) Deferred() bool                                      { return t.deferred }
+
+func defNames(defs []provider.ToolDefinition) []string {
+	if len(defs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(defs))
+	for _, def := range defs {
+		names = append(names, def.Name)
+	}
+	return names
+}
+
+// TestDoctorMCPStartedCheck checks the doctor line of a started server
+// rendered from its deferred and eager tool definitions.
+func TestDoctorMCPStartedCheck(t *testing.T) {
+	small := func(name string) provider.ToolDefinition {
+		return provider.ToolDefinition{Name: name, Description: "a small tool"}
+	}
+	big := func(name string) provider.ToolDefinition {
+		return provider.ToolDefinition{Name: name, Description: strings.Repeat("x", 90000)}
+	}
+
+	mixedDeferred := []provider.ToolDefinition{small("srv/one"), small("srv/two")}
+	mixedEager := []provider.ToolDefinition{small("srv/three")}
+	mixedTokens := provider.EstimateTokens(mixedDeferred) + provider.EstimateTokens(mixedEager)
+
+	bigDeferred := []provider.ToolDefinition{big("srv/big")}
+	bigDeferredTokens := provider.EstimateTokens(bigDeferred)
+	bigEager := []provider.ToolDefinition{big("srv/big-eager")}
+	bigEagerTokens := provider.EstimateTokens(bigEager)
+	if bigDeferredTokens <= 20000 || bigEagerTokens <= 20000 {
+		t.Fatalf("the big fixtures estimate %d/%d tokens, want both more than 20000", bigDeferredTokens, bigEagerTokens)
+	}
+
+	tests := []struct {
+		name       string
+		server     mcp.Server
+		deferred   []provider.ToolDefinition
+		eager      []provider.ToolDefinition
+		wantStatus string
+		wantDetail []string
+		notDetail  []string
+	}{
+		{
+			name:       "mixed deferred and eager",
+			server:     mcp.Server{Name: "srv"},
+			deferred:   mixedDeferred,
+			eager:      mixedEager,
+			wantStatus: tui.DoctorOK,
+			wantDetail: []string{
+				fmt.Sprintf("started (3 tools: 2 deferred, 1 eager, ~%d schema tokens)", mixedTokens),
+			},
+			notDetail: []string{"always_load"},
+		},
+		{
+			name:       "always_load with large eager defs warns",
+			server:     mcp.Server{Name: "srv", AlwaysLoad: true},
+			eager:      bigEager,
+			wantStatus: tui.DoctorWarn,
+			wantDetail: []string{
+				"0 deferred, 1 eager",
+				fmt.Sprintf("~%d schema tokens", bigEagerTokens),
+				"always_load",
+				fmt.Sprintf("~%d tokens of deferrable tool schemas", bigEagerTokens),
+			},
+		},
+		{
+			name:       "large deferred defs without always_load are ok",
+			server:     mcp.Server{Name: "srv"},
+			deferred:   bigDeferred,
+			wantStatus: tui.DoctorOK,
+			wantDetail: []string{
+				"1 deferred, 0 eager",
+				fmt.Sprintf("~%d schema tokens", bigDeferredTokens),
+			},
+			notDetail: []string{"always_load"},
+		},
+		{
+			name:       "large eager defs without always_load are ok",
+			server:     mcp.Server{Name: "srv"},
+			eager:      bigEager,
+			wantStatus: tui.DoctorOK,
+			wantDetail: []string{
+				"0 deferred, 1 eager",
+				fmt.Sprintf("~%d schema tokens", bigEagerTokens),
+			},
+			notDetail: []string{"always_load"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			check := doctorMCPStartedCheck(tt.server, tt.deferred, tt.eager)
+			if check.Name != "mcp "+tt.server.Name {
+				t.Errorf("check name = %q, want %q", check.Name, "mcp "+tt.server.Name)
+			}
+			if check.Status != tt.wantStatus {
+				t.Errorf("check status = %q, want %q (detail %q)", check.Status, tt.wantStatus, check.Detail)
+			}
+			for _, want := range tt.wantDetail {
+				if !strings.Contains(check.Detail, want) {
+					t.Errorf("check detail = %q, want it to contain %q", check.Detail, want)
+				}
+			}
+			for _, unwanted := range tt.notDetail {
+				if strings.Contains(check.Detail, unwanted) {
+					t.Errorf("check detail = %q, want it not to contain %q", check.Detail, unwanted)
+				}
+			}
+		})
+	}
 }
