@@ -567,6 +567,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		DeleteLoop:         deleteLoopFn,
 		ModelList:          sess.ModelList,
 		SetModel:           sess.SetModel,
+		SetMode:            sess.SetMode,
 		SetEffort:          sess.SetEffort,
 		Effort:             sess.Effort,
 		Connect:            sess.Connect,

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // themeEntry is one palette of the /theme picker.
@@ -310,22 +311,66 @@ func (m *model) themeBox(width int) []string {
 	if end > len(state.entries) {
 		end = len(state.entries)
 	}
+
+	// The name column is as wide as the widest name, so the source tag
+	// and the current marker line up in one fixed column.
+	nameWidth := 0
+	tagWidth := 0
+	for _, entry := range state.entries {
+		if w := lipgloss.Width(entry.Name); w > nameWidth {
+			nameWidth = w
+		}
+		if w := lipgloss.Width("[" + entry.Source + "]"); w > tagWidth {
+			tagWidth = w
+		}
+	}
+	const markerWidth = 2
+	const currentWidth = len(" (current)")
+	room := contentWidth - markerWidth - 2 - tagWidth - currentWidth
+	if room < 1 {
+		room = 1
+	}
+	if nameWidth > room {
+		nameWidth = room
+	}
+
 	for i := scroll; i < end; i++ {
 		entry := state.entries[i]
+		selected := i == state.selected
 		marker := "  "
-		if i == state.selected {
+		if selected {
 			marker = "> "
 		}
-		label := fmt.Sprintf("%s%s  [%s]", marker, entry.Name, entry.Source)
+		shownName := truncateEnd(entry.Name, nameWidth)
+		nameCell := shownName + strings.Repeat(" ", max(0, nameWidth-lipgloss.Width(shownName)))
+		tag := "[" + entry.Source + "]"
+		tagCell := tag + strings.Repeat(" ", max(0, tagWidth-lipgloss.Width(tag)))
+		current := ""
 		if entry.Name == m.themeName {
-			label += " (current)"
+			current = " (current)"
 		}
-		row := truncateEnd(label, contentWidth)
-		if i == state.selected {
-			content = append(content, m.theme.accent.Render(row))
-		} else {
-			content = append(content, row)
+
+		if markerWidth+nameWidth+2+tagWidth+lipgloss.Width(current) > contentWidth {
+			row := truncateEnd(marker+entry.Name, contentWidth)
+			if selected {
+				content = append(content, m.theme.accent.Render(row))
+			} else {
+				content = append(content, m.theme.text.Render(row))
+			}
+			continue
 		}
+
+		markerStyled := m.theme.dim.Render(marker)
+		nameStyled := m.theme.text.Render(nameCell)
+		if selected {
+			markerStyled = m.theme.accent.Render(marker)
+			nameStyled = m.theme.accent.Render(nameCell)
+		}
+		row := markerStyled + nameStyled + "  " + m.theme.dim.Render(tagCell)
+		if current != "" {
+			row += m.theme.dim.Render(current)
+		}
+		content = append(content, row)
 	}
 
 	content = append(content, "")
@@ -336,7 +381,7 @@ func (m *model) themeBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] apply and save  [t] mode  [up/down] preview  [esc] cancel", contentWidth)))
 	return boxLines(m.theme.box, content, width)
 }

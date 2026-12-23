@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
@@ -19,8 +20,11 @@ func TestStatusBarShowsTheMeasuredContext(t *testing.T) {
 
 	line := m.statusLine(120)
 
-	if !strings.Contains(line, "ctx 45k/1M") {
+	if !strings.Contains(line, "4% ctx") {
 		t.Errorf("the status bar is %q, want the measured context", line)
+	}
+	if !strings.Contains(line, "46.2k tok") {
+		t.Errorf("the status bar is %q, want the token total", line)
 	}
 }
 
@@ -35,7 +39,7 @@ func TestStatusBarShowsTheSpendOfTheSession(t *testing.T) {
 
 	// The spend of the session is the sum of the calls, not the last
 	// one.
-	if !strings.Contains(line, "tokens 91k/2k") {
+	if !strings.Contains(line, "93k tok") {
 		t.Errorf("the status bar is %q, want the spend of the session", line)
 	}
 }
@@ -54,7 +58,7 @@ func TestStatusBarStartsFromTheSpendOfAResumedSession(t *testing.T) {
 
 	line := m.statusLine(120)
 
-	if !strings.Contains(line, "tokens 501k/20k") {
+	if !strings.Contains(line, "521.1k tok") {
 		t.Errorf("the status bar is %q, want the spend of the session and of the resumed part", line)
 	}
 }
@@ -79,15 +83,56 @@ func TestTheStatusBarDropsTheLeastImportantPartsFirst(t *testing.T) {
 
 	m.Update(tokenUsageMsg{usage: provider.Usage{InputTokens: 45000, OutputTokens: 1200}})
 
-	// A narrow terminal keeps the hint and the measurement, and drops
-	// the branch and the id.
+	// A narrow terminal keeps the branch and drops the tokens and the
+	// hint: the hint degrades away and the tokens go before the branch.
 	line := m.statusLine(60)
 
-	if !strings.Contains(line, "? help") {
-		t.Errorf("the status bar is %q, want the hint to survive", line)
+	if !strings.Contains(line, "feat/benett-phase-3") {
+		t.Errorf("the status bar is %q, want the branch to survive at 60 columns", line)
 	}
-	if strings.Contains(line, "feat/benett-phase-3") {
-		t.Errorf("the status bar is %q, want the branch to be dropped before the measurement", line)
+	if strings.Contains(line, "/help") {
+		t.Errorf("the status bar is %q, want the hint to drop before the branch", line)
+	}
+	if strings.Contains(line, " tok") {
+		t.Errorf("the status bar is %q, want the tokens to drop before the branch", line)
+	}
+}
+
+func TestStatusBarShowsPercentTokensAndRightAlignedHint(t *testing.T) {
+	m := newTestModel(t)
+	m.contextWindow = 1000000
+	m.contextTokens = 420000
+	m.usage.InputTokens = 12000
+	m.usage.OutputTokens = 400
+
+	line := m.statusLine(120)
+	for _, want := range []string{"42% ctx", "12.4k tok", "/help"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the status bar is %q, want %q", line, want)
+		}
+	}
+	if !strings.HasSuffix(line, "/help") {
+		t.Errorf("the status bar is %q, want the hint right-aligned", line)
+	}
+	if got := lipgloss.Width(line); got != 120 {
+		t.Errorf("the status bar is %d columns wide, want the full 120", got)
+	}
+}
+
+func TestStatusBarShowsUnmeasuredContextAsQuestionMark(t *testing.T) {
+	m := newTestModel(t)
+	m.contextWindow = 1000000
+	m.contextUnmeasured = true
+
+	if line := m.statusLine(120); !strings.Contains(line, "?% ctx") {
+		t.Errorf("the status bar is %q, want ?%% ctx", line)
+	}
+}
+
+func TestStatusTextJoinsTheParts(t *testing.T) {
+	got := statusText([]string{"a", "b"}, []string{"c"}, "hint")
+	if got != "a · b · c · hint" {
+		t.Errorf("statusText = %q, want %q", got, "a · b · c · hint")
 	}
 }
 

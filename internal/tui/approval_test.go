@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -515,6 +516,49 @@ func TestPendingApprovalsAreRefusedWhenTheRunEnds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestApprovalPreviewHeadersAreRelative checks that the --- and +++ lines
+// of the preview show a path under the workdir relative to it, like the
+// conversation summaries, and keep an outside path absolute.
+func TestApprovalPreviewHeadersAreRelative(t *testing.T) {
+	work := t.TempDir()
+	inside := filepath.Join(work, "internal", "app", "app.go")
+	outside := filepath.Join(t.TempDir(), "elsewhere", "x.go")
+
+	box := func(t *testing.T, preview string) string {
+		t.Helper()
+		m := newTestModel(t)
+		m.height = 40
+		m.workDir = work
+		m.approval = &approvalRequestMsg{
+			call:    permission.ToolCall{Name: "write_file"},
+			respond: make(chan approvalResponse, 1),
+		}
+		m.approvalPreview = preview
+		return strings.Join(m.approvalBox(400), "\n")
+	}
+
+	t.Run("path under the workdir is relative", func(t *testing.T) {
+		got := box(t, "--- "+inside+"\n+++ "+inside+"\n-old\n+new")
+		for _, want := range []string{"--- internal/app/app.go", "+++ internal/app/app.go"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the preview does not show %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "+++ "+inside) || strings.Contains(got, "--- "+inside) {
+			t.Errorf("the preview headers keep the absolute path:\n%s", got)
+		}
+	})
+
+	t.Run("path outside the workdir stays absolute", func(t *testing.T) {
+		got := box(t, "--- "+outside+"\n+++ "+outside+"\n-old\n+new")
+		for _, want := range []string{"--- " + outside, "+++ " + outside} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the preview does not show %q:\n%s", want, got)
+			}
+		}
+	})
 }
 
 // errPreview is the failure of a preview that cannot be rendered.

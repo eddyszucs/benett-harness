@@ -20,10 +20,52 @@ func TestThePanelOfTheTaskList(t *testing.T) {
 
 	panel := strings.Join(m.todoPanel(80), "\n")
 
-	for _, want := range []string{"Tasks", "read the config", "write the tool", "run the tests"} {
+	for _, want := range []string{"read the config", "write the tool", "run the tests", "■", "▸", "□"} {
 		if !strings.Contains(panel, want) {
 			t.Fatalf("the panel does not hold %q:\n%s", want, panel)
 		}
+	}
+	if strings.Contains(panel, "Tasks") {
+		t.Errorf("the panel carries a Tasks title:\n%s", panel)
+	}
+	for _, border := range []string{"╭", "╰", "│"} {
+		if !strings.Contains(panel, border) {
+			t.Errorf("the panel is not boxed (missing %q):\n%s", border, panel)
+		}
+	}
+}
+
+func TestThePanelOfTheTaskListUsesTwoColumnsOnAWideTerminal(t *testing.T) {
+	items := []todo.Item{
+		{Content: "read the config", Status: todo.StatusCompleted},
+		{Content: "write the tool", Status: todo.StatusInProgress},
+		{Content: "run the tests", Status: todo.StatusPending},
+	}
+	m := newTestModel(t)
+	m.todosFn = func() []todo.Item { return items }
+
+	panel := m.todoPanel(100)
+	if len(panel) != 4 {
+		t.Fatalf("the panel has %d lines, want top border, two rows and bottom border:\n%s", len(panel), strings.Join(panel, "\n"))
+	}
+	joined := strings.Join(panel, "\n")
+	for _, want := range []string{"■", "▸", "□", "read the config", "write the tool", "run the tests"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the panel does not hold %q:\n%s", want, joined)
+		}
+	}
+	// Row-major: the first two items share one line, the third sits on
+	// the next row on the left.
+	firstRow := panel[1]
+	if !strings.Contains(firstRow, "read the config") || !strings.Contains(firstRow, "write the tool") {
+		t.Errorf("the first row does not pair the first two items:\n%s", firstRow)
+	}
+	secondRow := panel[2]
+	if !strings.Contains(secondRow, "run the tests") {
+		t.Errorf("the second row does not hold the third item:\n%s", secondRow)
+	}
+	if strings.Contains(secondRow, "read the config") {
+		t.Errorf("the second row repeats the first column:\n%s", secondRow)
 	}
 }
 
@@ -39,8 +81,12 @@ func TestTheStatusBarShowsTheMode(t *testing.T) {
 	m := newTestModel(t)
 	m.modeFn = func() string { return "plan" }
 
-	if !strings.Contains(m.statusLine(200), "mode plan") {
-		t.Fatalf("the status bar does not show the mode: %s", m.statusLine(200))
+	line := m.statusLine(200)
+	if !strings.Contains(line, "plan") {
+		t.Fatalf("the status bar does not show the mode: %s", line)
+	}
+	if strings.Contains(line, "mode plan") {
+		t.Fatalf("the status bar still prefixes the mode with \"mode \": %s", line)
 	}
 }
 

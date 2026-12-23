@@ -214,9 +214,7 @@ func (m *model) sideBox(width int) []string {
 
 	content = append(content, "")
 	content = append(content,
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("dismiss")+"   "+
-			m.theme.accent.Render("[c]")+" "+m.theme.dim.Render("copy")+"   "+
-			m.theme.accent.Render("[pgup/pgdn]")+" "+m.theme.dim.Render("scroll"))
+		m.footerStyle("[esc] dismiss   [c] copy   [pgup/pgdn] scroll"))
 
 	return boxLines(m.theme.box, content, width)
 }

@@ -303,12 +303,12 @@ func (m *model) exportBox(width int) []string {
 		"scrubbed for known credential patterns (best-effort redaction)", contentWidth)))
 
 	if state.editingPath {
-		content = append(content, m.theme.dim.Render(truncateEnd(
+		content = append(content, m.footerStyle(truncateEnd(
 			"[enter] write  [backspace] edit path  [esc] back", contentWidth)))
 	} else {
-		content = append(content, m.theme.dim.Render(truncateEnd(
+		content = append(content, m.footerStyle(truncateEnd(
 			"[m] markdown  [j] json  [t] tools  [f] file  [c] clipboard", contentWidth)))
-		content = append(content, m.theme.dim.Render(truncateEnd(
+		content = append(content, m.footerStyle(truncateEnd(
 			"[enter] export  [esc] close", contentWidth)))
 	}
 

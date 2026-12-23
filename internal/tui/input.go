@@ -54,8 +54,9 @@ type inputArea struct {
 // newInputArea builds the prompt editor.
 func newInputArea(width int, th theme) inputArea {
 	ta := textarea.New()
-	ta.Prompt = symUser + " "
+	ta.Prompt = symPrompt + " "
 	ta.Placeholder = "ask benett to do something"
+	ta.Cursor.Style = th.cursorBlock
 	ta.ShowLineNumbers = false
 	ta.MaxHeight = maxInputHeight
 	ta.CharLimit = 0
@@ -73,23 +74,27 @@ func newInputArea(width int, th theme) inputArea {
 	ta.FocusedStyle = focused
 	ta.BlurredStyle = blurred
 
-	ta.SetWidth(width)
+	area := inputArea{ta: ta, histIdx: -1, dismissedToken: -1, width: width, dim: th.dim}
+	area.applyWidth()
 	ta.SetHeight(1)
 
-	return inputArea{ta: ta, histIdx: -1, dismissedToken: -1, width: width, dim: th.dim}
+	return area
 }
 
 // inputFocusedStyle builds the styles of the focused prompt for a theme.
 func inputFocusedStyle(th theme) textarea.Style {
 	return textarea.Style{
-		Base:             lipgloss.NewStyle(),
-		CursorLine:       th.cursorBg,
+		Base: lipgloss.NewStyle(),
+		// The cursor line keeps the plain text color: typed text sits on
+		// the screen background like the transcript, with the block
+		// cursor marking the position.
+		CursorLine:       th.text,
 		CursorLineNumber: th.dim,
 		EndOfBuffer:      th.dim,
 		LineNumber:       th.dim,
 		Placeholder:      th.dim,
 		Prompt:           th.accent,
-		Text:             lipgloss.NewStyle(),
+		Text:             th.text,
 	}
 }
 
@@ -108,6 +113,7 @@ func (i *inputArea) setTheme(th theme) {
 	focused := inputFocusedStyle(th)
 	i.ta.FocusedStyle = focused
 	i.ta.BlurredStyle = inputBlurredStyle(focused, th)
+	i.ta.Cursor.Style = th.cursorBlock
 	i.dim = th.dim
 }
 
@@ -120,8 +126,18 @@ func (i *inputArea) setWidth(width int) {
 }
 
 // applyWidth applies the stored width to the text area.
+//
+// The composer is inset two columns like the conversation and the status
+// bar, so the text area is sized to leave room for the inset drawn by
+// the view; vim mode reserves its badge columns as well.
 func (i *inputArea) applyWidth() {
 	w := i.width
+	if w >= 8 {
+		w -= len(conversationInset)
+	}
+	if w < 1 {
+		w = 1
+	}
 	if i.vim && w > 4 {
 		w -= 4
 	}

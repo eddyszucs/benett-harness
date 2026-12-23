@@ -599,6 +599,59 @@ func TestSessionsHintAndHelp(t *testing.T) {
 	}
 }
 
+// TestSessionsUntitledTitleIsPaddedToTheTitleColumn checks that a short
+// title is padded to the fixed title column, so the project starts at the
+// same column on short- and long-title rows.
+func TestSessionsUntitledTitleIsPaddedToTheTitleColumn(t *testing.T) {
+	store := tuiSessionStore(t)
+	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	seedTUISessionWith(t, store, "20261122-153000-a3f1", "", "/work/project", base)
+	seedTUISessionWith(t, store, "20261122-153001-b2c2", "a long title that fills the title column", "/work/project", base.Add(time.Minute))
+
+	m := newSessionsTestModel(t, store)
+	m.opts.CurrentSessionID = "session-elsewhere"
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	openSessionsModal(t, m, "/sessions")
+	if m.sessions == nil {
+		t.Fatal("the picker did not open")
+	}
+
+	box := plainLines(m.sessionsBox(120))
+	untitledAt, projectUntitled := -1, -1
+	longAt, projectLong := -1, -1
+	for _, line := range box {
+		if i := strings.Index(line, "(untitled)"); i >= 0 {
+			untitledAt = i
+			if j := strings.Index(line, "project"); j >= 0 {
+				projectUntitled = j
+			}
+		}
+		if i := strings.Index(line, "a long title"); i >= 0 {
+			longAt = i
+			if j := strings.Index(line, "project"); j >= 0 {
+				projectLong = j
+			}
+		}
+	}
+	if untitledAt < 0 {
+		t.Fatalf("the picker does not show the untitled session:\n%s", strings.Join(box, "\n"))
+	}
+	if projectUntitled < 0 || projectLong < 0 {
+		t.Fatalf("the picker does not show the project column:\n%s", strings.Join(box, "\n"))
+	}
+	if projectUntitled != projectLong {
+		t.Errorf("the project column starts at %d on the untitled row and %d on the long-title row:\n%s",
+			projectUntitled, projectLong, strings.Join(box, "\n"))
+	}
+	if untitledAt != longAt {
+		t.Errorf("the title column starts at %d on the untitled row and %d on the long-title row:\n%s",
+			untitledAt, longAt, strings.Join(box, "\n"))
+	}
+	if projectUntitled <= untitledAt+len("(untitled)") {
+		t.Errorf("the short title is not padded to the column: title at %d, project at %d", untitledAt, projectUntitled)
+	}
+}
+
 func TestSessionsPickerFitsTheTerminal(t *testing.T) {
 	store := tuiSessionStore(t)
 	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)

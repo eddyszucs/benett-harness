@@ -731,7 +731,7 @@ func (m *model) modelsBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] switch  [up/down] choose  [esc] close", contentWidth)))
 	return boxLines(m.theme.box, content, width)
 }
@@ -810,7 +810,7 @@ func (m *model) effortBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] set  [up/down] choose  [esc] close", contentWidth)))
 	return boxLines(m.theme.box, content, width)
 }
@@ -853,7 +853,7 @@ func (m *model) connectContent(state *connectState, contentWidth int) []string {
 			}
 			content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 		}
-		content = append(content, m.theme.dim.Render(truncateEnd(
+		content = append(content, m.footerStyle(truncateEnd(
 			"[enter] save  [backspace] edit  [esc] cancel", contentWidth)))
 		return content
 	}
@@ -882,7 +882,7 @@ func (m *model) connectContent(state *connectState, contentWidth int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] paste a key  [up/down] choose  [esc] close", contentWidth)))
 	return content
 }

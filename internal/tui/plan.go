@@ -169,7 +169,7 @@ func (m *model) planBox(width int) []string {
 	for _, line := range state.visible() {
 		line = stripControlSequences(line)
 		for _, wrapped := range wrapText(line, width-4) {
-			content = append(content, m.theme.dim.Render(wrapped))
+			content = append(content, renderInlineSpans(m.theme, m.theme.dim, wrapped))
 		}
 	}
 	if limit := state.height + 1; len(content) > limit {
@@ -185,10 +185,7 @@ func (m *model) planBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content,
-		m.theme.accent.Render("[y]")+" "+m.theme.dim.Render("approve")+"   "+
-			m.theme.accent.Render("[n]")+" "+m.theme.dim.Render("refuse")+"   "+
-			m.theme.accent.Render("[pgup/pgdn]")+" "+m.theme.dim.Render("scroll"))
+	content = append(content, m.footerStyle("[y] approve   [n] refuse   [pgup/pgdn] scroll"))
 
 	return boxLines(m.theme.box, content, width)
 }

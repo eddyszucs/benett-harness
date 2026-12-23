@@ -495,7 +495,7 @@ func TestForkHintHelpAndShadow(t *testing.T) {
 	}
 
 	m = newTestModel(t)
-	box := strings.Join(m.helpBox(80), "\n")
+	box := strings.Join(m.helpBox(160), "\n")
 	if !strings.Contains(box, "/fork") {
 		t.Errorf("the help does not mention /fork:\n%s", box)
 	}

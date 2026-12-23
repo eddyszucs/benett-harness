@@ -90,6 +90,7 @@ type tab struct {
 	// providersFn drive /models, /model, /effort and /connect.
 	modelListFn func() []ModelInfo
 	setModelFn  func(model string) (prev string, window int, err error)
+	setModeFn   func(mode string) error
 	setEffortFn func(level string) (supported bool, err error)
 	effortFn    func() string
 	connectFn   func(provider, key string) error
@@ -219,6 +220,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		deleteLoopFn:   opts.DeleteLoop,
 		modelListFn:    opts.ModelList,
 		setModelFn:     opts.SetModel,
+		setModeFn:      opts.SetMode,
 		setEffortFn:    opts.SetEffort,
 		effortFn:       opts.Effort,
 		connectFn:      opts.Connect,
@@ -250,6 +252,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 	}
 	t.input.setVim(opts.VimMode)
 	t.conv.showThinking = opts.ShowThinking
+	t.conv.workDir = t.workDir
 	t.conv.restore(opts.History)
 	for _, notice := range opts.Notices {
 		t.conv.addNote(notice)
@@ -301,6 +304,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		deleteLoopFn:   opened.DeleteLoop,
 		modelListFn:    opened.ModelList,
 		setModelFn:     opened.SetModel,
+		setModeFn:      opened.SetMode,
 		setEffortFn:    opened.SetEffort,
 		effortFn:       opened.Effort,
 		connectFn:      opened.Connect,
@@ -333,6 +337,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 	t.input.setVim(m.opts.VimMode)
 	t.input.ta.Blur()
 	t.conv.showThinking = m.opts.ShowThinking
+	t.conv.workDir = t.workDir
 	t.conv.restore(opened.History)
 	for _, notice := range opened.Notices {
 		t.conv.addNote(notice)
@@ -519,6 +524,11 @@ func tabTitle(t *tab) string {
 // that still lets the active one fit, and the titles are cut at the end.
 func (m *model) tabBar(width int) []string {
 	if len(m.tabs) == 0 {
+		return nil
+	}
+	if len(m.tabs) == 1 && !m.tabs[0].unread && !m.tabs[0].needsInput {
+		// A single tab with no marker says nothing the status bar does
+		// not already say.
 		return nil
 	}
 	if width < 1 {

@@ -359,7 +359,7 @@ func (m *model) keybindingsBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[r] reload  [esc] close  —  approval, plan and picker modal keys are fixed", contentWidth)))
 	return boxLines(m.theme.box, content, width)
 }

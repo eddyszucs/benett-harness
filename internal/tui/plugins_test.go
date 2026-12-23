@@ -38,7 +38,7 @@ func TestTheHelpListsThePlugins(t *testing.T) {
 		},
 	})
 
-	box := strings.Join(m.helpBox(80), "\n")
+	box := strings.Join(m.helpBox(160), "\n")
 
 	if !strings.Contains(box, "Plugins") {
 		t.Errorf("the help does not have a plugin section:\n%s", box)

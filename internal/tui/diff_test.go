@@ -503,7 +503,7 @@ func TestDiffSkillHintAndHelp(t *testing.T) {
 	}
 
 	help := strings.Join(m.helpBox(140), "\n")
-	for _, want := range []string{"/diff", "mark-reviewed", "edit-tool snapshots"} {
+	for _, want := range []string{"/diff", "review what changed", "hunk jump"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help does not contain %q:\n%s", want, help)
 		}

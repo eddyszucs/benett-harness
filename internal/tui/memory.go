@@ -206,8 +206,7 @@ func (m *model) memoryBox(width int) []string {
 	if state.confirm {
 		content = append(content, m.theme.failure.Render(truncateEnd(
 			"Delete the memory file? This cannot be undone.", contentWidth)))
-		content = append(content, m.theme.accent.Render("[y]")+" "+m.theme.dim.Render("delete")+"   "+
-			m.theme.accent.Render("[n/esc]")+" "+m.theme.dim.Render("cancel"))
+		content = append(content, m.footerStyle("[y] delete   [n/esc] cancel"))
 		return boxLines(m.theme.box, content, width)
 	}
 
@@ -215,10 +214,8 @@ func (m *model) memoryBox(width int) []string {
 	if state.state.Disabled {
 		stateLabel = "off"
 	}
-	content = append(content, m.theme.accent.Render("[t]oggle")+" "+m.theme.dim.Render("on/off (currently "+stateLabel+")")+"   "+
-		m.theme.accent.Render("[d]elete")+" "+m.theme.dim.Render("memory")+"   "+
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close"))
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle("[t]oggle on/off (currently "+stateLabel+")   [d]elete memory   [esc] close"))
+	content = append(content, m.footerStyle(truncateEnd(
 		"[up/down] scroll   [pgup/pgdn] page   —   /memory is your notebook; edit the file to change a note", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)

@@ -392,9 +392,9 @@ func (m *model) rewindBox(width int) []string {
 	// The honest limit of the mechanism in plain words.
 	content = append(content, m.theme.dim.Render(truncateEnd(
 		"shell edits are not restored — only files benett's edit tools changed", contentWidth)))
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] both  [c] code only  [v] conversation only  [esc] close", contentWidth)))
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[up/down] choose", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)

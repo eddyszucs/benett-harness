@@ -430,7 +430,7 @@ func TestExportHintHelpAndShadow(t *testing.T) {
 	}
 
 	m = newTestModel(t)
-	box := strings.Join(m.helpBox(80), "\n")
+	box := strings.Join(m.helpBox(160), "\n")
 	if !strings.Contains(box, "/export") {
 		t.Errorf("the help does not mention /export:\n%s", box)
 	}

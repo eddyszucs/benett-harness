@@ -6,7 +6,9 @@ import "github.com/charmbracelet/lipgloss"
 // conversation stays readable on a terminal without color support.
 const (
 	// symUser marks a message the human wrote.
-	symUser = "❯"
+	symUser = "▸"
+	// symPrompt marks the prompt of the composer.
+	symPrompt = ">"
 	// symTool marks a tool call that has not finished yet.
 	symTool = "⏺"
 	// symSuccess marks a tool call that worked.
@@ -22,7 +24,7 @@ const (
 	symAttention = "!"
 )
 
-// Palette is the six colors of one side of a theme, as hex strings.
+// Palette is the colors of one side of a theme, as hex strings.
 type Palette struct {
 	// Accent colors the prompt symbol, the box titles and the active
 	// tab.
@@ -42,6 +44,21 @@ type Palette struct {
 
 	// Cursor is the background of the line the prompt cursor sits on.
 	Cursor string `json:"cursor"`
+
+	// Background is the color of the whole screen.
+	Background string `json:"background"`
+
+	// Text is the color of ordinary body text and assistant prose.
+	Text string `json:"text"`
+
+	// Quote colors a quoted span of a tool argument.
+	Quote string `json:"quote"`
+
+	// Code colors inline code and the branch segment of the status bar.
+	Code string `json:"code"`
+
+	// Border colors the frame of the modal boxes.
+	Border string `json:"border"`
 }
 
 // ThemeSpec describes a palette: its name and its light and dark sides.
@@ -77,27 +94,53 @@ type theme struct {
 	box       lipgloss.Style
 	boxTitle  lipgloss.Style
 	cursorBg  lipgloss.Style
+	screen    lipgloss.Style
+	text      lipgloss.Style
+	quote     lipgloss.Style
+	code      lipgloss.Style
+	// cursorBlock is the style of the composer cursor: lipgloss reverses
+	// it when drawing, so the accent becomes the background and the
+	// background becomes the glyph.
+	cursorBlock lipgloss.Style
 }
 
-// defaultThemeSpec is the palette benett has always used: GitHub-ish
-// colors adapted to the light and dark sides.
+// modeStyle returns the style of the permission mode segment of the
+// status bar.
+//
+// The mode always carries the quote color: the color is a stable scheme
+// across the modes, and the bare name tells the reader which mode is on.
+func (th theme) modeStyle(mode string) lipgloss.Style {
+	return th.quote
+}
+
+// defaultThemeSpec is the navy palette of benett.
 var defaultThemeSpec = ThemeSpec{
 	Name: "default",
 	Light: Palette{
-		Accent:  "#1a56db",
-		Success: "#1a7f37",
-		Failure: "#cf222e",
-		Muted:   "#6e7781",
-		Tool:    "#8250df",
-		Cursor:  "#f0f0f0",
+		Accent:     "#0F766E",
+		Success:    "#15803D",
+		Failure:    "#CF222E",
+		Muted:      "#64748B",
+		Tool:       "#1F2328",
+		Cursor:     "#E8F5F2",
+		Background: "#F7F9FB",
+		Text:       "#1F2328",
+		Quote:      "#8A6100",
+		Code:       "#1A56DB",
+		Border:     "#D0D7DE",
 	},
 	Dark: Palette{
-		Accent:  "#7aa2f7",
-		Success: "#7ee787",
-		Failure: "#ff7b72",
-		Muted:   "#8b949e",
-		Tool:    "#d2a8ff",
-		Cursor:  "#262626",
+		Accent:     "#35C9B8",
+		Success:    "#34C98E",
+		Failure:    "#FF7B72",
+		Muted:      "#8B9BB4",
+		Tool:       "#E6EDF3",
+		Cursor:     "#173F3A",
+		Background: "#0E1626",
+		Text:       "#E6EDF3",
+		Quote:      "#E8B33D",
+		Code:       "#79B8FF",
+		Border:     "#3B5170",
 	},
 }
 
@@ -126,40 +169,40 @@ var builtinThemes = map[string]ThemeSpec{
 	"default": defaultThemeSpec,
 	"catppuccin-latte": {
 		Name:  "catppuccin-latte",
-		Light: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da"},
+		Light: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da", Background: "#EFF1F5", Text: "#4C4F69", Border: "#9CA0B0"},
 		// Latte is published for light terminals only; the dark side
 		// repeats its colors.
-		Dark: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da"},
+		Dark: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da", Background: "#EFF1F5", Text: "#4C4F69", Border: "#9CA0B0"},
 	},
 	"catppuccin-mocha": {
 		Name: "catppuccin-mocha",
 		// Mocha is published for dark terminals only; the light side
 		// repeats its colors.
-		Light: Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244"},
-		Dark:  Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244"},
+		Light: Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244", Background: "#1E1E2E", Text: "#CDD6F4", Border: "#45475A"},
+		Dark:  Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244", Background: "#1E1E2E", Text: "#CDD6F4", Border: "#45475A"},
 	},
 	"dracula": {
 		Name:  "dracula",
-		Light: Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a"},
-		Dark:  Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a"},
+		Light: Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a", Background: "#282A36", Text: "#F8F8F2", Border: "#6272A4"},
+		Dark:  Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a", Background: "#282A36", Text: "#F8F8F2", Border: "#6272A4"},
 	},
 	"tokyonight-night": {
 		Name:  "tokyonight-night",
-		Light: Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42"},
-		Dark:  Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42"},
+		Light: Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42", Background: "#1A1B26", Text: "#C0CAF5", Border: "#414868"},
+		Dark:  Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42", Background: "#1A1B26", Text: "#C0CAF5", Border: "#414868"},
 	},
 	"nord": {
 		Name: "nord",
 		// The light side darkens the accents for a light background
 		// (Polar Night and Aurora), the dark side uses the published
 		// Frost and Aurora colors.
-		Light: Palette{Accent: "#5e81ac", Success: "#4a7c59", Failure: "#bf616a", Muted: "#4c566a", Tool: "#7b5ea7", Cursor: "#d8dee9"},
-		Dark:  Palette{Accent: "#88c0d0", Success: "#a3be8c", Failure: "#bf616a", Muted: "#4c566a", Tool: "#b48ead", Cursor: "#3b4252"},
+		Light: Palette{Accent: "#5e81ac", Success: "#4a7c59", Failure: "#bf616a", Muted: "#4c566a", Tool: "#7b5ea7", Cursor: "#d8dee9", Background: "#ECEFF4", Text: "#2E3440", Border: "#D8DEE9"},
+		Dark:  Palette{Accent: "#88c0d0", Success: "#a3be8c", Failure: "#bf616a", Muted: "#4c566a", Tool: "#b48ead", Cursor: "#3b4252", Background: "#2E3440", Text: "#D8DEE9", Border: "#4C566A"},
 	},
 	"gruvbox-dark": {
 		Name:  "gruvbox-dark",
-		Light: Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836"},
-		Dark:  Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836"},
+		Light: Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836", Background: "#282828", Text: "#EBDBB2", Border: "#504945"},
+		Dark:  Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836", Background: "#282828", Text: "#EBDBB2", Border: "#504945"},
 	},
 }
 
@@ -213,6 +256,21 @@ func completePalette(p, fallback Palette) Palette {
 	if p.Cursor == "" {
 		p.Cursor = fallback.Cursor
 	}
+	if p.Background == "" {
+		p.Background = fallback.Background
+	}
+	if p.Text == "" {
+		p.Text = fallback.Text
+	}
+	if p.Quote == "" {
+		p.Quote = fallback.Quote
+	}
+	if p.Code == "" {
+		p.Code = fallback.Code
+	}
+	if p.Border == "" {
+		p.Border = fallback.Border
+	}
 	return p
 }
 
@@ -262,19 +320,29 @@ func themeFromPalette(p Palette) theme {
 	muted := lipgloss.Color(p.Muted)
 	tool := lipgloss.Color(p.Tool)
 	cursor := lipgloss.Color(p.Cursor)
+	background := lipgloss.Color(p.Background)
+	text := lipgloss.Color(p.Text)
+	quote := lipgloss.Color(p.Quote)
+	code := lipgloss.Color(p.Code)
+	border := lipgloss.Color(p.Border)
 
 	return theme{
-		user:      lipgloss.NewStyle().Foreground(accent).Bold(true),
-		assistant: lipgloss.NewStyle(),
-		tool:      lipgloss.NewStyle().Foreground(tool),
-		success:   lipgloss.NewStyle().Foreground(success),
-		failure:   lipgloss.NewStyle().Foreground(failure),
-		errText:   lipgloss.NewStyle().Foreground(failure),
-		dim:       lipgloss.NewStyle().Foreground(muted),
-		accent:    lipgloss.NewStyle().Foreground(accent),
-		box:       lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(muted),
-		boxTitle:  lipgloss.NewStyle().Foreground(accent).Bold(true),
-		cursorBg:  lipgloss.NewStyle().Background(cursor),
+		user:        lipgloss.NewStyle().Foreground(accent).Bold(true),
+		assistant:   lipgloss.NewStyle().Foreground(text),
+		tool:        lipgloss.NewStyle().Foreground(tool),
+		success:     lipgloss.NewStyle().Foreground(success),
+		failure:     lipgloss.NewStyle().Foreground(failure),
+		errText:     lipgloss.NewStyle().Foreground(failure),
+		dim:         lipgloss.NewStyle().Foreground(muted),
+		accent:      lipgloss.NewStyle().Foreground(accent),
+		box:         lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
+		boxTitle:    lipgloss.NewStyle().Foreground(accent).Bold(true),
+		cursorBg:    lipgloss.NewStyle().Background(cursor),
+		screen:      lipgloss.NewStyle().Background(background),
+		text:        lipgloss.NewStyle().Foreground(text),
+		quote:       lipgloss.NewStyle().Foreground(quote),
+		code:        lipgloss.NewStyle().Foreground(code),
+		cursorBlock: lipgloss.NewStyle().Foreground(accent).Background(background),
 	}
 }
 

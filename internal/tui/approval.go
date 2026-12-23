@@ -150,7 +150,8 @@ func (m *model) approvalBox(width int) []string {
 	if preview := previewLines(m.approvalPreview, maxPreviewLines); len(preview) > 0 {
 		content = append(content, "")
 		for _, line := range preview {
-			content = append(content, m.theme.dim.Render(line))
+			line = m.relativePreviewLine(line)
+			content = append(content, m.previewLineStyle(line).Render(line))
 		}
 	}
 
@@ -165,12 +166,41 @@ func (m *model) approvalBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content,
-		m.theme.accent.Render("[y] allow once")+"  "+m.theme.accent.Render("[s] allow for this session"))
-	content = append(content,
-		m.theme.accent.Render("[a] allow always")+"  "+m.theme.accent.Render("[n] deny"))
+	content = append(content, m.footerStyle("[y] allow once  [s] allow for this session"))
+	content = append(content, m.footerStyle("[a] allow always  [n] deny"))
 
 	return boxLines(m.theme.box, content, width)
+}
+
+// relativePreviewLine shows the path of a unified-diff file header
+// ("--- " or "+++ ") relative to the working directory, the same way the
+// conversation summaries do. A path outside the working directory, or a
+// non-path header such as /dev/null, stays as it was written.
+func (m *model) relativePreviewLine(line string) string {
+	for _, prefix := range []string{"--- ", "+++ "} {
+		if strings.HasPrefix(line, prefix) {
+			return prefix + relativePath(m.workDir, line[len(prefix):])
+		}
+	}
+	return line
+}
+
+// previewLineStyle returns the style of one line of a preview diff: added
+// lines in the success color, removed lines in the failure color, the
+// hunk headers and file headers dim, context lines dim.
+func (m *model) previewLineStyle(line string) lipgloss.Style {
+	switch {
+	case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
+		return m.theme.dim
+	case strings.HasPrefix(line, "@@"):
+		return m.theme.dim
+	case strings.HasPrefix(line, "+"):
+		return m.theme.success
+	case strings.HasPrefix(line, "-"):
+		return m.theme.failure
+	default:
+		return m.theme.dim
+	}
 }
 
 // previewFor renders what the call would change in the session of a tab.

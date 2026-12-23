@@ -177,6 +177,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		DeleteLoop:      deleteLoopFn,
 		ModelList:       sess.ModelList,
 		SetModel:        sess.SetModel,
+		SetMode:         sess.SetMode,
 		SetEffort:       sess.SetEffort,
 		Effort:          sess.Effort,
 		Connect:         sess.Connect,

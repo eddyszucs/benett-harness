@@ -198,8 +198,7 @@ func (m *model) permissionsBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content, m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close")+"   "+
-		m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("scroll"))
+	content = append(content, m.footerStyle("[esc] close   [up/down] scroll"))
 
 	return boxLines(m.theme.box, content, width)
 }
