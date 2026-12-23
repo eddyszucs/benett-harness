@@ -70,8 +70,14 @@ const (
 
 // Client calls the Anthropic Messages API.
 type Client struct {
-	apiKey  string
-	baseURL string
+	apiKey       string
+	baseURL      string
+	providerName string // routing name of the provider served; defaults to "anthropic"
+
+	// capabilitiesOverride returns the capability override declared in the
+	// configuration for a model, or false when there is none. Nil means
+	// the embedded snapshot and the heuristic fallback alone decide.
+	capabilitiesOverride func(model string) (provider.CapabilityOverride, bool)
 
 	// completeClient has an overall timeout; streamClient does not.
 	completeClient *http.Client
@@ -91,19 +97,61 @@ type Client struct {
 	serverWebSearch bool
 }
 
+// Option configures a Client at construction.
+type Option func(*Client)
+
+// WithProviderName records the routing name of the provider the client
+// serves. The capability record of a model, and the provider-specific
+// choices of the wire (Z.ai's forced thinking), are keyed off it.
+func WithProviderName(name string) Option {
+	return func(c *Client) {
+		c.providerName = name
+	}
+}
+
+// WithCapabilityOverride installs the resolver that returns the capability
+// override declared in the configuration for a model. Nil, or a false
+// answer, leaves the embedded snapshot and the heuristic fallback in
+// charge.
+func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
+	return func(c *Client) {
+		c.capabilitiesOverride = resolver
+	}
+}
+
 // New returns a client for the Anthropic Messages format.
 //
 // baseURL is the API root: "https://api.anthropic.com" for Claude, or
 // "https://api.minimax.io/anthropic" for MiniMax, which serves the same
 // format under an /anthropic prefix.
-func New(apiKey, baseURL string) *Client {
-	return &Client{
+func New(apiKey, baseURL string, opts ...Option) *Client {
+	c := &Client{
 		apiKey:         apiKey,
 		baseURL:        baseURL,
+		providerName:   "anthropic",
 		completeClient: &http.Client{Timeout: completeTimeout},
 		streamClient:   &http.Client{},
 		retryDelay:     defaultRetryDelay,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+// overrideFor returns the configuration override to apply to a model, or
+// nil when no resolver is installed or the model has no override.
+func (c *Client) overrideFor(model string) *provider.CapabilityOverride {
+	if c.capabilitiesOverride == nil {
+		return nil
+	}
+	override, ok := c.capabilitiesOverride(model)
+	if !ok {
+		return nil
+	}
+	return &override
 }
 
 // Name returns the provider's routing name.
@@ -231,34 +279,32 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		maxTokens = defaultMaxTokens
 	}
 
-	// What the reasoning knob looks like differs by endpoint. Claude takes
-	// a token budget in thinking. GLM (Z.ai) and Kimi (Moonshot) take an
-	// effort in output_config; GLM-5.3 and later force thinking and reject
-	// a disabled block, so GLM gets thinking.type enabled with no budget
-	// and Kimi gets no thinking block at all. MiniMax M3 thinks on its own
-	// servers and the harness has no request knob for it, so it receives
-	// neither field.
+	// The reasoning fields of the Anthropic wire come from the capability
+	// record of the model, not from its name. A budget record takes a
+	// token budget in thinking, an effort record takes the clamped level
+	// verbatim in output_config, and a toggle record only takes the
+	// enabled type on Z.ai (GLM forces thinking and refuses a disabled
+	// block) while other toggle models such as MiniMax M3 think on their
+	// own servers and receive neither field. A model the snapshot and the
+	// configuration do not know keeps the legacy family heuristic byte for
+	// byte. A Configured heuristic record (the configuration replaced its
+	// effort levels) is translated by the same capability path, because
+	// its level list and promoted reasoning kind are the configuration's.
+	//
+	// Ollama never receives reasoning fields: local models carry their own
+	// effort strings and provider.EffortSendable returns false for ollama.
+	// The OpenAI client guards its reasoning_effort the same way, and the
+	// guard runs before the record dispatch because a configured ollama
+	// provider can be Configured (override levels) or resolve a snapshot
+	// through a qualified model id.
 	var thinking *wireThinking
 	var outputConfig *wireOutputConfig
-	switch {
-	case provider.IsClaudeModel(req.Model):
-		if budget := thinkingBudget(req.Effort); budget > 0 {
-			thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
-			// The API rejects max_tokens <= budget_tokens. The budget is
-			// charged to the response, so the cap has to leave room for
-			// the answer behind it.
-			if maxTokens <= budget {
-				maxTokens = budget + 4096
-			}
-		}
-	case provider.IsGLMModel(req.Model) && req.Effort != "":
-		if effort := mappedEffort(req.Effort); effort != "" {
-			thinking = &wireThinking{Type: "enabled"}
-			outputConfig = &wireOutputConfig{Effort: effort}
-		}
-	case provider.IsKimiModel(req.Model) && req.Effort != "":
-		if effort := mappedEffort(req.Effort); effort != "" {
-			outputConfig = &wireOutputConfig{Effort: effort}
+	if c.providerName != "ollama" {
+		record, found := provider.ResolveCapabilities(c.providerName, req.Model, c.overrideFor(req.Model))
+		if found || record.Configured {
+			thinking, outputConfig = c.applySnapshotReasoning(record, req.Effort, &maxTokens)
+		} else if record.ReasoningKind != "none" {
+			thinking, outputConfig = applyHeuristicReasoning(req.Model, req.Effort, &maxTokens)
 		}
 	}
 
@@ -282,38 +328,157 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 	return payload, nil
 }
 
-// thinkingBudget maps an effort level to an Anthropic thinking budget in
-// tokens. Zero means no budget: off or an unknown level.
-func thinkingBudget(effort string) int {
-	switch effort {
-	case "low":
-		return 2048
-	case "medium":
-		return 8192
-	case "high":
-		return 32768
+// applySnapshotReasoning translates a snapshot capability record into the
+// Anthropic wire fields: the level string is the clamped level verbatim,
+// and the reasoning kind selects the field that carries it.
+func (c *Client) applySnapshotReasoning(record provider.CatalogModel, requested string, maxTokens *int) (*wireThinking, *wireOutputConfig) {
+	switch record.ReasoningKind {
+	case "budget":
+		// A record with effort levels clamps the requested level to them;
+		// a record without any (Claude Haiku 4.5) derives the budget from
+		// the normalized requested level directly.
+		level := provider.CanonicalEffortLevel(requested)
+		if len(record.EffortLevels) > 0 {
+			level = provider.ClampEffortFor(record, requested)
+		}
+		return budgetThinking(record, level, maxTokens), nil
+	case "effort":
+		level := provider.ClampEffortFor(record, requested)
+		// Anthropic-wire effort has no "none" level: no current
+		// anthropic-wire snapshot record reports one, and a future record
+		// that does must send neither output_config nor thinking rather
+		// than the unsupported effort "none".
+		if level == "" || level == "none" {
+			return nil, nil
+		}
+		var thinking *wireThinking
+		// Z.ai (GLM) forces thinking on, and GLM-5.3 and later reject a
+		// disabled block, so it receives the enabled type with no budget.
+		if c.providerName == "zai" {
+			thinking = &wireThinking{Type: "enabled"}
+		}
+		return thinking, &wireOutputConfig{Effort: level}
+	case "toggle":
+		// A toggle record has no level of its own. On Z.ai a concrete
+		// requested level (not off, and not "none", which asks for no
+		// reasoning at all) turns the block on; every other provider
+		// (MiniMax M3, ...) has no request knob for it and gets nothing.
+		level := provider.CanonicalEffortLevel(requested)
+		if c.providerName == "zai" && level != "" && level != "none" {
+			return &wireThinking{Type: "enabled"}, nil
+		}
+		return nil, nil
 	default:
-		return 0
+		return nil, nil
 	}
 }
 
-// mappedEffort maps a harness effort level to the effort scale of the
-// endpoints that take a level rather than a budget: low, high or max.
+// budgetThinking builds the thinking block of a budget-kind record.
 //
-// The middle level is high and the top level is max, so the ordering of
-// low < medium < high is preserved on a scale that has no medium and no
-// level above max. Zero means no mapped level: off or an unknown value.
-func mappedEffort(effort string) string {
-	switch effort {
-	case "low":
-		return "low"
-	case "medium":
-		return "high"
-	case "high":
-		return "max"
-	default:
-		return ""
+// level is the clamped requested level for a record that reports effort
+// levels, or the normalized requested level for a record without any
+// (Claude Haiku 4.5). "none", off and an unknown level send no block.
+//
+// The token budget is the legacy map (low 2048, medium 8192, high 32768)
+// plus the position-based extension of the newer canonical levels
+// (minimal 1024, xhigh 49152, max 65536). The generic 32000 cap applies
+// only to the extended levels (minimal, xhigh, max): the legacy values are
+// wire contract and high stays 32768. A snapshot record's output limit
+// caps the budget at output_tokens-1 when known, since the budget is
+// charged to the response, and a raised max_tokens is clamped to that same
+// output limit when it is known, so the request never asks for more output
+// tokens than the model can produce. max_tokens is raised to budget+4096
+// when it would not sit above the budget, the existing Claude behavior.
+func budgetThinking(record provider.CatalogModel, level string, maxTokens *int) *wireThinking {
+	if level == "" || level == "none" {
+		return nil
 	}
+	budget, extended := thinkingBudgetLevel(level)
+	if budget <= 0 {
+		return nil
+	}
+	if extended && budget > maxExtendedThinkingBudget {
+		budget = maxExtendedThinkingBudget
+	}
+	if record.OutputTokens > 0 && budget > record.OutputTokens-1 {
+		budget = record.OutputTokens - 1
+	}
+	if budget <= 0 {
+		return nil
+	}
+	if *maxTokens <= budget {
+		raised := budget + thinkingBudgetHeadroom
+		// The budget is already below the output limit (output_tokens-1),
+		// so clamping the raised value to output_tokens still leaves it
+		// above the budget while keeping max_tokens valid.
+		if record.OutputTokens > 0 && raised > record.OutputTokens {
+			raised = record.OutputTokens
+		}
+		*maxTokens = raised
+	}
+	return &wireThinking{Type: "enabled", BudgetTokens: budget}
+}
+
+const (
+	// maxExtendedThinkingBudget caps the budgets extended by position
+	// (minimal, xhigh, max); the legacy low/medium/high map values are
+	// not capped by it.
+	maxExtendedThinkingBudget = 32000
+
+	// thinkingBudgetHeadroom is the room left for the answer when
+	// max_tokens has to be raised above a thinking budget.
+	thinkingBudgetHeadroom = 4096
+)
+
+// thinkingBudgetLevel maps a canonical level to a thinking budget in
+// tokens, and reports whether the level is a position-based extension
+// (minimal, xhigh, max) rather than one of the legacy low/medium/high
+// values. Zero means no budget: none or an unknown level.
+func thinkingBudgetLevel(level string) (budget int, extended bool) {
+	switch level {
+	case "minimal":
+		return 1024, true
+	case "low":
+		return 2048, false
+	case "medium":
+		return 8192, false
+	case "high":
+		return 32768, false
+	case "xhigh":
+		return 49152, true
+	case "max":
+		return 65536, true
+	default:
+		return 0, false
+	}
+}
+
+// applyHeuristicReasoning translates a model the snapshot does not know
+// through the legacy family heuristic, preserving its prefix-based
+// translation byte for byte: Claude takes a thinking budget, GLM takes the
+// enabled type with a mapped effort, and Kimi takes a mapped effort alone.
+func applyHeuristicReasoning(model, effort string, maxTokens *int) (*wireThinking, *wireOutputConfig) {
+	var thinking *wireThinking
+	var outputConfig *wireOutputConfig
+	switch {
+	case provider.IsClaudeModel(model):
+		if budget := provider.LegacyThinkingBudget(effort); budget > 0 {
+			thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
+			if *maxTokens <= budget {
+				*maxTokens = budget + thinkingBudgetHeadroom
+			}
+		}
+	case provider.IsGLMModel(model) && effort != "":
+		if mapped := provider.LegacyMappedEffort(effort); mapped != "" {
+			thinking = &wireThinking{Type: "enabled"}
+			outputConfig = &wireOutputConfig{Effort: mapped}
+		}
+	case provider.IsKimiModel(model) && effort != "":
+		if mapped := provider.LegacyMappedEffort(effort); mapped != "" {
+			outputConfig = &wireOutputConfig{Effort: mapped}
+		}
+	}
+	return thinking, outputConfig
 }
 
 // buildSystem encodes the system prompt.

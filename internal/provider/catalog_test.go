@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestCatalogWindow(t *testing.T) {
 	cases := []struct {
@@ -10,14 +13,23 @@ func TestCatalogWindow(t *testing.T) {
 		want     int
 		ok       bool
 	}{
-		{name: "bare model with provider", provider: "anthropic", model: "claude-sonnet-4-5", want: 200_000, ok: true},
+		// Snapshot: anthropic/claude-sonnet-4-6 context_window 1000000.
+		{name: "bare model with provider", provider: "anthropic", model: "claude-sonnet-4-6", want: 1_000_000, ok: true},
+		// Snapshot: no native anthropic/claude-sonnet-4-5 record remains
+		// (only the openrouter mirror anthropic/claude-sonnet-4.5 does).
+		{name: "deprecated native sonnet is absent", provider: "anthropic", model: "claude-sonnet-4-5", want: 0, ok: false},
 		{name: "qualified model", provider: "", model: "openrouter/nope", want: 0, ok: false},
+		// Snapshot: minimax/MiniMax-M3 context_window 1000000.
 		{name: "qualified catalog model", provider: "", model: "minimax/MiniMax-M3", want: 1_000_000, ok: true},
+		// Snapshot: minimax/MiniMax-M3.1-Flash context_window 1000000.
 		{name: "bare model with empty provider", provider: "", model: "MiniMax-M3.1-Flash", want: 1_000_000, ok: true},
 		{name: "wrong provider", provider: "openai", model: "claude-sonnet-4-5", want: 0, ok: false},
 		{name: "unknown model", provider: "anthropic", model: "claude-unknown", want: 0, ok: false},
+		// Snapshot: anthropic/claude-haiku-4-5 context_window 200000.
 		{name: "qualified wins over provider argument", provider: "openai", model: "anthropic/claude-haiku-4-5", want: 200_000, ok: true},
-		{name: "gemini catalog model", provider: "gemini", model: "gemini-4-carbon", want: 1_000_000, ok: true},
+		// Snapshot: gemini/gemini-4-carbon context_window 1048576.
+		{name: "gemini catalog model", provider: "gemini", model: "gemini-4-carbon", want: 1_048_576, ok: true},
+		// Snapshot: moonshot/kimi-k3 context_window 1048576.
 		{name: "qualified moonshot model", provider: "", model: "moonshot/kimi-k3", want: 1_048_576, ok: true},
 		{name: "ollama model is not in catalog", provider: "ollama", model: "llama3.2", want: 0, ok: false},
 	}
@@ -126,5 +138,76 @@ func TestSupportsEffortFor(t *testing.T) {
 				t.Errorf("SupportsEffortFor(%q, %q) = %v, want %v", tc.provider, tc.model, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestCatalogSnapshotContract checks the embedded snapshot carries the
+// documented capability contract: only the catalog providers appear, a
+// removed native model is absent, and the current sonnet record keeps its
+// window, kind and effort levels.
+func TestCatalogSnapshotContract(t *testing.T) {
+	allowed := map[string]bool{
+		"anthropic":  true,
+		"openai":     true,
+		"gemini":     true,
+		"deepseek":   true,
+		"xai":        true,
+		"zai":        true,
+		"qwen":       true,
+		"moonshot":   true,
+		"minimax":    true,
+		"openrouter": true,
+	}
+	if len(CatalogModels) == 0 {
+		t.Fatal("the embedded catalog is empty")
+	}
+
+	unexpected := map[string]bool{}
+	foundSonnet := false
+	foundMirror := false
+	for _, entry := range CatalogModels {
+		if !allowed[entry.Provider] {
+			unexpected[entry.Provider] = true
+		}
+		if entry.Provider == "anthropic" && entry.Model == "claude-sonnet-4-6" {
+			foundSonnet = true
+			if entry.ContextWindow != 1_000_000 {
+				t.Errorf("anthropic/claude-sonnet-4-6 context window = %d, want 1000000", entry.ContextWindow)
+			}
+			if entry.ReasoningKind != "budget" {
+				t.Errorf("anthropic/claude-sonnet-4-6 reasoning kind = %q, want budget", entry.ReasoningKind)
+			}
+			wantLevels := []string{"low", "medium", "high", "max"}
+			if !slices.Equal(entry.EffortLevels, wantLevels) {
+				t.Errorf("anthropic/claude-sonnet-4-6 effort levels = %v, want %v", entry.EffortLevels, wantLevels)
+			}
+		}
+		if entry.Provider == "anthropic" && (entry.Model == "claude-opus-4-1" || entry.Model == "claude-sonnet-4-5") {
+			t.Errorf("deprecated native entry %s/%s is still in the snapshot", entry.Provider, entry.Model)
+		}
+		if entry.Provider == "openrouter" && entry.Model == "anthropic/claude-sonnet-4.5" {
+			foundMirror = true
+			if entry.ReasoningKind != "toggle" {
+				t.Errorf("openrouter/anthropic/claude-sonnet-4.5 kind = %q, want toggle", entry.ReasoningKind)
+			}
+			if entry.ContextWindow != 1_000_000 {
+				t.Errorf("openrouter/anthropic/claude-sonnet-4.5 context window = %d, want 1000000", entry.ContextWindow)
+			}
+		}
+	}
+
+	if len(unexpected) > 0 {
+		names := make([]string, 0, len(unexpected))
+		for name := range unexpected {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		t.Errorf("snapshot has providers outside the catalog set: %v", names)
+	}
+	if !foundSonnet {
+		t.Fatal("anthropic/claude-sonnet-4-6 is missing from the snapshot")
+	}
+	if !foundMirror {
+		t.Fatal("the openrouter/anthropic/claude-sonnet-4.5 mirror record is missing from the snapshot")
 	}
 }

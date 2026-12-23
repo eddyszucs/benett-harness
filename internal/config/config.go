@@ -20,11 +20,13 @@ type Config struct {
 	// means the built-in default.
 	Model string `json:"model"`
 
-	// Effort is the default reasoning effort level: "low", "medium" or
-	// "high". Empty (or "off" in a file, normalized away at load) means
-	// off. It is the persisted default below --effort/BENNETT_EFFORT and
-	// above nothing else; a resumed transcript's last effort sits above
-	// it (see app wiring).
+	// Effort is the default reasoning effort level: "", "none", "minimal",
+	// "low", "medium", "high", "xhigh" or "max". Empty (or "off" in a
+	// file, normalized away at load) means off; "none" is a distinct
+	// explicit level some providers accept, not an alias for off. It is
+	// the persisted default below --effort/BENNETT_EFFORT and above
+	// nothing else; a resumed transcript's last effort sits above it
+	// (see app wiring).
 	Effort string `json:"effort,omitempty"`
 
 	// Profile names the configuration profile to layer over the user
@@ -344,6 +346,20 @@ type ModelConfig struct {
 	// price of the model is unknown.
 	PriceInputPerMTok  float64 `json:"price_input_per_mtok,omitempty"`
 	PriceOutputPerMTok float64 `json:"price_output_per_mtok,omitempty"`
+
+	// EffortLevels overrides the effort levels the embedded snapshot
+	// reports for the model. Each entry is an effort vocabulary word;
+	// "off" and an empty entry are meaningless in a level list and are
+	// rejected at load. The list is normalized and preserved across
+	// configuration layers like ContextWindow: a higher layer that omits
+	// it inherits the lower one.
+	EffortLevels []string `json:"effort_levels,omitempty"`
+
+	// DefaultEffort is the informational default effort of the model in
+	// the effort vocabulary ("off" normalizes to empty). It is a picker
+	// hint only and is never sent in place of an empty requested effort.
+	// It survives a merge across layers like ContextWindow.
+	DefaultEffort string `json:"default_effort,omitempty"`
 }
 
 // PermissionConfig holds the permission settings.
@@ -869,6 +885,12 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 				}
 				if mc.PriceOutputPerMTok <= 0 {
 					mc.PriceOutputPerMTok = existing.PriceOutputPerMTok
+				}
+				if len(mc.EffortLevels) == 0 {
+					mc.EffortLevels = existing.EffortLevels
+				}
+				if mc.DefaultEffort == "" {
+					mc.DefaultEffort = existing.DefaultEffort
 				}
 			}
 			out.Models[name] = mc

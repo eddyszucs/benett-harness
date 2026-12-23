@@ -86,14 +86,15 @@ type tab struct {
 	loopsFn      func() []LoopView
 	createLoopFn func(spec LoopSpec) (string, error)
 	deleteLoopFn func(id string) error
-	// modelListFn, setModelFn, setEffortFn, effortFn, setContextWindowFn,
-	// contextOverrideFn, connectFn and providersFn drive /models, /model,
-	// /effort, /context and /connect.
+	// modelListFn, setModelFn, setEffortFn, effortFn, effortInfoFn,
+	// setContextWindowFn, contextOverrideFn, connectFn and providersFn
+	// drive /models, /model, /effort, /context and /connect.
 	modelListFn        func() []ModelInfo
 	setModelFn         func(model string) (prev string, window int, err error)
 	setModeFn          func(mode string) error
 	setEffortFn        func(level string) (supported bool, err error)
 	effortFn           func() string
+	effortInfoFn       func() EffortInfo
 	setContextWindowFn func(tokens int) (effective int, override int, err error)
 	contextOverrideFn  func() int
 	connectFn          func(provider, key string) error
@@ -235,6 +236,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		setModeFn:          opts.SetMode,
 		setEffortFn:        opts.SetEffort,
 		effortFn:           opts.Effort,
+		effortInfoFn:       opts.EffortInfo,
 		setContextWindowFn: opts.SetContextWindow,
 		contextOverrideFn:  opts.ContextOverride,
 		connectFn:          opts.Connect,
@@ -326,6 +328,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		setModeFn:          opened.SetMode,
 		setEffortFn:        opened.SetEffort,
 		effortFn:           opened.Effort,
+		effortInfoFn:       opened.EffortInfo,
 		setContextWindowFn: opened.SetContextWindow,
 		contextOverrideFn:  opened.ContextOverride,
 		connectFn:          opened.Connect,

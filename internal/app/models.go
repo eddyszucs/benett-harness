@@ -16,6 +16,103 @@ import (
 // embedded model table and not from the configuration of the user.
 const modelSourceCatalogue = "catalogue" //nolint:misspell // the feature contract names this tag "catalogue"
 
+// capabilityOverrideFor returns the configuration capability override of a
+// model, or nil when the configuration declares none.
+func (s *Session) capabilityOverrideFor(providerName, model string) *provider.CapabilityOverride {
+	if o, ok := s.Config.CapabilityOverrideFor(providerName, model); ok {
+		return &o
+	}
+	return nil
+}
+
+// resolvedCapabilities returns the capability record of a model with the
+// configuration override applied: the embedded snapshot record or the
+// legacy family heuristic, with declared context_window, effort_levels and
+// default_effort values replacing the resolved ones.
+func (s *Session) resolvedCapabilities(providerName, model string) (provider.CatalogModel, bool) {
+	return provider.ResolveCapabilities(providerName, model, s.capabilityOverrideFor(providerName, model))
+}
+
+// apiTypeFor returns the wire format of a provider: the api_type of its
+// configuration when declared, else the embedded catalog entry, else ""
+// for an unknown format.
+func (s *Session) apiTypeFor(providerName string) string {
+	if pc, ok := s.Config.Providers[providerName]; ok && pc.APIType != "" {
+		return pc.APIType
+	}
+	if cat, ok := provider.CatalogProviderByName(providerName); ok {
+		return cat.APIType
+	}
+	return ""
+}
+
+// effortDisplayLevels returns the effort levels the picker offers for a
+// model on a wire format. The structural source depends on the reasoning
+// kind: the recorded levels of an "effort" record, or of a "budget" record
+// that carries levels, dropping "none" whenever the wire does not send it
+// (every format but OpenAI); a "budget" record without levels derives the
+// legacy low/medium/high levels on the Anthropic wire only; a toggle-only or
+// reasoning-less record has no candidates. Every candidate is then filtered
+// through EffortSendableForFormat, so the picker never offers a level the
+// wire would not send: a custom OpenAI-format provider serving a heuristic
+// Claude model, an Anthropic-format provider serving a heuristic model the
+// legacy translation has no branch for, or an Ollama provider with declared
+// levels all show no levels instead of contradicting the supported note.
+func effortDisplayLevels(providerName, apiType, model string, record provider.CatalogModel, override *provider.CapabilityOverride) []string {
+	var candidates []string
+	switch record.ReasoningKind {
+	case "effort":
+		candidates = record.EffortLevels
+	case "budget":
+		if len(record.EffortLevels) > 0 {
+			candidates = record.EffortLevels
+		} else if apiType == config.APITypeAnthropic {
+			candidates = []string{"low", "medium", "high"}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(candidates))
+	for _, level := range candidates {
+		if level == "none" && apiType != config.APITypeOpenAI {
+			continue
+		}
+		if !provider.EffortSendableForFormat(providerName, apiType, model, level, override) {
+			continue
+		}
+		out = append(out, level)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// EffortInfo returns the reasoning capability of the current model for the
+// effort picker and its notes. The capabilities are resolved with the
+// configuration override applied, and the levels are format-aware: the
+// picker never offers a level the model's wire format would not send. The
+// loop owns the effort setting; the session owns the override-aware and
+// wire-format-aware capability answer.
+func (s *Session) EffortInfo() tui.EffortInfo {
+	if s.Loop == nil {
+		return tui.EffortInfo{}
+	}
+	model := s.Loop.Model()
+	providerName, bare := splitQualifiedModel(model)
+	override := s.capabilityOverrideFor(providerName, bare)
+	record, _ := s.resolvedCapabilities(providerName, bare)
+	apiType := s.apiTypeFor(providerName)
+	return tui.EffortInfo{
+		Model:         model,
+		Levels:        effortDisplayLevels(providerName, apiType, bare, record, override),
+		ReasoningKind: record.ReasoningKind,
+		DefaultEffort: record.DefaultEffort,
+	}
+}
+
 // ModelList returns the models of the session for the /models picker.
 //
 // The list is the union of the models declared by the configured providers
@@ -25,16 +122,20 @@ const modelSourceCatalogue = "catalogue" //nolint:misspell // the feature contra
 // are listed as unconfigured so the user sees what /connect would unlock.
 // The provider is marked configured only when it is in the running
 // registry, so a key saved after launch needs a restart.
+//
+// The window of each row is the context window — declared config, then
+// snapshot context, then the provider table — never the compaction window
+// of a model with a separate input limit. The effort levels are the display
+// levels of the row's wire format, filtered to the levels the wire would
+// send (the same computation as the /effort picker); the reasoning kind is
+// the resolved capability kind.
 func (s *Session) ModelList() []tui.ModelInfo {
 	var entries []tui.ModelInfo
 	seen := map[string]bool{}
 
-	windowFor := func(providerName, model string, declared int) int {
-		if declared > 0 {
-			return declared
-		}
-		if window, ok := provider.CatalogWindow(providerName, model); ok {
-			return window
+	windowFor := func(providerName, model string, record provider.CatalogModel) int {
+		if record.ContextWindow > 0 {
+			return record.ContextWindow
 		}
 		if s.providers != nil {
 			if p, ok := s.providers.Lookup(providerName); ok {
@@ -45,19 +146,25 @@ func (s *Session) ModelList() []tui.ModelInfo {
 		}
 		return 0
 	}
-	add := func(providerName, model string, window int, configured bool, source string) {
+	add := func(providerName, model string, window int, configured bool, source string, record provider.CatalogModel, found bool) {
 		qualified := providerName + "/" + model
 		if seen[qualified] {
 			return
 		}
 		seen[qualified] = true
+		apiType := s.apiTypeFor(providerName)
+		override := s.capabilityOverrideFor(providerName, model)
 		entries = append(entries, tui.ModelInfo{
-			Qualified:  qualified,
-			Provider:   providerName,
-			Model:      model,
-			Window:     window,
-			Configured: configured,
-			Source:     source,
+			Qualified:       qualified,
+			Provider:        providerName,
+			Model:           model,
+			Window:          window,
+			Configured:      configured,
+			Source:          source,
+			APIType:         apiType,
+			EffortLevels:    effortDisplayLevels(providerName, apiType, model, record, override),
+			ReasoningKind:   record.ReasoningKind,
+			EffortHeuristic: !found && !record.Configured,
 		})
 	}
 
@@ -68,13 +175,19 @@ func (s *Session) ModelList() []tui.ModelInfo {
 		for _, model := range sortedModelNames(pc.Models) {
 			mc := pc.Models[model]
 			declared[model] = true
-			add(providerName, model, windowFor(providerName, model, mc.ContextWindow), configured, "config")
+			record, found := s.resolvedCapabilities(providerName, model)
+			// The declared window always wins over the resolved record.
+			if mc.ContextWindow > 0 {
+				record.ContextWindow = mc.ContextWindow
+			}
+			add(providerName, model, windowFor(providerName, model, record), configured, "config", record, found)
 		}
 		for _, cm := range provider.CatalogModels {
 			if cm.Provider != providerName || declared[cm.Model] {
 				continue
 			}
-			add(providerName, cm.Model, windowFor(providerName, cm.Model, 0), configured, modelSourceCatalogue)
+			record, found := s.resolvedCapabilities(providerName, cm.Model)
+			add(providerName, cm.Model, windowFor(providerName, cm.Model, record), configured, modelSourceCatalogue, record, found)
 		}
 	}
 	for _, cp := range provider.CatalogProviders {
@@ -85,7 +198,7 @@ func (s *Session) ModelList() []tui.ModelInfo {
 			if cm.Provider != cp.Name {
 				continue
 			}
-			add(cp.Name, cm.Model, cm.ContextWindow, false, modelSourceCatalogue)
+			add(cp.Name, cm.Model, cm.ContextWindow, false, modelSourceCatalogue, cm, true)
 		}
 	}
 
@@ -96,7 +209,8 @@ func (s *Session) ModelList() []tui.ModelInfo {
 		current = s.Loop.Model()
 		if current != "" && !seen[current] {
 			providerName, model := splitQualifiedModel(current)
-			add(providerName, model, s.Loop.ContextWindow(), s.hasProvider(providerName), "config")
+			record, found := s.resolvedCapabilities(providerName, model)
+			add(providerName, model, s.Loop.ContextWindow(), s.hasProvider(providerName), "config", record, found)
 		}
 	}
 
@@ -152,14 +266,27 @@ func (s *Session) SetModel(model string) (prev string, window int, err error) {
 
 // SetEffort sets the reasoning effort level of the running session and
 // records the change in the transcript.
+//
+// The loop validates and stores the normalized request; the supported flag
+// returned here is the override-aware and wire-format-aware answer of the
+// session, computed with the configuration override applied and the
+// api_type of the provider (a declared effort_levels list and the wire
+// format both change what the wire would send). The loop's own SetEffort
+// answer infers the format from the embedded catalog only.
 func (s *Session) SetEffort(level string) (supported bool, err error) {
 	if s.Loop == nil {
 		return false, fmt.Errorf("no agent loop configured")
 	}
-	supported, err = s.Loop.SetEffort(level)
-	if err != nil {
+	if _, err = s.Loop.SetEffort(level); err != nil {
 		return false, err
 	}
+	providerName, model := splitQualifiedModel(s.Loop.Model())
+	var override *provider.CapabilityOverride
+	if o, ok := s.Config.CapabilityOverrideFor(providerName, model); ok {
+		override = &o
+	}
+	supported = provider.EffortSendableForFormat(
+		providerName, s.apiTypeFor(providerName), model, s.Loop.Effort(), override)
 	if err := s.Loop.AppendEvent(session.Event{
 		Type: session.EventModelSwitch,
 		ModelSwitch: &session.ModelSwitchInfo{

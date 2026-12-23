@@ -94,7 +94,7 @@ func main() {
 	worktreeMode := &optionalString{}
 	fs.Var(worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
-	effort := fs.String("effort", "", "reasoning effort: off, low, medium or high")
+	effort := fs.String("effort", "", "reasoning effort: off, none, minimal, low, medium, high, xhigh or max")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
 	format := fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)")

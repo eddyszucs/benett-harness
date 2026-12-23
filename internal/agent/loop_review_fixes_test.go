@@ -25,7 +25,12 @@ func TestSetEffortIsProviderAware(t *testing.T) {
 		{name: "ollama qwen tag is not the qwen API", providerName: "ollama", model: "qwen3:8b", supported: false},
 		{name: "deepseek provider with a gpt model", providerName: "deepseek", model: "gpt-5", supported: false},
 		{name: "deepseek provider with a deepseek model", providerName: "deepseek", model: "deepseek-chat", supported: true},
-		{name: "unknown provider falls back to the family", providerName: "", model: "claude-sonnet-4-5", supported: true},
+		// With neither a provider nor a snapshot record the wire format is
+		// unknown, so the sendability check is conservative.
+		{name: "unknown provider and unknown format is not sendable", providerName: "", model: "claude-legacy-9", supported: false},
+		// A known provider with a model absent from the snapshot keeps the
+		// legacy family rule for its wire format.
+		{name: "known provider falls back to the family", providerName: "anthropic", model: "claude-legacy-9", supported: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

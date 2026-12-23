@@ -204,9 +204,12 @@ type Request struct {
 	// the model, and the harness cannot ask about each of them.
 	WebSearch bool
 
-	// Effort is the reasoning effort level of the call: "" (off), "low",
-	// "medium" or "high". A provider of a model family that does not
-	// support it ignores the field and sends nothing.
+	// Effort is the reasoning effort level of the call: "" (off), "none",
+	// "minimal", "low", "medium", "high", "xhigh" or "max". "none" is an
+	// explicit level some providers accept, distinct from off; the
+	// provider capability clamp decides what may actually be sent. A
+	// provider of a model family that does not support it ignores the
+	// field and sends nothing.
 	Effort string
 }
 

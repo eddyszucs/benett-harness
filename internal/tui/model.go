@@ -355,12 +355,18 @@ type Options struct {
 	SetMode func(mode string) error
 
 	// SetEffort sets the reasoning effort level of the session: "off",
-	// "low", "medium" or "high". It may be nil.
+	// "none", "minimal", "low", "medium", "high", "xhigh" or "max". It may
+	// be nil.
 	SetEffort func(level string) (supported bool, err error)
 
 	// Effort returns the reasoning effort level of the session, empty
 	// when off. It may be nil.
 	Effort func() string
+
+	// EffortInfo returns the reasoning capability of the current model
+	// for the effort picker. It may be nil, and then the picker keeps the
+	// static legacy choices.
+	EffortInfo func() EffortInfo
 
 	// SetContextWindow sets the session-only context window override in
 	// tokens: zero clears it to auto. It returns the effective window and
@@ -568,6 +574,9 @@ type OpenedSession struct {
 
 	// Effort returns the reasoning effort level of the session.
 	Effort func() string
+
+	// EffortInfo returns the reasoning capability of the current model.
+	EffortInfo func() EffortInfo
 
 	// SetContextWindow sets the session-only context window override.
 	SetContextWindow func(tokens int) (effective int, override int, err error)
@@ -3084,7 +3093,7 @@ func (m *model) helpBox(width int) []string {
 	addCommand("/connect", "save a provider's API key to the user config outside the project (restart benett to use it)")
 	addCommand("/models", "list provider models with context windows and switch mid-session")
 	addCommand("/model [name]", "switch the model mid-session; the conversation continues")
-	addCommand("/effort [off|low|medium|high]", "set reasoning effort where the model supports it")
+	addCommand("/effort ["+effortVocabulary+"]", "set reasoning effort where the model supports it")
 	addCommand("/context [auto|<tokens>]", "set a session-only context window override, or auto to clear it")
 	addCommand("/theme [name]", "pick a palette with live preview and save it; [t] cycles auto, dark and light")
 	addCommand("/keybindings", "show the effective keys and reload keybindings.json; [r] reloads")

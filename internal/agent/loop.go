@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/commands"
+	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -153,9 +154,11 @@ type Options struct {
 	// Model is the model id sent with every request.
 	Model string
 
-	// Effort is the initial reasoning effort level: "low", "medium",
-	// "high", or empty (and "off") for off. The loop keeps the setting
-	// for every model and the wire format decides whether it is sent.
+	// Effort is the initial reasoning effort level: "none", "minimal",
+	// "low", "medium", "high", "xhigh" or "max", and empty (or "off") for
+	// off. "none" is a distinct explicit level, not an alias for off. The
+	// loop keeps the setting for every model and the wire format decides
+	// whether it is sent.
 	Effort string
 
 	// MaxTurns caps the round-trips of one request. Zero means
@@ -253,6 +256,14 @@ type Options struct {
 	// have a window of its own. It may be nil, and the window of the
 	// session applies then.
 	Windows func(model string) int
+
+	// InputWindow returns the separate input-token limit of a model, in
+	// tokens, when the provider publishes one apart from the context
+	// window. Zero means no separate limit. The loop caps the window that
+	// drives compaction at min(input, context); the context window itself
+	// stays what ContextWindow reports. It may be nil, and then the
+	// context window drives compaction.
+	InputWindow func(model string) int
 
 	// Hooks runs the commands that surround the lifecycle of the agent.
 	//
@@ -358,8 +369,10 @@ type Loop struct {
 	providerName      string
 	effort            string
 	windows           func(model string) int
+	inputWindow       func(model string) int
 	maxTurns          int
 	contextWindow     int
+	compactionWindow  int
 	contextOverride   int
 	baseContextWindow int
 	threshold         float64
@@ -466,6 +479,7 @@ func New(opts Options) *Loop {
 		providerName:      opts.ProviderName,
 		effort:            normalizeEffort(opts.Effort),
 		windows:           opts.Windows,
+		inputWindow:       opts.InputWindow,
 		maxTurns:          maxTurns,
 		contextWindow:     contextWindow,
 		contextOverride:   contextOverride,
@@ -477,6 +491,7 @@ func New(opts Options) *Loop {
 		compactionPrompt:  opts.CompactionPrompt,
 		scheduler:         opts.Scheduler,
 	}
+	l.compactionWindow = l.compactionWindowFor(l.model, l.contextWindow)
 
 	if contextOverride > 0 {
 		// The base window is the last window resolved without an override:
@@ -519,6 +534,7 @@ func New(opts Options) *Loop {
 		providerName:     func() string { return l.providerName },
 		effort:           func() string { return l.effort },
 		windows:          opts.Windows,
+		inputWindow:      opts.InputWindow,
 		contextWindow:    func() int { return l.contextWindow },
 		contextOverride:  func() int { return l.contextOverride },
 		maxTurns:         maxTurns,
@@ -757,30 +773,29 @@ func normalizeEffort(level string) string {
 	return level
 }
 
-// SetEffort sets the reasoning effort level of the session: "low",
-// "medium", "high", or "off" (and the empty string). It reports whether
-// the family of the current model accepts an effort level at all, as the
-// provider of the session decides it.
+// SetEffort sets the reasoning effort level of the session: "none",
+// "minimal", "low", "medium", "high", "xhigh", "max", or "off" (and the
+// empty string). The stored level is the normalized request ("off" becomes
+// empty); it is never clamped here. It reports whether the wire layer
+// would send a reasoning setting for the current model and this level.
 //
-// A model whose family does not support effort is not an error: the
-// setting is kept for a later switch and the wire layer sends nothing for
-// the current model.
+// A model that does not support the level is not an error: the setting is
+// kept for a later switch and the wire layer sends nothing for the current
+// model.
 func (l *Loop) SetEffort(level string) (bool, error) {
 	if l.Busy() {
 		return false, errLoopBusy
 	}
-	normalized := normalizeEffort(level)
-	switch normalized {
-	case "", "low", "medium", "high":
-	default:
-		return false, fmt.Errorf("unknown effort %q: want off, low, medium or high", level)
+	normalized, err := config.NormalizeEffort(level)
+	if err != nil {
+		return false, err
 	}
 	l.effort = normalized
-	return provider.SupportsEffortFor(l.providerName, l.model), nil
+	return provider.EffortSendableFor(l.providerName, l.model, normalized, nil), nil
 }
 
-// Effort returns the reasoning effort level in use: "low", "medium",
-// "high", or empty when it is off.
+// Effort returns the reasoning effort level in use: a canonical level, or
+// empty when it is off.
 func (l *Loop) Effort() string {
 	return l.effort
 }
@@ -794,8 +809,38 @@ func (l *Loop) Model() string {
 }
 
 // ContextWindow returns the context window of the current model in tokens.
+// It always carries context semantics, not the compaction window: a model
+// with a separate input limit reports the context window here.
 func (l *Loop) ContextWindow() int {
 	return l.contextWindow
+}
+
+// qualifyModel returns a model id as the session's provider names it: a
+// bare name is qualified with the loop's provider when it is known, and a
+// name that already carries a provider or a session without one is
+// returned unchanged. The window callbacks of the composition root resolve
+// qualified ids against the provider's own catalog entries.
+func (l *Loop) qualifyModel(model string) string {
+	if model == "" || strings.Contains(model, "/") || l.providerName == "" {
+		return model
+	}
+	return l.providerName + "/" + model
+}
+
+// compactionWindowFor returns the window that drives the compaction
+// threshold for a model: its context window, capped by the separate input
+// limit of the model when one is known and smaller. Zero means no
+// compaction. The context window itself is never changed by the input limit.
+func (l *Loop) compactionWindowFor(model string, contextWindow int) int {
+	if contextWindow <= 0 {
+		return 0
+	}
+	if l.inputWindow != nil {
+		if limit := l.inputWindow(l.qualifyModel(model)); limit > 0 && limit < contextWindow {
+			return limit
+		}
+	}
+	return contextWindow
 }
 
 // ContextOverride returns the session-only context-window override in
@@ -841,6 +886,7 @@ func (l *Loop) SetContextWindow(tokens int) (effective int, err error) {
 		}
 	}
 	l.contextWindow = window
+	l.compactionWindow = l.compactionWindowFor(l.model, window)
 	l.minGrowth = window / 10
 	return window, nil
 }
@@ -933,6 +979,7 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 		l.baseContextWindow = window
 	}
 	l.contextWindow = window
+	l.compactionWindow = l.compactionWindowFor(l.model, window)
 	l.minGrowth = window / 10
 	return prev, window, nil
 }
@@ -1296,8 +1343,10 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 
 		// The context is measured, not guessed, and the compaction
-		// happens before the call that would not fit.
-		if err := l.compactIfNeeded(ctx, model, window); err != nil {
+		// happens before the call that would not fit. The threshold runs
+		// against the compaction window: the context window capped by the
+		// separate input limit of the model when it has one.
+		if err := l.compactIfNeeded(ctx, model, l.compactionWindowFor(model, window)); err != nil {
 			return nil, err
 		}
 
@@ -1523,7 +1572,7 @@ func (l *Loop) modelFor(invocation skills.Invocation, commandModel string) (mode
 	if l.contextOverride > 0 {
 		window = l.contextOverride
 	} else if l.windows != nil {
-		if w := l.windows(name); w > 0 {
+		if w := l.windows(l.qualifyModel(name)); w > 0 {
 			window = w
 		}
 	}

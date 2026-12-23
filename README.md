@@ -1262,14 +1262,22 @@ file lives inside the repository, so it would be committed.
 
 ### Provider catalogue, sign-in and mid-session model switching
 
-benett ships a small embedded provider catalogue: `anthropic`, `minimax`,
+benett ships an embedded provider catalogue: `anthropic`, `minimax`,
 `openai`, `openrouter`, `gemini`, `deepseek`, `xai`, `zai`, `qwen`, `moonshot`
-and `ollama`, with curated context windows for the models this repository
-documents. The Anthropic format covers `anthropic`, `minimax`, `zai` and
-`moonshot`; the rest are OpenAI-compatible chat completions. The catalogue
-works offline and is deliberately small; a context window declared in the
-configuration always wins over the catalogue, which wins over the provider's
-built-in table, because a wrong window feeds straight into compaction.
+and `ollama`. The Anthropic format covers `anthropic`, `minimax`, `zai` and
+`moonshot`; the rest are OpenAI-compatible chat completions. The model
+catalogue is a committed models.dev snapshot embedded in the binary: it
+records each model's context window, separate input limit when the source
+publishes one, output limit, reference prices, reasoning kind and effort
+levels. Deprecated models are excluded, a model served natively and through
+an OpenRouter mirror keeps its native record, and nothing is fetched at
+runtime, so the catalogue works offline. Regenerate the snapshot with
+`go run ./scripts/generate-model-snapshot`. A context window declared in the
+configuration always wins over the snapshot, which wins over the provider's
+built-in table, because a wrong window feeds straight into compaction; when
+a model publishes a separate input limit (for example `openai/gpt-5.6`,
+context 1,050,000 and input 922,000) compaction triggers at
+`min(input, context)` while the context window itself stays unchanged.
 
 `anthropic`, `minimax` and `openrouter` are the long-standing backends of the
 built-in defaults; `ollama` ships with them because a key-less local endpoint
@@ -1311,36 +1319,67 @@ printf '%s\n' "$OPENAI_API_KEY" | benett connect openai
 ```
 
 **Switching mid-session.** `/models` (or `/model` with no argument) opens a
-picker of the declared and catalogue models with their context windows and
-their source (`config` or `catalogue`); `/model <name>` switches directly by
-qualified id or unique bare name. The conversation continues — only the model
-and the context window change — and the switch is recorded as a
-`model_switch` event. A provider that is not in the running registry is
-listed but cannot be switched to until it is connected and benett restarts.
-`/effort` (picker) or `/effort off|low|medium|high` sets reasoning effort; it
-applies only where the wire format supports it: Anthropic `thinking` for
-`claude-*` models (budget 2048 / 8192 / 32768 tokens), and Anthropic
-`output_config.effort` with `thinking` for `glm-*` and without it for
-`kimi-*`; OpenAI-compatible `reasoning_effort` for `o*`, `gpt-5*`, `gemini-*`,
-`deepseek-*`, `grok-*`, `qwen*` and custom-gateway `glm-*`/`kimi-*` names. On
-any other model (MiniMax, `gpt-4o`, any Ollama model) the setting is kept and
-nothing is sent, and the note says "not supported by <model>". A persisted
-default comes from `--effort`, `BENNETT_EFFORT` or the `"effort"` config key
-(flag > environment > resumed transcript's last effort > config); an unknown
-value fails loudly, and `off` clears it. The status line shows `effort:<level>`
-when an effort is set. On resume the last recorded switch sits below `--model`
-and `BENNETT_MODEL` and above the config model, and the recorded effort is
-restored unless `--effort` or `BENNETT_EFFORT` overrides it.
+picker of the declared and catalogue models with their context windows, their
+effort levels when they report any, and their source (`config` or
+`catalogue`); `/model <name>` switches directly by qualified id or unique
+bare name. The conversation continues — only the model and the context window
+change — and the switch is recorded as a `model_switch` event. A provider
+that is not in the running registry is listed but cannot be switched to until
+it is connected and benett restarts.
+
+`/effort` (picker) or `/effort off|none|minimal|low|medium|high|xhigh|max`
+sets reasoning effort. `off` is the absence of a setting; `none` is a
+distinct level some providers accept. The stored level is never clamped —
+clamping happens when a request is sent, so switching to another model keeps
+the setting. The picker shows `off` plus the levels resolved for the current
+model (a declared `effort_levels` list wins over the snapshot), filtered for
+the wire format: an `effort` record, or a `budget` record with levels, shows
+its levels (dropping `none` where the wire does not send it, which is every
+format but OpenAI); a `budget` record without levels keeps the legacy
+`low,medium,high` choices only on the Anthropic wire (the OpenAI wire sends
+nothing for it); a `toggle` or reasoning-less model offers `off` only. The
+picker preselects the stored session effort when offered, else the model's
+clamped `default_effort` (a picker hint only, never auto-sent), else the
+clamped stored level, else `off`; an unsupported level also makes the note
+name the levels the model does support. The setting applies only where the
+wire format supports it: the capability record (snapshot or configuration
+override) selects the translation by reasoning kind — `effort` records send
+the clamped level in `output_config.effort` (Anthropic; also `thinking:
+{type: "enabled"}` on Z.ai, and MiniMax effort records such as
+MiniMax-M3.1-Flash send `output_config.effort`) or `reasoning_effort`
+(OpenAI, `none` included); `budget` records with levels send `thinking` with
+a token budget on Anthropic (clamped `none` sends no block) or the clamped
+level in `reasoning_effort` on OpenAI; `budget` records without levels derive
+a thinking budget from the requested level on Anthropic (low 2048, medium
+8192, high 32768, plus minimal 1024, xhigh 49152 and max 65536 under a 32000
+cap for the extended levels only) and send nothing on OpenAI; `toggle`
+records send nothing (Z.ai turns its thinking block on for any explicit
+non-none level); `none` records send nothing. A model the snapshot does not
+know keeps the legacy family translation (`claude-*`, `glm-*`, `kimi-*`,
+`o*`, `gpt-5*`, `gemini-*`, `deepseek-*`, `grok-*`, `qwen*`). On any other
+model (the MiniMax M3 toggle, `gpt-4o`, any Ollama model) the setting is kept
+and nothing is sent, and the note says "not supported by <model>". A
+persisted default comes from `--effort`, `BENNETT_EFFORT` or the `"effort"`
+config key (flag > environment > resumed transcript's last effort > config);
+an unknown value fails loudly, `off` clears it, and the legacy
+`low`/`medium`/`high` recorded in old transcripts still restore. The status
+line shows `effort:<level>` when an effort is set. On resume the last recorded
+switch sits below `--model` and `BENNETT_MODEL` and above the config model,
+and the recorded effort is restored unless `--effort` or `BENNETT_EFFORT`
+overrides it.
 
 **Session context window.** `/context` (picker) or `/context <tokens>` sets a
 session-only context-window override: a positive integer number of tokens, or
 `auto` (or `off`) to clear it. The picker presets are
 auto, 32k, 64k, 128k, 200k, 256k, 512k and 1M, plus the current override when
 it is not a preset; an invalid value is refused with the usage note. The
-override wins over the config `context_window`, the catalogue and the provider
+override wins over the config `context_window`, the snapshot and the provider
 table; it survives a model switch, is recorded in the transcript and restored
 on resume, is inherited by subagents, and shows as `(override)` in the
-`/models` picker's current row, in `/usage` and in the status bar.
+`/models` picker's current row, in `/usage` and in the status bar. When the
+model publishes a separate input limit, compaction triggers at
+`min(input, context or override)` while the context window shown everywhere
+stays the context value.
 
 A project is not trusted by default. Its providers, endpoints, credentials,
 additional write roots, session retention, hooks, MCP servers, plugins,
@@ -1484,13 +1523,14 @@ reference values only (they go stale; verify them before relying on a budget):
 }
 ```
 
-A positive input price declares the pair. The catalogue carries published list
-prices for the Claude, Gemini, DeepSeek, xAI, Z.ai and Moonshot entries;
-MiniMax and Qwen models are left unpriced (MiniMax publishes no reliable list
-price, and Model Studio prices Qwen in CNY, not USD) until the configuration
-declares them. A deploy overlays price fields like the context
-window: a model setting that omits the price keeps the one of the lower layer,
-and a positive price of the higher layer wins.
+A positive input price declares the pair. The embedded snapshot carries
+reference list prices for most models of the catalog providers — Anthropic,
+OpenAI, Gemini, DeepSeek, xAI, Z.ai, Moonshot, Qwen, MiniMax and the
+OpenRouter mirrors. A zero price in the snapshot means unknown or free (the
+model is treated as unpriced) until the configuration declares a price. A
+deploy overlays price fields like the context window: a model setting that
+omits the price keeps the one of the lower layer, and a positive price of the
+higher layer wins.
 
 The estimate is `total input tokens × input price + output tokens × output
 price`. The total input includes the tokens read from the cache and written to
@@ -1518,7 +1558,7 @@ benett stats --json
 The text report has a header (`benett stats — last 30 days` or `all time`),
 a `MODEL / IN / OUT / EST` table with `unpriced` where no price is known, the
 last seven day buckets present, and a total line with an unpriced note
-(`(+ unpriced: minimax/MiniMax-M3)`). Usage reports are shareable by design:
+(`(+ unpriced: zai/glm-4.5-flash)`). Usage reports are shareable by design:
 the working directory is shown only as its base name in the header when
 `--project` is given (`project: <name>`), never as a path, and the JSON report
 carries no project at all. JSON shape:

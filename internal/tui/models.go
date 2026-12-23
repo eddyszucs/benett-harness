@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
@@ -36,8 +37,44 @@ type ModelInfo struct {
 	Configured bool
 	// Source says where the entry comes from: "config" or "catalog".
 	Source string
+	// APIType is the wire format of the provider ("anthropic" or "openai"),
+	// or empty when unknown.
+	APIType string
+	// EffortLevels are the effort levels the model accepts, in canonical
+	// order, resolved with the configuration override applied. Empty when
+	// the model reports no levels (toggle-only or reasoning-less).
+	EffortLevels []string
+	// ReasoningKind says how reasoning is requested: "none", "toggle",
+	// "effort" or "budget".
+	ReasoningKind string
+	// EffortHeuristic marks effort levels that come from the legacy family
+	// heuristic rather than the embedded snapshot or a configuration
+	// override.
+	EffortHeuristic bool
 	// Current marks the model the session is using now.
 	Current bool
+}
+
+// EffortInfo is the reasoning capability of the current model for the
+// effort picker and its notes. Levels, ReasoningKind and DefaultEffort are
+// resolved with the configuration override applied and with the wire format
+// of the provider in mind.
+type EffortInfo struct {
+	// Model is the qualified model id in use.
+	Model string
+	// Levels are the display levels of the effort picker, already resolved
+	// for the wire format: the session drops a level the wire would not
+	// send and derives the legacy low/medium/high levels of an Anthropic
+	// budget model without recorded levels. Empty means the model offers
+	// off only.
+	Levels []string
+	// ReasoningKind says how reasoning is requested: "none", "toggle",
+	// "effort" or "budget".
+	ReasoningKind string
+	// DefaultEffort is the informational default effort of the model: a
+	// picker preselect hint only. It is never auto-sent; applying it goes
+	// through SetEffort like any other choice.
+	DefaultEffort string
 }
 
 // ProviderInfo is one provider of the /connect picker.
@@ -121,9 +158,14 @@ func (s *effortState) setStatus(text string, isErr bool) {
 	s.statusErr = isErr
 }
 
-// effortChoices are the levels of the effort picker, in order. "off" maps
-// to the empty level.
+// effortChoices are the static levels of the effort picker, in order, used
+// when the session supplies no capability information. "off" maps to the
+// empty level.
 var effortChoices = []string{"off", "low", "medium", "high"}
+
+// effortVocabulary is the effort vocabulary shown in the usage note and in
+// the help overlay.
+const effortVocabulary = "off|none|minimal|low|medium|high|xhigh|max"
 
 // contextState is what the modal of the context window picker shows.
 type contextState struct {
@@ -405,11 +447,96 @@ func (m *model) noteModelSwitched(entry ModelInfo, window int) {
 	}
 	m.conv.addNote(fmt.Sprintf("model switched to %s (context %s)",
 		entry.Qualified, formatModelWindow(m.contextWindow)))
-	if effort := m.effort(); effort != "" && !provider.SupportsEffortFor(entry.Provider, entry.Model) {
-		m.conv.addNote(fmt.Sprintf(
-			"effort %s is not supported by %s: the setting is kept but not sent", effort, entry.Model))
+	if effort := m.effort(); effort != "" && !modelInfoSupportsEffort(entry, effort) {
+		levels := entry.EffortLevels
+		if infoLevels, known := m.effortDisplayLevels(); known {
+			levels = infoLevels
+		}
+		m.conv.addNote(unsupportedEffortNote(effort, entry.Model, levels))
 	}
 	m.scroll = 0
+}
+
+// modelInfoSupportsEffort reports whether the wire would send the effort
+// for a row of the model picker, mirroring the wire format of the provider.
+// A row without capability information falls back to the provider-aware
+// family rule.
+func modelInfoSupportsEffort(entry ModelInfo, effort string) bool {
+	if entry.ReasoningKind == "" {
+		return provider.SupportsEffortFor(entry.Provider, entry.Model)
+	}
+	apiType := entry.APIType
+	if apiType == "" {
+		if cat, ok := provider.CatalogProviderByName(entry.Provider); ok {
+			apiType = cat.APIType
+		}
+	}
+	record := provider.CatalogModel{
+		ReasoningKind: entry.ReasoningKind,
+		EffortLevels:  entry.EffortLevels,
+	}
+	return provider.EffortSendable(record, !entry.EffortHeuristic, entry.Provider, apiType, entry.Model, effort)
+}
+
+// unsupportedEffortNote names the levels a model does support when a
+// requested level cannot be sent to it. Empty levels mean only off is
+// supported.
+func unsupportedEffortNote(level, model string, levels []string) string {
+	supported := "off"
+	if len(levels) > 0 {
+		supported = strings.Join(levels, ", ") + ", or off"
+	}
+	return fmt.Sprintf("effort %s is not supported by %s (supported: %s): the setting is kept but not sent",
+		level, model, supported)
+}
+
+// effortInfo returns the reasoning capability of the current model and
+// whether it is known. A session without capability information keeps the
+// static legacy choices.
+func (m *model) effortInfo() (EffortInfo, bool) {
+	if m.effortInfoFn == nil {
+		return EffortInfo{}, false
+	}
+	info := m.effortInfoFn()
+	if info.ReasoningKind == "" {
+		return EffortInfo{}, false
+	}
+	return info, true
+}
+
+// effortDisplayLevels returns the display levels of the current model and
+// whether the capability is known. The session resolves the levels for the
+// wire format already; the interface does not reinterpret them.
+func (m *model) effortDisplayLevels() ([]string, bool) {
+	info, known := m.effortInfo()
+	if !known {
+		return nil, false
+	}
+	return info.Levels, true
+}
+
+// effortPickChoices returns the choices of the effort picker: "off" followed
+// by the display levels of the current model, or the static legacy choices
+// when the session provides no capability information.
+func (m *model) effortPickChoices() []string {
+	levels, known := m.effortDisplayLevels()
+	if !known {
+		return append([]string(nil), effortChoices...)
+	}
+	choices := make([]string, 0, 1+len(levels))
+	choices = append(choices, "off")
+	choices = append(choices, levels...)
+	return choices
+}
+
+// clampEffortChoice returns the highest offered level at or below the
+// requested one, or "" when the current model offers none of them.
+func (m *model) clampEffortChoice(requested string) string {
+	levels, known := m.effortDisplayLevels()
+	if !known || len(levels) == 0 || requested == "" || requested == "off" {
+		return ""
+	}
+	return provider.ClampEffortFor(provider.CatalogModel{EffortLevels: levels}, requested)
 }
 
 // openEffort opens the effort picker.
@@ -427,15 +554,43 @@ func (m *model) openEffort() (tea.Model, tea.Cmd) {
 	m.input.pushHistory(m.input.value())
 	m.input.reset()
 
-	state := &effortState{choices: append([]string(nil), effortChoices...)}
-	current := m.effort()
-	if current == "" {
-		current = "off"
+	state := &effortState{choices: m.effortPickChoices()}
+	stored := m.effort()
+	if stored == "off" {
+		stored = ""
 	}
-	for i, choice := range state.choices {
-		if choice == current {
-			state.selected = i
-			break
+	selectChoice := func(level string) bool {
+		if level == "" || level == "off" {
+			return false
+		}
+		for i, choice := range state.choices {
+			if choice == level {
+				state.selected = i
+				return true
+			}
+		}
+		return false
+	}
+	// Preselect order: the stored session effort when the model offers it,
+	// else the clamped informational default of the model when offered,
+	// else the clamped stored level, else off. Preselecting never changes
+	// the stored setting and never sends anything: enter still goes through
+	// SetEffort like any other choice.
+	selected := selectChoice(stored)
+	if !selected {
+		if info, known := m.effortInfo(); known && info.DefaultEffort != "" {
+			selected = selectChoice(m.clampEffortChoice(info.DefaultEffort))
+		}
+	}
+	if !selected {
+		selected = selectChoice(m.clampEffortChoice(stored))
+	}
+	if !selected {
+		for i, choice := range state.choices {
+			if choice == "off" {
+				state.selected = i
+				break
+			}
 		}
 	}
 	m.effortPicker = state
@@ -492,15 +647,17 @@ func (m *model) setEffortDirect(level string) (tea.Model, tea.Cmd) {
 	}
 	m.input.pushHistory(m.input.value())
 	m.input.reset()
-	normalized := strings.ToLower(strings.TrimSpace(level))
-	switch normalized {
-	case "", "off", "low", "medium", "high":
-	default:
-		m.conv.addNote("usage: /effort [off|low|medium|high]")
+	normalized, err := config.NormalizeEffort(level)
+	if err != nil {
+		m.conv.addNote("usage: /effort [" + effortVocabulary + "]")
 		m.scroll = 0
 		return m, nil
 	}
-	if err := m.applyEffort(normalized); err != nil {
+	choice := normalized
+	if choice == "" {
+		choice = "off"
+	}
+	if err := m.applyEffort(choice); err != nil {
 		m.conv.addNote(fmt.Sprintf("effort failed: %v", err))
 		m.scroll = 0
 	}
@@ -508,7 +665,7 @@ func (m *model) setEffortDirect(level string) (tea.Model, tea.Cmd) {
 }
 
 // applyEffort sets the effort level through the session and notes the
-// result: whether the current model family supports it.
+// result: whether the current model supports it.
 func (m *model) applyEffort(level string) error {
 	if m.setEffortFn == nil {
 		return fmt.Errorf("effort is not available in this session")
@@ -517,22 +674,26 @@ func (m *model) applyEffort(level string) error {
 	if err != nil {
 		return err
 	}
-	normalized := strings.ToLower(strings.TrimSpace(level))
-	if normalized == "off" {
-		normalized = ""
+	normalized, normalizeErr := config.NormalizeEffort(level)
+	if normalizeErr != nil {
+		normalized = strings.ToLower(strings.TrimSpace(level))
 	}
-	m.conv.addNote(effortNote(normalized, supported, m.modelLabel()))
+	levels, known := m.effortDisplayLevels()
+	m.conv.addNote(effortNote(normalized, supported, m.modelLabel(), levels, known))
 	m.scroll = 0
 	return nil
 }
 
 // effortNote is the remark shown after an effort change.
-func effortNote(level string, supported bool, model string) string {
+func effortNote(level string, supported bool, model string, levels []string, known bool) string {
 	if level == "" {
 		return "effort off"
 	}
 	if supported {
 		return fmt.Sprintf("effort set to %s (supported by %s)", level, model)
+	}
+	if known {
+		return unsupportedEffortNote(level, model, levels)
 	}
 	return fmt.Sprintf("effort set to %s — not supported by %s: the setting is kept but not sent", level, model)
 }
@@ -958,12 +1119,16 @@ func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
 	if source == "" {
 		source = "config"
 	}
+	effort := ""
+	if len(entry.EffortLevels) > 0 {
+		effort = "  effort: " + strings.Join(entry.EffortLevels, ",")
+	}
 	suffix := ""
 	if !entry.Configured {
 		suffix = "  not configured — run /connect"
 	}
-	row := truncateEnd(fmt.Sprintf("%s%s  [%s %s]%s",
-		marker, label, source, formatModelWindow(window), suffix), width)
+	row := truncateEnd(fmt.Sprintf("%s%s  [%s %s]%s%s",
+		marker, label, source, formatModelWindow(window), effort, suffix), width)
 	if index == m.models.selected {
 		return m.theme.accent.Render(row)
 	}

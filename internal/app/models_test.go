@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
@@ -71,13 +73,14 @@ func TestModelListUnionAndWindowPrecedence(t *testing.T) {
 		t.Error("anthropic is in the running registry, want the model configured")
 	}
 
-	// The catalog fills the models the configuration does not declare.
-	opus, ok := findModel(list, "anthropic/claude-opus-4-1")
+	// The snapshot catalog fills the models the configuration does not
+	// declare.
+	opus, ok := findModel(list, "anthropic/claude-opus-4-6")
 	if !ok {
-		t.Fatal("the catalog model claude-opus-4-1 is not listed")
+		t.Fatal("the catalog model claude-opus-4-6 is not listed")
 	}
-	if opus.Window != 200000 || opus.Source != modelSourceCatalogue {
-		t.Errorf("claude-opus-4-1 = %+v, want window 200000 from the catalog", opus)
+	if opus.Window != 1000000 || opus.Source != modelSourceCatalogue {
+		t.Errorf("claude-opus-4-6 = %+v, want window 1000000 from the snapshot", opus)
 	}
 
 	// openai is a catalog provider without a key: its (config or
@@ -130,7 +133,7 @@ func TestModelListMarksAnUnconfiguredProviderAndABareCurrentModel(t *testing.T) 
 
 	// Without ANTHROPIC_API_KEY the anthropic catalog models are listed
 	// but flagged unconfigured: the key was not there at build.
-	anthropic, ok := findModel(list, "anthropic/claude-sonnet-4-5")
+	anthropic, ok := findModel(list, "anthropic/claude-haiku-4-5")
 	if !ok {
 		t.Fatal("the anthropic catalog model is not listed")
 	}
@@ -459,4 +462,267 @@ func TestSessionProvidersShowPresenceOnly(t *testing.T) {
 	if rendered := fmt.Sprintf("%+v", sess.Providers()); strings.Contains(rendered, "saved-openai-secret") || strings.Contains(rendered, "env-openai-secret") {
 		t.Error("the provider list carries a credential value after connect")
 	}
+}
+
+// TestModelListSnapshotsContract checks the /models picker contract against
+// the embedded snapshot: every row names a catalog provider, the removed
+// native Claude ids are not listed, the current sonnet record carries its
+// snapshot window and effort levels, and a declared context window or effort
+// level list shadows the snapshot in a single row.
+func TestModelListSnapshotsContract(t *testing.T) {
+	t.Run("default configuration lists snapshot capabilities without removed native models", func(t *testing.T) {
+		_, work := appTestEnv(t)
+		clearOtherProviderKeys(t)
+		t.Setenv("MINIMAX_API_KEY", "test-key")
+
+		sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		list := sess.ModelList()
+		if len(list) == 0 {
+			t.Fatal("ModelList returned no rows")
+		}
+		for _, entry := range list {
+			if _, ok := provider.CatalogProviderByName(entry.Provider); !ok {
+				t.Errorf("model row %q has provider %q outside the catalog", entry.Qualified, entry.Provider)
+			}
+		}
+		if removed, ok := findModel(list, "anthropic/claude-opus-4-1"); ok {
+			t.Errorf("deprecated model anthropic/claude-opus-4-1 is listed: %+v", removed)
+		}
+		if removed, ok := findModel(list, "anthropic/claude-sonnet-4-5"); ok {
+			t.Errorf("deprecated native model anthropic/claude-sonnet-4-5 is listed: %+v", removed)
+		}
+
+		// Snapshot: anthropic/claude-sonnet-4-6 context_window 1000000,
+		// kind budget, levels [low, medium, high, max].
+		sonnet, ok := findModel(list, "anthropic/claude-sonnet-4-6")
+		if !ok {
+			t.Fatal("anthropic/claude-sonnet-4-6 is not listed")
+		}
+		if sonnet.Window != 1_000_000 {
+			t.Errorf("claude-sonnet-4-6 window = %d, want 1000000", sonnet.Window)
+		}
+		wantLevels := []string{"low", "medium", "high", "max"}
+		if !slices.Equal(sonnet.EffortLevels, wantLevels) {
+			t.Errorf("claude-sonnet-4-6 effort levels = %v, want %v", sonnet.EffortLevels, wantLevels)
+		}
+		if sonnet.ReasoningKind != "budget" {
+			t.Errorf("claude-sonnet-4-6 reasoning kind = %q, want budget", sonnet.ReasoningKind)
+		}
+	})
+
+	t.Run("a declared context window shadows the snapshot in one row", func(t *testing.T) {
+		home, work := appTestEnv(t)
+		clearOtherProviderKeys(t)
+		t.Setenv("MINIMAX_API_KEY", "test-key")
+		t.Setenv("ANTHROPIC_API_KEY", "test-key")
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+		  "providers": {
+		    "anthropic": {
+		      "models": {"claude-sonnet-4-6": {"context_window": 12345}}
+		    }
+		  }
+		}`)
+
+		sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		list := sess.ModelList()
+		count := 0
+		for _, entry := range list {
+			if entry.Qualified == "anthropic/claude-sonnet-4-6" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("anthropic/claude-sonnet-4-6 appears %d times, want 1", count)
+		}
+		row, ok := findModel(list, "anthropic/claude-sonnet-4-6")
+		if !ok {
+			t.Fatal("the declared claude-sonnet-4-6 is not listed")
+		}
+		if row.Window != 12345 {
+			t.Errorf("declared claude-sonnet-4-6 window = %d, want 12345 from config", row.Window)
+		}
+		if row.Source != "config" {
+			t.Errorf("declared claude-sonnet-4-6 source = %q, want config", row.Source)
+		}
+		if !row.Configured {
+			t.Error("anthropic is in the registry; the declared row must be marked configured")
+		}
+		// The window override leaves the snapshot effort levels in place.
+		if want := []string{"low", "medium", "high", "max"}; !slices.Equal(row.EffortLevels, want) {
+			t.Errorf("declared claude-sonnet-4-6 effort levels = %v, want %v", row.EffortLevels, want)
+		}
+	})
+
+	t.Run("declared effort levels override the snapshot in the picker", func(t *testing.T) {
+		home, work := appTestEnv(t)
+		clearOtherProviderKeys(t)
+		t.Setenv("MINIMAX_API_KEY", "test-key")
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+		  "providers": {
+		    "deepseek": {
+		      "models": {"deepseek-flash": {"effort_levels": ["medium", "high"]}}
+		    }
+		  }
+		}`)
+
+		sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		row, ok := findModel(sess.ModelList(), "deepseek/deepseek-flash")
+		if !ok {
+			t.Fatal("the declared deepseek/deepseek-flash is not listed")
+		}
+		wantLevels := []string{"medium", "high"}
+		if !slices.Equal(row.EffortLevels, wantLevels) {
+			t.Errorf("deepseek-flash effort levels = %v, want %v from config", row.EffortLevels, wantLevels)
+		}
+		if row.Source != "config" {
+			t.Errorf("deepseek-flash source = %q, want config", row.Source)
+		}
+		// Snapshot: deepseek/deepseek-flash context_window 1048576.
+		if row.Window != 1_048_576 {
+			t.Errorf("deepseek-flash window = %d, want 1048576 from the snapshot", row.Window)
+		}
+	})
+}
+
+// TestEffortInfoLevelsFollowProviderWireFormat checks the app-level
+// format-aware display levels: a budget model without recorded effort
+// levels derives the legacy trio only on the Anthropic wire and offers no
+// levels on the OpenAI wire.
+func TestEffortInfoLevelsFollowProviderWireFormat(t *testing.T) {
+	// Snapshot: qwen/qwen3.6-27b is kind budget with no effort_levels.
+	cases := []struct {
+		name       string
+		apiType    string
+		wantLevels []string
+	}{
+		{name: "openai wire derives no levels for a budget record without levels", apiType: config.APITypeOpenAI, wantLevels: nil},
+		{name: "anthropic wire derives the legacy trio", apiType: config.APITypeAnthropic, wantLevels: []string{"low", "medium", "high"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, work := appTestEnv(t)
+			clearOtherProviderKeys(t)
+			t.Setenv("BENNETT_TEST_QWEN_KEY", "test-key")
+			writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+			  "providers": {
+			    "qwen": {
+			      "api_type": "`+tc.apiType+`",
+			      "base_url": "https://qwen.example/v1",
+			      "api_key_env": "BENNETT_TEST_QWEN_KEY",
+			      "models": {"qwen3.6-27b": {}}
+			    }
+			  }
+			}`)
+
+			sess, err := Build(Options{Model: "qwen/qwen3.6-27b", WorkDir: work})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			defer sess.Close("test")
+
+			info := sess.EffortInfo()
+			if !slices.Equal(info.Levels, tc.wantLevels) {
+				t.Errorf("EffortInfo levels = %v, want %v", info.Levels, tc.wantLevels)
+			}
+			if info.ReasoningKind != "budget" {
+				t.Errorf("EffortInfo reasoning kind = %q, want budget", info.ReasoningKind)
+			}
+			if info.Model != "qwen/qwen3.6-27b" {
+				t.Errorf("EffortInfo model = %q, want qwen/qwen3.6-27b", info.Model)
+			}
+		})
+	}
+}
+
+// TestEffortDisplayLevelsFilterUnsendableLevels checks that the picker and
+// the /models rows never offer a level the wire would not send: a custom
+// OpenAI-format provider serving a heuristic Claude model has no sendable
+// level (the OpenAI-wire legacy gate excludes Claude), and an Anthropic
+// override that names "none" drops it from the row while keeping the
+// resolved reasoning kind.
+func TestEffortDisplayLevelsFilterUnsendableLevels(t *testing.T) {
+	t.Run("custom openai provider with heuristic claude offers no levels", func(t *testing.T) {
+		home, work := appTestEnv(t)
+		clearOtherProviderKeys(t)
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+		  "providers": {
+		    "custom": {
+		      "api_type": "openai",
+		      "base_url": "http://127.0.0.1:9/v1",
+		      "auth": "none",
+		      "models": {"claude-haiku-4-5": {}}
+		    }
+		  }
+		}`)
+
+		sess, err := Build(Options{Model: "custom/claude-haiku-4-5", WorkDir: work})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		info := sess.EffortInfo()
+		if info.ReasoningKind != "budget" {
+			t.Errorf("EffortInfo reasoning kind = %q, want budget", info.ReasoningKind)
+		}
+		if len(info.Levels) != 0 {
+			t.Errorf("EffortInfo levels = %v, want none: the openai heuristic sends nothing for Claude", info.Levels)
+		}
+		row, ok := findModel(sess.ModelList(), "custom/claude-haiku-4-5")
+		if !ok {
+			t.Fatal("custom/claude-haiku-4-5 is not listed")
+		}
+		if len(row.EffortLevels) != 0 {
+			t.Errorf("row effort levels = %v, want none", row.EffortLevels)
+		}
+		if row.ReasoningKind != "budget" {
+			t.Errorf("row reasoning kind = %q, want budget", row.ReasoningKind)
+		}
+	})
+
+	t.Run("declared none level is dropped from an anthropic row", func(t *testing.T) {
+		home, work := appTestEnv(t)
+		clearOtherProviderKeys(t)
+		t.Setenv("ANTHROPIC_API_KEY", "test-key")
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+		  "providers": {
+		    "anthropic": {
+		      "models": {"claude-sonnet-4-6": {"effort_levels": ["none", "high"]}}
+		    }
+		  }
+		}`)
+
+		sess, err := Build(Options{Model: "anthropic/claude-sonnet-4-6", WorkDir: work})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		info := sess.EffortInfo()
+		if !slices.Equal(info.Levels, []string{"high"}) {
+			t.Errorf("EffortInfo levels = %v, want [high] the anthropic wire drops none", info.Levels)
+		}
+		row, ok := findModel(sess.ModelList(), "anthropic/claude-sonnet-4-6")
+		if !ok {
+			t.Fatal("anthropic/claude-sonnet-4-6 is not listed")
+		}
+		if !slices.Equal(row.EffortLevels, []string{"high"}) {
+			t.Errorf("row effort levels = %v, want [high] the anthropic wire drops none", row.EffortLevels)
+		}
+	})
 }

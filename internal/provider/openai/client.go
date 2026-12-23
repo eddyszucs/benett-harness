@@ -52,6 +52,11 @@ type Client struct {
 	baseURL      string
 	providerName string
 
+	// capabilitiesOverride returns the capability override declared in the
+	// configuration for a model, or false when there is none. Nil means
+	// the embedded snapshot and the heuristic fallback alone decide.
+	capabilitiesOverride func(model string) (provider.CapabilityOverride, bool)
+
 	// completeClient has an overall timeout; streamClient does not.
 	completeClient *http.Client
 	streamClient   *http.Client
@@ -75,6 +80,16 @@ func WithProviderName(name string) Option {
 	}
 }
 
+// WithCapabilityOverride installs the resolver that returns the capability
+// override declared in the configuration for a model. Nil, or a false
+// answer, leaves the embedded snapshot and the heuristic fallback in
+// charge.
+func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
+	return func(c *Client) {
+		c.capabilitiesOverride = resolver
+	}
+}
+
 // New returns a client for the OpenAI-compatible format.
 //
 // baseURL is the API root, e.g. "https://openrouter.ai/api/v1" or
@@ -93,6 +108,19 @@ func New(apiKey, baseURL string, opts ...Option) *Client {
 		}
 	}
 	return c
+}
+
+// overrideFor returns the configuration override to apply to a model, or
+// nil when no resolver is installed or the model has no override.
+func (c *Client) overrideFor(model string) *provider.CapabilityOverride {
+	if c.capabilitiesOverride == nil {
+		return nil
+	}
+	override, ok := c.capabilitiesOverride(model)
+	if !ok {
+		return nil
+	}
+	return &override
 }
 
 // Name returns the provider's routing name.
@@ -244,11 +272,28 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
-	if req.Effort != "" {
-		// Claude on this wire has its effort set through the Anthropic
-		// thinking budget, never reasoning_effort.
-		if provider.SupportsEffortFor(c.providerName, req.Model) && !provider.IsClaudeModel(req.Model) {
-			wire.ReasoningEffort = effortValue(req.Model, req.Effort)
+	if req.Effort != "" && c.providerName != "ollama" {
+		// Ollama never gets reasoning_effort: local models take their own
+		// effort strings and the harness does not send one blindly.
+		// A snapshot record, or a heuristic record whose effort levels
+		// came from a configuration override (Configured), decides by its
+		// reasoning kind: an effort record, and a budget record that
+		// carries effort levels, sends the clamped level verbatim; a
+		// budget record without levels, a toggle record and a "none"
+		// record send nothing. Any other model keeps the legacy
+		// heuristic, including effortValue's GLM/Kimi mapping and the
+		// Claude exclusion.
+		record, found := provider.ResolveCapabilities(c.providerName, req.Model, c.overrideFor(req.Model))
+		switch {
+		case !found && !record.Configured:
+			// Claude on this wire has its effort set through the
+			// Anthropic thinking budget, never reasoning_effort.
+			if provider.SupportsEffortFor(c.providerName, req.Model) && !provider.IsClaudeModel(req.Model) {
+				wire.ReasoningEffort = provider.LegacyReasoningEffortValue(req.Model, req.Effort)
+			}
+		case record.ReasoningKind == "effort",
+			record.ReasoningKind == "budget" && len(record.EffortLevels) > 0:
+			wire.ReasoningEffort = provider.ClampEffortFor(record, req.Effort)
 		}
 	}
 	if stream && includeUsage {
@@ -260,25 +305,6 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		return nil, fmt.Errorf("openai: encode request: %w", err)
 	}
 	return payload, nil
-}
-
-// effortValue maps the effort vocabulary of the harness to the value a model
-// family accepts on the OpenAI wire.
-//
-// GLM and Kimi accept low, high and max but reject medium, so medium maps
-// to high there; every other family takes the value verbatim.
-func effortValue(model, effort string) string {
-	if provider.IsGLMModel(model) || provider.IsKimiModel(model) {
-		switch effort {
-		case "low":
-			return "low"
-		case "medium":
-			return "high"
-		case "high":
-			return "max"
-		}
-	}
-	return effort
 }
 
 // post performs the request and hands the response body to fn.

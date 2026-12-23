@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
@@ -372,4 +373,74 @@ func TestSubagentInheritsContextOverride(t *testing.T) {
 			t.Errorf("window = %d, want 180000 from windows", window)
 		}
 	})
+}
+
+// TestWindowCallbacksReceiveQualifiedModelNames checks that the windows and
+// input-window callbacks are asked with a qualified model id even when a
+// skill, command or subagent names a bare model override, so the callbacks
+// resolve the session provider's own catalog entry.
+func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
+	var windowCalls, inputCalls []string
+	windows := func(model string) int {
+		windowCalls = append(windowCalls, model)
+		if model == "zai/glm-5.4" {
+			return 900_000
+		}
+		return 0
+	}
+	input := func(model string) int {
+		inputCalls = append(inputCalls, model)
+		return 0
+	}
+	loop := New(Options{
+		Provider:      &fakeProvider{},
+		ProviderName:  "zai",
+		Model:         "glm-5.4",
+		ContextWindow: 1_000_000,
+		Windows:       windows,
+		InputWindow:   input,
+	})
+
+	if len(inputCalls) == 0 || inputCalls[0] != "zai/glm-5.4" {
+		t.Errorf("construction inputWindow calls = %v, want zai/glm-5.4", inputCalls)
+	}
+
+	// A skill or command override names the model bare.
+	_, window, err := loop.modelFor(skills.Invocation{}, "glm-5.4")
+	if err != nil {
+		t.Fatalf("modelFor: %v", err)
+	}
+	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "zai/glm-5.4" {
+		t.Errorf("modelFor windows calls = %v, want zai/glm-5.4", windowCalls)
+	}
+	if window != 900_000 {
+		t.Errorf("modelFor window = %d, want 900000 from the qualified lookup", window)
+	}
+
+	// A subagent definition names its model bare too.
+	def := subagent.Agent{Name: "reviewer", Model: "glm-5.4", Body: "You review code."}
+	_, window, err = loop.runner.modelFor(def, "")
+	if err != nil {
+		t.Fatalf("runner modelFor: %v", err)
+	}
+	if window != 900_000 {
+		t.Errorf("runner modelFor window = %d, want 900000 from the qualified lookup", window)
+	}
+	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "zai/glm-5.4" {
+		t.Errorf("runner windows calls = %v, want zai/glm-5.4", windowCalls)
+	}
+
+	// Without a known provider the name is passed through unchanged.
+	bare := New(Options{
+		Provider:      &fakeProvider{},
+		Model:         "glm-5.4",
+		ContextWindow: 1_000_000,
+		Windows:       windows,
+	})
+	if _, _, err := bare.modelFor(skills.Invocation{}, "glm-5.4"); err != nil {
+		t.Fatalf("bare modelFor: %v", err)
+	}
+	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "glm-5.4" {
+		t.Errorf("bare provider windows calls = %v, want the bare name", windowCalls)
+	}
 }

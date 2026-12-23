@@ -65,8 +65,9 @@ type Options struct {
 	// Model overrides the configured model.
 	Model string
 
-	// Effort overrides the configured reasoning effort level: "off", "low",
-	// "medium" or "high". Empty means no flag override.
+	// Effort overrides the configured reasoning effort level: "off",
+	// "none", "minimal", "low", "medium", "high", "xhigh" or "max". Empty
+	// means no flag override.
 	Effort string
 
 	// Profile selects a named configuration profile from the user
@@ -574,6 +575,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		SetMode:            sess.SetMode,
 		SetEffort:          sess.SetEffort,
 		Effort:             sess.Effort,
+		EffortInfo:         sess.EffortInfo,
 		SetContextWindow:   sess.SetContextWindow,
 		ContextOverride:    sess.ContextOverride,
 		Connect:            sess.Connect,
@@ -919,8 +921,8 @@ type Session struct {
 	// ModelName is the bare model name, without the provider prefix.
 	ModelName string
 
-	// ContextWindow is the context window of the model in tokens. It
-	// drives the compaction budget.
+	// ContextWindow is the context window of the model in tokens,
+	// including a session-only override.
 	ContextWindow int
 
 	// MaxTurns caps the round-trips of one request.
@@ -1093,7 +1095,13 @@ func Build(opts Options) (result *Session, err error) {
 	if opts.Resume != nil {
 		if switched := lastModelSwitch(paths, *opts.Resume, paths.WorkDir); switched != nil {
 			if opts.Effort == "" && os.Getenv(config.EnvEffort) == "" {
-				effort = switched.Effort
+				// A recorded effort is normalized like every other source:
+				// the legacy low/medium/high and the extended vocabulary
+				// stay valid, and an unreadable old value falls back to
+				// the configured effort instead of being sent blindly.
+				if normalized, normalizeErr := config.NormalizeEffort(switched.Effort); normalizeErr == nil {
+					effort = normalized
+				}
 			}
 			if switched.ContextWindow > 0 {
 				contextOverride = switched.ContextWindow
@@ -1444,6 +1452,10 @@ func Build(opts Options) (result *Session, err error) {
 	if resolvedWindow <= 0 {
 		resolvedWindow = prov.ContextWindow(modelName)
 	}
+	// The separate input limit of a model published by the snapshot caps
+	// the window that drives compaction; the loop takes the min with the
+	// context window (override included).
+	inputWindows := inputWindowFor(cfg)
 	contextWindow := resolvedWindow
 	if contextOverride > 0 {
 		contextWindow = contextOverride
@@ -1571,6 +1583,7 @@ func Build(opts Options) (result *Session, err error) {
 		SubagentBlocks:        subagentBlocks,
 		ProviderName:          providerName,
 		Windows:               windows,
+		InputWindow:           inputWindows,
 		PrepareTools:          mcpManager.Start,
 		Hooks:                 hookExecutor,
 		SessionID:             sessionID,
@@ -1833,16 +1846,27 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 		baseURL = override
 	}
 
+	// The capability overrides declared in the configuration for this
+	// provider's models resolve through the client, since the wire layer
+	// is where a clamped effort or a declared level list is applied.
+	capabilityOverride := func(model string) (provider.CapabilityOverride, bool) {
+		return cfg.CapabilityOverrideFor(providerName, model)
+	}
+
 	switch pc.APIType {
 	case config.APITypeAnthropic:
-		client := anthropic.New(apiKey, baseURL)
+		client := anthropic.New(apiKey, baseURL,
+			anthropic.WithProviderName(providerName),
+			anthropic.WithCapabilityOverride(capabilityOverride))
 		// The Anthropic API and MiniMax search the web on their own
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
 		client.SetServerWebSearch(providerServesWebSearch(providerName, pc))
 		return client, nil
 	case config.APITypeOpenAI:
-		return openai.New(apiKey, baseURL, openai.WithProviderName(providerName)), nil
+		return openai.New(apiKey, baseURL,
+			openai.WithProviderName(providerName),
+			openai.WithCapabilityOverride(capabilityOverride)), nil
 	default:
 		return nil, fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
 	}
@@ -1904,6 +1928,22 @@ func windowFor(cfg config.Config, providers *provider.Registry, fallback provide
 			return fallback.ContextWindow(model)
 		}
 		return 0
+	}
+}
+
+// inputWindowFor returns the separate input-token limit of a model from the
+// resolved capability record (embedded snapshot plus a configuration
+// override). Zero means the model does not publish one apart from its
+// context window. The loop takes the min with the context window, including
+// a session-only override; this function never applies the override itself.
+func inputWindowFor(cfg config.Config) func(model string) int {
+	return func(model string) int {
+		var override *provider.CapabilityOverride
+		if o, ok := cfg.CapabilityOverrideFor("", model); ok {
+			override = &o
+		}
+		record, _ := provider.ResolveCapabilities("", model, override)
+		return record.InputTokens
 	}
 }
 

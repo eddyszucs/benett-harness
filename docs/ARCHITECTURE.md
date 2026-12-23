@@ -548,18 +548,48 @@ other catalogue provider — `openai` included — is catalogue-only: it enters
 the configuration when `/connect` (`SaveAPIKey`) writes it to the user
 config. `SaveAPIKey` for `ollama` writes `auth: "none"` and stores no key.
 
+The model catalogue is the committed models.dev snapshot
+(`internal/provider/models_snapshot.json`), embedded in the binary and
+regenerated with `go run ./scripts/generate-model-snapshot`. Each record
+carries the context window, the separate input-token limit when the source
+publishes one, the output-token limit, reference prices, the reasoning kind
+(`none`, `toggle`, `effort` or `budget`), the effort levels the source
+reports and the canonical models.dev id. The snapshot maps the models.dev
+providers onto the routing names above; deprecated models are excluded, and
+when a model is served both natively and through an OpenRouter mirror the
+native record wins the deduplication (the mirror id stays resolvable as an
+alias). Nothing is fetched at runtime: sessions work offline and the
+snapshot is versioned with the binary. Live probing of a provider's model
+list is listed as future work and is not implemented. A config-declared
+provider and its models always appear in the picker.
+
+Capabilities are resolved by `CapabilitiesFor(provider, model)` (snapshot
+first, legacy family heuristic as a demoted fallback) and
+`ResolveCapabilities(provider, model, override)`, which layers the
+configuration override (`context_window`, `effort_levels`, `default_effort`)
+over the resolved record.
+
 ### Context windows
 
-Declared per model in config. A model with no declared window takes the
-embedded catalogue value (`internal/provider/catalog.go`), and a model in
-neither takes the provider's built-in table. The order is strict — the
-session-only override set with `/context`, then the declared config, then the
-catalogue, then the provider table — because a wrong window feeds straight
-into compaction. The window drives compaction, never the other way round.
+The context window resolves strictly in this order: the session-only override
+set with `/context`, the window declared in the configuration, the embedded
+snapshot context window, then the provider's built-in table. The order is
+strict because a wrong window feeds straight into compaction. The window
+drives compaction, never the other way round.
+
+When the snapshot publishes a separate input-token limit for a model (45
+models, e.g. `openai/gpt-5.6`: context 1,050,000, input 922,000), the loop
+derives a compaction window of `min(input, context)`, recomputed at
+construction, on `SetModel` and on `SetContextWindow` — with a session
+override active the compaction window is `min(input, override)`. The context
+window is unchanged: `Loop.ContextWindow()` (and the status bar, `/usage`,
+the `/models` picker and the `/context` presets) keeps context semantics;
+the input limit only lowers the compaction threshold, and subagents inherit
+the same input-limit lookup.
 
 `/context [auto|<tokens>]` sets a session-only override; a positive integer
 token count only (an invalid value is refused with the usage note), and
-`auto` (or `off`) clears it back to the config > catalogue > provider
+`auto` (or `off`) clears it back to the config > snapshot > provider
 resolution. The picker presets are auto, 32k, 64k, 128k, 200k,
 256k, 512k and 1M, plus the current override when it is not a preset. An
 explicit override survives switching model (`SetModel` keeps it) until it is
@@ -569,10 +599,14 @@ effective override). It shows as `(override)` in the `/models` picker's
 current row, in `/usage` and in the status bar.
 
 The catalogue (`CatalogProviders`, `CatalogModels`, `CatalogWindow`) is
-embedded in the binary and curated by hand: it is not fetched from a network
-model database, so sessions work offline and a small list carries only entries
-with a reliable source. It is not the whole model list of any provider; a
-config-declared provider and its models always appear in the picker.
+embedded in the binary from the models.dev snapshot and is not fetched from a
+network model database at runtime, so sessions work offline. The snapshot is
+regenerated with `go run ./scripts/generate-model-snapshot`; it excludes
+deprecated models and keeps the native record when a model exists natively
+and as an OpenRouter mirror. It is not the whole model list of any provider;
+a config-declared provider and its models always appear in the picker. A
+model with neither a snapshot record nor a configuration declaration falls
+back to the legacy family heuristic.
 
 ### Sign-in and the provider registry
 
@@ -600,36 +634,116 @@ and only the model and context budget of the following calls change. A
 qualified id may move to another provider in the running registry (the loop's
 provider client is replaced and the server-web-search decision resets); a
 bare id stays within the current provider. Switching to an unconfigured
-provider is an error that says to run `/connect` first. `Loop.SetEffort`
-validates `off|low|medium|high` (normalized to `""|low|medium|high`), keeps the
-setting even when the current model family does not support it, and reports
-whether it does. `provider.Request.Effort` is one additive field; subagents
-copy the parent's model, provider and effort at spawn. Support is
-provider-aware (`SupportsEffortFor(provider, model)`): an Ollama tag like
-`qwen3:8b` is not the Qwen API and does not support effort.
+provider is an error that says to run `/connect` first.
+
+`Loop.SetEffort` accepts the canonical vocabulary
+`off|none|minimal|low|medium|high|xhigh|max`, validated by
+`config.NormalizeEffort`: `off` and the empty string normalize to `""`, while
+`none` is a distinct explicit level some providers accept, not an alias for
+`off`. The loop stores the normalized requested level verbatim and never
+clamps it; clamping happens at send time only, so a later model switch keeps
+the setting. `SetEffort` reports whether the wire would send anything for the
+current model and level (`EffortSendableFor`, inferring the wire format from
+the embedded catalog), and the unsupported path is not an error: the setting
+is kept and the wire layer sends nothing. The session layer owns the
+override-aware and wire-format-aware answer: `app.Session.SetEffort` calls
+`EffortSendableForFormat` with the configuration override
+(`CapabilityOverrideFor`) and the provider's `api_type` (falling back to the
+catalog by provider name, else unknown), so a declared `effort_levels` list
+or a custom provider's format changes what the `/effort` picker and its notes
+report; `Loop.SetEffort` answers standalone without a configuration override.
+
+`provider.Request.Effort` is one additive field; subagents copy the parent's
+model, provider and effort at spawn. The effort picker shows `off` plus the
+levels resolved for the current model (the configuration override wins over
+the snapshot), format-aware: an `effort` record, or a `budget` record with
+levels, shows its levels, dropping `none` when the wire does not send it
+(every format but OpenAI); a `budget` record without levels shows the legacy
+`low,medium,high` choices only on the Anthropic wire (the OpenAI wire sends
+nothing for it); a `toggle` or reasoning-less model offers `off` only. The
+picker preselects the stored session effort when the model offers it, else
+the clamped `default_effort` of the model when offered, else the clamped
+stored level, else `off`. `default_effort` is a picker preselect hint and
+informational only: selecting it still goes through `SetEffort`, and an
+empty requested effort is never sent in its place.
 
 The default effort is persisted: the `--effort` flag, then `BENNETT_EFFORT`,
 then the last effort recorded by a resumed transcript, then the `"effort"`
-config key. An unknown value fails the config load or the flag loudly, and
-`off` clears the effort set by a lower layer.
+config key. An unknown value fails the config load or the flag loudly; `off`
+clears the effort set by a lower layer and `none` is a distinct level. A
+recorded effort is normalized on resume, so the legacy `low`/`medium`/`high`
+transcripts keep working.
 
-Effort is applied only where the wire format supports it:
+Effort is applied only where the wire format supports it. A snapshot record,
+and a heuristic record whose effort levels came from a configuration
+override (`Configured`), are translated by the kind and levels of the
+capability record; a model the snapshot and the configuration do not know
+keeps the legacy family heuristic byte for byte. The legacy mappings live in
+`provider.LegacyThinkingBudget`, `provider.LegacyMappedEffort` and
+`provider.LegacyReasoningEffortValue`, which both clients and the
+sendability check call, so the two cannot drift.
+
+Snapshot and configured records, by `reasoning_kind`:
+
+| Reasoning kind | Anthropic format | OpenAI format |
+|---|---|---|
+| `effort` (with levels) | clamped level verbatim in `output_config.effort`; on `zai` also `thinking: {type: "enabled"}`; `none` sends nothing | clamped level verbatim in `reasoning_effort` (including `none`) |
+| `budget` (Claude, Qwen, ...) | `thinking: {type: "enabled", budget_tokens}`: with levels the clamped level selects the budget (clamped `none` sends no block), without levels the normalized requested level does | only when the record carries effort levels: clamped level verbatim in `reasoning_effort` (including `none`); a budget record without levels sends nothing |
+| `toggle` (MiniMax M3, ...) | nothing; on `zai` any explicit non-none level turns `thinking: {type: "enabled"}` on | nothing |
+| `none` | nothing | nothing |
+
+MiniMax effort-kind records (for example `MiniMax-M3.1-Flash` and M4) send
+`output_config.effort` on the Anthropic wire.
+
+Claude thinking budgets are `minimal` 1024, `low` 2048, `medium` 8192,
+`high` 32768, `xhigh` 49152 and `max` 65536; `none` sends no block. A
+snapshot record's `output_tokens` caps the budget at `output_tokens - 1`.
+The generic 32000 cap applies only to the extended levels (`minimal`,
+`xhigh`, `max`); the legacy `low`/`medium`/`high` budgets are wire contract
+and `high` stays 32768. `max_tokens` is raised to `budget + 4096` when it
+would not sit above the budget (and clamped to `output_tokens` when the
+record publishes one).
+
+Legacy heuristic fallback for a model absent from the snapshot and not
+configured:
 
 | Model family | Wire mapping | Notes |
 |---|---|---|
-| `claude-*` (Anthropic format) | `thinking: {type: "enabled", budget_tokens}` | Budget `low` 2048, `medium` 8192, `high` 32768; `max_tokens` is raised to `budget + 4096` when it would not exceed the budget |
-| `glm-*` (Anthropic format) | `thinking: {type: "enabled"}` (no budget) + `output_config.effort` | Effort mapped `low`→`low`, `medium`→`high`, `high`→`max` |
+| `claude-*` (Anthropic format) | `thinking: {type: "enabled", budget_tokens}` | Budget `low` 2048, `medium` 8192, `high` 32768 (`none`, `minimal`, `xhigh`, `max` send nothing); `max_tokens` is raised to `budget + 4096` when it would not sit above the budget |
+| `glm-*` (Anthropic format) | `thinking: {type: "enabled"}` (no budget) + `output_config.effort` | Effort mapped `low`→`low`, `medium`→`high`, `high`→`max`; other levels send nothing |
 | `kimi-*` (Anthropic format) | `output_config.effort`, no thinking block | Same mapping as `glm-*` on the Anthropic wire |
-| `o*`, `gpt-5*` (OpenAI format) | `reasoning_effort: "low" \| "medium" \| "high"` | Sent verbatim |
-| `gemini-*` (OpenAI format) | `reasoning_effort: "low" \| "medium" \| "high"` | The server maps it to `thinking_level`/budget; the server also accepts `minimal` and `xhigh`, which benett does not send |
-| `deepseek-*` | `reasoning_effort` sent verbatim | Server accepts `none\|low\|high\|max` and aliases `medium`→`high` |
-| `grok-*` | `reasoning_effort: "low" \| "medium" \| "high"` | Sent verbatim |
-| `qwen*` | `reasoning_effort` | The server aliases values such as `medium` |
-| `glm-*`, `kimi-*` (OpenAI format, custom gateways) | `reasoning_effort` mapped `low`→`low`, `medium`→`high`, `high`→`max` | GLM-5.3/5.4 and Kimi reject `medium`, hence the mapping |
-| MiniMax, `gpt-4o`, Ollama (any local model) | nothing sent | The setting is kept; `/effort` reports "not supported by <model>" |
+| `o*`, `gpt-5*` (OpenAI format) | `reasoning_effort` level verbatim | Any canonical level (`none`, `minimal`, `xhigh`, `max` included) |
+| `gemini-*` (OpenAI format) | `reasoning_effort` level verbatim | The server maps it to `thinking_level`/budget |
+| `deepseek-*` | `reasoning_effort` level verbatim | Server accepts `none\|low\|high\|max` and aliases `medium`→`high` |
+| `grok-*` | `reasoning_effort` level verbatim | Any canonical level |
+| `qwen*` | `reasoning_effort` level verbatim | The server aliases values such as `medium` |
+| `glm-*`, `kimi-*` (OpenAI format, custom gateways) | `reasoning_effort` mapped `low`→`low`, `medium`→`high`, `high`→`max` | GLM-5.3/5.4 and Kimi reject `medium`, hence the mapping; other levels verbatim |
+| MiniMax, `gpt-4o`, Ollama (any local model), other families | nothing sent by the heuristic | The setting is kept; `/effort` reports "not supported by <model>" |
 
-MiniMax M3 thinking is server-side behaviour and has no request knob in
-benett, so MiniMax receives neither a thinking block nor an effort field.
+Ollama never receives an effort, whatever its record says: local models take
+their own effort strings and the harness does not send one blindly. MiniMax
+M3 is a `toggle` record: its thinking is server-side behaviour with no
+request knob, so it receives neither a thinking block nor an effort field and
+the picker offers `off` only. MiniMax effort-kind records are translated by
+the capability path above and send `output_config.effort` on the Anthropic
+wire.
+
+The supported flag mirrors these wire rules exactly and is wire-format-aware
+(`EffortSendable(record, found, provider, apiType, model, requested)`;
+`EffortSendableFor` infers the format from the catalog, and
+`EffortSendableForFormat` takes it from the configuration): `off` (empty) is
+always supported because nothing is sent; Ollama is unsupported for any
+non-off level; on the capability path an `effort` record, or a `budget`
+record with levels, is supported when the clamp yields a level, except that
+`none` is unsupported on every format but OpenAI; a `budget` record without
+levels is supported only on the Anthropic wire for a canonical level other
+than `none`; a `toggle` record only on the Anthropic wire of `zai` for a
+non-none level; and the heuristic path mirrors the legacy wire (Claude
+through `LegacyThinkingBudget`, GLM/Kimi through `LegacyMappedEffort` on the
+Anthropic wire; `SupportsEffortFor` with the Claude exclusion and
+`LegacyReasoningEffortValue` on the OpenAI wire; an unknown format sends
+nothing). `SupportsEffortFor(provider, model)` remains the coarser
+provider-aware family check.
 
 ---
 
@@ -3319,7 +3433,10 @@ total input and the cached shares, so the seed reconstructs the uncached input
 so `TotalInputTokens()` equals the recorded total.
 
 **Pricing.** `CatalogModel` carries reference list prices per million tokens
-(0 means unknown; only the Claude entries are filled). `config.ModelConfig`
+(0 means unknown or free; the snapshot fills the prices of most models of the
+catalog providers — Anthropic, OpenAI, Gemini, DeepSeek, xAI, Z.ai, Moonshot,
+Qwen, MiniMax and the OpenRouter mirrors — and leaves at 0 only models whose
+source publishes no USD price or that are free). `config.ModelConfig`
 carries `price_input_per_mtok` / `price_output_per_mtok`, merged per field
 when positive. `app.PriceFor` resolves a model's price: a positive
 config-declared input price (the pair) wins, then the catalogue, then
