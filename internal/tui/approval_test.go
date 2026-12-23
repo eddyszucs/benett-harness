@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 )
 
@@ -567,3 +568,59 @@ var errPreview = errPreviewType{}
 type errPreviewType struct{}
 
 func (errPreviewType) Error() string { return "no preview" }
+
+// TestApprovalModalFooterStaysVisibleAtSmallHeights checks that the keys
+// and the bottom border of the approval modal stay on screen when the
+// terminal is short, and that no row overflows the width.
+func TestApprovalModalFooterStaysVisibleAtSmallHeights(t *testing.T) {
+	for _, size := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"80x24", 80, 24},
+		{"24x10", 24, 10},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m.conv.addUser("hello")
+			m.preview = func(permission.ToolCall) (string, error) {
+				return strings.Join([]string{
+					"--- a.go",
+					"+++ a.go",
+					"@@ -1,1 +1,1 @@",
+					"-old line",
+					"+new line",
+					"+another very long added line that wraps at narrow widths",
+				}, "\n"), nil
+			}
+			m.running = true
+			m.Update(approvalRequestMsg{
+				call: permission.ToolCall{
+					Name: "write_file",
+					Args: map[string]any{"path": "a.go", "content": "new line"},
+				},
+				respond: make(chan approvalResponse, 1),
+			})
+
+			view := m.View()
+			plain := stripControlSequences(view)
+			if !strings.Contains(plain, "[n] deny") {
+				t.Errorf("the footer deny key is missing:\n%s", plain)
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the approval box is missing:\n%s", plain)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("the view is %d lines tall, want at most %d", len(lines), size.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > size.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, w, size.width, line)
+				}
+			}
+		})
+	}
+}

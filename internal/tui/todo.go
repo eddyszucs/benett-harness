@@ -73,9 +73,9 @@ func (m *model) todoPanel(width int) []string {
 					line = left[r]
 				}
 				if pad := colW - lipgloss.Width(line); pad > 0 {
-					line += strings.Repeat(" ", pad)
+					line += m.theme.screen.Render(strings.Repeat(" ", pad))
 				}
-				line += strings.Repeat(" ", gap)
+				line += m.theme.screen.Render(strings.Repeat(" ", gap))
 				if r < len(right) {
 					line += right[r]
 				}
@@ -139,11 +139,11 @@ func (m *model) todoCellWrapped(item todo.Item, cellWidth int, wrap bool) []stri
 			if line == "" {
 				out = append(out, glyphStyle.Render(glyph))
 			} else {
-				out = append(out, glyphStyle.Render(glyph)+" "+m.theme.text.Render(line))
+				out = append(out, glyphStyle.Render(glyph)+m.theme.text.Render(" "+line))
 			}
 			continue
 		}
-		out = append(out, continuation+m.theme.text.Render(line))
+		out = append(out, m.theme.screen.Render(continuation)+m.theme.text.Render(line))
 	}
 	return out
 }

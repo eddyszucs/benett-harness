@@ -155,24 +155,28 @@ type tab struct {
 	statusFailed   map[string]bool
 
 	// The session-scoped values of the tab.
-	model          string
-	workDir        string
-	branch         string
-	contextWindow  int
-	projectTrust   string
-	profile        string
-	preview        func(call permission.ToolCall) (string, error)
-	skills         []skills.Skill
-	commands       []commands.Command
-	subagents      []subagent.Agent
-	mcpSessions    func() []mcp.Session
-	mcpServersFn   func() []MCPAuthState
-	mcpAuthFn      func(ctx context.Context, name string) error
-	mcpLogoutFn    func(name string) error
-	plugins        []plugins.Plugin
-	todosFn        func() []todo.Item
-	filesFn        func() []string
-	modeFn         func() string
+	model         string
+	workDir       string
+	branch        string
+	contextWindow int
+	projectTrust  string
+	profile       string
+	preview       func(call permission.ToolCall) (string, error)
+	skills        []skills.Skill
+	commands      []commands.Command
+	subagents     []subagent.Agent
+	mcpSessions   func() []mcp.Session
+	mcpServersFn  func() []MCPAuthState
+	mcpAuthFn     func(ctx context.Context, name string) error
+	mcpLogoutFn   func(name string) error
+	plugins       []plugins.Plugin
+	todosFn       func() []todo.Item
+	filesFn       func() []string
+	modeFn        func() string
+	// prevMode is the mode the plan toggle returns to on this tab,
+	// captured when the tab switches to plan. It belongs to the tab so
+	// toggling plan in one tab never changes the restore mode of another.
+	prevMode       string
 	runtimeNotices <-chan string
 
 	// closeFn releases the session this tab opened. It is nil for the
@@ -584,7 +588,7 @@ func (m *model) tabBar(width int) []string {
 		}
 		parts = append(parts, m.theme.dim.Render(plain[i]))
 	}
-	return []string{strings.Join(parts, sep)}
+	return []string{strings.Join(parts, m.theme.screen.Render(sep))}
 }
 
 // lineWidth is the rendered width of segments joined by a separator.

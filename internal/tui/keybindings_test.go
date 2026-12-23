@@ -263,3 +263,37 @@ func TestBadKeybindingsFileIsNotedAtStartup(t *testing.T) {
 		t.Errorf("enter = %v/%v, want the default send", action, ok)
 	}
 }
+
+// TestPlanActionRemapDispatchesEffectiveBinding checks that remapping the
+// plan action in keybindings.json changes the effective key and that the
+// key handler dispatches through the effective binding.
+func TestPlanActionRemapDispatchesEffectiveBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keybindings.json")
+	writeKeybindingsFile(t, path, `{"bindings":{"plan":["ctrl+k"]}}`, time.Now().Add(time.Minute))
+	m := newKeybindingModel(t, path)
+
+	if action, ok := m.km.actionOf("ctrl+k"); !ok || action != ActionTogglePlan {
+		t.Fatalf("ctrl+k = %v/%v, want the plan action", action, ok)
+	}
+	if _, ok := m.km.actionOf("ctrl+p"); ok {
+		t.Fatal("ctrl+p is still bound after the plan action was remapped")
+	}
+
+	mode := "bypass"
+	m.modeFn = func() string { return mode }
+	var calls []string
+	m.setModeFn = func(next string) error {
+		calls = append(calls, next)
+		mode = next
+		return nil
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if len(calls) != 0 {
+		t.Fatalf("ctrl+p still toggled the plan mode: %v", calls)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if len(calls) != 1 || calls[0] != "plan" {
+		t.Fatalf("SetMode calls = %v, want [plan] from the remapped key", calls)
+	}
+}

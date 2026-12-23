@@ -879,10 +879,6 @@ type model struct {
 	// km holds the effective key bindings of the session.
 	km keymap
 
-	// prevMode is the mode the plan toggle returns to, captured when it
-	// switches to plan.
-	prevMode string
-
 	tabs   []*tab
 	active int
 
@@ -2072,9 +2068,10 @@ func (m *model) toggleThinking() {
 
 // togglePlanMode switches between the plan mode and the mode that was
 // active before it. Nothing changes while a run is in flight or when the
-// session cannot change its mode.
+// session cannot change its mode; a failed switch leaves the restore mode
+// of the tab untouched.
 func (m *model) togglePlanMode() {
-	if m.running || m.modeFn == nil || m.setModeFn == nil {
+	if m.tab == nil || m.running || m.loopBusy() || m.modeFn == nil || m.setModeFn == nil {
 		return
 	}
 	if m.mode() != "plan" {
@@ -2082,15 +2079,22 @@ func (m *model) togglePlanMode() {
 		if prev == "" {
 			prev = "default"
 		}
+		if err := m.setModeFn("plan"); err != nil {
+			m.conv.addNote(fmt.Sprintf("plan mode switch failed: %v", err))
+			m.scroll = 0
+			return
+		}
 		m.prevMode = prev
-		_ = m.setModeFn("plan")
 		return
 	}
 	prev := m.prevMode
 	if prev == "" {
 		prev = "default"
 	}
-	_ = m.setModeFn(prev)
+	if err := m.setModeFn(prev); err != nil {
+		m.conv.addNote(fmt.Sprintf("plan mode switch failed: %v", err))
+		m.scroll = 0
+	}
 }
 
 // todos returns the task list of the model.
@@ -2228,7 +2232,12 @@ func (m *model) View() string {
 	inputHeight := m.input.height()
 	m.input.ta.SetHeight(inputHeight)
 
-	contentWidth := width - len(conversationInset)
+	inset := ""
+	contentWidth := width
+	if width >= 8 {
+		inset = conversationInset
+		contentWidth = width - len(conversationInset)
+	}
 	if contentWidth < 1 {
 		contentWidth = 1
 	}
@@ -2238,7 +2247,7 @@ func (m *model) View() string {
 	// of the attachments of the prompt.
 	hint := m.promptHints(contentWidth)
 	for i := range hint {
-		hint[i] = conversationInset + hint[i]
+		hint[i] = inset + hint[i]
 	}
 
 	// The pinned header appears only once the conversation has begun; the
@@ -2257,12 +2266,12 @@ func (m *model) View() string {
 		tasks = m.todoPanel(contentWidth)
 	}
 	for i := range tasks {
-		tasks[i] = conversationInset + tasks[i]
+		tasks[i] = inset + tasks[i]
 	}
 	var separator []string
 	separatorRowsUsed := 0
 	if hasEntries && len(tasks) > 0 {
-		separator = []string{conversationInset + dashedRule(m.theme, width-2)}
+		separator = []string{inset + dashedRule(m.theme, width-len(inset))}
 		separatorRowsUsed = separatorRows
 	}
 
@@ -2280,7 +2289,7 @@ func (m *model) View() string {
 	blankAfterHeader := false
 	var header []string
 	if hasEntries {
-		header = []string{conversationInset + m.headerLine(contentWidth)}
+		header = []string{inset + m.headerLine(contentWidth)}
 		headerRowsUsed = headerRows + 1
 		blankAfterHeader = true
 	}
@@ -2318,6 +2327,14 @@ func (m *model) View() string {
 		available = availableOf()
 	}
 	if available < 1 {
+		// A long task list must not push the view past the terminal:
+		// the panel and its separator give their rows back last.
+		tasks = nil
+		separator = nil
+		separatorRowsUsed = 0
+		available = availableOf()
+	}
+	if available < 1 {
 		available = 1
 	}
 	if hasEntries {
@@ -2332,49 +2349,49 @@ func (m *model) View() string {
 	}
 	switch {
 	case m.approval != nil:
-		lines = overlay(lines, m.approvalBox(boxWidth))
+		lines = overlayInset(lines, m.approvalBoxFor(boxWidth, available), inset)
 	case m.plan != nil:
-		lines = overlay(lines, m.planBox(boxWidth))
+		lines = overlayInset(lines, m.planBoxFor(boxWidth, available), inset)
 	case m.side != nil:
-		lines = overlay(lines, m.sideBox(boxWidth))
+		lines = overlayInset(lines, m.sideBox(boxWidth), inset)
 	case m.fork != nil:
-		lines = overlay(lines, m.forkBox(boxWidth))
+		lines = overlayInset(lines, m.forkBox(boxWidth), inset)
 	case m.rewind != nil:
-		lines = overlay(lines, m.rewindBox(boxWidth))
+		lines = overlayInset(lines, m.rewindBox(boxWidth), inset)
 	case m.diff != nil:
-		lines = overlay(lines, m.diffBox(boxWidth))
+		lines = overlayInset(lines, m.diffBox(boxWidth), inset)
 	case m.export != nil:
-		lines = overlay(lines, m.exportBox(boxWidth))
+		lines = overlayInset(lines, m.exportBox(boxWidth), inset)
 	case m.sessions != nil:
-		lines = overlay(lines, m.sessionsBoxFor(boxWidth, available))
+		lines = overlayInset(lines, m.sessionsBoxFor(boxWidth, available), inset)
 	case m.memory != nil:
-		lines = overlay(lines, m.memoryBox(boxWidth))
+		lines = overlayInset(lines, m.memoryBox(boxWidth), inset)
 	case m.permissions != nil:
-		lines = overlay(lines, m.permissionsBox(boxWidth))
+		lines = overlayInset(lines, m.permissionsBox(boxWidth), inset)
 	case m.mcp != nil:
-		lines = overlay(lines, m.mcpBox(boxWidth))
+		lines = overlayInset(lines, m.mcpBox(boxWidth), inset)
 	case m.usageModal != nil:
-		lines = overlay(lines, m.usageBox(boxWidth))
+		lines = overlayInset(lines, m.usageBox(boxWidth), inset)
 	case m.doctor != nil:
-		lines = overlay(lines, m.doctorBox(boxWidth))
+		lines = overlayInset(lines, m.doctorBox(boxWidth), inset)
 	case m.hooks != nil:
-		lines = overlay(lines, m.hooksBox(boxWidth))
+		lines = overlayInset(lines, m.hooksBox(boxWidth), inset)
 	case m.agents != nil:
-		lines = overlay(lines, m.agentsBox(boxWidth))
+		lines = overlayInset(lines, m.agentsBox(boxWidth), inset)
 	case m.loops != nil:
-		lines = overlay(lines, m.loopsBox(boxWidth))
+		lines = overlayInset(lines, m.loopsBox(boxWidth), inset)
 	case m.models != nil:
-		lines = overlay(lines, m.modelsBox(boxWidth))
+		lines = overlayInset(lines, m.modelsBox(boxWidth), inset)
 	case m.effortPicker != nil:
-		lines = overlay(lines, m.effortBox(boxWidth))
+		lines = overlayInset(lines, m.effortBox(boxWidth), inset)
 	case m.connect != nil:
-		lines = overlay(lines, m.connectBox(boxWidth))
+		lines = overlayInset(lines, m.connectBox(boxWidth), inset)
 	case m.themes != nil:
-		lines = overlay(lines, m.themeBox(boxWidth))
+		lines = overlayInset(lines, m.themeBox(boxWidth), inset)
 	case m.keybindings != nil:
-		lines = overlay(lines, m.keybindingsBox(boxWidth))
+		lines = overlayInset(lines, m.keybindingsBox(boxWidth), inset)
 	case m.help:
-		lines = overlay(lines, m.scrolledHelp(boxWidth, available))
+		lines = overlayInset(lines, m.scrolledHelp(boxWidth, available), inset)
 	}
 
 	out := make([]string, 0, height)
@@ -2394,9 +2411,9 @@ func (m *model) View() string {
 	}
 	out = append(out, script...)
 	composer := m.inputLines(inputHeight)
-	if width >= 8 {
+	if inset != "" {
 		for i := range composer {
-			composer[i] = conversationInset + composer[i]
+			composer[i] = inset + composer[i]
 		}
 	}
 	out = append(out, composer...)
@@ -2411,8 +2428,8 @@ func (m *model) View() string {
 		statusWidth = max(1, width-len(conversationInset)-1)
 	}
 	status := m.statusLine(statusWidth)
-	if width >= 8 {
-		status = conversationInset + status
+	if inset != "" {
+		status = inset + status
 	}
 	out = append(out, status)
 
@@ -2543,7 +2560,41 @@ func (m *model) inputLines(height int) []string {
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
+	// The viewport of the text area pads a short line with plain spaces,
+	// which would fall back to the terminal background after the inner
+	// style resets. Re-assert the screen background after every reset that
+	// still has text or padding after it.
+	bg := strings.TrimSuffix(m.theme.screen.Render(""), "\x1b[0m")
+	for i, line := range lines {
+		lines[i] = repairBackground(line, bg)
+	}
 	return lines
+}
+
+// repairBackground re-asserts the screen background after an inner reset
+// that is followed by more content on the line.
+func repairBackground(line, bg string) string {
+	const reset = "\x1b[0m"
+	if bg == "" || !strings.Contains(line, reset) {
+		return line
+	}
+	var b strings.Builder
+	rest := line
+	for {
+		idx := strings.Index(rest, reset)
+		if idx < 0 {
+			b.WriteString(rest)
+			break
+		}
+		after := idx + len(reset)
+		b.WriteString(rest[:after])
+		rest = rest[after:]
+		if rest == "" {
+			break
+		}
+		b.WriteString(bg)
+	}
+	return b.String()
 }
 
 // statusSegment is one part of the status bar: its plain text, the style
@@ -2634,7 +2685,7 @@ func (m *model) statusLine(width int) string {
 	}
 	if m.running {
 		status := "running"
-		if frame := strings.TrimSpace(m.spin.View()); frame != "" {
+		if frame := strings.TrimSpace(stripControlSequences(m.spin.View())); frame != "" {
 			status = frame + " running"
 		}
 		add(status, m.theme.dim, dropRunning)
@@ -2661,11 +2712,10 @@ func (m *model) statusLine(width int) string {
 	}
 	// The mode decides what the model may do, and it can change while the
 	// session runs: an approved plan leaves the plan mode. The bare mode
-	// name keeps the row short, and its color carries the weight of the
-	// mode.
+	// name keeps the row short; it always carries the quote color.
 	if mode := m.mode(); mode != "" {
 		mode = stripControlSequences(mode)
-		add(mode, m.theme.modeStyle(mode), dropMode)
+		add(mode, m.theme.modeStyle(), dropMode)
 	}
 	if dir := shortenPath(m.workDir); dir != "" {
 		add(stripControlSequences(dir), m.theme.dim, dropWorkDir)
@@ -2763,7 +2813,11 @@ func (m *model) statusLine(width int) string {
 		return m.theme.dim.Render(truncateEnd(plainStatusSegments(segments), width))
 	}
 	fill := width - leftWidth - lipgloss.Width(hint)
-	return left + strings.Repeat(" ", fill) + m.theme.dim.Render(hint)
+	fillText := ""
+	if fill > 0 {
+		fillText = m.theme.screen.Render(strings.Repeat(" ", fill))
+	}
+	return left + fillText + m.theme.dim.Render(hint)
 }
 
 // formatCompactTokens renders a token count for the status bar: 12.4k,
@@ -2824,15 +2878,6 @@ func (m *model) autoReviewEnabled() bool {
 		return false
 	}
 	return m.permissionsFn().AutoReviewEnabled
-}
-
-// statusText joins the parts of the status bar.
-func statusText(head, optional []string, hint string) string {
-	parts := make([]string, 0, len(head)+len(optional)+1)
-	parts = append(parts, head...)
-	parts = append(parts, optional...)
-	parts = append(parts, hint)
-	return strings.Join(parts, " · ")
 }
 
 // formatContextWindow renders a token count the way the status bar shows
@@ -2913,7 +2958,7 @@ func (m *model) helpRow(key, desc string, keyWidth, inner int) string {
 	if pad < 0 {
 		pad = 0
 	}
-	prefix := m.theme.accent.Render(shown) + strings.Repeat(" ", pad) + "  "
+	prefix := m.theme.accent.Render(shown) + m.theme.screen.Render(strings.Repeat(" ", pad)+"  ")
 	descRoom := inner - keyWidth - 2
 	if descRoom < 1 {
 		descRoom = 1
@@ -2931,7 +2976,7 @@ func (m *model) helpRow(key, desc string, keyWidth, inner int) string {
 			b.WriteString(prefix)
 		} else {
 			b.WriteString("\n")
-			b.WriteString(indent)
+			b.WriteString(m.theme.screen.Render(indent))
 		}
 		b.WriteString(m.theme.dim.Render(line))
 	}
@@ -3166,8 +3211,15 @@ func pluginDescription(plugin plugins.Plugin) string {
 	return description + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// overlay draws a box over the conversation.
+// overlay draws a box over the conversation with the standard content inset.
 func overlay(bg, box []string) []string {
+	return overlayInset(bg, box, conversationInset)
+}
+
+// overlayInset draws a box over the conversation with the given left inset:
+// a terminal narrower than the inset guard uses none, so the box stays
+// inside the terminal.
+func overlayInset(bg, box []string, inset string) []string {
 	if len(box) == 0 {
 		return bg
 	}
@@ -3187,7 +3239,7 @@ func overlay(bg, box []string) []string {
 		if idx >= len(out) {
 			break
 		}
-		out[idx] = conversationInset + line
+		out[idx] = inset + line
 	}
 	return out
 }

@@ -252,13 +252,23 @@ func (m *model) completionHint(width int) []string {
 	if c == nil || len(c.items) == 0 {
 		return nil
 	}
-	if width < 4 {
-		width = 4
+	if width < 1 {
+		width = 1
 	}
 
 	rows := make([]string, 0, len(c.items))
 	for i, item := range c.items {
 		label := "@" + stripControlSequences(item)
+		if width <= 2 {
+			// Too narrow for the marker and a character: keep the label
+			// itself inside the columns instead of overflowing.
+			style := m.theme.dim
+			if i == c.selected {
+				style = m.theme.accent
+			}
+			rows = append(rows, style.Render(truncateEnd(label, width)))
+			continue
+		}
 		if i == c.selected {
 			rows = append(rows, m.theme.accent.Render("› "+truncateEnd(label, width-2)))
 			continue

@@ -42,9 +42,6 @@ type Palette struct {
 	// Tool colors the name of a running tool call.
 	Tool string `json:"tool"`
 
-	// Cursor is the background of the line the prompt cursor sits on.
-	Cursor string `json:"cursor"`
-
 	// Background is the color of the whole screen.
 	Background string `json:"background"`
 
@@ -93,7 +90,6 @@ type theme struct {
 	accent    lipgloss.Style
 	box       lipgloss.Style
 	boxTitle  lipgloss.Style
-	cursorBg  lipgloss.Style
 	screen    lipgloss.Style
 	text      lipgloss.Style
 	quote     lipgloss.Style
@@ -109,7 +105,7 @@ type theme struct {
 //
 // The mode always carries the quote color: the color is a stable scheme
 // across the modes, and the bare name tells the reader which mode is on.
-func (th theme) modeStyle(mode string) lipgloss.Style {
+func (th theme) modeStyle() lipgloss.Style {
 	return th.quote
 }
 
@@ -122,7 +118,6 @@ var defaultThemeSpec = ThemeSpec{
 		Failure:    "#CF222E",
 		Muted:      "#64748B",
 		Tool:       "#1F2328",
-		Cursor:     "#E8F5F2",
 		Background: "#F7F9FB",
 		Text:       "#1F2328",
 		Quote:      "#8A6100",
@@ -135,7 +130,6 @@ var defaultThemeSpec = ThemeSpec{
 		Failure:    "#FF7B72",
 		Muted:      "#8B9BB4",
 		Tool:       "#E6EDF3",
-		Cursor:     "#173F3A",
 		Background: "#0E1626",
 		Text:       "#E6EDF3",
 		Quote:      "#E8B33D",
@@ -169,40 +163,40 @@ var builtinThemes = map[string]ThemeSpec{
 	"default": defaultThemeSpec,
 	"catppuccin-latte": {
 		Name:  "catppuccin-latte",
-		Light: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da", Background: "#EFF1F5", Text: "#4C4F69", Border: "#9CA0B0"},
+		Light: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Background: "#EFF1F5", Text: "#4C4F69", Quote: "#df8e1d", Code: "#1e66f5", Border: "#9CA0B0"},
 		// Latte is published for light terminals only; the dark side
 		// repeats its colors.
-		Dark: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Cursor: "#ccd0da", Background: "#EFF1F5", Text: "#4C4F69", Border: "#9CA0B0"},
+		Dark: Palette{Accent: "#1e66f5", Success: "#40a02b", Failure: "#d20f39", Muted: "#6c6f85", Tool: "#8839ef", Background: "#EFF1F5", Text: "#4C4F69", Quote: "#df8e1d", Code: "#1e66f5", Border: "#9CA0B0"},
 	},
 	"catppuccin-mocha": {
 		Name: "catppuccin-mocha",
 		// Mocha is published for dark terminals only; the light side
 		// repeats its colors.
-		Light: Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244", Background: "#1E1E2E", Text: "#CDD6F4", Border: "#45475A"},
-		Dark:  Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Cursor: "#313244", Background: "#1E1E2E", Text: "#CDD6F4", Border: "#45475A"},
+		Light: Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Background: "#1E1E2E", Text: "#CDD6F4", Quote: "#f9e2af", Code: "#89b4fa", Border: "#45475A"},
+		Dark:  Palette{Accent: "#89b4fa", Success: "#a6e3a1", Failure: "#f38ba8", Muted: "#7f849c", Tool: "#cba6f7", Background: "#1E1E2E", Text: "#CDD6F4", Quote: "#f9e2af", Code: "#89b4fa", Border: "#45475A"},
 	},
 	"dracula": {
 		Name:  "dracula",
-		Light: Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a", Background: "#282A36", Text: "#F8F8F2", Border: "#6272A4"},
-		Dark:  Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Cursor: "#44475a", Background: "#282A36", Text: "#F8F8F2", Border: "#6272A4"},
+		Light: Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Background: "#282A36", Text: "#F8F8F2", Quote: "#ffb86c", Code: "#8be9fd", Border: "#6272A4"},
+		Dark:  Palette{Accent: "#bd93f9", Success: "#50fa7b", Failure: "#ff5555", Muted: "#6272a4", Tool: "#8be9fd", Background: "#282A36", Text: "#F8F8F2", Quote: "#ffb86c", Code: "#8be9fd", Border: "#6272A4"},
 	},
 	"tokyonight-night": {
 		Name:  "tokyonight-night",
-		Light: Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42", Background: "#1A1B26", Text: "#C0CAF5", Border: "#414868"},
-		Dark:  Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Cursor: "#292e42", Background: "#1A1B26", Text: "#C0CAF5", Border: "#414868"},
+		Light: Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Background: "#1A1B26", Text: "#C0CAF5", Quote: "#e0af68", Code: "#7dcfff", Border: "#414868"},
+		Dark:  Palette{Accent: "#7aa2f7", Success: "#9ece6a", Failure: "#f7768e", Muted: "#565f89", Tool: "#bb9af7", Background: "#1A1B26", Text: "#C0CAF5", Quote: "#e0af68", Code: "#7dcfff", Border: "#414868"},
 	},
 	"nord": {
 		Name: "nord",
 		// The light side darkens the accents for a light background
 		// (Polar Night and Aurora), the dark side uses the published
 		// Frost and Aurora colors.
-		Light: Palette{Accent: "#5e81ac", Success: "#4a7c59", Failure: "#bf616a", Muted: "#4c566a", Tool: "#7b5ea7", Cursor: "#d8dee9", Background: "#ECEFF4", Text: "#2E3440", Border: "#D8DEE9"},
-		Dark:  Palette{Accent: "#88c0d0", Success: "#a3be8c", Failure: "#bf616a", Muted: "#4c566a", Tool: "#b48ead", Cursor: "#3b4252", Background: "#2E3440", Text: "#D8DEE9", Border: "#4C566A"},
+		Light: Palette{Accent: "#5e81ac", Success: "#4a7c59", Failure: "#bf616a", Muted: "#4c566a", Tool: "#7b5ea7", Background: "#ECEFF4", Text: "#2E3440", Quote: "#d08770", Code: "#5e81ac", Border: "#D8DEE9"},
+		Dark:  Palette{Accent: "#88c0d0", Success: "#a3be8c", Failure: "#bf616a", Muted: "#4c566a", Tool: "#b48ead", Background: "#2E3440", Text: "#D8DEE9", Quote: "#ebcb8b", Code: "#88c0d0", Border: "#4C566A"},
 	},
 	"gruvbox-dark": {
 		Name:  "gruvbox-dark",
-		Light: Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836", Background: "#282828", Text: "#EBDBB2", Border: "#504945"},
-		Dark:  Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Cursor: "#3c3836", Background: "#282828", Text: "#EBDBB2", Border: "#504945"},
+		Light: Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Background: "#282828", Text: "#EBDBB2", Quote: "#fe8019", Code: "#83a598", Border: "#504945"},
+		Dark:  Palette{Accent: "#fabd2f", Success: "#b8bb26", Failure: "#fb4934", Muted: "#928374", Tool: "#d3869b", Background: "#282828", Text: "#EBDBB2", Quote: "#fe8019", Code: "#83a598", Border: "#504945"},
 	},
 }
 
@@ -252,9 +246,6 @@ func completePalette(p, fallback Palette) Palette {
 	}
 	if p.Tool == "" {
 		p.Tool = fallback.Tool
-	}
-	if p.Cursor == "" {
-		p.Cursor = fallback.Cursor
 	}
 	if p.Background == "" {
 		p.Background = fallback.Background
@@ -319,7 +310,6 @@ func themeFromPalette(p Palette) theme {
 	failure := lipgloss.Color(p.Failure)
 	muted := lipgloss.Color(p.Muted)
 	tool := lipgloss.Color(p.Tool)
-	cursor := lipgloss.Color(p.Cursor)
 	background := lipgloss.Color(p.Background)
 	text := lipgloss.Color(p.Text)
 	quote := lipgloss.Color(p.Quote)
@@ -327,21 +317,20 @@ func themeFromPalette(p Palette) theme {
 	border := lipgloss.Color(p.Border)
 
 	return theme{
-		user:        lipgloss.NewStyle().Foreground(accent).Bold(true),
-		assistant:   lipgloss.NewStyle().Foreground(text),
-		tool:        lipgloss.NewStyle().Foreground(tool),
-		success:     lipgloss.NewStyle().Foreground(success),
-		failure:     lipgloss.NewStyle().Foreground(failure),
-		errText:     lipgloss.NewStyle().Foreground(failure),
-		dim:         lipgloss.NewStyle().Foreground(muted),
-		accent:      lipgloss.NewStyle().Foreground(accent),
-		box:         lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border),
-		boxTitle:    lipgloss.NewStyle().Foreground(accent).Bold(true),
-		cursorBg:    lipgloss.NewStyle().Background(cursor),
+		user:        lipgloss.NewStyle().Foreground(accent).Background(background).Bold(true),
+		assistant:   lipgloss.NewStyle().Foreground(text).Background(background),
+		tool:        lipgloss.NewStyle().Foreground(tool).Background(background),
+		success:     lipgloss.NewStyle().Foreground(success).Background(background),
+		failure:     lipgloss.NewStyle().Foreground(failure).Background(background),
+		errText:     lipgloss.NewStyle().Foreground(failure).Background(background),
+		dim:         lipgloss.NewStyle().Foreground(muted).Background(background),
+		accent:      lipgloss.NewStyle().Foreground(accent).Background(background),
+		box:         lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).BorderBackground(background).Background(background),
+		boxTitle:    lipgloss.NewStyle().Foreground(accent).Background(background).Bold(true),
 		screen:      lipgloss.NewStyle().Background(background),
-		text:        lipgloss.NewStyle().Foreground(text),
-		quote:       lipgloss.NewStyle().Foreground(quote),
-		code:        lipgloss.NewStyle().Foreground(code),
+		text:        lipgloss.NewStyle().Foreground(text).Background(background),
+		quote:       lipgloss.NewStyle().Foreground(quote).Background(background),
+		code:        lipgloss.NewStyle().Foreground(code).Background(background),
 		cursorBlock: lipgloss.NewStyle().Foreground(accent).Background(background),
 	}
 }

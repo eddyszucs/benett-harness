@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // The plan approver carries the answer of the modal back to the tool:
@@ -205,5 +207,53 @@ func TestTheModalOfThePlanScrollsWithTheKeys(t *testing.T) {
 	}
 	if strings.Contains(box, "1. one") {
 		t.Errorf("the modal still shows the beginning of the plan:\n%s", box)
+	}
+}
+
+// TestPlanModalFooterAndRowsFitTheScreen checks that a long plan keeps its
+// footer and bottom border on screen and that every row fits the terminal.
+func TestPlanModalFooterAndRowsFitTheScreen(t *testing.T) {
+	longPlan := []string{"# Plan"}
+	for i := 1; i <= 40; i++ {
+		longPlan = append(longPlan, fmt.Sprintf("%d. a long plan step that wraps across the modal width with plenty of words", i))
+	}
+	plan := strings.Join(longPlan, "\n")
+
+	for _, size := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"80x24", 80, 24},
+		{"120x40", 120, 40},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m.conv.addUser("make a plan")
+			m.running = true
+			m.Update(planRequestMsg{plan: plan, respond: make(chan bool, 1)})
+			if m.plan == nil {
+				t.Fatal("the plan modal did not open")
+			}
+
+			view := m.View()
+			plain := stripControlSequences(view)
+			if !strings.Contains(plain, "[y] approve   [n] refuse   [pgup/pgdn] scroll") {
+				t.Errorf("the plan footer is missing:\n%s", plain)
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the plan modal is missing:\n%s", plain)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("the view is %d lines tall, want at most %d", len(lines), size.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > size.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, w, size.width, line)
+				}
+			}
+		})
 	}
 }

@@ -159,34 +159,78 @@ func (p *planState) atEnd() bool {
 // The plan is the content of the box, and the keys are below it: the user
 // reads the plan and then answers.
 func (m *model) planBox(width int) []string {
+	return m.planBoxFor(width, m.availableHeight())
+}
+
+// planBoxFor renders the modal inside the available rows: the footer and
+// the bottom border stay on screen while the plan rows are capped after
+// wrapping at the content width.
+func (m *model) planBoxFor(width, available int) []string {
 	state := m.plan
 	if state == nil {
 		return nil
 	}
+	contentWidth := boxContentWidth(width)
 
-	content := []string{m.theme.boxTitle.Render("Plan")}
-
+	var body []string
 	for _, line := range state.visible() {
 		line = stripControlSequences(line)
-		for _, wrapped := range wrapText(line, width-4) {
-			content = append(content, renderInlineSpans(m.theme, m.theme.dim, wrapped))
+		for _, wrapped := range wrapText(line, contentWidth) {
+			body = append(body, renderInlineSpans(m.theme, m.theme.dim, wrapped))
 		}
 	}
-	if limit := state.height + 1; len(content) > limit {
-		content = append(content[:limit], m.theme.dim.Render("… [plan shortened]"))
-	}
-
 	if !state.atEnd() {
 		remaining := len(state.lines) - state.scroll - state.height
 		if remaining < 0 {
 			remaining = 0
 		}
-		content = append(content, m.theme.dim.Render(fmt.Sprintf("… %d more lines", remaining)))
+		body = append(body, m.theme.dim.Render(truncateEnd(fmt.Sprintf("… %d more lines", remaining), contentWidth)))
 	}
 
-	content = append(content, "")
-	content = append(content, m.footerStyle("[y] approve   [n] refuse   [pgup/pgdn] scroll"))
+	title := m.theme.boxTitle.Render(truncateEnd("Plan", contentWidth))
+	footer := m.footerStyle(truncateEnd("[y] approve   [n] refuse   [pgup/pgdn] scroll", contentWidth))
 
+	contentBudget := available - 2
+	if contentBudget < 0 {
+		contentBudget = 0
+	}
+	bodyBudget := contentBudget
+	if bodyBudget >= 1 {
+		bodyBudget-- // the footer keeps its row
+	}
+	blank := false
+	if bodyBudget >= 2 {
+		blank = true
+		bodyBudget--
+	}
+	withTitle := bodyBudget >= 2
+	if withTitle {
+		bodyBudget--
+	}
+	if len(body) > bodyBudget {
+		switch {
+		case bodyBudget <= 0:
+			body = nil
+		case bodyBudget == 1:
+			body = body[:1]
+		default:
+			shortened := append([]string{}, body[:bodyBudget-1]...)
+			shortened = append(shortened, m.theme.dim.Render(truncateEnd("… [plan shortened]", contentWidth)))
+			body = shortened
+		}
+	}
+
+	var content []string
+	if withTitle {
+		content = append(content, title)
+	}
+	content = append(content, body...)
+	if blank {
+		content = append(content, "")
+	}
+	if contentBudget >= 1 {
+		content = append(content, footer)
+	}
 	return boxLines(m.theme.box, content, width)
 }
 

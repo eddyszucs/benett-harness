@@ -683,7 +683,7 @@ func (m *model) sessionsRow(index int, summary session.Summary, width int) strin
 		b.WriteString(m.theme.dim.Render(marker))
 	}
 	b.WriteString(m.theme.dim.Render(date))
-	b.WriteString("  ")
+	b.WriteString(m.theme.screen.Render("  "))
 	titleStyled := fitCell(title, titleWidth)
 	switch {
 	case selected:
@@ -694,7 +694,7 @@ func (m *model) sessionsRow(index int, summary session.Summary, width int) strin
 		b.WriteString(m.theme.text.Render(titleStyled))
 	}
 	if projectWidth > 0 {
-		b.WriteString("  ")
+		b.WriteString(m.theme.screen.Render("  "))
 		b.WriteString(m.theme.dim.Render(project))
 	}
 	return b.String()

@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
 )
 
@@ -235,5 +237,31 @@ func TestTheAttachmentHintPreviewsTheReferences(t *testing.T) {
 	hints := m.promptHints(400)
 	if len(hints) != 1 || !strings.Contains(hints[0], "lines 2-4") {
 		t.Errorf("the prompt hints = %v, want the attachment preview line", hints)
+	}
+}
+
+// TestCompletionHintFitsNarrowWidths checks that the completion rows and
+// the view never exceed the terminal width at widths below the inset guard.
+func TestCompletionHintFitsNarrowWidths(t *testing.T) {
+	for _, width := range []int{4, 5, 6, 7} {
+		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
+			m := newAttachModel(t, []string{"src/auth.ts", "README.md"})
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 10})
+			m = typePrompt(m, "@")
+			rows := m.completionHint(width)
+			if len(rows) == 0 {
+				t.Fatal("the completion hint is empty")
+			}
+			for i, row := range rows {
+				if got := lipgloss.Width(row); got > width {
+					t.Errorf("row %d is %d columns wide, want at most %d: %q", i, got, width, stripControlSequences(row))
+				}
+			}
+			for i, line := range strings.Split(m.View(), "\n") {
+				if got := lipgloss.Width(line); got > width {
+					t.Errorf("view line %d is %d columns wide, want at most %d: %q", i, got, width, stripControlSequences(line))
+				}
+			}
+		})
 	}
 }

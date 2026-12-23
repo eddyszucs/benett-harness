@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -549,19 +550,142 @@ func TestCtrlPTogglesPlanMode(t *testing.T) {
 			t.Errorf("prevMode = %q without a mode hook", m.prevMode)
 		}
 	})
+
+	t.Run("ignored while the loop is busy", func(t *testing.T) {
+		m := newTestModel(t)
+		m.loop = busyTestLoop(t)
+		called := false
+		m.modeFn = func() string { return "default" }
+		m.setModeFn = func(string) error {
+			called = true
+			return nil
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+		if called {
+			t.Error("ctrl+p changed the mode while the loop had a turn in flight")
+		}
+	})
+
+	t.Run("a failed SetMode does not record prevMode", func(t *testing.T) {
+		m := newTestModel(t)
+		mode := "bypass"
+		m.modeFn = func() string { return mode }
+		fail := true
+		var calls []string
+		m.setModeFn = func(next string) error {
+			calls = append(calls, next)
+			if fail {
+				fail = false
+				return errors.New("mode refused")
+			}
+			mode = next
+			return nil
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+		if len(calls) != 1 || calls[0] != "plan" {
+			t.Fatalf("SetMode calls = %v, want [plan]", calls)
+		}
+		if m.prevMode != "" {
+			t.Errorf("prevMode = %q after a failed switch", m.prevMode)
+		}
+		if mode != "bypass" {
+			t.Errorf("mode = %q after a failed switch, want bypass", mode)
+		}
+
+		mode = "acceptEdits"
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+		if len(calls) != 3 || calls[1] != "plan" || calls[2] != "acceptEdits" {
+			t.Fatalf("SetMode calls = %v, want [plan plan acceptEdits]", calls)
+		}
+		if mode != "acceptEdits" {
+			t.Errorf("mode = %q after the toggles, want acceptEdits", mode)
+		}
+	})
 }
 
-// TestComposerCursorLineHasNoBackground checks the composer's cursor line
-// sits on the screen background and keeps the block cursor.
-func TestComposerCursorLineHasNoBackground(t *testing.T) {
+// TestCtrlPPlanToggleIsPerTab checks that the restore mode of the plan
+// toggle belongs to the tab: toggling plan in one tab never corrupts the
+// mode the toggle restores in another.
+func TestCtrlPPlanToggleIsPerTab(t *testing.T) {
+	m := newTabsModel(t)
+	addTestTab(m, "two", "two")
+	if len(m.tabs) != 2 {
+		t.Fatalf("tabs = %d, want 2", len(m.tabs))
+	}
+
+	modeA := "bypass"
+	var callsA []string
+	m.tabs[0].modeFn = func() string { return modeA }
+	m.tabs[0].setModeFn = func(next string) error {
+		callsA = append(callsA, next)
+		modeA = next
+		return nil
+	}
+
+	modeB := "bypass"
+	var callsB []string
+	m.tabs[1].modeFn = func() string { return modeB }
+	m.tabs[1].setModeFn = func(next string) error {
+		callsB = append(callsB, next)
+		modeB = next
+		return nil
+	}
+
+	// A(bypass) -> plan -> external acceptEdits -> plan -> acceptEdits.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	modeA = "acceptEdits"
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if want := []string{"plan", "plan", "acceptEdits"}; strings.Join(callsA, ",") != strings.Join(want, ",") {
+		t.Fatalf("A SetMode calls = %v, want %v", callsA, want)
+	}
+	if modeA != "acceptEdits" {
+		t.Fatalf("A mode = %q, want acceptEdits", modeA)
+	}
+
+	// B(bypass) -> plan -> bypass.
+	m.Update(keyAltRight())
+	if m.active != 1 {
+		t.Fatalf("active = %d, want the second tab", m.active)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if want := []string{"plan", "bypass"}; strings.Join(callsB, ",") != strings.Join(want, ",") {
+		t.Fatalf("B SetMode calls = %v, want %v", callsB, want)
+	}
+	if modeB != "bypass" {
+		t.Fatalf("B mode = %q, want bypass", modeB)
+	}
+
+	// Back to A: plan -> acceptEdits restored, not B's bypass.
+	m.Update(keyAltLeft())
+	if m.active != 0 {
+		t.Fatalf("active = %d, want the first tab", m.active)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if want := []string{"plan", "plan", "acceptEdits", "plan", "acceptEdits"}; strings.Join(callsA, ",") != strings.Join(want, ",") {
+		t.Fatalf("A SetMode calls = %v, want %v", callsA, want)
+	}
+	if modeA != "acceptEdits" {
+		t.Fatalf("A mode = %q, want acceptEdits restored", modeA)
+	}
+}
+
+// TestComposerCursorLineSitsOnTheScreenBackground checks the composer's
+// cursor line sits on the screen background and keeps the block cursor.
+func TestComposerCursorLineSitsOnTheScreenBackground(t *testing.T) {
 	th := newTheme()
 	focused := inputFocusedStyle(th)
 	if got := focused.CursorLine.GetForeground(); got != th.text.GetForeground() {
 		t.Errorf("cursor line foreground = %v, want the text color %v", got, th.text.GetForeground())
 	}
-	blank := lipgloss.NewStyle()
-	if got, want := focused.CursorLine.GetBackground(), blank.GetBackground(); got != want {
-		t.Errorf("cursor line background = %v, want none", got)
+	if got := focused.CursorLine.GetBackground(); got != th.screen.GetBackground() {
+		t.Errorf("cursor line background = %v, want the screen background %v", got, th.screen.GetBackground())
+	}
+	if got := focused.Base.GetBackground(); got != th.screen.GetBackground() {
+		t.Errorf("composer base background = %v, want the screen background %v", got, th.screen.GetBackground())
 	}
 	in := newInputArea(80, th)
 	if got := in.ta.Cursor.Style.GetForeground(); got != th.cursorBlock.GetForeground() {
@@ -865,6 +989,13 @@ func TestRelativePathSummaries(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a file named ..config under the dir", func(t *testing.T) {
+		dotfile := filepath.Join(work, "..config")
+		if got := summarizeArgsIn(work, "read_file", map[string]any{"path": dotfile}); got != "..config" {
+			t.Errorf("summarizeArgsIn = %q, want ..config", got)
+		}
+	})
 
 	t.Run("conversation carries the session workdir", func(t *testing.T) {
 		m := newTestModel(t)

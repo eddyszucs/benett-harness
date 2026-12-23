@@ -126,50 +126,141 @@ func (m *model) promoteApproval(t *tab) {
 // The note of the call comes first: it is what a third party asked for, and
 // the user decides with the reason in front of them.
 func (m *model) approvalBox(width int) []string {
-	call := m.approval.call
+	return m.approvalBoxFor(width, m.availableHeight())
+}
 
-	content := []string{
-		m.theme.boxTitle.Render("Approval required"),
-		m.theme.tool.Render(call.Name),
+// approvalBoxFor renders the modal inside the available rows: the footer
+// and the bottom border stay on screen while the body is shortened. Every
+// line is wrapped at the content width before the rows are budgeted, so a
+// logical line cannot wrap into rows the budget did not count.
+func (m *model) approvalBoxFor(width, available int) []string {
+	call := m.approval.call
+	contentWidth := boxContentWidth(width)
+
+	body := []string{m.theme.boxTitle.Render(truncateEnd("Approval required", contentWidth))}
+	addLines := func(text string, style lipgloss.Style) {
+		for _, line := range wrapText(text, contentWidth) {
+			body = append(body, style.Render(line))
+		}
 	}
+
+	addLines(call.Name, m.theme.tool)
 	for _, line := range argLines(call.Args) {
-		content = append(content, m.theme.dim.Render(line))
+		addLines(line, m.theme.dim)
 	}
 
 	// The deciding rule is shown where the decision lands: it is the
 	// answer to "why is this asking?".
 	if rule := strings.TrimSpace(stripControlSequences(call.Rule)); rule != "" {
-		content = append(content, m.theme.dim.Render("rule: "+rule))
+		addLines("rule: "+rule, m.theme.dim)
 	}
 
 	if note := strings.TrimSpace(stripControlSequences(call.Note)); note != "" {
-		content = append(content, "")
-		content = append(content, m.theme.failure.Render(note))
+		body = append(body, "")
+		addLines(note, m.theme.failure)
 	}
 
 	if preview := previewLines(m.approvalPreview, maxPreviewLines); len(preview) > 0 {
-		content = append(content, "")
+		body = append(body, "")
 		for _, line := range preview {
 			line = m.relativePreviewLine(line)
-			content = append(content, m.previewLineStyle(line).Render(line))
+			style := m.previewLineStyle(line)
+			for _, wrapped := range wrapText(line, contentWidth) {
+				body = append(body, style.Render(wrapped))
+			}
 		}
 	}
 
-	// The keys are part of the decision, so they must stay on screen. A
-	// call with a large argument is shortened before the keys are added.
-	limit := m.height - 8
-	if limit < 3 {
-		limit = 3
+	// The keys are part of the decision, so they must stay on screen. The
+	// footer is wrapped into the content width and its rows are reserved
+	// before the body gets rows.
+	footer := m.approvalFooter(contentWidth)
+	contentBudget := available - 2
+	if contentBudget < 0 {
+		contentBudget = 0
 	}
-	if len(content) > limit {
-		content = append(content[:limit], m.theme.dim.Render("… [approval shortened]"))
+	if len(footer) > contentBudget {
+		// Keep the last rows: the deny key is the one that must never
+		// vanish from a very short screen.
+		footer = footer[len(footer)-contentBudget:]
+	}
+	bodyBudget := contentBudget - len(footer)
+	withBlank := false
+	if bodyBudget >= 2 && len(body) > 0 {
+		withBlank = true
+		bodyBudget--
+	}
+	if len(body) > bodyBudget {
+		switch {
+		case bodyBudget <= 0:
+			body = nil
+		case bodyBudget == 1:
+			body = body[:1]
+		default:
+			shortened := append([]string{}, body[:bodyBudget-1]...)
+			shortened = append(shortened, m.theme.dim.Render(truncateEnd("… [approval shortened]", contentWidth)))
+			body = shortened
+		}
 	}
 
-	content = append(content, "")
-	content = append(content, m.footerStyle("[y] allow once  [s] allow for this session"))
-	content = append(content, m.footerStyle("[a] allow always  [n] deny"))
-
+	content := append([]string{}, body...)
+	if withBlank {
+		content = append(content, "")
+	}
+	content = append(content, footer...)
 	return boxLines(m.theme.box, content, width)
+}
+
+// approvalFooter wraps the keys of the modal into lines no wider than
+// contentWidth, keeping every key with its label.
+func (m *model) approvalFooter(contentWidth int) []string {
+	groups := []string{
+		"[y] allow once  [s] allow for this session",
+		"[a] allow always  [n] deny",
+	}
+	var out []string
+	for _, group := range groups {
+		for _, line := range wrapFooterChoices(group, contentWidth) {
+			out = append(out, m.footerStyle(line))
+		}
+	}
+	return out
+}
+
+// wrapFooterChoices packs the double-space separated choices of a footer
+// line into rows of at most width columns. A single choice longer than a
+// row is cut with an ellipsis rather than splitting its key from its label.
+func wrapFooterChoices(line string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	if lipgloss.Width(line) <= width {
+		return []string{line}
+	}
+	var rows []string
+	current := ""
+	for _, choice := range strings.Split(line, "  ") {
+		choice = truncateEnd(choice, width)
+		candidate := choice
+		if current != "" {
+			candidate = current + "  " + choice
+		}
+		if lipgloss.Width(candidate) <= width {
+			current = candidate
+			continue
+		}
+		if current != "" {
+			rows = append(rows, current)
+		}
+		current = choice
+	}
+	if current != "" {
+		rows = append(rows, current)
+	}
+	if len(rows) == 0 {
+		return []string{""}
+	}
+	return rows
 }
 
 // relativePreviewLine shows the path of a unified-diff file header
@@ -290,6 +381,17 @@ func argValue(key string, value any) string {
 		text = truncateEnd(text, maxArg) + fmt.Sprintf(" [%d bytes]", len(text))
 	}
 	return text
+}
+
+// boxContentWidth is the width of the content inside a boxLines box: the
+// outer width minus the two border columns and the one-column padding on
+// each side. A line wider than this wraps onto a second row.
+func boxContentWidth(width int) int {
+	w := width - 6
+	if w < 1 {
+		w = 1
+	}
+	return w
 }
 
 // boxLines renders a bordered box around the given content.

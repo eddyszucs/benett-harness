@@ -56,6 +56,7 @@ type toolEntry struct {
 	id       string
 	name     string
 	summary  string
+	paths    []string
 	state    toolState
 	output   string
 	expanded bool
@@ -175,6 +176,15 @@ func (c *conversation) completeTool(id, name string, args map[string]any) {
 		t.name = name
 	}
 	t.summary = summarizeArgsIn(c.workDir, t.name, args)
+	if t.name == "apply_patch" {
+		// A patch can touch several files: all of them count towards the
+		// files-changed aggregate, while the summary keeps the first path.
+		for _, path := range patchPaths(scalarText(args, "patch")) {
+			if shown := relativePath(c.workDir, path); shown != "" {
+				t.paths = append(t.paths, shown)
+			}
+		}
+	}
 	c.touch()
 }
 
@@ -373,7 +383,12 @@ func (c *conversation) render(width int, spinner string) []string {
 	if width < 1 {
 		width = 1
 	}
-	contentWidth := width - len(conversationInset)
+	inset := ""
+	contentWidth := width
+	if width >= 8 {
+		inset = conversationInset
+		contentWidth = width - len(conversationInset)
+	}
 	if contentWidth < 1 {
 		contentWidth = 1
 	}
@@ -394,18 +409,27 @@ func (c *conversation) render(width int, spinner string) []string {
 		default:
 			return
 		}
-		path := strings.TrimSpace(t.summary)
-		if path == "" || filesChanged[path] {
+		addPath := func(path string) {
+			path = strings.TrimSpace(path)
+			if path == "" || filesChanged[path] {
+				return
+			}
+			filesChanged[path] = true
+			filesChangedOrder = append(filesChangedOrder, path)
+		}
+		if t.name == "apply_patch" && len(t.paths) > 0 {
+			for _, path := range t.paths {
+				addPath(path)
+			}
 			return
 		}
-		filesChanged[path] = true
-		filesChangedOrder = append(filesChangedOrder, path)
+		addPath(t.summary)
 	}
 	flushChanged := func() {
 		if len(filesChangedOrder) == 0 {
 			return
 		}
-		out = append(out, c.renderFilesChanged(len(filesChangedOrder)))
+		out = append(out, c.renderFilesChanged(len(filesChangedOrder), contentWidth))
 		filesChanged = map[string]bool{}
 		filesChangedOrder = nil
 	}
@@ -483,21 +507,34 @@ func (c *conversation) render(width int, spinner string) []string {
 	}
 	flushChanged()
 
+	if inset != "" {
+		for i := range out {
+			out[i] = inset + out[i]
+		}
+	}
+	// A line is never wider than the width it was rendered for: a prefix
+	// or a name that cannot shrink below its minimum would otherwise wrap
+	// or be cut by the renderer, losing text.
+	clamp := lipgloss.NewStyle().MaxWidth(width)
 	for i := range out {
-		out[i] = conversationInset + out[i]
+		out[i] = clamp.Render(out[i])
 	}
 	return out
 }
 
 // renderFilesChanged renders the summary line of the files an edit tool
-// changed.
-func (c *conversation) renderFilesChanged(count int) string {
+// changed, cut to the content width it is given.
+func (c *conversation) renderFilesChanged(count, width int) string {
 	noun := "files"
 	if count == 1 {
 		noun = "file"
 	}
-	return c.theme.success.Render(symSuccess) + " " +
-		c.theme.text.Render(fmt.Sprintf("%d %s changed", count, noun))
+	prefix := symSuccess + " "
+	if width < lipgloss.Width(prefix)+1 {
+		return c.theme.success.Render(truncateEnd(symSuccess, width))
+	}
+	text := truncateEnd(fmt.Sprintf("%d %s changed", count, noun), width-lipgloss.Width(prefix))
+	return c.theme.success.Render(symSuccess) + c.theme.text.Render(" "+text)
 }
 
 // renderUser renders a message of the human.
@@ -519,7 +556,7 @@ func (c *conversation) renderUser(text string, width int) []string {
 			out = append(out, c.theme.dim.Render(prefix)+c.theme.text.Render(line))
 			continue
 		}
-		out = append(out, indent+c.theme.text.Render(line))
+		out = append(out, c.theme.text.Render(indent+line))
 	}
 	return out
 }
@@ -655,7 +692,7 @@ func (c *conversation) renderError(text string, width int) []string {
 			out = append(out, c.theme.errText.Render(symFailure+" "+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.errText.Render(indent+line))
 	}
 	return out
 }
@@ -681,7 +718,7 @@ func (c *conversation) renderThinking(text string, width int) []string {
 			out = append(out, c.theme.dim.Render(prefix+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.dim.Render(indent+line))
 	}
 	return out
 }
@@ -700,7 +737,7 @@ func (c *conversation) renderNote(text string, width int) []string {
 			out = append(out, c.theme.dim.Render(symPending+" "+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.dim.Render(indent+line))
 	}
 	return out
 }
@@ -731,7 +768,7 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 	var status string
 	switch t.state {
 	case toolRunning:
-		frame := strings.TrimSpace(spinner)
+		frame := strings.TrimSpace(stripControlSequences(spinner))
 		if frame == "" {
 			status = "running"
 		} else {
@@ -774,11 +811,12 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		}
 	}
 
+	gap := c.theme.screen.Render(" ")
 	var head strings.Builder
 	head.WriteString(c.theme.dim.Render(bullet))
-	head.WriteString(" ")
+	head.WriteString(gap)
 	head.WriteString(c.theme.accent.Bold(true).Render(brand))
-	head.WriteString(" ")
+	head.WriteString(gap)
 	head.WriteString(nameStyle.Render(nameText))
 
 	if summary != "" {
@@ -792,7 +830,7 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 			} else {
 				plain = truncateMiddle(plain, budget)
 			}
-			head.WriteString(" ")
+			head.WriteString(gap)
 			head.WriteString(c.renderArgs(plain))
 		}
 	}
@@ -803,7 +841,7 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		if t.state == toolFailed || t.state == toolDenied {
 			style = c.theme.failure
 		}
-		line += "  " + style.Render(status)
+		line += c.theme.screen.Render("  ") + style.Render(status)
 	}
 
 	out := []string{line}
@@ -861,7 +899,7 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 	status := ""
 	switch s.state {
 	case toolRunning:
-		frame := strings.TrimSpace(spinner)
+		frame := strings.TrimSpace(stripControlSequences(spinner))
 		if frame == "" {
 			status = c.theme.dim.Render("running")
 		} else {
@@ -888,7 +926,7 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 
 	line := style.Render(head)
 	if status != "" {
-		line += "  " + status
+		line += c.theme.screen.Render("  ") + status
 	}
 	return []string{line}
 }
@@ -918,10 +956,10 @@ func (c *conversation) renderOutput(output string, width int) []string {
 
 	out := make([]string, 0, len(lines)+1)
 	for _, line := range lines {
-		out = append(out, "  "+truncateEnd(line, width-2))
+		out = append(out, c.theme.screen.Render("  "+truncateEnd(line, width-2)))
 	}
 	if truncated {
-		out = append(out, "  "+c.theme.dim.Render(symPending+" more output"))
+		out = append(out, c.theme.screen.Render("  ")+c.theme.dim.Render(symPending+" more output"))
 	}
 	return out
 }
@@ -1030,7 +1068,7 @@ func relativePath(workDir, path string) string {
 		return path
 	}
 	rel, err := filepath.Rel(workDir, path)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return path
 	}
 	return filepath.ToSlash(rel)
@@ -1132,6 +1170,37 @@ func firstPatchPath(patch string) string {
 		}
 	}
 	return fallback
+}
+
+// patchPaths returns every file path named by the headers of a patch: the
+// "File:" headers win, then the unified diff "+++ b/" and "--- a/" lines.
+// The paths are deduplicated in the order they first appear.
+func patchPaths(patch string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || seen[path] {
+			return
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	for _, line := range strings.Split(patch, "\n") {
+		if idx := strings.Index(line, "File:"); idx >= 0 {
+			add(line[idx+len("File:"):])
+			continue
+		}
+		for _, marker := range []string{"+++ b/", "--- a/"} {
+			if idx := strings.Index(line, marker); idx >= 0 {
+				fields := strings.Fields(line[idx+len(marker):])
+				if len(fields) > 0 {
+					add(fields[0])
+				}
+			}
+		}
+	}
+	return out
 }
 
 // wrapText breaks text into lines of at most width columns.

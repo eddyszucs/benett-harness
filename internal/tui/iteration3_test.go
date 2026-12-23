@@ -12,6 +12,58 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/todo"
 )
 
+// assertStatusHintComplete enforces the hint contract of the status bar: a
+// Ctrl+O hint is a complete variant, /hel only appears as /help, and a
+// vanished hint is allowed only when even the shortest hint no longer fits
+// beside the remaining segments.
+func assertStatusHintComplete(t *testing.T, plain string, width int) {
+	t.Helper()
+	const (
+		full   = "Ctrl+O tools · Ctrl+P plan · /factory · /help"
+		medium = "Ctrl+O tools · /help"
+		short  = "/help"
+	)
+	trimmed := strings.TrimRight(plain, " ")
+	for i := 0; i < len(trimmed); {
+		idx := strings.Index(trimmed[i:], "/hel")
+		if idx < 0 {
+			break
+		}
+		pos := i + idx
+		if !strings.HasPrefix(trimmed[pos:], short) {
+			t.Errorf("width %d: the status bar cuts /help mid-word: %q", width, plain)
+		}
+		i = pos + len(short)
+	}
+	sawHint := false
+	for i := 0; i < len(trimmed); {
+		idx := strings.Index(trimmed[i:], "Ctrl+O")
+		if idx < 0 {
+			break
+		}
+		pos := i + idx
+		rest := trimmed[pos:]
+		if rest != full && rest != medium {
+			t.Errorf("width %d: the status bar carries a partial Ctrl+O hint: %q", width, plain)
+		}
+		sawHint = true
+		i = pos + len("Ctrl+O")
+	}
+	if strings.Contains(trimmed, short) {
+		sawHint = true
+	}
+	if strings.Contains(trimmed, "/factory") && !strings.HasSuffix(trimmed, full) {
+		t.Errorf("width %d: /factory appears outside the full hint: %q", width, plain)
+	}
+	if !sawHint {
+		// A hint may vanish only when the line still fits its core
+		// segments: the model and the context are kept to the end.
+		if !strings.Contains(trimmed, "minimax/MiniMax-M3.1-Flash") || !strings.Contains(trimmed, "% ctx") {
+			t.Errorf("width %d: the hint vanished and the line lost its core segments: %q", width, plain)
+		}
+	}
+}
+
 // TestStatusHintsFitExactly pins the hint degradation: every width keeps
 // a complete hint variant and never cuts one mid-word.
 func TestStatusHintsFitExactly(t *testing.T) {
@@ -54,18 +106,7 @@ func TestStatusHintsFitExactly(t *testing.T) {
 			} else if !strings.HasSuffix(plain, tc.want) {
 				t.Errorf("the status bar %q does not end with the complete hint %q", plain, tc.want)
 			}
-			if strings.Contains(plain, "/hel") && !strings.Contains(plain, "/help") {
-				t.Errorf("the status bar cuts the hint mid-word: %q", plain)
-			}
-			if idx := strings.Index(plain, "Ctrl+O"); idx >= 0 {
-				rest := plain[idx:]
-				if !strings.HasPrefix(rest, full) && !strings.HasPrefix(rest, medium) {
-					t.Errorf("the status bar carries a partial hint variant: %q", plain)
-				}
-			}
-			if idx := strings.Index(plain, "/factory"); idx >= 0 && !strings.Contains(plain, full) {
-				t.Errorf("the status bar carries /factory outside the full hint: %q", plain)
-			}
+			assertStatusHintComplete(t, plain, tc.width-2)
 		})
 	}
 }
@@ -90,12 +131,6 @@ func TestStatusLineNeverCutsAHintMidWord(t *testing.T) {
 		}
 		return m
 	}
-	completeHints := []string{
-		"Ctrl+O tools · Ctrl+P plan · /factory · /help",
-		"Ctrl+O tools · /help",
-		"/help",
-		"",
-	}
 	check := func(t *testing.T, m *model, width int) {
 		t.Helper()
 		line := m.statusLine(width)
@@ -103,26 +138,7 @@ func TestStatusLineNeverCutsAHintMidWord(t *testing.T) {
 		if got := lipgloss.Width(line); got > width {
 			t.Errorf("width %d: the status bar is %d columns wide: %q", width, got, plain)
 		}
-		if strings.Contains(plain, "/hel") && !strings.Contains(plain, "/help") {
-			t.Errorf("width %d: the status bar cuts the hint mid-word: %q", width, plain)
-		}
-		for _, marker := range []string{"Ctrl+O", "/help"} {
-			idx := strings.Index(plain, marker)
-			if idx < 0 {
-				continue
-			}
-			rest := plain[idx:]
-			ok := false
-			for _, variant := range completeHints {
-				if variant != "" && rest == variant {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				t.Errorf("width %d: the status bar carries a partial hint: %q", width, plain)
-			}
-		}
+		assertStatusHintComplete(t, plain, width)
 	}
 
 	t.Run("statusLine(78)", func(t *testing.T) {
@@ -208,6 +224,8 @@ func TestStatusRowAtViewKeepsTheHintAndOneColumnOfSlack(t *testing.T) {
 			if !hintOK {
 				t.Errorf("the status row ends in a partial hint: %q", plain)
 			}
+			content := strings.TrimPrefix(trimmed, conversationInset)
+			assertStatusHintComplete(t, content, max(1, width-len(conversationInset)-1))
 		})
 	}
 

@@ -1,11 +1,15 @@
 package tui
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/muesli/termenv"
 )
@@ -22,7 +26,8 @@ func forceColor(t *testing.T) {
 func TestAssistantInlineCodeIsColoredWithoutBackticks(t *testing.T) {
 	forceColor(t)
 
-	conv := newConversation(newTheme())
+	th := newTheme()
+	conv := newConversation(th)
 	conv.appendAssistant("edit `config.json` and `main.go` now")
 	rendered := strings.Join(conv.render(80, ""), "\n")
 
@@ -32,8 +37,8 @@ func TestAssistantInlineCodeIsColoredWithoutBackticks(t *testing.T) {
 	if strings.Contains(rendered, "`") {
 		t.Errorf("the inline code kept its backticks:\n%q", rendered)
 	}
-	if !strings.Contains(rendered, "\x1b[") {
-		t.Errorf("the inline code carries no ANSI color:\n%q", rendered)
+	if !strings.Contains(rendered, th.code.Render("config.json")) {
+		t.Errorf("the inline code is not rendered with the code style:\n%q", rendered)
 	}
 }
 
@@ -452,20 +457,217 @@ func TestEveryRowIsPaintedToTheFullWidth(t *testing.T) {
 	}
 }
 
-func TestStatusBarModeColors(t *testing.T) {
+func TestStatusBarModeStyleIsTheQuoteStyle(t *testing.T) {
 	th, _ := resolveTheme("default", "dark", nil)
-	cases := []struct {
-		mode string
-	}{
-		{"acceptEdits"},
-		{"bypass"},
-		{"plan"},
-		{"default"},
-		{"default-mode"},
+	if got := th.modeStyle().GetForeground(); got != th.quote.GetForeground() {
+		t.Errorf("modeStyle foreground = %v, want the quote color %v", got, th.quote.GetForeground())
 	}
-	for _, tc := range cases {
-		if got := th.modeStyle(tc.mode).GetForeground(); got != th.quote.GetForeground() {
-			t.Errorf("modeStyle(%q) foreground = %v, want the quote color %v", tc.mode, got, th.quote.GetForeground())
+}
+
+// TestViewPaintsTheScreenBackgroundAcrossInnerSpans checks that every
+// printable cell of the view sits on the screen background: the reset of an
+// inner span never leaves the text after it on the terminal default
+// background.
+func TestViewPaintsTheScreenBackgroundAcrossInnerSpans(t *testing.T) {
+	forceColor(t)
+
+	loop := agent.New(agent.Options{Provider: &stubProvider{reply: "the answer"}})
+	m := newModel(context.Background(), Options{
+		Loop:      loop,
+		Model:     "stub/model",
+		WorkDir:   "/tmp/project",
+		Branch:    "feat/test",
+		ThemeName: "default",
+		ThemeMode: "dark",
+	})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.conv.addUser("hello there")
+	m.conv.appendAssistant("edit `config.json` and run a tool")
+	m.conv.startTool("1", "shell")
+	m.conv.completeTool("1", "shell", map[string]any{"command": "ls"})
+	m.conv.finishTool("1", "shell", "ok", false)
+	m.conv.startTool("2", "shell")
+	m.conv.completeTool("2", "shell", map[string]any{"command": "ls"})
+	m.conv.finishTool("2", "shell", "line one\nline two", false)
+	m.conv.toggleLastOutput()
+	m.conv.showThinking = true
+	m.conv.addThinking("thinking about the next step")
+	m.conv.addError(errors.New("a long error that will wrap across the conversation columns for the narrow test"))
+	m.conv.startSubagent("reviewer")
+	m.conv.addNote("a note that is long enough to wrap onto a second line in the conversation")
+	m.todosFn = func() []todo.Item {
+		return []todo.Item{
+			{Content: "read the config", Status: todo.StatusInProgress},
+			{Content: "run the tests", Status: todo.StatusPending},
 		}
+	}
+
+	view := m.View()
+	const bg = "48;2;14;22;38"
+	for n, line := range strings.Split(view, "\n") {
+		bgActive := false
+		runes := []rune(line)
+		for i := 0; i < len(runes); {
+			if runes[i] != 0x1b {
+				if runes[i] >= 0x20 && runes[i] != 0x7f && !bgActive {
+					t.Errorf("line %d: character %q is painted without the screen background: %q", n+1, runes[i], line)
+					break
+				}
+				i++
+				continue
+			}
+			if i+1 >= len(runes) || runes[i+1] != '[' {
+				i++
+				continue
+			}
+			j := i + 2
+			for j < len(runes) && (runes[j] < 0x40 || runes[j] > 0x7e) {
+				j++
+			}
+			if j >= len(runes) {
+				break
+			}
+			params := string(runes[i+2 : j])
+			if runes[j] == 'm' {
+				if params == "0" || params == "" {
+					bgActive = false
+				}
+				if strings.Contains(params, bg) {
+					bgActive = true
+				}
+			}
+			i = j + 1
+		}
+	}
+}
+
+// TestFilesChangedCountsEveryPathInAPatch checks that a patch touching
+// several files counts every path, deduplicated against the other writes.
+func TestFilesChangedCountsEveryPathInAPatch(t *testing.T) {
+	m := newTestModel(t)
+
+	m.conv.startTool("1", "write_file")
+	m.conv.completeTool("1", "write_file", map[string]any{"path": "a.txt", "content": "x"})
+	m.conv.finishTool("1", "write_file", "wrote a.txt", false)
+
+	m.conv.startTool("2", "apply_patch")
+	m.conv.completeTool("2", "apply_patch", map[string]any{"patch": strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: a.txt",
+		"@@",
+		"*** Add File: b.txt",
+		"*** Update File: c.txt",
+		"*** End Patch",
+	}, "\n")})
+	m.conv.finishTool("2", "apply_patch", "patched", false)
+
+	lines := conversationLines(m)
+	if !strings.Contains(lines, "3 files changed") {
+		t.Fatalf("the aggregate does not count all three paths:\n%s", lines)
+	}
+}
+
+// TestConversationLinesFitTinyWidths checks that the conversation wraps at
+// the full width without the two-column inset and stays inside the
+// terminal at widths below the inset guard.
+func TestConversationLinesFitTinyWidths(t *testing.T) {
+	conv := newConversation(newTheme())
+	conv.addUser("hello world")
+	conv.appendAssistant("edit `config.json` now")
+	conv.startTool("1", "shell")
+	conv.completeTool("1", "shell", map[string]any{"command": "ls -la"})
+	conv.startSubagent("reviewer")
+	conv.addNote("a note")
+	conv.startTool("2", "write_file")
+	conv.completeTool("2", "write_file", map[string]any{"path": "a.txt"})
+	conv.finishTool("2", "write_file", "ok", false)
+
+	for _, width := range []int{4, 6} {
+		for i, line := range plainLines(conv.render(width, "")) {
+			if got := lipgloss.Width(line); got > width {
+				t.Errorf("width %d: line %d is %d columns wide, want at most %d: %q", width, i, got, width, line)
+			}
+		}
+	}
+}
+
+// TestNarrowFilesChangedLineFitsTheWidth checks that the aggregate line is
+// cut to the content width and never overflows a narrow terminal.
+func TestNarrowFilesChangedLineFitsTheWidth(t *testing.T) {
+	conv := newConversation(newTheme())
+	conv.startTool("1", "write_file")
+	conv.completeTool("1", "write_file", map[string]any{"path": "a.txt"})
+	conv.finishTool("1", "write_file", "ok", false)
+
+	for _, width := range []int{4, 6, 8, 12} {
+		for i, line := range plainLines(conv.render(width, "")) {
+			if got := lipgloss.Width(line); got > width {
+				t.Errorf("width %d: line %d is %d columns wide, want at most %d: %q", width, i, got, width, line)
+			}
+		}
+	}
+}
+
+// TestLongTodoListNeverExceedsTheHeight checks that a long task list is
+// dropped before it can push the view past the terminal height.
+func TestLongTodoListNeverExceedsTheHeight(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 10})
+	m.conv.addUser("hello")
+	items := make([]todo.Item, 20)
+	for i := range items {
+		items[i] = todo.Item{Content: fmt.Sprintf("task %d", i+1), Status: todo.StatusPending}
+	}
+	m.todosFn = func() []todo.Item { return items }
+
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	if len(lines) > 10 {
+		t.Fatalf("the view is %d lines tall, want at most 10:\n%s", len(lines), view)
+	}
+}
+
+// TestSpinnerFrameANSIStrippedFromToolLine checks that a pre-styled
+// spinner frame cannot leak a partial escape sequence or break the dim
+// style of the running label.
+func TestSpinnerFrameANSIStrippedFromToolLine(t *testing.T) {
+	forceColor(t)
+	th := newTheme()
+	conv := newConversation(th)
+	conv.startTool("1", "shell")
+	conv.completeTool("1", "shell", map[string]any{"command": "ls"})
+
+	styledFrame := "\x1b[38;5;240m⣻\x1b[0m"
+	out := strings.Join(conv.render(40, styledFrame), "\n")
+
+	for i := 0; i < len(out); i++ {
+		if out[i] != 0x1b {
+			continue
+		}
+		if i+1 >= len(out) || out[i+1] != '[' {
+			t.Fatalf("malformed escape at byte %d: %q", i, out[i:])
+		}
+		end := strings.IndexByte(out[i+2:], 'm')
+		if end < 0 {
+			t.Fatalf("unterminated CSI at byte %d: %q", i, out[i:])
+		}
+		for _, c := range out[i+2 : i+2+end] {
+			if (c < '0' || c > '9') && c != ';' {
+				t.Fatalf("malformed CSI at byte %d: %q", i, out[i:])
+			}
+		}
+		i += 2 + end
+	}
+	if !strings.Contains(out, "running") {
+		t.Fatalf("the running label is missing:\n%q", out)
+	}
+	if strings.Contains(out, "38;5;240") {
+		t.Errorf("the spinner frame escape leaked into the line: %q", out)
+	}
+	if !strings.Contains(out, th.dim.Render("⣻ running")) {
+		t.Errorf("the running label is not rendered in the dim style: %q", out)
+	}
+	if !strings.Contains(out, "48;2;") {
+		t.Errorf("the running label carries no background code: %q", out)
 	}
 }

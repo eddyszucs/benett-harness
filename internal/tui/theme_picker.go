@@ -366,7 +366,7 @@ func (m *model) themeBox(width int) []string {
 			markerStyled = m.theme.accent.Render(marker)
 			nameStyled = m.theme.accent.Render(nameCell)
 		}
-		row := markerStyled + nameStyled + "  " + m.theme.dim.Render(tagCell)
+		row := markerStyled + nameStyled + m.theme.screen.Render("  ") + m.theme.dim.Render(tagCell)
 		if current != "" {
 			row += m.theme.dim.Render(current)
 		}

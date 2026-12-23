@@ -84,7 +84,9 @@ func newInputArea(width int, th theme) inputArea {
 // inputFocusedStyle builds the styles of the focused prompt for a theme.
 func inputFocusedStyle(th theme) textarea.Style {
 	return textarea.Style{
-		Base: lipgloss.NewStyle(),
+		// The base style carries the screen background, so the padding
+		// the text area draws around the prompt is painted as well.
+		Base: th.screen,
 		// The cursor line keeps the plain text color: typed text sits on
 		// the screen background like the transcript, with the block
 		// cursor marking the position.

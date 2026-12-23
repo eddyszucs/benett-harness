@@ -98,12 +98,6 @@ func TestStatusBarKeepsTheBranchOverHintsAndTokens(t *testing.T) {
 // live segment set, branch and sandbox included: the bar fits the width it
 // is given and never cuts a hint mid-word.
 func TestStatusSweepWithBranchAndSandbox(t *testing.T) {
-	completeHints := []string{
-		"Ctrl+O tools · Ctrl+P plan · /factory · /help",
-		"Ctrl+O tools · /help",
-		"/help",
-		"",
-	}
 	for _, width := range []int{60, 70, 78, 80, 90, 100, 118, 120} {
 		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
 			m := newTestModel(t)
@@ -123,26 +117,7 @@ func TestStatusSweepWithBranchAndSandbox(t *testing.T) {
 			if got := lipgloss.Width(line); got > width {
 				t.Errorf("the status bar is %d columns wide, want at most %d: %q", got, width, plain)
 			}
-			if strings.Contains(plain, "/hel") && !strings.Contains(plain, "/help") {
-				t.Errorf("the status bar cuts the hint mid-word: %q", plain)
-			}
-			for _, marker := range []string{"Ctrl+O", "/help"} {
-				idx := strings.Index(plain, marker)
-				if idx < 0 {
-					continue
-				}
-				rest := plain[idx:]
-				ok := false
-				for _, variant := range completeHints {
-					if variant != "" && rest == variant {
-						ok = true
-						break
-					}
-				}
-				if !ok {
-					t.Errorf("the status bar carries a partial hint: %q", plain)
-				}
-			}
+			assertStatusHintComplete(t, plain, width)
 			if !strings.Contains(plain, "minimax/MiniMax-M3.1-Flash") {
 				t.Errorf("the status bar lost the model: %q", plain)
 			}

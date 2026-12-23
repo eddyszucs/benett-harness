@@ -129,13 +129,6 @@ func TestStatusBarShowsUnmeasuredContextAsQuestionMark(t *testing.T) {
 	}
 }
 
-func TestStatusTextJoinsTheParts(t *testing.T) {
-	got := statusText([]string{"a", "b"}, []string{"c"}, "hint")
-	if got != "a · b · c · hint" {
-		t.Errorf("statusText = %q, want %q", got, "a · b · c · hint")
-	}
-}
-
 func TestStatusBarShowsTheActiveProfileOnlyWhenSet(t *testing.T) {
 	m := newTestModel(t)
 

@@ -31,18 +31,12 @@ func assertThemePalette(t *testing.T, th theme, p Palette) {
 		{"accent", th.accent.GetForeground(), p.Accent},
 		{"boxTitle", th.boxTitle.GetForeground(), p.Accent},
 		{"box", th.box.GetBorderTopForeground(), p.Border},
-		{"cursorBg", th.cursorBg.GetBackground(), p.Cursor},
 		{"screen", th.screen.GetBackground(), p.Background},
 		{"text", th.text.GetForeground(), p.Text},
 		{"quote", th.quote.GetForeground(), p.Quote},
 		{"code", th.code.GetForeground(), p.Code},
 	}
 	for _, c := range checks {
-		if c.want == "" {
-			// A built-in palette that did not name Quote or Code falls
-			// back to the default palette.
-			continue
-		}
 		if c.got != lipgloss.Color(c.want) {
 			t.Errorf("%s color = %v, want %s", c.name, c.got, c.want)
 		}
@@ -53,14 +47,13 @@ func assertThemePalette(t *testing.T, th theme, p Palette) {
 }
 
 // The default palette carries the navy colors of the session design.
-func TestDefaultThemeColorsAreUnchanged(t *testing.T) {
+func TestDefaultThemePaletteValues(t *testing.T) {
 	darkWant := Palette{
 		Accent:     "#35C9B8",
 		Success:    "#34C98E",
 		Failure:    "#FF7B72",
 		Muted:      "#8B9BB4",
 		Tool:       "#E6EDF3",
-		Cursor:     "#173F3A",
 		Background: "#0E1626",
 		Text:       "#E6EDF3",
 		Quote:      "#E8B33D",
@@ -73,7 +66,6 @@ func TestDefaultThemeColorsAreUnchanged(t *testing.T) {
 		Failure:    "#CF222E",
 		Muted:      "#64748B",
 		Tool:       "#1F2328",
-		Cursor:     "#E8F5F2",
 		Background: "#F7F9FB",
 		Text:       "#1F2328",
 		Quote:      "#8A6100",
