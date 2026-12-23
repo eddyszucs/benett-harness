@@ -300,4 +300,25 @@ func TestWrapTextKeepsIndentedLinesWithinTheWidth(t *testing.T) {
 			}
 		})
 	}
+
+	// An indent that leaves one column with a double-width rune: each
+	// piece is a single rune, the word survives across the pieces, and a
+	// line never exceeds the width.
+	t.Run("indent leaves one column for a wide rune", func(t *testing.T) {
+		const word = "日日日"
+		lines := wrapText("       "+word, 8)
+		if len(lines) != 3 {
+			t.Fatalf("wrapText returned %d lines, want 3: %#v", len(lines), lines)
+		}
+		var joined strings.Builder
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > 8 {
+				t.Errorf("line %d is %d columns wide, want at most 8: %q", i+1, got, line)
+			}
+			joined.WriteString(strings.TrimSpace(line))
+		}
+		if got := joined.String(); got != word {
+			t.Errorf("the pieces spell %q, want %q", got, word)
+		}
+	})
 }

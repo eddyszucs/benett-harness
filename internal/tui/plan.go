@@ -198,9 +198,10 @@ func (m *model) planBoxFor(width, available int) []string {
 		contentBudget = 0
 	}
 	if len(footer) > contentBudget {
-		// Keep the last rows: the refuse key is the one that must never
-		// vanish from a very short screen.
-		footer = footer[len(footer)-contentBudget:]
+		// Keep the first rows: the approve key is the one that must never
+		// vanish from a very short screen, and the rows are already in
+		// priority order (approve, refuse, scroll hint).
+		footer = footer[:contentBudget]
 	}
 	bodyBudget := contentBudget - len(footer)
 	blank := false

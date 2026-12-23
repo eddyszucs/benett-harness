@@ -1248,6 +1248,17 @@ func wrapLine(line string, width int) []string {
 		wordWidth = 1
 	}
 
+	// startLine places the first piece of a line after the indent. A wide
+	// rune can leave too little room for the indent, so the indent is
+	// trimmed for that line: a line never exceeds the width.
+	startLine := func(part string, partWidth int) (string, int) {
+		if indentWidth+partWidth <= width {
+			return indent + part, indentWidth + partWidth
+		}
+		trimmed := cutToWidth([]rune(indent), width-partWidth)
+		return trimmed + part, lipgloss.Width(trimmed) + partWidth
+	}
+
 	var out []string
 	current := ""
 	currentWidth := 0
@@ -1257,12 +1268,10 @@ func wrapLine(line string, width int) []string {
 			partWidth := lipgloss.Width(part)
 			switch {
 			case currentWidth == 0:
-				current = indent + part
-				currentWidth = indentWidth + partWidth
+				current, currentWidth = startLine(part, partWidth)
 			case currentWidth+1+partWidth > width:
 				out = append(out, current)
-				current = indent + part
-				currentWidth = indentWidth + partWidth
+				current, currentWidth = startLine(part, partWidth)
 			default:
 				current += " " + part
 				currentWidth += 1 + partWidth
@@ -1293,10 +1302,12 @@ func splitLongWord(word string, width int) []string {
 	for lipgloss.Width(string(runes)) > width {
 		head := cutToWidth(runes, width)
 		if head == "" {
-			// A single character that is wider than the budget: keep
-			// it, or the text would be lost.
-			out = append(out, string(runes))
-			return out
+			// A single character that is wider than the budget: emit it
+			// alone and continue, so the rest of the word still fits its
+			// own lines and the loop makes progress.
+			out = append(out, string(runes[:1]))
+			runes = runes[1:]
+			continue
 		}
 		out = append(out, head)
 		runes = runes[len([]rune(head)):]

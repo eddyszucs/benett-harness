@@ -587,6 +587,15 @@ func TestModalsHintsAndTabsPaintTheScreenBackground(t *testing.T) {
 			t.Fatalf("the split view is not on the added file: %+v", m.diff)
 		}
 		assertScreenBackground(t, m.View())
+
+		// The deleted file has no added line: the empty right cell follows
+		// the separator reset, which is the path that used to leak the
+		// terminal default background.
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+		if m.diff == nil || !m.diff.split || m.diff.fileIndex != 2 {
+			t.Fatalf("the split view is not on the deleted file: %+v", m.diff)
+		}
+		assertScreenBackground(t, m.View())
 	})
 
 	t.Run("completion hint row", func(t *testing.T) {

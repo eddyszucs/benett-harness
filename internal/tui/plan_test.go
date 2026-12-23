@@ -258,6 +258,45 @@ func TestPlanModalFooterAndRowsFitTheScreen(t *testing.T) {
 	}
 }
 
+// TestPlanModalKeepsTheDecisionKeysAtVeryShortHeights checks that when the
+// wrapped footer exceeds the content budget, the decision keys win over the
+// scroll hint: the approve key stays at a 24x7 screen, both decisions stay
+// at 24x8, and the bottom border survives in both.
+func TestPlanModalKeepsTheDecisionKeysAtVeryShortHeights(t *testing.T) {
+	plan := "1. one\n2. two\n3. three"
+
+	for _, tc := range []struct {
+		name   string
+		width  int
+		height int
+		want   []string
+	}{
+		{"24x8 keeps both decisions", 24, 8, []string{"[y] approve", "[n] refuse"}},
+		{"24x7 keeps the approve key", 24, 7, []string{"[y] approve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+			m.conv.addUser("make a plan")
+			m.running = true
+			m.Update(planRequestMsg{plan: plan, respond: make(chan bool, 1)})
+			if m.plan == nil {
+				t.Fatal("the plan modal did not open")
+			}
+
+			plain := stripControlSequences(m.View())
+			for _, want := range tc.want {
+				if !strings.Contains(plain, want) {
+					t.Errorf("the plan footer lost %q:\n%s", want, plain)
+				}
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the plan modal is missing:\n%s", plain)
+			}
+		})
+	}
+}
+
 // TestPlanModalFooterWrapsAtNarrowWidths checks that the plan modal keeps
 // the refuse key and the bottom border on a narrow screen: the footer wraps
 // onto several rows instead of being truncated away.
