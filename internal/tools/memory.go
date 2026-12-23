@@ -189,6 +189,11 @@ func (t *MemoryRead) Description() string {
 		"where a note contradicts the project instructions or the user's request, those win."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// reads a file and keeps no mutable state. The store writes atomically, so a
+// concurrent memory_write cannot leave a half-read file behind.
+func (t *MemoryRead) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema returns the JSON Schema of the arguments.
 func (t *MemoryRead) Schema() map[string]any {
 	return map[string]any{

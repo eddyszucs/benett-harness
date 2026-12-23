@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,6 +40,10 @@ func TestHelperServer(t *testing.T) {
 		os.Exit(1)
 	case "legacy":
 		serveLegacy()
+	case "notify":
+		serveNotify()
+	case "changing":
+		serveChanging()
 	case "cwd":
 		// The server reports its working directory as a log line, which
 		// is where the transport keeps what is not a message.
@@ -165,6 +170,96 @@ func serveLegacy() {
 	}
 }
 
+// serveNotify sends a notification of a tools list change before it answers
+// the discovery request.
+func serveNotify() {
+	scanner := bufio.NewScanner(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+
+	for scanner.Scan() {
+		var msg message
+		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+			continue
+		}
+		if msg.Method != methodDiscover {
+			continue
+		}
+
+		_ = encoder.Encode(message{
+			JSONRPC: "2.0",
+			Method:  methodToolsListChanged,
+		})
+		_ = encoder.Encode(message{
+			JSONRPC: "2.0",
+			ID:      msg.ID,
+			Result: mustJSON(discoverResult{
+				ResultType:        "complete",
+				SupportedVersions: []string{VersionModern},
+			}),
+		})
+	}
+}
+
+// serveChanging serves the tools of a modern server whose list changes after
+// the tool "alpha" is called: it emits notifications/tools/list_changed and
+// answers the next tools/list with beta, gamma and delta.
+func serveChanging() {
+	scanner := bufio.NewScanner(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	changed := false
+
+	for scanner.Scan() {
+		var msg message
+		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+			continue
+		}
+
+		switch msg.Method {
+		case methodDiscover:
+			_ = encoder.Encode(message{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Result: mustJSON(discoverResult{
+					ResultType:        "complete",
+					SupportedVersions: []string{VersionModern},
+					Capabilities:      map[string]any{"tools": map[string]any{}},
+				}),
+			})
+		case methodToolsList:
+			list := []Tool{{Name: "alpha"}, {Name: "beta"}}
+			if changed {
+				list = []Tool{{Name: "beta"}, {Name: "gamma"}, {Name: "delta"}}
+			}
+			_ = encoder.Encode(message{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Result: mustJSON(listResult{
+					ResultType: "complete",
+					Tools:      list,
+				}),
+			})
+		case methodToolsCall:
+			name, _ := msg.Params["name"].(string)
+			_ = encoder.Encode(message{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Result: mustJSON(callResult{
+					ResultType: "complete",
+					Content:    []contentBlock{{Type: "text", Text: name + " called"}},
+				}),
+			})
+
+			if name == "alpha" && !changed {
+				changed = true
+				_ = encoder.Encode(message{
+					JSONRPC: "2.0",
+					Method:  methodToolsListChanged,
+				})
+			}
+		}
+	}
+}
+
 // mustJSON encodes a value and stops when it cannot.
 func mustJSON(value any) json.RawMessage {
 	data, err := json.Marshal(value)
@@ -254,6 +349,41 @@ func TestStdioTransportKeepsTheLogOfTheServer(t *testing.T) {
 	}
 	if !strings.Contains(joined, "the server is broken") {
 		t.Errorf("the log = %q, want the line the server wrote on its error stream", joined)
+	}
+}
+
+func TestStdioTransportDispatchesAServerNotification(t *testing.T) {
+	var _ notificationSource = (*stdioTransport)(nil)
+
+	transport, err := newStdioTransport(helperServer(t, "notify"))
+	if err != nil {
+		t.Fatalf("newStdioTransport: %v", err)
+	}
+	defer transport.close()
+
+	methods := make(chan string, 1)
+	transport.setNotificationHandler(func(method string) {
+		methods <- method
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := transport.request(ctx, &message{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage("1"),
+		Method:  methodDiscover,
+	}); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	select {
+	case got := <-methods:
+		if got != methodToolsListChanged {
+			t.Errorf("the notification = %q, want %q", got, methodToolsListChanged)
+		}
+	case <-ctx.Done():
+		t.Fatal("the handler got no notification")
 	}
 }
 

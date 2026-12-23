@@ -39,6 +39,18 @@ type Manager struct {
 	// sign-in then sends no bearer token.
 	tokenStore *TokenStore
 
+	// loaded reports whether the tool of a wire name was loaded by the
+	// model. It is nil until the composition root installs it; a manager
+	// without it treats every tool as not loaded.
+	loaded func(wireName string) bool
+
+	// refreshMu serializes the refreshes of the tool lists. A refresh holds
+	// it across the round trip that lists the tools, so a later refresh of
+	// the same or another server waits for it, up to startupTimeout. That
+	// is acceptable: refreshes are rare, and an out-of-order application of
+	// two lists would leave the registry with the older one.
+	refreshMu sync.Mutex
+
 	mu       sync.Mutex
 	started  bool
 	sessions []*session
@@ -95,6 +107,36 @@ func (m *Manager) SetTokenStore(store *TokenStore) {
 	m.tokenStore = store
 }
 
+// SetLoaded installs the predicate that reports whether the tool of a wire
+// name was loaded by the model.
+//
+// It is set after the manager is built, the way SetReport is: the set of
+// loaded tools belongs to the session.
+func (m *Manager) SetLoaded(loaded func(wireName string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loaded = loaded
+}
+
+// CatalogBlock returns the catalog of the deferred tools of the servers.
+//
+// It is empty when there is no registry. A manager without a loaded
+// predicate reports every deferred tool as not loaded.
+func (m *Manager) CatalogBlock() string {
+	m.mu.Lock()
+	registry := m.registry
+	loaded := m.loaded
+	m.mu.Unlock()
+
+	if registry == nil {
+		return ""
+	}
+	if loaded == nil {
+		loaded = func(string) bool { return false }
+	}
+	return tools.DeferredCatalog(registry.List(), loaded)
+}
+
 // Start starts the servers that are not started yet.
 //
 // It is safe to call it again: the servers are started once. The servers
@@ -109,6 +151,16 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.started = true
 	servers := m.servers
 	m.mu.Unlock()
+
+	// A notification that arrives while the servers are starting (the
+	// handler is installed as soon as each server comes up) launches a
+	// refresh on its own goroutine. Hold the refresh lock for the whole
+	// startup window so that refresh waits until every tool is registered
+	// and every session is appended. Without it, a refresh that finds no
+	// session would race with the initial registration. refreshTools does
+	// not call Start, so this cannot deadlock.
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
 
 	outcomes := make([]startOutcome, len(servers))
 
@@ -200,20 +252,117 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 		return startOutcome{err: failure}
 	}
 
-	exposed := make([]tools.Tool, 0, len(list))
+	exposed := exposeTools(server, client, list)
 	toolNames := make(map[string]bool, len(list))
 	for _, def := range list {
 		toolNames[def.Name] = true
+	}
+
+	// A server that reports a change of its tools is listened to. The
+	// handler runs on the goroutine that reads the server, so the refresh
+	// is set off on its own.
+	if ns, ok := transport.(notificationSource); ok {
+		sessClient := client
+		sessServer := server
+		ns.setNotificationHandler(func(method string) {
+			if method == methodToolsListChanged {
+				go m.refreshTools(sessServer, sessClient)
+			}
+		})
+	}
+
+	return startOutcome{session: &session{server: server, client: client, tools: exposed, toolNames: toolNames}}
+}
+
+// exposeTools turns the tools of a server into the tools of the harness.
+//
+// The tools of a server are deferred unless the server is marked AlwaysLoad:
+// the model is offered only the tools that were loaded through the search
+// of tools.
+func exposeTools(server Server, client *Client, list []Tool) []tools.Tool {
+	exposed := make([]tools.Tool, 0, len(list))
+	for _, def := range list {
 		exposed = append(exposed, &tool{
 			server:      server.Name,
 			def:         def,
 			client:      client,
 			safeName:    providerToolName(server.Name, def.Name),
 			displayName: server.Name + "/" + def.Name,
+			deferred:    !server.AlwaysLoad,
 		})
 	}
+	return exposed
+}
 
-	return startOutcome{session: &session{server: server, client: client, tools: exposed, toolNames: toolNames}}
+// refreshTools re-lists one server's tools after notifications/tools/list_changed
+// and swaps them in the registry. Failures are reported like start failures.
+func (m *Manager) refreshTools(server Server, client *Client) {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
+	defer cancel()
+
+	defs, err := client.Tools(ctx)
+	if err != nil {
+		m.fail(fmt.Errorf("refresh the tools of the MCP server %q: %w", server.Name, err))
+		return
+	}
+
+	newTools := exposeTools(server, client, defs)
+
+	m.mu.Lock()
+	var current *session
+	for _, s := range m.sessions {
+		if s.server.Name == server.Name {
+			current = s
+			break
+		}
+	}
+	var oldNames []string
+	if current != nil {
+		oldNames = make([]string, 0, len(current.tools))
+		for _, t := range current.tools {
+			oldNames = append(oldNames, t.Name())
+		}
+	}
+	serverNames := make([]string, 0, len(m.servers))
+	for _, s := range m.servers {
+		serverNames = append(serverNames, s.Name)
+	}
+	m.mu.Unlock()
+
+	if current == nil && m.registry != nil {
+		// A list_changed that arrives before Start appends the session
+		// finds no session to name the old tools. The registry already
+		// holds them from the start, and without their names Replace
+		// skips the new tools as collisions with a non-old name and the
+		// stale set stays. They are derived from the registry itself, and
+		// only the ones this server owns: a tool of a longer configured
+		// server name that shares the prefix (a plugin server inside a
+		// plugin) belongs to that server.
+		for _, t := range m.registry.List() {
+			if displayOwnedBy(tools.DisplayName(t), server.Name, serverNames) {
+				oldNames = append(oldNames, t.Name())
+			}
+		}
+	}
+
+	if m.registry != nil {
+		m.registry.Replace(oldNames, newTools)
+	}
+
+	toolNames := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		toolNames[def.Name] = true
+	}
+
+	m.mu.Lock()
+	if current != nil {
+		current.tools = newTools
+		current.toolNames = toolNames
+	}
+	m.mu.Unlock()
 }
 
 // CallTool calls a tool of a server by its "server/tool" name.
@@ -232,6 +381,7 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 
 	m.mu.Lock()
 	target, toolName := resolveTool(m.sessions, name)
+	hasTool := target != nil && target.toolNames[toolName]
 	m.mu.Unlock()
 
 	if target == nil {
@@ -243,7 +393,7 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 		}
 		return "", false, fmt.Errorf("the MCP server %q is not running", serverName)
 	}
-	if !target.toolNames[toolName] {
+	if !hasTool {
 		return "", false, fmt.Errorf("the MCP server %q has no tool %q", target.server.Name, toolName)
 	}
 	return target.client.callTool(ctx, toolName, args)
@@ -276,6 +426,27 @@ func resolveTool(sessions []*session, name string) (*session, string) {
 		return nil, ""
 	}
 	return target, toolName
+}
+
+// displayOwnedBy reports whether a display name "server/tool" belongs to
+// server among the configured server names.
+//
+// A plugin server is named "<plugin>/<server>", so "plugin/demo/tool" starts
+// with both "plugin/" and "plugin/demo/". The longest candidate that prefixes
+// the display name owns the tool; a shorter server may not collect it.
+func displayOwnedBy(display, server string, names []string) bool {
+	if !strings.HasPrefix(display, server+"/") {
+		return false
+	}
+	for _, name := range names {
+		if name == server || len(name) <= len(server) {
+			continue
+		}
+		if strings.HasPrefix(display, name+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 // failure returns the error of a server that did not come up.
@@ -438,12 +609,22 @@ func (m *Manager) Sessions() []Session {
 
 	out := make([]Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
+		deferred, eager := 0, 0
+		for _, t := range s.tools {
+			if tools.IsDeferred(t) {
+				deferred++
+			} else {
+				eager++
+			}
+		}
 		out = append(out, Session{
 			Name:          s.server.Name,
 			Version:       s.client.Version(),
 			Server:        s.client.Info().Name,
 			ServerVersion: s.client.Info().Version,
 			Tools:         len(s.tools),
+			DeferredTools: deferred,
+			EagerTools:    eager,
 			Instructions:  s.client.Instructions(),
 		})
 	}
@@ -482,6 +663,14 @@ type Session struct {
 
 	// Tools is the number of tools the server exposes.
 	Tools int
+
+	// DeferredTools is the number of tools of the server that are kept
+	// out of the prompt until they are loaded through the search of tools.
+	DeferredTools int
+
+	// EagerTools is the number of tools of the server that are offered to
+	// the model eagerly.
+	EagerTools int
 
 	// Instructions is the guidance the server gave for the model.
 	Instructions string

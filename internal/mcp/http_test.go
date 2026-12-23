@@ -253,6 +253,35 @@ func TestHTTPTransportDropsTheNotificationsOfAStream(t *testing.T) {
 	}
 }
 
+func TestHTTPTransportReportsTheNotificationsOfAStream(t *testing.T) {
+	var _ notificationSource = (*httpTransport)(nil)
+
+	body := "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{}}\n\n" +
+		"data: {\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{}}\n\n"
+
+	url := httpTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		fmt.Fprint(w, body)
+	})
+
+	transport := newHTTPTransport(Server{URL: url})
+	var got []string
+	transport.setNotificationHandler(func(method string) {
+		got = append(got, method)
+	})
+
+	msg, err := transport.request(context.Background(), httpTestRequest(methodToolsList, nil))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if msg == nil || string(msg.ID) != "11" {
+		t.Fatalf("the answer = %v, want the message 11", msg)
+	}
+	if len(got) != 1 || got[0] != methodToolsListChanged {
+		t.Errorf("the notifications = %v, want [%s]", got, methodToolsListChanged)
+	}
+}
+
 func TestHTTPTransportAcceptsANotification(t *testing.T) {
 	// A notification is accepted with 202 and carries no answer.
 	url := httpTestServer(t, func(w http.ResponseWriter, r *http.Request) {

@@ -33,6 +33,13 @@ type transport interface {
 	close() error
 }
 
+// notificationSource is implemented by transports that can surface server
+// notifications. manager uses it when present; transports without it simply
+// never report list_changed.
+type notificationSource interface {
+	setNotificationHandler(fn func(method string))
+}
+
 // errTransportClosed is returned when the transport is used after it was
 // closed.
 var errTransportClosed = errors.New("the MCP connection is closed")

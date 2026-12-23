@@ -49,6 +49,11 @@ type httpTransport struct {
 	// transport does not refresh.
 	refreshToken func(ctx context.Context) (string, error)
 
+	// handlerMu guards handler, the function called with the method of
+	// every notification the server sends on the stream of a request.
+	handlerMu sync.Mutex
+	handler   func(string)
+
 	mu sync.Mutex
 }
 
@@ -81,7 +86,7 @@ func (t *httpTransport) request(ctx context.Context, req *message) (*message, er
 		return nil, fmt.Errorf("the MCP server answered %s: %s", resp.Status, readSnippet(resp.Body))
 	}
 
-	return readResponse(resp)
+	return readResponse(resp, t.notificationHandler())
 }
 
 // send puts a message on the wire and returns the answer of the server.
@@ -181,6 +186,27 @@ func (t *httpTransport) setProtocolVersion(version string) {
 	t.mu.Unlock()
 }
 
+// setNotificationHandler installs the function called with the method of
+// every notification the server sends.
+//
+// Only a notification that rides the response stream of a request is seen:
+// this client never opens the standalone GET event stream of the protocol,
+// so a server push on that stream is not received. The handler runs on the
+// goroutine that reads the response, so it must not block.
+func (t *httpTransport) setNotificationHandler(fn func(method string)) {
+	t.handlerMu.Lock()
+	t.handler = fn
+	t.handlerMu.Unlock()
+}
+
+// notificationHandler returns the handler of the notifications of the
+// server, or nil when none is installed.
+func (t *httpTransport) notificationHandler() func(string) {
+	t.handlerMu.Lock()
+	defer t.handlerMu.Unlock()
+	return t.handler
+}
+
 // close releases the transport.
 func (t *httpTransport) close() error {
 	t.client.CloseIdleConnections()
@@ -261,12 +287,13 @@ func paramsName(params map[string]any) string {
 // readResponse reads the answer of a server.
 //
 // The answer is either a JSON object or a stream of server-sent events that
-// ends with the answer.
-func readResponse(resp *http.Response) (*message, error) {
+// ends with the answer. A notification that rides the stream is passed to
+// handler when it is not nil.
+func readResponse(resp *http.Response, handler func(string)) (*message, error) {
 	contentType := resp.Header.Get("Content-Type")
 
 	if strings.Contains(contentType, "text/event-stream") {
-		return readEventStream(resp.Body)
+		return readEventStream(resp.Body, handler)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes))
@@ -287,12 +314,25 @@ func readResponse(resp *http.Response) (*message, error) {
 // readEventStream reads the answer of a server that answered with a stream
 // of server-sent events.
 //
-// The notifications of the stream are dropped: the harness does not use
-// them yet, and the answer is the message that carries the id of the
-// request.
-func readEventStream(body io.Reader) (*message, error) {
+// A notification of the stream is handed to handler when it is not nil,
+// and the answer is the message that carries the id of the request.
+func readEventStream(body io.Reader, handler func(string)) (*message, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxHTTPBodyBytes)
+
+	dispatch := func(data []string) (*message, error) {
+		msg, method, err := parseEventData(data)
+		if err != nil {
+			return nil, err
+		}
+		if msg != nil {
+			return msg, nil
+		}
+		if method != "" && handler != nil {
+			handler(method)
+		}
+		return nil, nil
+	}
 
 	var data []string
 
@@ -301,9 +341,11 @@ func readEventStream(body io.Reader) (*message, error) {
 
 		if line == "" {
 			// The end of an event.
-			if msg, err := parseEventData(data); err != nil {
+			msg, err := dispatch(data)
+			if err != nil {
 				return nil, err
-			} else if msg != nil {
+			}
+			if msg != nil {
 				return msg, nil
 			}
 			data = data[:0]
@@ -324,30 +366,35 @@ func readEventStream(body io.Reader) (*message, error) {
 		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
 	}
 
-	if msg, err := parseEventData(data); err != nil {
+	msg, err := dispatch(data)
+	if err != nil {
 		return nil, err
-	} else if msg != nil {
+	}
+	if msg != nil {
 		return msg, nil
 	}
 
 	return nil, fmt.Errorf("the MCP server ended the event stream without an answer")
 }
 
-// parseEventData reads the message of an event, when it carries one.
-func parseEventData(data []string) (*message, error) {
+// parseEventData reads the message of an event.
+//
+// An event that carries no id is a notification and not the answer of a
+// request: it returns no message, and the method of the notification.
+func parseEventData(data []string) (*message, string, error) {
 	if len(data) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	msg, err := parseMessage([]byte(strings.Join(data, "\n")))
 	if err != nil {
-		return nil, fmt.Errorf("read the answer of the MCP server: %w", err)
+		return nil, "", fmt.Errorf("read the answer of the MCP server: %w", err)
 	}
 	if msg.ID == nil {
 		// A notification of the stream, not the answer.
-		return nil, nil
+		return nil, msg.Method, nil
 	}
-	return msg, nil
+	return msg, "", nil
 }
 
 // readSnippet reads the beginning of a body, for an error message.

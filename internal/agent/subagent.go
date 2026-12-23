@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -514,9 +515,16 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		source = r.tools.List()
 	}
 
+	// The child has a loaded set of its own: a deferred tool loaded by the
+	// child must not mark the schema of the parent as loaded, and the
+	// search tool of the child is bound to this set.
+	ls := newLoadedSet()
+	childRegistry := r.childToolsFrom(def, source, ls)
 	child := New(Options{
 		Provider:              r.provider(),
-		Tools:                 r.childToolsFrom(def, source),
+		Tools:                 childRegistry,
+		DeferredBlock:         func() string { return tools.DeferredCatalog(childRegistry.List(), ls.has) },
+		loadedSet:             ls,
 		HiddenTools:           []string{taskToolName},
 		Permission:            childPermission,
 		AgentRules:            agentRules,
@@ -695,6 +703,18 @@ var childScheduleTools = map[string]bool{
 	"loop_mark_done": true,
 }
 
+// childSearchTools is the search tool of the parent that a subagent never
+// inherits.
+//
+// The search_tools tool of the parent is bound to the loaded set of the
+// parent: a child that inherited it would mark the schemas of the parent as
+// loaded and would never mark its own. A child that has deferred tools it
+// may load gets its own search_tools bound to its own loaded set, built by
+// childToolsFrom.
+var childSearchTools = map[string]bool{
+	"search_tools": true,
+}
+
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
@@ -720,21 +740,28 @@ func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
 	if r.tools != nil {
 		source = r.tools.List()
 	}
-	return r.childToolsFrom(def, source)
+	return r.childToolsFrom(def, source, newLoadedSet())
 }
 
 // childToolsFrom builds the tool registry of a subagent from a source list.
 //
 // The list is the tools of the session, or the tools built for an isolated
 // checkout: the filter of the definition is the same either way.
-func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool) *tools.Registry {
+//
+// The search tool of the parent is never inherited, and the child gets its
+// own search_tools bound to ls whenever it has deferred tools it may load.
+// search_tools only loads the schemas of tools the child is already allowed
+// to see, so it is included with the child's deferred tools and does not
+// depend on the definition naming it in its allowlist: a child without
+// deferred tools has nothing to search.
+func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool, ls *loadedSet) *tools.Registry {
 	var list []tools.Tool
 
 	for _, tool := range source {
 		if tool.Name() == taskToolName {
 			continue
 		}
-		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] || childScheduleTools[tool.Name()] {
+		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] || childScheduleTools[tool.Name()] || childSearchTools[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {
@@ -756,7 +783,11 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool)
 		list = append(list, &refusedTask{})
 	}
 
-	return tools.NewRegistry(list...)
+	reg := tools.NewRegistry(list...)
+	if ls != nil && slices.ContainsFunc(list, tools.IsDeferred) {
+		_ = reg.Register(tools.NewSearchTools(func() []tools.Tool { return reg.List() }, ls.markLoaded, ls.has))
+	}
+	return reg
 }
 
 // truncateResult caps the result of a subagent and announces the cut.

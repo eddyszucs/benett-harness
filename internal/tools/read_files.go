@@ -47,6 +47,10 @@ func (t *ReadFiles) Description() string {
 		"section instead of failing the whole call."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// holds only the immutable working directory and keeps no state between calls.
+func (t *ReadFiles) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema implements tools.Tool.
 func (t *ReadFiles) Schema() map[string]any {
 	return map[string]any{

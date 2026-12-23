@@ -347,6 +347,125 @@ func TestSubagentToolsFollowTheAllowlistAndTheDenylist(t *testing.T) {
 	}
 }
 
+// deferredFakeTool is a deferred tool of an MCP server: its wire name is
+// wire-safe and its display name keeps the "server/tool" spelling.
+type deferredFakeTool struct {
+	fakeTool
+	display string
+}
+
+var _ tools.Deferred = (*deferredFakeTool)(nil)
+var _ tools.DisplayNamer = (*deferredFakeTool)(nil)
+
+// Deferred implements tools.Deferred.
+func (f *deferredFakeTool) Deferred() bool { return true }
+
+// DisplayName implements tools.DisplayNamer.
+func (f *deferredFakeTool) DisplayName() string { return f.display }
+
+func TestAChildGetsItsOwnSearchToolBoundToItsOwnLoadedSet(t *testing.T) {
+	eager := &fakeTool{name: "read_file"}
+	deferred := &deferredFakeTool{fakeTool: fakeTool{name: "srv_tool"}, display: "srv/tool"}
+	parentSearch := &fakeTool{name: "search_tools"}
+
+	runner := &SubagentRunner{}
+	def := subagent.Agent{Name: "reviewer", Description: "d"}
+	parentLS := newLoadedSet()
+	ls := newLoadedSet()
+	child := runner.childToolsFrom(def, []tools.Tool{eager, deferred, parentSearch}, ls)
+
+	if got, ok := child.Get("srv_tool"); !ok || got != tools.Tool(deferred) {
+		t.Fatalf("the child's srv_tool = %v, want the deferred tool", got)
+	}
+	if _, ok := child.Get("read_file"); !ok {
+		t.Error("the child lost its eager tool")
+	}
+
+	search, ok := child.Get("search_tools")
+	if !ok {
+		t.Fatal("the child has no search_tools, want its own")
+	}
+	if search == tools.Tool(parentSearch) {
+		t.Error("the child inherited the search_tools of the parent, want its own instance")
+	}
+
+	if _, err := search.Run(context.Background(), map[string]any{"query": "srv/tool"}); err != nil {
+		t.Fatalf("child search_tools: %v", err)
+	}
+	if !ls.has("srv_tool") {
+		t.Error("the search_tools of the child did not mark its loaded set")
+	}
+	if parentLS.has("srv_tool") {
+		t.Error("the search_tools of the child marked a separate loaded set")
+	}
+}
+
+func TestAChildsSearchToolFollowsTheAllowlistAndTheDenylist(t *testing.T) {
+	tests := []struct {
+		name         string
+		def          subagent.Agent
+		wantEager    bool
+		wantDeferred bool
+		wantSearch   bool
+	}{
+		{
+			name:         "an allowlist of the eager tool only",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"read_file"}},
+			wantEager:    true,
+			wantDeferred: false,
+			wantSearch:   false,
+		},
+		{
+			// search_tools only loads the schemas of tools the child is
+			// already allowed to see, so it comes with the deferred tool
+			// even when the allowlist does not name it.
+			name:         "an allowlist of the deferred tool gets search_tools",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"srv_tool"}},
+			wantEager:    false,
+			wantDeferred: true,
+			wantSearch:   true,
+		},
+		{
+			name:         "an allowlist of search_tools without a deferred tool",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"read_file", "search_tools"}},
+			wantEager:    true,
+			wantDeferred: false,
+			wantSearch:   false,
+		},
+		{
+			name:         "a denylist of the deferred tool",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", DisallowedTools: []string{"srv_tool"}},
+			wantEager:    true,
+			wantDeferred: false,
+			wantSearch:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eager := &fakeTool{name: "read_file"}
+			deferred := &deferredFakeTool{fakeTool: fakeTool{name: "srv_tool"}, display: "srv/tool"}
+			parentSearch := &fakeTool{name: "search_tools"}
+
+			runner := &SubagentRunner{}
+			ls := newLoadedSet()
+			child := runner.childToolsFrom(tt.def, []tools.Tool{eager, deferred, parentSearch}, ls)
+
+			if got, ok := child.Get("srv_tool"); ok != tt.wantDeferred {
+				t.Errorf("the child has srv_tool = %v, want %v", ok, tt.wantDeferred)
+			} else if ok && got != tools.Tool(deferred) {
+				t.Errorf("the child's srv_tool = %v, want the deferred tool", got)
+			}
+			if _, ok := child.Get("read_file"); ok != tt.wantEager {
+				t.Errorf("the child has read_file = %v, want %v", ok, tt.wantEager)
+			}
+			if _, ok := child.Get("search_tools"); ok != tt.wantSearch {
+				t.Errorf("the child has search_tools = %v, want %v", ok, tt.wantSearch)
+			}
+		})
+	}
+}
+
 func TestSubagentWriteGoesThroughTheSamePermission(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{
 		taskToolResponse("call-1", "reviewer", "review the code"),

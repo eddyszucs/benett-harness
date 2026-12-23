@@ -169,9 +169,9 @@ func stringArgument(input map[string]any, key string) string {
 
 // requestBlocks builds the system prompt of the next call.
 //
-// The static blocks come first, then the memory recollection block, then
-// the body of an invoked skill, and the playbooks of the active factories
-// last.
+// The static blocks come first, then the memory recollection block, then the
+// catalog of the deferred tools that are not loaded yet, then the body of an
+// invoked skill, and the playbooks of the active factories last.
 //
 // The memory goes after the static instructions and before the skill and
 // factory blocks on purpose. Memory is recollection, not instruction
@@ -197,6 +197,12 @@ func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
 
 	if l.memoryBlock != nil {
 		if block := l.memoryBlock(); block != "" {
+			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+		}
+	}
+
+	if l.deferredBlock != nil {
+		if block := l.deferredBlock(); block != "" {
 			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
 		}
 	}

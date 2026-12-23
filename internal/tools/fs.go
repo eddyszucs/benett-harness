@@ -97,6 +97,10 @@ func (t *ReadFile) Description() string {
 		"A file longer than 2000 lines is truncated with a marker unless a limit is given."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// holds only the immutable working directory and keeps no state between calls.
+func (t *ReadFile) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema returns the JSON Schema of the arguments.
 func (t *ReadFile) Schema() map[string]any {
 	return map[string]any{
@@ -404,6 +408,10 @@ func (t *Ls) Description() string {
 		"With recursive the whole tree is walked and the .git directory is skipped."
 }
 
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// holds only the immutable working directory and keeps no state between calls.
+func (t *Ls) ConcurrencySafe(map[string]any) bool { return true }
+
 // Schema returns the JSON Schema of the arguments.
 func (t *Ls) Schema() map[string]any {
 	return map[string]any{
@@ -485,6 +493,10 @@ func (t *Glob) Description() string {
 		"Patterns use forward slashes; \"**\" matches zero or more path segments. " +
 		"The matching file paths are returned one per line, newest first. The .git directory is never matched."
 }
+
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// holds only the immutable working directory and keeps no state between calls.
+func (t *Glob) ConcurrencySafe(map[string]any) bool { return true }
 
 // Schema returns the JSON Schema of the arguments.
 func (t *Glob) Schema() map[string]any {
@@ -599,6 +611,10 @@ func (t *Grep) Description() string {
 		"Binary files and the .git directory are skipped, and at most 100 matches are returned; " +
 		"offset and limit page through the rest."
 }
+
+// ConcurrencySafe reports that the tool may run in parallel with others: it
+// holds only the immutable working directory and keeps no state between calls.
+func (t *Grep) ConcurrencySafe(map[string]any) bool { return true }
 
 // Schema returns the JSON Schema of the arguments.
 func (t *Grep) Schema() map[string]any {

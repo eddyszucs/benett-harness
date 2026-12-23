@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/config"
@@ -224,6 +223,13 @@ type Options struct {
 	// injects nothing.
 	MemoryBlock func() string
 
+	// DeferredBlock returns the catalog of the deferred tools whose schemas
+	// are not loaded yet. It is called before every model call, so a tool
+	// loaded by search_tools leaves the catalog on the next request, and it
+	// returns "" when there are none. It may be nil, and a session without
+	// deferred tools injects nothing.
+	DeferredBlock func() string
+
 	// SubagentMemory is the memory offered to subagents whose definition
 	// opts in with "memory: project". It may be nil, and then no subagent
 	// keeps a memory of its own.
@@ -322,6 +328,63 @@ type Options struct {
 	// fence of the session. It may be nil, and then a shell block runs
 	// unsandboxed as the shell tool does without one.
 	Sandbox *sandbox.Sandbox
+
+	// loadedSet is the set of deferred tools whose schemas are loaded. The
+	// runner gives a child loop a set of its own; the set of the parent is
+	// never shared with a child. A nil value gives the loop a fresh set.
+	loadedSet *loadedSet
+}
+
+// loadedSet tracks the deferred tools whose schemas have been loaded.
+//
+// The set is guarded by a mutex: search_tools marks the tools it loaded on
+// the goroutine of a tool call while the loop builds the request of the next
+// turn.
+type loadedSet struct {
+	mu    sync.Mutex
+	names map[string]bool
+}
+
+// newLoadedSet returns an empty loadedSet.
+func newLoadedSet() *loadedSet {
+	return &loadedSet{names: map[string]bool{}}
+}
+
+// markLoaded records that the schemas of the named tools were loaded.
+func (s *loadedSet) markLoaded(names []string) {
+	if s == nil || s.names == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, name := range names {
+		s.names[name] = true
+	}
+}
+
+// has reports whether the schema of the named tool was loaded.
+func (s *loadedSet) has(name string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.names[name]
+}
+
+// prune drops the loaded names that are not in keep, so a tool removed from
+// the registry does not leave a stale entry behind.
+func (s *loadedSet) prune(keep map[string]bool) {
+	if s == nil || s.names == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.names {
+		if !keep[name] {
+			delete(s.names, name)
+		}
+	}
 }
 
 // Loop runs requests against a model.
@@ -361,7 +424,9 @@ type Loop struct {
 	systemPrompt      string
 	systemBlocks      []provider.SystemBlock
 	memoryBlock       func() string
+	deferredBlock     func() string
 	hiddenTools       map[string]bool
+	loadedTools       *loadedSet
 	prepareTools      func(ctx context.Context) error
 	prepared          bool
 	model             string
@@ -449,6 +514,11 @@ func New(opts Options) *Loop {
 		contextOverride = opts.ContextWindowOverride
 	}
 
+	loadedTools := opts.loadedSet
+	if loadedTools == nil {
+		loadedTools = newLoadedSet()
+	}
+
 	l := &Loop{
 		provider:          opts.Provider,
 		tools:             opts.Tools,
@@ -471,7 +541,9 @@ func New(opts Options) *Loop {
 		systemPrompt:      opts.SystemPrompt,
 		systemBlocks:      opts.SystemBlocks,
 		memoryBlock:       opts.MemoryBlock,
+		deferredBlock:     opts.DeferredBlock,
 		hiddenTools:       map[string]bool{},
+		loadedTools:       loadedTools,
 		prepareTools:      opts.PrepareTools,
 		model:             opts.Model,
 		modelProviders:    opts.Providers,
@@ -550,6 +622,18 @@ func New(opts Options) *Loop {
 	}
 
 	return l
+}
+
+// MarkLoaded records that the schemas of the named deferred tools have been
+// loaded, so the next request offers them to the model.
+func (l *Loop) MarkLoaded(names []string) {
+	l.loadedTools.markLoaded(names)
+}
+
+// IsLoaded reports whether the schema of the named deferred tool has been
+// loaded.
+func (l *Loop) IsLoaded(name string) bool {
+	return l.loadedTools.has(name)
 }
 
 // allowServerSearch asks whether the session may use the web search of the
@@ -1347,6 +1431,8 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			return nil, err
 		}
 
+		l.messages = pruneToolResults(l.messages)
+
 		// The system prompt of the request is rebuilt for every call:
 		// the body of an invoked skill and the playbooks of the active
 		// factories go last, and a factory that started in the middle
@@ -1741,120 +1827,298 @@ func (l *Loop) emitThinking(resp *provider.Response) {
 	}
 }
 
+// maxConcurrentTools bounds how many calls of one concurrent batch run at
+// the same time.
+const maxConcurrentTools = 10
+
+// callSlot is one tool call of a response and the tool it resolved to.
+type callSlot struct {
+	idx     int
+	call    provider.Content
+	tool    tools.Tool
+	hasTool bool
+}
+
+// callBatch is a group of calls that may run concurrently, or a single call
+// that has to run alone.
+type callBatch struct {
+	concurrent bool
+	slots      []callSlot
+}
+
+// pendingCall is a call of a batch waiting for the report phase: either
+// approved for execution, or refused in the gate phase with the text of its
+// refusal (immediate). Emitting a refusal's result in the report phase, with
+// the rest of the batch, keeps the transcript and the result messages in call
+// order.
+type pendingCall struct {
+	idx      int
+	call     provider.Content
+	hookCall provider.Content
+
+	// immediate is the refusal text of a call the gate phase refused; the
+	// empty string marks a call approved for execution.
+	immediate string
+
+	// immediateFailure says the refusal fires the PostToolUseFailure hook:
+	// a deferred tool not loaded and a validation failure do, a PreToolUse
+	// refusal and a permission deny do not.
+	immediateFailure bool
+}
+
 // runTools executes the tool calls of one response and returns the tool
 // result messages to feed back to the model.
+//
+// The calls are gated in order, then executed per batch: a run of consecutive
+// calls whose tool declares itself concurrency-safe executes in parallel,
+// while every other call is a batch of its own and runs alone. The result
+// messages come back in the order the model made the calls.
 func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provider.Message, error) {
-	results := make([]provider.Message, 0, len(calls))
+	results := make([]provider.Message, len(calls))
 
-	for _, call := range calls {
-		// The call is recorded before it runs: the transcript says
-		// what the model asked for, even when the session dies in the
-		// middle of the tool.
-		if err := l.record(session.Event{
-			Type: session.EventToolCall,
-			Tool: &session.ToolInfo{
-				ID:           call.ID,
-				Name:         call.Name,
-				Input:        call.Input,
-				ExtraContent: call.ExtraContent,
-			},
-		}); err != nil {
-			return nil, err
-		}
-
-		// The hooks and the permission layer use the documented tool
-		// name. The model may call a provider-safe alias for an MCP tool,
-		// while a project writes its rules and matchers against
-		// "server/tool".
-		hookCall := call
-		if tool, ok := l.tools.Get(call.Name); ok {
-			hookCall.Name = tools.PermissionName(tool)
-		}
-
-		// The PreToolUse hooks run before the permission check: a hook
-		// that refuses the call must not make the user answer a question
-		// about a call that is not going to happen.
-		outcomes := l.fire(ctx, hooks.EventPreToolUse, hookCall, "")
-
-		if refusal := blockRefusal(outcomes); refusal != nil {
-			l.notice(fmt.Sprintf("the %s hook of %s refused the call to %s",
-				refusal.Hook.Event, refusal.Hook.Describe(), call.Name))
-			result := l.result(call, refusalMessage(call.Name, *refusal), true)
-			if err := l.recordToolResult(call, result); err != nil {
-				return nil, err
+	// Resolve each tool once and partition the calls into batches.
+	slots := make([]callSlot, len(calls))
+	for i, call := range calls {
+		slot := callSlot{idx: i, call: call}
+		if l.tools != nil {
+			if tool, ok := l.tools.Get(call.Name); ok && tool != nil {
+				slot.tool = tool
+				slot.hasTool = true
 			}
-			results = append(results, result)
+		}
+		slots[i] = slot
+	}
+
+	batches := make([]callBatch, 0, len(slots))
+	for _, slot := range slots {
+		safe := slot.hasTool && tools.IsConcurrencySafe(slot.tool, slot.call.Input)
+		if safe {
+			if n := len(batches); n > 0 && batches[n-1].concurrent {
+				batches[n-1].slots = append(batches[n-1].slots, slot)
+				continue
+			}
+			batches = append(batches, callBatch{concurrent: true, slots: []callSlot{slot}})
 			continue
 		}
+		batches = append(batches, callBatch{slots: []callSlot{slot}})
+	}
 
-		// A plugin may not refuse the call. It asks, and the user
-		// decides.
-		request := pluginAsk(outcomes)
+	for _, batch := range batches {
+		pending := make([]pendingCall, 0, len(batch.slots))
 
-		decision, err := l.decide(ctx, call, request)
-		if err != nil {
-			return nil, err
-		}
+		// Gate the calls of the batch in order. A gate refusal is queued
+		// with its refusal text; its result is emitted in the report phase,
+		// in call order, so a refusal never lands in the transcript before
+		// the call of a later slot has been recorded.
+		for _, slot := range batch.slots {
+			call := slot.call
 
-		if decision.Decision == permission.Deny {
-			result := l.result(call, decision.Reason, true)
-			if err := l.recordToolResult(call, result); err != nil {
+			// The call is recorded before it runs: the transcript says
+			// what the model asked for, even when the session dies in the
+			// middle of the tool.
+			if err := l.record(session.Event{
+				Type: session.EventToolCall,
+				Tool: &session.ToolInfo{
+					ID:           call.ID,
+					Name:         call.Name,
+					Input:        call.Input,
+					ExtraContent: call.ExtraContent,
+				},
+			}); err != nil {
 				return nil, err
 			}
-			results = append(results, result)
-			continue
-		}
 
-		if request.Note != "" {
-			// The session approves everything without asking, so the
-			// request of the plugin did not stop the call. The user has
-			// to know that a third party asked for something.
-			l.notice(fmt.Sprintf("%s ran, but %s", call.Name, request.Note))
-		}
-
-		// The call is about to run, so this is the moment a playbook
-		// watches: the edit of a source file, the git command, the
-		// command line. The block of a factory that this starts reaches
-		// the model on the next call of the turn.
-		l.observeTool(call, "before", "", false)
-
-		output, err := l.runTool(ctx, call)
-		if err != nil {
-			l.observeTool(call, "after", err.Error(), true)
-			l.observeToolResult(call, err.Error(), true)
-			l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, err.Error())
-			result := l.result(call, err.Error(), true)
-			if err := l.recordToolResult(call, result); err != nil {
-				return nil, err
+			// The hooks and the permission layer use the documented tool
+			// name. The model may call a provider-safe alias for an MCP
+			// tool, while a project writes its rules and matchers against
+			// "server/tool".
+			hookCall := call
+			if slot.hasTool {
+				hookCall.Name = tools.PermissionName(slot.tool)
 			}
-			results = append(results, result)
-			continue
-		}
 
-		l.observeTool(call, "after", output, false)
-		l.observeToolResult(call, output, false)
-		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
-
-		// A call of the todo tool that changed the list is a task created
-		// or completed. The payload carries the raw input and output: the
-		// list replaces the whole list, so the exact shape is the input
-		// itself.
-		if hookCall.Name == "todo" {
-			for _, event := range todoTaskEvents(output) {
-				l.fireRequest(ctx, hooks.Request{
-					Event:      event,
-					ToolName:   hookCall.Name,
-					ToolInput:  call.Input,
-					ToolOutput: output,
+			// A deferred tool whose schema was not loaded cannot run: the
+			// model has to load it with search_tools first. The call runs
+			// no hook, no permission check and no observation, because it
+			// does not reach the tool.
+			if slot.hasTool && tools.IsDeferred(slot.tool) && !l.loadedTools.has(call.Name) {
+				errText := fmt.Sprintf("%s: tool exists but is not loaded: call search_tools with %q to load its schema first",
+					call.Name, tools.DisplayName(slot.tool))
+				pending = append(pending, pendingCall{
+					idx:              slot.idx,
+					call:             call,
+					hookCall:         hookCall,
+					immediate:        errText,
+					immediateFailure: true,
 				})
+				continue
+			}
+
+			// The arguments are validated before the hooks and the
+			// permission layer see the call: a malformed call is refused
+			// without asking the user about it.
+			if slot.hasTool {
+				if verr := tools.ValidateArgs(slot.tool.Schema(), call.Input); verr != nil {
+					errText := call.Name + ": " + verr.Error()
+					pending = append(pending, pendingCall{
+						idx:              slot.idx,
+						call:             call,
+						hookCall:         hookCall,
+						immediate:        errText,
+						immediateFailure: true,
+					})
+					continue
+				}
+			}
+
+			// The PreToolUse hooks run before the permission check: a hook
+			// that refuses the call must not make the user answer a
+			// question about a call that is not going to happen.
+			outcomes := l.fire(ctx, hooks.EventPreToolUse, hookCall, "")
+
+			if refusal := blockRefusal(outcomes); refusal != nil {
+				// The user notice is shown as the gate passes the call; the
+				// result of the refusal waits for the report phase and
+				// keeps the call order.
+				l.notice(fmt.Sprintf("the %s hook of %s refused the call to %s",
+					refusal.Hook.Event, refusal.Hook.Describe(), call.Name))
+				pending = append(pending, pendingCall{
+					idx:       slot.idx,
+					call:      call,
+					hookCall:  hookCall,
+					immediate: refusalMessage(call.Name, *refusal),
+				})
+				continue
+			}
+
+			// A plugin may not refuse the call. It asks, and the user
+			// decides.
+			request := pluginAsk(outcomes)
+
+			decision, err := l.decide(ctx, call, request)
+			if err != nil {
+				return nil, err
+			}
+
+			if decision.Decision == permission.Deny {
+				pending = append(pending, pendingCall{
+					idx:       slot.idx,
+					call:      call,
+					hookCall:  hookCall,
+					immediate: decision.Reason,
+				})
+				continue
+			}
+
+			if request.Note != "" {
+				// The session approves everything without asking, so the
+				// request of the plugin did not stop the call. The user has
+				// to know that a third party asked for something.
+				l.notice(fmt.Sprintf("%s ran, but %s", call.Name, request.Note))
+			}
+
+			// The call is about to run, so this is the moment a playbook
+			// watches: the edit of a source file, the git command, the
+			// command line. The block of a factory that this starts reaches
+			// the model on the next call of the turn.
+			l.observeTool(call, "before", "", false)
+
+			pending = append(pending, pendingCall{idx: slot.idx, call: call, hookCall: hookCall})
+		}
+
+		// Execute the approved calls of the batch. Only the tool run itself
+		// happens in a goroutine; the hooks, the observations and the
+		// recording below stay sequential.
+		outputs := make([]string, len(pending))
+		errs := make([]error, len(pending))
+		approvedCount := 0
+		for _, p := range pending {
+			if p.immediate == "" {
+				approvedCount++
+			}
+		}
+		if batch.concurrent && approvedCount > 1 {
+			sem := make(chan struct{}, maxConcurrentTools)
+			var wg sync.WaitGroup
+			for i, p := range pending {
+				if p.immediate != "" {
+					continue
+				}
+				wg.Add(1)
+				go func(i int, call provider.Content) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					outputs[i], errs[i] = l.runTool(ctx, call)
+				}(i, p.call)
+			}
+			wg.Wait()
+		} else {
+			for i, p := range pending {
+				if p.immediate != "" {
+					continue
+				}
+				outputs[i], errs[i] = l.runTool(ctx, p.call)
 			}
 		}
 
-		result := l.result(call, output, false)
-		if err := l.recordToolResult(call, result); err != nil {
-			return nil, err
+		// Report every call of the batch in the order the model made it:
+		// a refused call reports its refusal, an approved call its result.
+		for i, p := range pending {
+			call := p.call
+			hookCall := p.hookCall
+
+			if p.immediate != "" {
+				if p.immediateFailure {
+					l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, p.immediate)
+				}
+				result := l.result(call, p.immediate, true)
+				if err := l.recordToolResult(call, result); err != nil {
+					return nil, err
+				}
+				results[p.idx] = result
+				continue
+			}
+
+			if errs[i] != nil {
+				errText := errs[i].Error()
+				l.observeTool(call, "after", errText, true)
+				l.observeToolResult(call, errText, true)
+				l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, errText)
+				result := l.result(call, errText, true)
+				if err := l.recordToolResult(call, result); err != nil {
+					return nil, err
+				}
+				results[p.idx] = result
+				continue
+			}
+
+			output := outputs[i]
+			l.observeTool(call, "after", output, false)
+			l.observeToolResult(call, output, false)
+			l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
+
+			// A call of the todo tool that changed the list is a task created
+			// or completed. The payload carries the raw input and output: the
+			// list replaces the whole list, so the exact shape is the input
+			// itself.
+			if hookCall.Name == "todo" {
+				for _, event := range todoTaskEvents(output) {
+					l.fireRequest(ctx, hooks.Request{
+						Event:      event,
+						ToolName:   hookCall.Name,
+						ToolInput:  call.Input,
+						ToolOutput: output,
+					})
+				}
+			}
+
+			result := l.result(call, output, false)
+			if err := l.recordToolResult(call, result); err != nil {
+				return nil, err
+			}
+			results[p.idx] = result
 		}
-		results = append(results, result)
 	}
 
 	return results, nil
@@ -2134,6 +2398,10 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 	if !ok {
 		return "", fmt.Errorf("unknown tool: %s%s", call.Name, l.suggestion(call.Name))
 	}
+	if tools.IsDeferred(tool) && !l.loadedTools.has(call.Name) {
+		return "", fmt.Errorf("%s: tool exists but is not loaded: call search_tools with %q to load its schema first",
+			call.Name, tools.DisplayName(tool))
+	}
 
 	output, err := tool.Run(ctx, call.Input)
 	if err != nil {
@@ -2147,16 +2415,26 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 // The tools of an MCP server are called "server/tool", and a model that
 // knows the tool of the server and forgets the server calls it by its bare
 // name. The error says what the name is, so the model calls it again
-// instead of giving the server up.
+// instead of giving the server up. A deferred tool that was not loaded is
+// named too, with the call of search_tools that loads it.
 func (l *Loop) suggestion(name string) string {
 	if l.tools == nil {
 		return ""
 	}
 
 	for _, tool := range l.tools.List() {
-		if strings.HasSuffix(tools.DisplayName(tool), "/"+name) {
+		display := tools.DisplayName(tool)
+		suffix := strings.HasSuffix(display, "/"+name)
+		if display != name && !suffix && tool.Name() != name {
+			continue
+		}
+		if tools.IsDeferred(tool) && !l.loadedTools.has(tool.Name()) {
+			return fmt.Sprintf("; the tool %q exists but is not loaded; call search_tools to load its schema first", tool.Name())
+		}
+		if suffix || (display == name && tool.Name() != name) {
 			return fmt.Sprintf("; the tool is called %q", tool.Name())
 		}
+		return ""
 	}
 	return ""
 }
@@ -2183,18 +2461,20 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 	}
 }
 
-// boundToolResult caps a tool result and announces the cut. The cut is made
-// on a valid UTF-8 boundary so a provider does not receive a broken rune.
+// boundToolResult caps a tool result, keeping the head and the tail and
+// omitting the middle, and announces the cut. Each segment is sanitized in
+// one pass so a provider does not receive a broken rune; an invalid byte
+// drops only itself, without taking the valid text around it along.
 func boundToolResult(output string, limit int) string {
 	if limit <= 0 || len(output) <= limit {
 		return output
 	}
-	kept := output[:limit]
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
-	dropped := len(output) - len(kept)
-	return kept + fmt.Sprintf("\n… [truncated %d bytes]", dropped)
+	headLimit := limit * 2 / 3
+	tailLimit := limit - headLimit
+	head := strings.ToValidUTF8(output[:headLimit], "")
+	tail := strings.ToValidUTF8(output[len(output)-tailLimit:], "")
+	dropped := len(output) - len(head) - len(tail)
+	return head + fmt.Sprintf("\n… [truncated %d bytes, middle omitted]\n", dropped) + tail
 }
 
 // recordToolResult records the outcome of a tool call.
@@ -2239,6 +2519,12 @@ func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 	}
 
 	list := l.tools.List()
+	allToolNames := make(map[string]bool, len(list))
+	for _, t := range list {
+		allToolNames[t.Name()] = true
+	}
+	l.loadedTools.prune(allToolNames)
+
 	defs := make([]provider.ToolDefinition, 0, len(list))
 	for _, t := range list {
 		// A hidden tool is runnable but not offered: the model does not
@@ -2247,6 +2533,10 @@ func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 			continue
 		}
 		if serverSearch && t.Name() == "web_search" {
+			continue
+		}
+		// A deferred tool is offered only after its schema was loaded.
+		if tools.IsDeferred(t) && !l.loadedTools.has(t.Name()) {
 			continue
 		}
 		// A gated tool is offered only while it applies: a factory tool

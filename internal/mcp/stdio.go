@@ -49,6 +49,11 @@ type stdioTransport struct {
 	waiters *pending
 	logBuf  *logBuffer
 
+	// handlerMu guards handler, the function called with the method of
+	// every notification the server sends.
+	handlerMu sync.Mutex
+	handler   func(string)
+
 	closeOnce sync.Once
 	done      chan struct{}
 }
@@ -137,6 +142,25 @@ func (t *stdioTransport) logs() []string {
 // protocol-version header.
 func (t *stdioTransport) setProtocolVersion(string) {}
 
+// setNotificationHandler installs the function called with the method of
+// every notification the server sends.
+//
+// The handler runs on the goroutine that reads the output of the server, so
+// it must not block.
+func (t *stdioTransport) setNotificationHandler(fn func(method string)) {
+	t.handlerMu.Lock()
+	t.handler = fn
+	t.handlerMu.Unlock()
+}
+
+// notificationHandler returns the handler of the notifications of the
+// server, or nil when none is installed.
+func (t *stdioTransport) notificationHandler() func(string) {
+	t.handlerMu.Lock()
+	defer t.handlerMu.Unlock()
+	return t.handler
+}
+
 // close stops the server.
 func (t *stdioTransport) close() error {
 	var err error
@@ -209,8 +233,12 @@ func (t *stdioTransport) readStdout() {
 		}
 
 		if msg.Method != "" && msg.ID == nil {
-			// A notification from the server. The harness does not
-			// use them yet.
+			// A notification from the server. The handler must not
+			// block: it runs on the goroutine that reads the output
+			// of the server.
+			if h := t.notificationHandler(); h != nil {
+				h(msg.Method)
+			}
 			continue
 		}
 
