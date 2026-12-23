@@ -114,6 +114,35 @@ func TestWindowFor(t *testing.T) {
 	}
 }
 
+// TestInputWindowFor checks the separate input-token limit of a model and
+// the resolved context window of an OpenRouter vendor-prefixed model id. The
+// snapshot record of openai/gpt-5.6 publishes context 1050000 and input
+// 922000; openrouter/stepfun/step-5 resolves its snapshot context and input
+// limit by the fully qualified id the loop callbacks pass.
+func TestInputWindowFor(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers["openai"] = config.ProviderConfig{
+		APIType: config.APITypeOpenAI,
+		Models:  map[string]config.ModelConfig{"gpt-5.6": {}},
+	}
+	prov := &stubProvider{}
+	window := windowFor(cfg, nil, prov)
+	input := inputWindowFor(cfg)
+
+	if got := window("openai/gpt-5.6"); got != 1_050_000 {
+		t.Errorf("windowFor(openai/gpt-5.6) = %d, want 1050000 from the snapshot", got)
+	}
+	if got := input("openai/gpt-5.6"); got != 922_000 {
+		t.Errorf("inputWindowFor(openai/gpt-5.6) = %d, want 922000 from the snapshot", got)
+	}
+	if got := window("openrouter/stepfun/step-5"); got != 1_048_576 {
+		t.Errorf("windowFor(openrouter/stepfun/step-5) = %d, want 1048576 from the snapshot", got)
+	}
+	if got := input("openrouter/stepfun/step-5"); got != 1_000_000 {
+		t.Errorf("inputWindowFor(openrouter/stepfun/step-5) = %d, want 1000000 from the snapshot", got)
+	}
+}
+
 // TestTheLimitsOfTheWebFetch checks the limits the session hands to the
 // fetch tool.
 //

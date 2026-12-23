@@ -176,15 +176,19 @@ func decodeCatalogModels(raw []byte) []CatalogModel {
 //     provider for the vendor, the bare model, and its canonical id, with
 //     case, dot/hyphen and ":tag" fallbacks. This is what keeps a mirror
 //     id resolvable after the native entry won deduplication;
-//  4. a canonical_model_id match for the lookup candidates, allowed to
-//     resolve to another provider only for an empty provider (whole
-//     catalog) or "openrouter" (mirror resolution);
+//  4. a canonical_model_id match for the lookup candidates. A model
+//     qualified by a known catalog routing provider ("anthropic/...")
+//     uses that prefix as its requested provider even when the caller
+//     passed none, so this stage stays on that provider; only a bare
+//     model, or a model with an unknown prefix, searches the whole
+//     catalog, and "openrouter" resolves mirrors to native records;
 //  5. a bare model with an empty provider matched against the whole
 //     catalog (the legacy rule).
 //
-// An explicit native provider never falls back to an OpenRouter mirror
-// record: its exact and same-provider canonical misses fall through to
-// the caller's family heuristic.
+// A qualified model names its own provider. An explicit native provider,
+// or a qualified prefix naming one, never falls back to an OpenRouter
+// mirror record: its exact and same-provider canonical misses fall through
+// to the caller's family heuristic.
 func lookupSnapshot(providerName, model string) (CatalogModel, bool) {
 	if providerName != "" {
 		if entry, ok := findExact(providerName, model); ok {
@@ -209,8 +213,21 @@ func lookupSnapshot(providerName, model string) (CatalogModel, bool) {
 		}
 	}
 
-	for _, candidate := range canonicalCandidates(providerName, model) {
-		if entry, ok := findByCanonical(providerName, candidate); ok {
+	// A qualified model names its own provider. With no explicit provider
+	// but a known catalog routing prefix, that prefix is the effective
+	// requested provider for the fallback stages, so a qualified native
+	// model cannot resolve through its OpenRouter mirror record.
+	effectiveProvider := providerName
+	if effectiveProvider == "" {
+		if prefix, _, ok := strings.Cut(model, "/"); ok {
+			if _, known := CatalogProviderByName(prefix); known {
+				effectiveProvider = prefix
+			}
+		}
+	}
+
+	for _, candidate := range canonicalCandidates(effectiveProvider, model) {
+		if entry, ok := findByCanonical(effectiveProvider, candidate); ok {
 			return entry, true
 		}
 	}
@@ -349,9 +366,10 @@ func findByCanonical(requestedProvider, candidate string) (CatalogModel, bool) {
 // snapshotProviderAllowed reports whether a snapshot record of actual
 // provider may answer a lookup for requested provider.
 //
-// An empty requested provider is the whole-catalog (bare model) rule and
-// "openrouter" resolves mirrors to native records; an explicit native
-// provider accepts only a record of that same provider.
+// An empty requested provider is the whole-catalog rule (a bare model or
+// one with an unknown prefix) and "openrouter" resolves mirrors to native
+// records; an explicit native provider, including the prefix of a
+// qualified model, accepts only a record of that same provider.
 func snapshotProviderAllowed(requested, actual string) bool {
 	if requested == "" || requested == "openrouter" {
 		return true

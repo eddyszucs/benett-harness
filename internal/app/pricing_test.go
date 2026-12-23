@@ -41,9 +41,14 @@ func TestPriceFor(t *testing.T) {
 
 	t.Run("the catalog is the fallback", func(t *testing.T) {
 		cfg := config.Default()
-		in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-5")
+		// Snapshot: anthropic/claude-sonnet-4-6 carries the published price
+		// 3/15; the deprecated claude-sonnet-4-5 must stay absent.
+		in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-6")
 		if !ok || in != 3 || out != 15 {
 			t.Fatalf("PriceFor = %v/%v, %v; want 3/15, true", in, out, ok)
+		}
+		if in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-5"); ok || in != 0 || out != 0 {
+			t.Fatalf("deprecated qualified sonnet PriceFor = %v/%v, %v; want 0/0, false", in, out, ok)
 		}
 	})
 

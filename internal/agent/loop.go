@@ -372,7 +372,6 @@ type Loop struct {
 	inputWindow       func(model string) int
 	maxTurns          int
 	contextWindow     int
-	compactionWindow  int
 	contextOverride   int
 	baseContextWindow int
 	threshold         float64
@@ -491,7 +490,6 @@ func New(opts Options) *Loop {
 		compactionPrompt:  opts.CompactionPrompt,
 		scheduler:         opts.Scheduler,
 	}
-	l.compactionWindow = l.compactionWindowFor(l.model, l.contextWindow)
 
 	if contextOverride > 0 {
 		// The base window is the last window resolved without an override:
@@ -672,15 +670,14 @@ func (l *Loop) addModelUsageLocked(model string, u provider.Usage) {
 }
 
 // qualifiedModel returns the qualified "provider/model" id of a model of
-// the loop. A model that already names its provider is returned unchanged.
+// the loop. A model that already starts with the provider prefix is returned
+// unchanged; a vendor-prefixed model id of an OpenRouter-style provider
+// ("amazon/ergo-1.0:tee") is qualified like any other model.
 func (l *Loop) qualifiedModel(model string) string {
 	if model == "" {
 		model = l.model
 	}
-	if model == "" || strings.Contains(model, "/") {
-		return model
-	}
-	if l.providerName == "" {
+	if model == "" || l.providerName == "" || strings.HasPrefix(model, l.providerName+"/") {
 		return model
 	}
 	return l.providerName + "/" + model
@@ -816,12 +813,14 @@ func (l *Loop) ContextWindow() int {
 }
 
 // qualifyModel returns a model id as the session's provider names it: a
-// bare name is qualified with the loop's provider when it is known, and a
-// name that already carries a provider or a session without one is
-// returned unchanged. The window callbacks of the composition root resolve
-// qualified ids against the provider's own catalog entries.
+// model without the prefix of the loop's provider is qualified with it, and
+// a model already prefixed with that provider, an empty model or a session
+// without a provider is returned unchanged. A family predicate is not used:
+// an OpenRouter vendor-prefixed id ("amazon/ergo-1.0:tee") is a model of the
+// provider, not of a provider named "amazon", so it is qualified too and the
+// window callbacks resolve the provider's own snapshot entry.
 func (l *Loop) qualifyModel(model string) string {
-	if model == "" || strings.Contains(model, "/") || l.providerName == "" {
+	if model == "" || l.providerName == "" || strings.HasPrefix(model, l.providerName+"/") {
 		return model
 	}
 	return l.providerName + "/" + model
@@ -886,7 +885,6 @@ func (l *Loop) SetContextWindow(tokens int) (effective int, err error) {
 		}
 	}
 	l.contextWindow = window
-	l.compactionWindow = l.compactionWindowFor(l.model, window)
 	l.minGrowth = window / 10
 	return window, nil
 }
@@ -979,7 +977,6 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 		l.baseContextWindow = window
 	}
 	l.contextWindow = window
-	l.compactionWindow = l.compactionWindowFor(l.model, window)
 	l.minGrowth = window / 10
 	return prev, window, nil
 }

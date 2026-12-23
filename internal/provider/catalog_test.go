@@ -18,6 +18,11 @@ func TestCatalogWindow(t *testing.T) {
 		// Snapshot: no native anthropic/claude-sonnet-4-5 record remains
 		// (only the openrouter mirror anthropic/claude-sonnet-4.5 does).
 		{name: "deprecated native sonnet is absent", provider: "anthropic", model: "claude-sonnet-4-5", want: 0, ok: false},
+		// A qualified model names its own provider even with an empty
+		// provider argument: the openrouter mirror must not answer for it.
+		{name: "qualified deprecated native sonnet is absent", provider: "", model: "anthropic/claude-sonnet-4-5", want: 0, ok: false},
+		// Snapshot: openrouter/anthropic/claude-sonnet-4.5 context_window 1000000.
+		{name: "qualified openrouter mirror resolves", provider: "", model: "openrouter/anthropic/claude-sonnet-4.5", want: 1_000_000, ok: true},
 		{name: "qualified model", provider: "", model: "openrouter/nope", want: 0, ok: false},
 		// Snapshot: minimax/MiniMax-M3 context_window 1000000.
 		{name: "qualified catalog model", provider: "", model: "minimax/MiniMax-M3", want: 1_000_000, ok: true},

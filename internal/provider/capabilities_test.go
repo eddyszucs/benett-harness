@@ -84,6 +84,16 @@ func TestResolveCapabilitiesPrecedence(t *testing.T) {
 			found:    false,
 		},
 		{
+			// A qualified model names anthropic even when the provider
+			// argument is empty; the openrouter mirror must not stand in.
+			// The lookup falls through to the legacy family heuristic.
+			name:     "qualified deprecated anthropic id with empty provider is heuristic",
+			provider: "",
+			model:    "anthropic/claude-sonnet-4-5",
+			want:     wantRecord{kind: "budget", window: 0, levels: []string{"low", "medium", "high"}},
+			found:    false,
+		},
+		{
 			// Snapshot: openrouter/anthropic/claude-sonnet-4.5 mirror is
 			// kind toggle, window 1000000.
 			name:     "openrouter mirror resolves the toggle record",

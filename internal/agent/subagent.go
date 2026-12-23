@@ -356,20 +356,20 @@ func (r *SubagentRunner) modelFor(def subagent.Agent, override string) (model st
 	return name, window, nil
 }
 
-// qualifyModel returns a model id as the session's provider names it: a
-// bare name is qualified with the provider of the parent session when it is
-// known, so the window callbacks resolve the provider's own catalog entry
-// rather than matching a same-named model of another provider.
+// qualifyModel returns a model id as the provider of the parent session
+// names it: a model without that provider's prefix is qualified with it,
+// including an OpenRouter vendor-prefixed id ("amazon/ergo-1.0:tee"), and a
+// model already prefixed with the provider, an empty model or a runner
+// without a provider is returned unchanged.
 func (r *SubagentRunner) qualifyModel(model string) string {
-	if model == "" || strings.Contains(model, "/") {
+	if model == "" || r.providerName == nil {
 		return model
 	}
-	if r.providerName != nil {
-		if name := r.providerName(); name != "" {
-			return name + "/" + model
-		}
+	name := r.providerName()
+	if name == "" || strings.HasPrefix(model, name+"/") {
+		return model
 	}
-	return model
+	return name + "/" + model
 }
 
 // contextWindowOverride returns the session-only context-window override of
@@ -386,18 +386,18 @@ func (r *SubagentRunner) contextWindowOverride() int {
 }
 
 // qualifiedModel returns the qualified "provider/model" id of a model of
-// the session's provider.
+// the session's provider. A model already prefixed with that provider is
+// returned unchanged; a vendor-prefixed model id is qualified like any
+// other model.
 func (r *SubagentRunner) qualifiedModel(model string) string {
-	if model == "" || strings.Contains(model, "/") {
+	if model == "" || r.providerName == nil {
 		return model
 	}
-	if r.providerName == nil {
+	name := r.providerName()
+	if name == "" || strings.HasPrefix(model, name+"/") {
 		return model
 	}
-	if name := r.providerName(); name != "" {
-		return name + "/" + model
-	}
-	return model
+	return name + "/" + model
 }
 
 // childResult is what the goroutine of a subagent hands back.

@@ -11,7 +11,11 @@ func TestCatalogPrice(t *testing.T) {
 		wantOut  float64
 		wantOK   bool
 	}{
-		{name: "qualified sonnet", provider: "", model: "anthropic/claude-sonnet-4-5", wantIn: 3, wantOut: 15, wantOK: true},
+		// A qualified model names the anthropic provider, whose native
+		// claude-sonnet-4-5 is absent; the openrouter mirror must not price it.
+		{name: "qualified deprecated sonnet is absent", provider: "", model: "anthropic/claude-sonnet-4-5", wantOK: false},
+		// Bare sonnet still resolves against the whole catalog (its
+		// OpenRouter mirror carries the canonical anthropic/claude-sonnet-4-5).
 		{name: "bare sonnet", provider: "", model: "claude-sonnet-4-5", wantIn: 3, wantOut: 15, wantOK: true},
 		// Snapshot: anthropic/claude-opus-4-8 price 5/25 (native opus-4-1 was removed).
 		{name: "opus", provider: "anthropic", model: "claude-opus-4-8", wantIn: 5, wantOut: 25, wantOK: true},

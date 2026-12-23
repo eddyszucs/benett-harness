@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 	"github.com/eddyszucs/benett-harness/internal/tools"
@@ -390,6 +391,9 @@ func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
 	}
 	input := func(model string) int {
 		inputCalls = append(inputCalls, model)
+		if model == "zai/glm-5.4" {
+			return 400_000
+		}
 		return 0
 	}
 	loop := New(Options{
@@ -401,8 +405,12 @@ func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
 		InputWindow:   input,
 	})
 
-	if len(inputCalls) == 0 || inputCalls[0] != "zai/glm-5.4" {
-		t.Errorf("construction inputWindow calls = %v, want zai/glm-5.4", inputCalls)
+	// The compaction window path asks InputWindow with the qualified id.
+	if got := loop.compactionWindowFor("glm-5.4", 1_000_000); got != 400_000 {
+		t.Errorf("compactionWindowFor = %d, want 400000 from the qualified input lookup", got)
+	}
+	if last := lastModelCall(inputCalls); last != "zai/glm-5.4" {
+		t.Errorf("inputWindow calls = %v, want zai/glm-5.4", inputCalls)
 	}
 
 	// A skill or command override names the model bare.
@@ -410,7 +418,7 @@ func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("modelFor: %v", err)
 	}
-	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "zai/glm-5.4" {
+	if last := lastModelCall(windowCalls); last != "zai/glm-5.4" {
 		t.Errorf("modelFor windows calls = %v, want zai/glm-5.4", windowCalls)
 	}
 	if window != 900_000 {
@@ -426,7 +434,7 @@ func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
 	if window != 900_000 {
 		t.Errorf("runner modelFor window = %d, want 900000 from the qualified lookup", window)
 	}
-	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "zai/glm-5.4" {
+	if last := lastModelCall(windowCalls); last != "zai/glm-5.4" {
 		t.Errorf("runner windows calls = %v, want zai/glm-5.4", windowCalls)
 	}
 
@@ -440,7 +448,142 @@ func TestWindowCallbacksReceiveQualifiedModelNames(t *testing.T) {
 	if _, _, err := bare.modelFor(skills.Invocation{}, "glm-5.4"); err != nil {
 		t.Fatalf("bare modelFor: %v", err)
 	}
-	if len(windowCalls) == 0 || windowCalls[len(windowCalls)-1] != "glm-5.4" {
+	if last := lastModelCall(windowCalls); last != "glm-5.4" {
 		t.Errorf("bare provider windows calls = %v, want the bare name", windowCalls)
+	}
+}
+
+// TestWindowCallbacksQualifyOpenRouterVendorModelIDs checks that a
+// vendor-prefixed model id of an OpenRouter session is qualified with the
+// session provider before the window callbacks are asked, and that an id
+// already carrying that prefix is not prefixed twice. The chosen model exists
+// in the snapshot only as openrouter/amazon/ergo-1.0:tee, so the unqualified
+// lookup fails and the callbacks would otherwise fall back to the provider
+// table.
+func TestWindowCallbacksQualifyOpenRouterVendorModelIDs(t *testing.T) {
+	const (
+		providerName = "openrouter"
+		vendorModel  = "amazon/ergo-1.0:tee"
+		qualified    = providerName + "/" + vendorModel
+	)
+	if window, ok := provider.CatalogWindow(providerName, vendorModel); !ok || window != 1_048_576 {
+		t.Fatalf("snapshot probe: openrouter/%s window = %d ok = %v, want 1048576", vendorModel, window, ok)
+	}
+	if window, ok := provider.CatalogWindow("", vendorModel); ok {
+		t.Fatalf("snapshot probe: unqualified %s resolved window %d; the fixture no longer demonstrates the bug", vendorModel, window)
+	}
+
+	var windowCalls, inputCalls []string
+	windows := func(model string) int {
+		windowCalls = append(windowCalls, model)
+		if model == qualified {
+			return 1_048_576
+		}
+		return 0
+	}
+	input := func(model string) int {
+		inputCalls = append(inputCalls, model)
+		if model == qualified {
+			return 900_000
+		}
+		return 0
+	}
+	loop := New(Options{
+		Provider:      &fakeProvider{},
+		ProviderName:  providerName,
+		Model:         vendorModel,
+		ContextWindow: 128_000,
+		Windows:       windows,
+		InputWindow:   input,
+	})
+
+	if got := loop.Model(); got != qualified {
+		t.Fatalf("Loop.Model() = %q, want %q", got, qualified)
+	}
+	if got := loop.qualifyModel(vendorModel); got != qualified {
+		t.Errorf("qualifyModel(%q) = %q, want %q", vendorModel, got, qualified)
+	}
+	if got := loop.qualifyModel(qualified); got != qualified {
+		t.Errorf("qualifyModel(%q) = %q, want it unchanged", qualified, got)
+	}
+	if got := loop.qualifyModel(loop.Model()); got != qualified {
+		t.Errorf("qualifyModel(Loop.Model()) = %q, want %q", got, qualified)
+	}
+
+	// modelFor strips the session provider for the wire model and asks the
+	// windows callback with the qualified id.
+	model, window, err := loop.modelFor(skills.Invocation{}, qualified)
+	if err != nil {
+		t.Fatalf("modelFor: %v", err)
+	}
+	if model != vendorModel {
+		t.Errorf("modelFor model = %q, want %q", model, vendorModel)
+	}
+	if window != 1_048_576 {
+		t.Errorf("modelFor window = %d, want 1048576 from the qualified lookup", window)
+	}
+	if last := lastModelCall(windowCalls); last != qualified {
+		t.Errorf("modelFor windows calls = %v, want %q", windowCalls, qualified)
+	}
+
+	// Run computes the compaction window from the wire model ("amazon/...")
+	// and compactionWindowFor qualifies it before asking InputWindow; an
+	// already qualified id is not prefixed twice.
+	if got := loop.compactionWindowFor(vendorModel, 1_048_576); got != 900_000 {
+		t.Errorf("compactionWindowFor(%q) = %d, want 900000", vendorModel, got)
+	}
+	if last := lastModelCall(inputCalls); last != qualified {
+		t.Errorf("InputWindow calls = %v, want %q", inputCalls, qualified)
+	}
+	if got := loop.compactionWindowFor(qualified, 1_048_576); got != 900_000 {
+		t.Errorf("compactionWindowFor(%q) = %d, want 900000", qualified, got)
+	}
+	if last := lastModelCall(inputCalls); last != qualified {
+		t.Errorf("InputWindow calls = %v, want %q", inputCalls, qualified)
+	}
+
+	// SetModel with a qualified model gives the windows callback the same
+	// single-prefixed id.
+	if _, _, err := loop.SetModel(qualified); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if got := loop.Model(); got != qualified {
+		t.Errorf("Model after SetModel = %q, want %q", got, qualified)
+	}
+	if last := lastModelCall(windowCalls); last != qualified {
+		t.Errorf("SetModel windows calls = %v, want %q", windowCalls, qualified)
+	}
+
+	// The subagent runner qualifies its model overrides the same way.
+	if got := loop.runner.qualifyModel(vendorModel); got != qualified {
+		t.Errorf("runner.qualifyModel(%q) = %q, want %q", vendorModel, got, qualified)
+	}
+	if got := loop.runner.qualifyModel(qualified); got != qualified {
+		t.Errorf("runner.qualifyModel(%q) = %q, want it unchanged", qualified, got)
+	}
+	def := subagent.Agent{Name: "reviewer", Model: qualified, Body: "You review code."}
+	_, childWindow, err := loop.runner.modelFor(def, "")
+	if err != nil {
+		t.Fatalf("runner modelFor: %v", err)
+	}
+	if childWindow != 1_048_576 {
+		t.Errorf("runner modelFor window = %d, want 1048576 from the qualified lookup", childWindow)
+	}
+	if last := lastModelCall(windowCalls); last != qualified {
+		t.Errorf("runner windows calls = %v, want %q", windowCalls, qualified)
+	}
+
+	// Usage attribution follows the same rule for the loop and the runner.
+	if got := loop.qualifiedModel(vendorModel); got != qualified {
+		t.Errorf("loop.qualifiedModel(%q) = %q, want %q", vendorModel, got, qualified)
+	}
+	if got := loop.qualifiedModel(qualified); got != qualified {
+		t.Errorf("loop.qualifiedModel(%q) = %q, want it unchanged", qualified, got)
+	}
+	if got := loop.runner.qualifiedModel(vendorModel); got != qualified {
+		t.Errorf("runner.qualifiedModel(%q) = %q, want %q", vendorModel, got, qualified)
+	}
+	if got := loop.runner.qualifiedModel(qualified); got != qualified {
+		t.Errorf("runner.qualifiedModel(%q) = %q, want it unchanged", qualified, got)
 	}
 }

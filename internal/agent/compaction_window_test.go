@@ -1,18 +1,26 @@
 package agent
 
-import "testing"
+import (
+	"testing"
 
-// TestCompactionWindowIsMinOfInputAndContext checks that the compaction
-// window is min(input, context) while ContextWindow keeps the context
-// semantics, across New, SetContextWindow and SetModel.
+	"github.com/eddyszucs/benett-harness/internal/skills"
+)
+
+// TestCompactionWindowIsMinOfInputAndContext checks compactionWindowFor, the
+// window that drives the compaction threshold: min(input, context) when an
+// input limit is known, the context window otherwise, and zero when the
+// context window is zero. The context window itself keeps its semantics
+// across New, SetContextWindow and SetModel.
 func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 	t.Run("input limit caps compaction but not ContextWindow", func(t *testing.T) {
+		var inputCalls []string
 		loop := New(Options{
 			Provider:      &fakeProvider{},
 			ProviderName:  "openai",
 			Model:         "gpt-5.6",
 			ContextWindow: 1_050_000,
 			InputWindow: func(model string) int {
+				inputCalls = append(inputCalls, model)
 				if model == "openai/gpt-5.6" {
 					return 922_000
 				}
@@ -23,8 +31,11 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 		if got := loop.ContextWindow(); got != 1_050_000 {
 			t.Errorf("ContextWindow = %d, want 1050000", got)
 		}
-		if got := loop.compactionWindow; got != 922_000 {
-			t.Errorf("compactionWindow = %d, want 922000 (min(922000, 1050000))", got)
+		if got := loop.compactionWindowFor("gpt-5.6", loop.ContextWindow()); got != 922_000 {
+			t.Errorf("compactionWindowFor = %d, want 922000 (min(922000, 1050000))", got)
+		}
+		if last := lastModelCall(inputCalls); last != "openai/gpt-5.6" {
+			t.Errorf("InputWindow calls = %v, want openai/gpt-5.6", inputCalls)
 		}
 
 		// Raising the context window above the input limit keeps the
@@ -39,8 +50,8 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 		if got := loop.ContextWindow(); got != 2_000_000 {
 			t.Errorf("ContextWindow = %d, want 2000000", got)
 		}
-		if got := loop.compactionWindow; got != 922_000 {
-			t.Errorf("compactionWindow = %d, want 922000", got)
+		if got := loop.compactionWindowFor("gpt-5.6", loop.ContextWindow()); got != 922_000 {
+			t.Errorf("compactionWindowFor = %d, want 922000", got)
 		}
 
 		// The context override survives the switch; the new model has no
@@ -58,8 +69,18 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 		if got := loop.ContextWindow(); got != 2_000_000 {
 			t.Errorf("ContextWindow after switch = %d, want 2000000", got)
 		}
-		if got := loop.compactionWindow; got != 2_000_000 {
-			t.Errorf("compactionWindow after switch = %d, want 2000000", got)
+		if got := loop.compactionWindowFor("gpt-5.4", window); got != 2_000_000 {
+			t.Errorf("compactionWindowFor after switch = %d, want 2000000", got)
+		}
+
+		// modelFor is the shape Run uses to pick the model and window of a
+		// turn; the compaction window follows from those two values.
+		model, turnWindow, err := loop.modelFor(skills.Invocation{}, "")
+		if err != nil {
+			t.Fatalf("modelFor: %v", err)
+		}
+		if got := loop.compactionWindowFor(model, turnWindow); got != 2_000_000 {
+			t.Errorf("turn compaction window = %d, want 2000000", got)
 		}
 	})
 
@@ -79,8 +100,8 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 		if got := loop.ContextWindow(); got != 500_000 {
 			t.Errorf("ContextWindow = %d, want 500000", got)
 		}
-		if got := loop.compactionWindow; got != 500_000 {
-			t.Errorf("compactionWindow = %d, want 500000 (min(922000, 500000))", got)
+		if got := loop.compactionWindowFor("gpt-5.6", loop.ContextWindow()); got != 500_000 {
+			t.Errorf("compactionWindowFor = %d, want 500000 (min(922000, 500000))", got)
 		}
 	})
 
@@ -107,8 +128,8 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 				if got := loop.ContextWindow(); got != 1_050_000 {
 					t.Errorf("ContextWindow = %d, want 1050000", got)
 				}
-				if got := loop.compactionWindow; got != 1_050_000 {
-					t.Errorf("compactionWindow = %d, want 1050000", got)
+				if got := loop.compactionWindowFor("gpt-5.6", loop.ContextWindow()); got != 1_050_000 {
+					t.Errorf("compactionWindowFor = %d, want 1050000", got)
 				}
 			})
 		}
@@ -125,8 +146,17 @@ func TestCompactionWindowIsMinOfInputAndContext(t *testing.T) {
 		if got := loop.ContextWindow(); got != 0 {
 			t.Errorf("ContextWindow = %d, want 0", got)
 		}
-		if got := loop.compactionWindow; got != 0 {
-			t.Errorf("compactionWindow = %d, want 0", got)
+		if got := loop.compactionWindowFor("gpt-5.6", loop.ContextWindow()); got != 0 {
+			t.Errorf("compactionWindowFor = %d, want 0", got)
 		}
 	})
+}
+
+// lastModelCall returns the last model name a callback was called with, or
+// "" when there was none.
+func lastModelCall(calls []string) string {
+	if len(calls) == 0 {
+		return ""
+	}
+	return calls[len(calls)-1]
 }
