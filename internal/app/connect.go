@@ -21,20 +21,16 @@ import (
 // when it is missing (existing fields are kept), and the file is replaced
 // atomically with mode 0600.
 //
-// A catalog provider that needs no key (Ollama, auth "none") accepts an
-// empty key and gets no api_key stored: the call writes the marker instead
-// and removes a key or an api_key_env a previous save may have left. Every
-// other provider requires a non-empty key.
+// A provider that needs no key by its effective auth (a catalog entry with
+// auth "none" such as Ollama, or a user or project configuration entry with
+// auth "none") accepts an empty key and gets no api_key stored: the call
+// writes the marker instead and removes a key or an api_key_env a previous
+// save may have left. Every other provider requires a non-empty key.
 func SaveAPIKey(providerName, key string) error {
 	providerName = strings.TrimSpace(providerName)
 	key = strings.TrimSpace(key)
 	if providerName == "" {
 		return fmt.Errorf("no provider given")
-	}
-	if key == "" {
-		if cat, ok := provider.CatalogProviderByName(providerName); !ok || cat.Auth != config.AuthNone {
-			return fmt.Errorf("a key is required for provider %q", providerName)
-		}
 	}
 
 	paths, err := config.ResolvePaths("")
@@ -42,6 +38,14 @@ func SaveAPIKey(providerName, key string) error {
 		return fmt.Errorf("resolve paths: %w", err)
 	}
 	userPath := paths.UserConfigFile()
+
+	userDoc, err := readConfigDoc(userPath)
+	if err != nil {
+		return err
+	}
+	if key == "" && !effectiveAuthNone(providerName, paths, providerEntryFromDoc(userDoc, providerName)) {
+		return fmt.Errorf("a key is required for provider %q", providerName)
+	}
 
 	return updateUserConfig(userPath, func(doc map[string]any) error {
 		providersMap, ok := doc["providers"].(map[string]any)
@@ -72,21 +76,80 @@ func SaveAPIKey(providerName, key string) error {
 			if cat.KeyEnv != "" {
 				setDefaultString(entry, "api_key_env", cat.KeyEnv)
 			}
-			if cat.Auth == config.AuthNone {
-				// The provider needs no key: mark it unauthenticated and
-				// never persist the key, removing a key or key variable an
-				// earlier save or a hand edit may have left behind.
-				entry["auth"] = config.AuthNone
-				delete(entry, "api_key")
-				delete(entry, "api_key_env")
-				providersMap[providerName] = entry
-				return nil
-			}
+		}
+		if effectiveAuthNone(providerName, paths, entry) {
+			// The provider needs no key: mark it unauthenticated and
+			// never persist the key, removing a key or key variable an
+			// earlier save or a hand edit may have left behind.
+			entry["auth"] = config.AuthNone
+			delete(entry, "api_key")
+			delete(entry, "api_key_env")
+			providersMap[providerName] = entry
+			return nil
 		}
 		entry["api_key"] = key
 		providersMap[providerName] = entry
 		return nil
 	})
+}
+
+// ProviderNeedsNoKey reports whether a provider needs no API key, by the
+// same effective-auth rule SaveAPIKey uses: a catalog entry with auth
+// "none", or a user or project configuration entry that sets auth to
+// "none". It resolves the paths itself and reports false when they cannot
+// be resolved or read, so the caller falls back to requiring a key.
+func ProviderNeedsNoKey(providerName string) bool {
+	providerName = strings.TrimSpace(providerName)
+	if providerName == "" {
+		return false
+	}
+	paths, err := config.ResolvePaths("")
+	if err != nil {
+		return false
+	}
+	userDoc, err := readConfigDoc(paths.UserConfigFile())
+	if err != nil {
+		userDoc = map[string]any{}
+	}
+	return effectiveAuthNone(providerName, paths, providerEntryFromDoc(userDoc, providerName))
+}
+
+// effectiveAuthNone reports whether the effective auth of a provider is
+// none: the catalog entry declares it key-less, or the existing user entry
+// or the project entry sets auth to "none".
+func effectiveAuthNone(providerName string, paths config.Paths, userEntry map[string]any) bool {
+	if cat, ok := provider.CatalogProviderByName(providerName); ok && cat.Auth == config.AuthNone {
+		return true
+	}
+	if entryAuthIsNone(userEntry) {
+		return true
+	}
+	if projectDoc, err := readConfigDoc(paths.ProjectConfigFile()); err == nil {
+		if entryAuthIsNone(providerEntryFromDoc(projectDoc, providerName)) {
+			return true
+		}
+	}
+	return false
+}
+
+// entryAuthIsNone reports whether a provider entry sets auth to "none".
+func entryAuthIsNone(entry map[string]any) bool {
+	if entry == nil {
+		return false
+	}
+	auth, _ := entry["auth"].(string)
+	return strings.TrimSpace(auth) == config.AuthNone
+}
+
+// providerEntryFromDoc returns the provider object of a configuration
+// document, or nil when the document has no object for it.
+func providerEntryFromDoc(doc map[string]any, providerName string) map[string]any {
+	providersMap, ok := doc["providers"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	entry, _ := providersMap[providerName].(map[string]any)
+	return entry
 }
 
 // updateUserConfig reads the user configuration as a generic object, lets

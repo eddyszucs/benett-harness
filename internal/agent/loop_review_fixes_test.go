@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -104,6 +105,23 @@ func TestClearContextOverrideFallsBackToBase(t *testing.T) {
 		}
 	})
 
+	t.Run("base from options when override was set at construction", func(t *testing.T) {
+		loop := New(Options{
+			Provider:              &fakeProvider{},
+			ProviderName:          "anthropic",
+			Model:                 "claude-sonnet-4-5",
+			ContextWindow:         200_000,
+			ContextWindowOverride: 32_000,
+		})
+		effective, err := loop.SetContextWindow(0)
+		if err != nil {
+			t.Fatalf("SetContextWindow(0): %v", err)
+		}
+		if effective != 200_000 {
+			t.Errorf("effective = %d, want the base 200000", effective)
+		}
+	})
+
 	t.Run("base from windows when override was set at construction", func(t *testing.T) {
 		calls := 0
 		loop := New(Options{
@@ -147,6 +165,47 @@ func TestClearContextOverrideFallsBackToBase(t *testing.T) {
 			t.Errorf("effective = %d, want the prior effective window 32000", effective)
 		}
 	})
+}
+
+// TestSetModelUnderOverrideRecordsNewBaseForClear checks that a model switch
+// while an override is active refreshes the base window the new model resolves
+// to, so clearing the override with a windows lookup that returns nothing
+// falls back to that new base instead of the previous model's.
+func TestSetModelUnderOverrideRecordsNewBaseForClear(t *testing.T) {
+	calls := map[string]int{}
+	loop := New(Options{
+		Provider:              &fakeProvider{},
+		ProviderName:          "anthropic",
+		Model:                 "claude-sonnet-4-5",
+		ContextWindow:         200_000,
+		ContextWindowOverride: 32_000,
+		Windows: func(model string) int {
+			calls[model]++
+			if calls[model] > 1 {
+				return 0
+			}
+			if strings.Contains(model, "opus") {
+				return 140_000
+			}
+			return 200_000
+		},
+	})
+
+	_, window, err := loop.SetModel("claude-opus-4-1")
+	if err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if window != 32_000 {
+		t.Errorf("window = %d, want the override 32000", window)
+	}
+
+	effective, err := loop.SetContextWindow(0)
+	if err != nil {
+		t.Fatalf("SetContextWindow(0): %v", err)
+	}
+	if effective != 140_000 {
+		t.Errorf("effective after clear = %d, want the new model base 140000", effective)
+	}
 }
 
 // TestResumePreservesReasoningAndExtraContent checks that an assistant turn

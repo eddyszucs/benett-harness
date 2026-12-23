@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
@@ -123,4 +124,67 @@ func TestBuildRegistersHarnessWebSearchForAProviderThatSearchesOnItsOwn(t *testi
 	if len(sess.Warnings) != 0 {
 		t.Errorf("warnings = %v, want none", sess.Warnings)
 	}
+}
+
+// TestBuildHandlesBrokenHarnessSearchConfiguration checks that a broken
+// configuration of the harness web search fails the build only when the
+// initial provider relies on the harness search. A provider that searches on
+// its own servers keeps its server search and reports the misconfiguration as
+// a warning, and no web_search tool is registered.
+func TestBuildHandlesBrokenHarnessSearchConfiguration(t *testing.T) {
+	t.Run("provider with its own server search warns and continues", func(t *testing.T) {
+		appTestEnv(t)
+		clearOtherProviderKeys(t)
+		t.Setenv("MINIMAX_API_KEY", "test-key")
+
+		work := t.TempDir()
+		writeProjectConfig(t, work, `{"web":{"search":{"provider":"nonsense"}}}`)
+
+		sess, err := Build(Options{
+			Model:          "minimax/MiniMax-M3.1-Flash",
+			WorkDir:        work,
+			TrustedProject: true,
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		defer sess.Close("test")
+
+		for _, name := range sess.Tools.Names() {
+			if name == "web_search" {
+				t.Error("web_search is registered although the harness search is misconfigured")
+			}
+		}
+		if len(sess.Warnings) != 1 {
+			t.Fatalf("warnings = %v, want one warning", sess.Warnings)
+		}
+		if !strings.Contains(sess.Warnings[0].Error(), "unknown provider") {
+			t.Errorf("warning = %q, want it to report the unknown search provider", sess.Warnings[0])
+		}
+	})
+
+	t.Run("provider relying on the harness search fails the build", func(t *testing.T) {
+		appTestEnv(t)
+		clearOtherProviderKeys(t)
+
+		work := t.TempDir()
+		writeProjectConfig(t, work, `{
+		  "providers": {
+		    "local": {"api_type": "openai", "base_url": "http://127.0.0.1:1/v1", "auth": "none", "models": {"m": {"context_window": 1000}}}
+		  },
+		  "web": {"search": {"provider": "nonsense"}}
+		}`)
+
+		_, err := Build(Options{
+			Model:          "local/m",
+			WorkDir:        work,
+			TrustedProject: true,
+		})
+		if err == nil {
+			t.Fatal("Build succeeded although the harness search is misconfigured")
+		}
+		if !strings.Contains(err.Error(), "unknown provider") {
+			t.Errorf("error = %q, want it to report the unknown search provider", err)
+		}
+	})
 }

@@ -411,4 +411,139 @@ func TestStreamGeminiIndexlessToolCallsAndReasoning(t *testing.T) {
 			`delta:call_split:{"city":"Par`, `delta:call_split:is"}`,
 			"start:call_split:weather", "done:call_split:weather")
 	})
+
+	t.Run("whole index-less calls with empty ids and the same name", func(t *testing.T) {
+		// Gemini compat sometimes omits the id as well as the index on
+		// whole parallel calls. Complete arguments split two calls even
+		// when the tool name repeats.
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"weather","arguments":"{\"city\":\"Tokyo\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, _ := runStream(t, events)
+
+		if resp.StopReason != "stop" {
+			t.Errorf("stop reason = %q, want stop", resp.StopReason)
+		}
+		calls := resp.ToolCalls()
+		if len(calls) != 2 {
+			t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
+		}
+		wants := []struct{ name, city string }{
+			{"weather", "Paris"},
+			{"weather", "Tokyo"},
+		}
+		for i, want := range wants {
+			if calls[i].Name != want.name {
+				t.Errorf("call %d = %+v, want name %s", i, calls[i], want.name)
+			}
+			if calls[i].Input["city"] != want.city {
+				t.Errorf("call %d input = %v, want city %s", i, calls[i].Input, want.city)
+			}
+		}
+	})
+
+	t.Run("whole index-less calls with empty ids and different names", func(t *testing.T) {
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"ls","arguments":"{\"path\":\".\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, _ := runStream(t, events)
+
+		calls := resp.ToolCalls()
+		if len(calls) != 2 {
+			t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
+		}
+		if calls[0].Name != "read_file" || calls[0].Input["path"] != "a.txt" {
+			t.Errorf("first call = %+v, want read_file on a.txt", calls[0])
+		}
+		if calls[1].Name != "ls" || calls[1].Input["path"] != "." {
+			t.Errorf("second call = %+v, want ls on .", calls[1])
+		}
+	})
+
+	t.Run("split arguments with the name repeated on the continuation", func(t *testing.T) {
+		// A continuation fragment that repeats the function name belongs
+		// to the open call while its arguments are still incomplete.
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"weather","arguments":"{\"city\":\"Par"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"function":{"name":"weather","arguments":"is\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, _ := runStream(t, events)
+
+		calls := resp.ToolCalls()
+		if len(calls) != 1 {
+			t.Fatalf("got %d tool calls, want 1 merged call: %+v", len(calls), calls)
+		}
+		if calls[0].Name != "weather" {
+			t.Errorf("call = %+v, want name weather", calls[0])
+		}
+		if calls[0].Input["city"] != "Paris" {
+			t.Errorf("call input = %v, want city Paris", calls[0].Input)
+		}
+	})
+
+	t.Run("mixed index-less and explicit index zero", func(t *testing.T) {
+		// A synthetic index must not collide with an explicit index 0.
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"index":0,"id":"call_zero","type":"function","function":{"name":"ls","arguments":"{\"path\":\".\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, _ := runStream(t, events)
+
+		calls := resp.ToolCalls()
+		if len(calls) != 2 {
+			t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
+		}
+		if calls[0].Name != "weather" || calls[0].Input["city"] != "Paris" {
+			t.Errorf("first call = %+v, want weather on Paris", calls[0])
+		}
+		if calls[1].ID != "call_zero" || calls[1].Name != "ls" || calls[1].Input["path"] != "." {
+			t.Errorf("second call = %+v, want call_zero/ls on .", calls[1])
+		}
+	})
 }

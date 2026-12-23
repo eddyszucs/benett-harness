@@ -1259,15 +1259,22 @@ func Build(opts Options) (result *Session, err error) {
 	// requests where the provider searches on its own servers. A search
 	// without a key is a request that cannot be answered, and the session
 	// says so instead of offering a tool that always fails.
+	providerOwnsSearch := providerServesWebSearch(providerName, providerConfigOf(cfg, cfg.Model))
 	searcher, err := buildSearcher(cfg)
 	if err != nil {
-		return nil, err
-	}
-	if searcher != nil {
+		// A broken configuration of the harness search fails the build only
+		// when the session relies on that search: a provider that searches
+		// on its own servers keeps the server search and reports the
+		// misconfiguration as a warning instead.
+		if !providerOwnsSearch {
+			return nil, err
+		}
+		warnings = append(warnings, err)
+	} else if searcher != nil {
 		if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
 			return nil, fmt.Errorf("register the web_search tool: %w", err)
 		}
-	} else if !providerServesWebSearch(providerName, providerConfigOf(cfg, cfg.Model)) {
+	} else if !providerOwnsSearch {
 		warnings = append(warnings, fmt.Errorf(
 			"the web search of the harness is not configured: set %s in the environment",
 			cfg.Web.Search.APIKeyEnv))
@@ -1433,10 +1440,11 @@ func Build(opts Options) (result *Session, err error) {
 	// own table: the configuration is what the user declared. A resumed
 	// session-only override wins over the resolution.
 	windows := windowFor(cfg, providers, prov)
-	contextWindow := windows(cfg.Model)
-	if contextWindow <= 0 {
-		contextWindow = prov.ContextWindow(modelName)
+	resolvedWindow := windows(cfg.Model)
+	if resolvedWindow <= 0 {
+		resolvedWindow = prov.ContextWindow(modelName)
 	}
+	contextWindow := resolvedWindow
 	if contextOverride > 0 {
 		contextWindow = contextOverride
 	}
@@ -1551,7 +1559,7 @@ func Build(opts Options) (result *Session, err error) {
 		Model:                 modelName,
 		Effort:                effort,
 		MaxTurns:              cfg.Agent.MaxTurns,
-		ContextWindow:         contextWindow,
+		ContextWindow:         resolvedWindow,
 		ContextWindowOverride: contextOverride,
 		CompactionThreshold:   cfg.Agent.CompactionThreshold,
 		KeepTail:              cfg.Agent.CompactionKeepTail,

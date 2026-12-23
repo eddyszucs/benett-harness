@@ -1,6 +1,9 @@
 package session
 
-import "regexp"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 // Redacted is what a credential is replaced with.
 //
@@ -134,6 +137,7 @@ func redactEvent(ev *Event) {
 			blocks[i] = Redact(block)
 		}
 		message.Blocks = blocks
+		message.ReasoningContent = Redact(message.ReasoningContent)
 		ev.Message = &message
 	}
 
@@ -143,6 +147,24 @@ func redactEvent(ev *Event) {
 		tool.Output = Redact(tool.Output)
 		if tool.Input != nil {
 			tool.Input, _ = redactValue(tool.Input).(map[string]any)
+		}
+		// ExtraContent is an opaque provider object, so walk it structurally
+		// rather than as text. Re-marshaling sorts its keys, which is
+		// acceptable: key order is not semantic for the providers that
+		// consume it, and a thought_signature value survives unless it
+		// matches a credential pattern, in which case redaction wins over
+		// replay. An object that does not parse is dropped rather than
+		// stored verbatim, because an unparseable extension could hide a
+		// credential in a form the string patterns cannot see.
+		if len(tool.ExtraContent) > 0 {
+			var v any
+			if json.Unmarshal(tool.ExtraContent, &v) == nil {
+				if encoded, err := json.Marshal(redactValue(v)); err == nil {
+					tool.ExtraContent = encoded
+				}
+			} else {
+				tool.ExtraContent = nil
+			}
 		}
 		ev.Tool = &tool
 	}

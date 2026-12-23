@@ -152,3 +152,158 @@ func TestSaveAPIKeyForAuthNoneProviderSavesNoKey(t *testing.T) {
 		}
 	})
 }
+
+// TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth checks that the key-less
+// branch follows the effective auth of a provider and not only its catalog
+// entry: a custom provider declared with auth "none", or a catalog provider
+// overridden to auth "none", accepts an empty key and stores no key.
+func TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth(t *testing.T) {
+	t.Run("custom user-config provider with auth none accepts an empty key", func(t *testing.T) {
+		home, _ := appTestEnv(t)
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		writeFileIn(t, userConfig, `{
+		  "providers": {
+		    "lmstudio": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:1234/v1",
+		      "auth": "none",
+		      "api_key": "stale-key-not-real"
+		    }
+		  }
+		}`)
+
+		if err := SaveAPIKey("lmstudio", ""); err != nil {
+			t.Fatalf("SaveAPIKey lmstudio empty: %v", err)
+		}
+		entry := readProviderEntry(t, userConfig, "lmstudio")
+		if entry["auth"] != config.AuthNone {
+			t.Errorf("lmstudio auth = %v, want %q", entry["auth"], config.AuthNone)
+		}
+		if entry["base_url"] != "http://localhost:1234/v1" {
+			t.Errorf("lmstudio base_url = %v, want the declared endpoint", entry["base_url"])
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("lmstudio entry holds api_key: %+v", entry)
+		}
+	})
+
+	t.Run("catalog provider overridden to auth none accepts an empty key", func(t *testing.T) {
+		home, _ := appTestEnv(t)
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		writeFileIn(t, userConfig, `{
+		  "providers": {
+		    "anthropic": {"auth": "none", "api_key": "stale-key-not-real"}
+		  }
+		}`)
+
+		if err := SaveAPIKey("anthropic", ""); err != nil {
+			t.Fatalf("SaveAPIKey anthropic empty: %v", err)
+		}
+		entry := readProviderEntry(t, userConfig, "anthropic")
+		if entry["auth"] != config.AuthNone {
+			t.Errorf("anthropic auth = %v, want %q", entry["auth"], config.AuthNone)
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("anthropic entry holds api_key: %+v", entry)
+		}
+		if _, has := entry["api_key_env"]; has {
+			t.Errorf("anthropic entry holds api_key_env: %+v", entry)
+		}
+	})
+
+	t.Run("custom project-config provider with auth none accepts an empty key", func(t *testing.T) {
+		home, work := appTestEnv(t)
+		t.Chdir(work)
+		writeFileIn(t, filepath.Join(work, config.DirName, "config.json"), `{
+		  "providers": {
+		    "localgw": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:8080/v1",
+		      "auth": "none"
+		    }
+		  }
+		}`)
+
+		if err := SaveAPIKey("localgw", ""); err != nil {
+			t.Fatalf("SaveAPIKey localgw empty: %v", err)
+		}
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		entry := readProviderEntry(t, userConfig, "localgw")
+		if entry["auth"] != config.AuthNone {
+			t.Errorf("localgw auth = %v, want %q", entry["auth"], config.AuthNone)
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("localgw entry holds api_key: %+v", entry)
+		}
+	})
+
+	t.Run("keyed provider still refuses an empty key", func(t *testing.T) {
+		home, _ := appTestEnv(t)
+		err := SaveAPIKey("openai", "")
+		if err == nil {
+			t.Fatal("SaveAPIKey openai empty returned no error")
+		}
+		if !strings.Contains(err.Error(), "a key is required") {
+			t.Errorf("error = %q, want it to say a key is required", err)
+		}
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		if _, statErr := os.Stat(userConfig); !os.IsNotExist(statErr) {
+			t.Errorf("a refused save wrote the user config: %v", statErr)
+		}
+	})
+
+	t.Run("a key-less provider stores no key even when one is given", func(t *testing.T) {
+		home, _ := appTestEnv(t)
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		writeFileIn(t, userConfig, `{
+		  "providers": {
+		    "lmstudio": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:1234/v1",
+		      "auth": "none"
+		    }
+		  }
+		}`)
+
+		const key = "dummy-key-not-persisted"
+		if err := SaveAPIKey("lmstudio", key); err != nil {
+			t.Fatalf("SaveAPIKey lmstudio key: %v", err)
+		}
+		data, err := os.ReadFile(userConfig)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if strings.Contains(string(data), key) {
+			t.Errorf("the user config carries the key of a key-less provider:\n%s", data)
+		}
+		entry := readProviderEntry(t, userConfig, "lmstudio")
+		if entry["auth"] != config.AuthNone {
+			t.Errorf("lmstudio auth = %v, want %q", entry["auth"], config.AuthNone)
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("lmstudio entry holds api_key: %+v", entry)
+		}
+	})
+}
+
+// readProviderEntry decodes the user config and returns one provider entry.
+func readProviderEntry(t *testing.T, path, providerName string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode config: %v\n%s", err, data)
+	}
+	providersMap, ok := doc["providers"].(map[string]any)
+	if !ok {
+		t.Fatalf("config has no providers object: %s", data)
+	}
+	entry, ok := providersMap[providerName].(map[string]any)
+	if !ok {
+		t.Fatalf("config has no %s provider: %s", providerName, data)
+	}
+	return entry
+}

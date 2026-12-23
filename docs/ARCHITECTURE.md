@@ -475,10 +475,16 @@ Wire quirks of the compatible endpoints:
   assistant turn; DeepSeek, GLM and Kimi require it when tools are present.
   Ollama names the same text `reasoning`.
 - Gemini's compatible endpoint omits the tool-call `index` in streaming chunks
-  (calls are paired by position) and requires the `extra_content`
+  (calls are paired by id and function name, with synthetic indices) and
+  requires the `extra_content`
   (`thought_signature`) of a tool call to be replayed with it.
 - xAI deprecates chat-completions in favour of its Responses API; benett uses
   chat completions and does not rely on `finish_reason`.
+
+`reasoning_content` and the tool-call `extra_content` are persisted in the
+transcript (redacted like every other field) and replayed on resume.
+Anthropic-format thinking blocks are forwarded unmodified within a live
+session but are not persisted across resume — the behavior benett already had.
 
 ### Image blocks
 

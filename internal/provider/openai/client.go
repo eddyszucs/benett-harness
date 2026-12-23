@@ -576,6 +576,15 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 	return out, nil
 }
 
+// argsComplete reports whether accumulated tool-call arguments already form a
+// complete JSON value. A provider that repeats the function name on a later
+// index-less fragment is continuing this call only while the arguments are
+// still incomplete.
+func argsComplete(args string) bool {
+	trimmed := strings.TrimSpace(args)
+	return trimmed != "" && json.Valid([]byte(trimmed))
+}
+
 // parseArgs decodes the JSON string holding a tool call's arguments.
 //
 // Arguments that are not valid JSON are an error: a tool called with
@@ -634,7 +643,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	var reasoning strings.Builder
 	calls := map[int]*streamToolCall{}
 	var order []int
-	nextSynthetic := 0
+	nextSynthetic := -1
 	stopReason := ""
 	done := false
 	usage := provider.Usage{}
@@ -649,15 +658,13 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		return call
 	}
 
-	// newIndexlessCall reserves the next synthetic index that no other
-	// call has taken, for providers that omit the index.
+	// newIndexlessCall reserves the next synthetic index for a provider
+	// that omits the index. Synthetic indices are negative so they never
+	// collide with an explicit index (>= 0) in the same stream.
 	newIndexlessCall := func() *streamToolCall {
-		for {
-			if _, exists := calls[nextSynthetic]; !exists {
-				return callAt(nextSynthetic)
-			}
-			nextSynthetic++
-		}
+		call := callAt(nextSynthetic)
+		nextSynthetic--
+		return call
 	}
 
 	// findCallByID locates the call already carrying id, if any.
@@ -715,7 +722,11 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				// whole in its own chunk, so chunk position would merge them:
 				// pair by id, start a new call for an unseen id, and attach
 				// an indexless fragment without an id (an argument
-				// continuation) to the call most recently started.
+				// continuation) to the call most recently started. A
+				// fragment that names a function but has no id starts a new
+				// call when the last call already holds complete arguments or
+				// names a different tool; otherwise it continues the last
+				// call.
 				var call *streamToolCall
 				switch {
 				case frag.Index != nil:
@@ -725,10 +736,16 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 					if call == nil {
 						call = newIndexlessCall()
 					}
+				case frag.Function.Name != "":
+					if lastCall != nil && lastCall.name == frag.Function.Name && !argsComplete(lastCall.args.String()) {
+						call = lastCall
+					} else {
+						call = newIndexlessCall()
+					}
 				case lastCall != nil:
 					call = lastCall
 				default:
-					call = callAt(0)
+					call = newIndexlessCall()
 				}
 				lastCall = call
 				if call.id == "" {

@@ -482,8 +482,8 @@ func New(opts Options) *Loop {
 		// The base window is the last window resolved without an override:
 		// when an override is present at construction, ask the windows
 		// lookup for the model so clearing the override has somewhere to
-		// fall back to.
-		l.baseContextWindow = 0
+		// fall back to, and keep the pre-override ContextWindow when the
+		// lookup has nothing.
 		if opts.Windows != nil {
 			if w := opts.Windows(l.Model()); w > 0 {
 				l.baseContextWindow = w
@@ -857,7 +857,8 @@ func (l *Loop) SetContextWindow(tokens int) (effective int, err error) {
 // The conversation is not touched: only the model and the context budget
 // of the calls that follow change. An explicit context-window override
 // survives the switch: while it is set, the override is the effective window
-// and the windows lookup of the new model is not consulted.
+// and the windows lookup of the new model only refreshes the base window a
+// later clear falls back to.
 func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	if l.Busy() {
 		return "", 0, errLoopBusy
@@ -918,6 +919,11 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	window = l.contextWindow
 	if l.contextOverride > 0 {
 		window = l.contextOverride
+		if l.windows != nil {
+			if w := l.windows(l.Model()); w > 0 {
+				l.baseContextWindow = w
+			}
+		}
 	} else {
 		if l.windows != nil {
 			if w := l.windows(l.Model()); w > 0 {
