@@ -573,9 +573,9 @@ func flagWasSet(fs *flag.FlagSet, name string) bool {
 
 // readConnectKey reads one line from the input, trimmed. An empty line is
 // an error unless the named provider needs no key by its effective auth
-// (a catalog entry, or a user or project configuration entry, with auth
-// "none"): such a provider is marked unauthenticated and the empty key is
-// accepted.
+// (a catalog entry with auth "none", or a user entry or a trusted project
+// entry with auth "none"): such a provider is marked unauthenticated and
+// the empty key is accepted.
 func readConnectKey(r io.Reader, providerName string) (string, error) {
 	line, err := bufio.NewReader(r).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) && line == "" {

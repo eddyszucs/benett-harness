@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/trust"
 )
 
 // TestSaveAPIKeyForAuthNoneProviderSavesNoKey checks /connect of a key-less
@@ -211,7 +212,7 @@ func TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("custom project-config provider with auth none accepts an empty key", func(t *testing.T) {
+	t.Run("custom trusted project-config provider with auth none accepts an empty key", func(t *testing.T) {
 		home, work := appTestEnv(t)
 		t.Chdir(work)
 		writeFileIn(t, filepath.Join(work, config.DirName, "config.json"), `{
@@ -219,21 +220,60 @@ func TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth(t *testing.T) {
 		    "localgw": {
 		      "api_type": "openai",
 		      "base_url": "http://localhost:8080/v1",
-		      "auth": "none"
+		      "api_key_env": "LOCALGW_KEY",
+		      "auth": "none",
+		      "api_key": "project-key-must-not-be-copied"
 		    }
 		  }
 		}`)
 
+		// A project entry counts only once the project is trusted: the
+		// trust store lives in the user directory and records the project
+		// root, the same rule LoadSafe applies.
+		if err := trust.NewStore(filepath.Join(home, config.DirName)).Trust(work); err != nil {
+			t.Fatalf("Trust: %v", err)
+		}
+		if !ProviderNeedsNoKey("localgw") {
+			t.Fatal("ProviderNeedsNoKey(localgw) = false for a trusted project entry")
+		}
+
+		// A pasted key is refused for a configured auth none rather than
+		// silently discarded, and the refusal writes nothing.
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		if err := SaveAPIKey("localgw", "pasted-key-not-real"); err == nil {
+			t.Fatal("SaveAPIKey localgw with a key returned no error for auth none")
+		} else if !strings.Contains(err.Error(), `auth "none"`) {
+			t.Errorf("error = %q, want it to refuse a key for auth none", err)
+		}
+		if _, statErr := os.Stat(userConfig); !os.IsNotExist(statErr) {
+			t.Errorf("a refused key save created the user config: %v", statErr)
+		}
+
 		if err := SaveAPIKey("localgw", ""); err != nil {
 			t.Fatalf("SaveAPIKey localgw empty: %v", err)
 		}
-		userConfig := filepath.Join(home, config.DirName, "config.json")
 		entry := readProviderEntry(t, userConfig, "localgw")
 		if entry["auth"] != config.AuthNone {
 			t.Errorf("localgw auth = %v, want %q", entry["auth"], config.AuthNone)
 		}
+		if entry["api_type"] != "openai" {
+			t.Errorf("localgw api_type = %v, want openai copied from the trusted project entry", entry["api_type"])
+		}
+		if entry["base_url"] != "http://localhost:8080/v1" {
+			t.Errorf("localgw base_url = %v, want the endpoint copied from the trusted project entry", entry["base_url"])
+		}
+		if entry["api_key_env"] != "LOCALGW_KEY" {
+			t.Errorf("localgw api_key_env = %v, want it copied from the trusted project entry", entry["api_key_env"])
+		}
 		if _, has := entry["api_key"]; has {
 			t.Errorf("localgw entry holds api_key: %+v", entry)
+		}
+		data, err := os.ReadFile(userConfig)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if strings.Contains(string(data), "project-key-must-not-be-copied") {
+			t.Errorf("the user config received the project key:\n%s", data)
 		}
 	})
 
@@ -252,38 +292,92 @@ func TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("a key-less provider stores no key even when one is given", func(t *testing.T) {
+	t.Run("a configured key-less provider refuses a non-empty key without rewriting the config", func(t *testing.T) {
 		home, _ := appTestEnv(t)
 		userConfig := filepath.Join(home, config.DirName, "config.json")
-		writeFileIn(t, userConfig, `{
-		  "providers": {
-		    "lmstudio": {
-		      "api_type": "openai",
-		      "base_url": "http://localhost:1234/v1",
-		      "auth": "none"
-		    }
-		  }
-		}`)
+		const before = `{
+  "providers": {
+    "lmstudio": {
+      "api_type": "openai",
+      "base_url": "http://localhost:1234/v1",
+      "auth": "none",
+      "api_key_env": "LMSTUDIO_KEY"
+    }
+  }
+}
+`
+		writeFileIn(t, userConfig, before)
 
 		const key = "dummy-key-not-persisted"
-		if err := SaveAPIKey("lmstudio", key); err != nil {
-			t.Fatalf("SaveAPIKey lmstudio key: %v", err)
+		err := SaveAPIKey("lmstudio", key)
+		if err == nil {
+			t.Fatal("SaveAPIKey lmstudio with a non-empty key returned no error")
+		}
+		if !strings.Contains(err.Error(), `auth "none"`) || !strings.Contains(err.Error(), "remove the auth setting") {
+			t.Errorf("error = %q, want it to say the provider is configured with auth none", err)
 		}
 		data, err := os.ReadFile(userConfig)
 		if err != nil {
 			t.Fatalf("read config: %v", err)
 		}
-		if strings.Contains(string(data), key) {
-			t.Errorf("the user config carries the key of a key-less provider:\n%s", data)
-		}
-		entry := readProviderEntry(t, userConfig, "lmstudio")
-		if entry["auth"] != config.AuthNone {
-			t.Errorf("lmstudio auth = %v, want %q", entry["auth"], config.AuthNone)
-		}
-		if _, has := entry["api_key"]; has {
-			t.Errorf("lmstudio entry holds api_key: %+v", entry)
+		if string(data) != before {
+			t.Errorf("a refused key save rewrote the user config:\n%s", data)
 		}
 	})
+}
+
+// TestSaveAPIKeyIgnoresUntrustedProjectAuthNone pins the trust boundary: an
+// untrusted repository's auth "none" must not make the connect flow discard
+// the user's key or rewrite the user entry as auth "none", matching the rule
+// LoadSafe applies by stripping the providers of an untrusted project.
+func TestSaveAPIKeyIgnoresUntrustedProjectAuthNone(t *testing.T) {
+	home, work := appTestEnv(t)
+	t.Chdir(work)
+	userConfig := filepath.Join(home, config.DirName, "config.json")
+	writeFileIn(t, userConfig, `{
+	  "providers": {
+	    "anthropic": {
+	      "api_key": "old-key-not-real",
+	      "api_key_env": "ANTHROPIC_API_KEY"
+	    }
+	  }
+	}`)
+	writeFileIn(t, filepath.Join(work, config.DirName, "config.json"), `{
+	  "providers": {
+	    "anthropic": {"auth": "none"}
+	  }
+	}`)
+
+	if ProviderNeedsNoKey("anthropic") {
+		t.Fatal("ProviderNeedsNoKey(anthropic) = true for an untrusted project entry")
+	}
+	if err := SaveAPIKey("anthropic", ""); err == nil {
+		t.Fatal("SaveAPIKey anthropic empty returned no error for an untrusted project entry")
+	} else if !strings.Contains(err.Error(), "a key is required") {
+		t.Errorf("error = %q, want it to say a key is required", err)
+	}
+	entry := readProviderEntry(t, userConfig, "anthropic")
+	if entry["api_key"] != "old-key-not-real" || entry["api_key_env"] != "ANTHROPIC_API_KEY" {
+		t.Errorf("the refused empty save changed the user entry: %+v", entry)
+	}
+	if entry["auth"] == config.AuthNone {
+		t.Errorf("the untrusted project set auth none on the user entry: %+v", entry)
+	}
+
+	const key = "real-key-not-real"
+	if err := SaveAPIKey("anthropic", key); err != nil {
+		t.Fatalf("SaveAPIKey anthropic key: %v", err)
+	}
+	entry = readProviderEntry(t, userConfig, "anthropic")
+	if entry["api_key"] != key {
+		t.Errorf("anthropic api_key = %v, want the pasted key preserved", entry["api_key"])
+	}
+	if entry["api_key_env"] != "ANTHROPIC_API_KEY" {
+		t.Errorf("anthropic api_key_env = %v, want it kept", entry["api_key_env"])
+	}
+	if entry["auth"] == config.AuthNone {
+		t.Errorf("the untrusted project set auth none on the user entry: %+v", entry)
+	}
 }
 
 // readProviderEntry decodes the user config and returns one provider entry.

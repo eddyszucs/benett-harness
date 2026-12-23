@@ -367,6 +367,74 @@ func TestUnparseableExtraContentIsDropped(t *testing.T) {
 	}
 }
 
+// TestToolExtraContentPreservesLargeIntegers checks that a number in the
+// provider extension object keeps its exact value through redaction.
+//
+// Decoding into any would turn 2^53+1 into a float64 and lose the low bit on
+// re-marshal; the decoder uses json.Number so the integer round-trips exactly
+// while a credential in a sibling string is still redacted.
+func TestToolExtraContentPreservesLargeIntegers(t *testing.T) {
+	secret := fakeUpperCredential("AKIA", 16)
+	large := "9007199254740993"
+	extra := `{"big":` + large + `,"nested":{"leak":"` + secret + `"},"list":[` + large + `,` + large + `]}`
+
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventToolCall, Tool: &ToolInfo{
+			ID:           "call-1",
+			Name:         "shell",
+			ExtraContent: json.RawMessage(extra),
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	stored := transcript.Events[1].Tool.ExtraContent
+	decoder := json.NewDecoder(strings.NewReader(string(stored)))
+	decoder.UseNumber()
+	var decoded map[string]any
+	if err := decoder.Decode(&decoded); err != nil {
+		t.Fatalf("the stored extra_content = %q, want valid JSON: %v", stored, err)
+	}
+
+	big, ok := decoded["big"].(json.Number)
+	if !ok {
+		t.Fatalf("the big value = %v (%T), want a json.Number", decoded["big"], decoded["big"])
+	}
+	if big.String() != large {
+		t.Errorf("the big value = %q, want %q preserved exactly", big.String(), large)
+	}
+
+	list, ok := decoded["list"].([]any)
+	if !ok || len(list) != 2 {
+		t.Fatalf("the list value = %v, want two items", decoded["list"])
+	}
+	for i, item := range list {
+		number, ok := item.(json.Number)
+		if !ok || number.String() != large {
+			t.Errorf("the list[%d] = %v (%T), want %q preserved exactly", i, item, item, large)
+		}
+	}
+
+	nested, ok := decoded["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("the nested value = %v, want an object", decoded["nested"])
+	}
+	leak, _ := nested["leak"].(string)
+	if strings.Contains(leak, secret) {
+		t.Errorf("the nested leak = %q, want the credential to be gone", leak)
+	}
+	if !strings.Contains(leak, Redacted) {
+		t.Errorf("the nested leak = %q, want it to contain %q", leak, Redacted)
+	}
+}
+
 // TestCleanReasoningAndExtraContentPassThrough checks that text with no
 // credential shape is left semantically intact.
 //
