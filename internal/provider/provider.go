@@ -106,6 +106,19 @@ type Content struct {
 	// is what the transcript placeholder names.
 	MediaType string
 	Data      []byte
+
+	// ReasoningContent is the reasoning text an OpenAI-compatible
+	// provider returned beside the answer ("reasoning_content"; Ollama:
+	// "reasoning"). It is not display text: providers such as DeepSeek
+	// require it replayed verbatim on the assistant turn or they reject
+	// the conversation when tools are present.
+	ReasoningContent string
+
+	// ExtraContent holds a tool call's provider extension object as it
+	// came (Gemini compat "extra_content", carrying thought_signature).
+	// The wire that produced it resends it on the matching tool call;
+	// other wires ignore it.
+	ExtraContent json.RawMessage
 }
 
 // Message is one turn of the conversation.

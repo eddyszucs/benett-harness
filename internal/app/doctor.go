@@ -243,7 +243,10 @@ func providerKeyCheck(name string, pc config.ProviderConfig) tui.DoctorCheck {
 	return check
 }
 
-// providerReachabilityCheck probes the base URL of a provider.
+// providerReachabilityCheck probes the base URL of a provider. An error from a
+// loopback endpoint is a warning, not a failure: the local runtime (for
+// example Ollama) is simply not running, nothing is misconfigured. An
+// unreachable remote endpoint fails.
 func providerReachabilityCheck(ctx context.Context, cfg config.Config, name string, pc config.ProviderConfig, probe ProbeFunc) tui.DoctorCheck {
 	check := tui.DoctorCheck{Name: "provider " + name + " reachability"}
 	baseURL := pc.BaseURL
@@ -258,6 +261,11 @@ func providerReachabilityCheck(ctx context.Context, cfg config.Config, name stri
 
 	status, latency, err := probe(ctx, baseURL)
 	if err != nil {
+		if isLoopbackURL(baseURL) {
+			check.Status = tui.DoctorWarn
+			check.Detail = fmt.Sprintf("unreachable: %s (local endpoint not running)", singleLine(err.Error()))
+			return check
+		}
 		check.Status = tui.DoctorFail
 		check.Detail = fmt.Sprintf("unreachable: %v (check network/proxy)", err)
 		return check

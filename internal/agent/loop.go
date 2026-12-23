@@ -167,6 +167,11 @@ type Options struct {
 	// compacted.
 	ContextWindow int
 
+	// ContextWindowOverride is a session-only context-window override in
+	// tokens. Positive wins over ContextWindow; zero (or negative) means
+	// no override.
+	ContextWindowOverride int
+
 	// CompactionThreshold is the fraction of the context window that
 	// triggers a compaction. Zero means DefaultCompactionThreshold.
 	CompactionThreshold float64
@@ -355,6 +360,7 @@ type Loop struct {
 	windows          func(model string) int
 	maxTurns         int
 	contextWindow    int
+	contextOverride  int
 	threshold        float64
 	keepTail         int
 	minGrowth        int
@@ -423,6 +429,13 @@ func New(opts Options) *Loop {
 		maxResultBytes = MaxToolResultBytes
 	}
 
+	contextWindow := opts.ContextWindow
+	contextOverride := 0
+	if opts.ContextWindowOverride > 0 {
+		contextWindow = opts.ContextWindowOverride
+		contextOverride = opts.ContextWindowOverride
+	}
+
 	l := &Loop{
 		provider:         opts.Provider,
 		tools:            opts.Tools,
@@ -453,10 +466,11 @@ func New(opts Options) *Loop {
 		effort:           normalizeEffort(opts.Effort),
 		windows:          opts.Windows,
 		maxTurns:         maxTurns,
-		contextWindow:    opts.ContextWindow,
+		contextWindow:    contextWindow,
+		contextOverride:  contextOverride,
 		threshold:        threshold,
 		keepTail:         keepTail,
-		minGrowth:        opts.ContextWindow / 10,
+		minGrowth:        contextWindow / 10,
 		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
 		scheduler:        opts.Scheduler,
@@ -491,6 +505,7 @@ func New(opts Options) *Loop {
 		effort:           func() string { return l.effort },
 		windows:          opts.Windows,
 		contextWindow:    func() int { return l.contextWindow },
+		contextOverride:  func() int { return l.contextOverride },
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
@@ -767,6 +782,45 @@ func (l *Loop) ContextWindow() int {
 	return l.contextWindow
 }
 
+// ContextOverride returns the session-only context-window override in
+// tokens, or 0 when there is none.
+func (l *Loop) ContextOverride() int {
+	return l.contextOverride
+}
+
+// SetContextWindow sets a session-only override of the context window in
+// tokens and returns the effective window. Zero clears the override and
+// re-resolves the window of the current model: the windows lookup wins when
+// it has a value, and otherwise the prior effective window is kept.
+//
+// Negative tokens are refused. The override is a live-session setting (the
+// composition root records it in the transcript so a resumed session
+// restores it), and an explicit override survives a model switch.
+func (l *Loop) SetContextWindow(tokens int) (effective int, err error) {
+	if l.Busy() {
+		return 0, errLoopBusy
+	}
+	if tokens < 0 {
+		return 0, fmt.Errorf("invalid context window %d: want a positive token count, or 0/auto to clear the override", tokens)
+	}
+
+	window := tokens
+	if tokens > 0 {
+		l.contextOverride = tokens
+	} else {
+		l.contextOverride = 0
+		window = l.contextWindow
+		if l.windows != nil {
+			if w := l.windows(l.Model()); w > 0 {
+				window = w
+			}
+		}
+	}
+	l.contextWindow = window
+	l.minGrowth = window / 10
+	return window, nil
+}
+
 // SetModel switches the session to another model mid-session and returns
 // the previous qualified model and the context window of the new one.
 //
@@ -777,7 +831,9 @@ func (l *Loop) ContextWindow() int {
 // same way a bare model resolves at launch.
 //
 // The conversation is not touched: only the model and the context budget
-// of the calls that follow change.
+// of the calls that follow change. An explicit context-window override
+// survives the switch: while it is set, the override is the effective window
+// and the windows lookup of the new model is not consulted.
 func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	if l.Busy() {
 		return "", 0, errLoopBusy
@@ -836,7 +892,9 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	}
 
 	window = l.contextWindow
-	if l.windows != nil {
+	if l.contextOverride > 0 {
+		window = l.contextOverride
+	} else if l.windows != nil {
 		if w := l.windows(l.Model()); w > 0 {
 			window = w
 		}
@@ -1572,6 +1630,12 @@ func (l *Loop) emitThinking(resp *provider.Response) {
 		return
 	}
 	for _, block := range resp.Content {
+		// A provider that carries its reasoning beside the opaque block
+		// (the OpenAI-compatible format) reports it as the data of the
+		// block, at the place the block has in the response.
+		if block.ReasoningContent != "" {
+			sink.ThinkingBlock(block.ReasoningContent)
+		}
 		if block.Type != provider.BlockOpaque {
 			continue
 		}

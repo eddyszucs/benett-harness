@@ -455,15 +455,30 @@ reason and usage.
 - Streaming: SSE with `content_block_delta`, `input_json_delta`,
   `message_delta`.
 - Used by Claude models **and** MiniMax M3 (MiniMax exposes an
-  Anthropic-compatible endpoint).
+  Anthropic-compatible endpoint), and by the catalogue's Z.ai (GLM) and
+  Moonshot (Kimi) endpoints.
+- Preserved thinking on the Anthropic-format GLM and Kimi endpoints:
+  thinking blocks are forwarded unmodified, as for Claude.
 
 ### OpenAI format
 
 - `POST {base_url}/chat/completions`, Bearer auth.
 - `messages` with `role`/`content`, `tools` as function definitions.
 - Streaming: SSE with `choices[].delta`.
-- Used by OpenRouter, Groq, vLLM, Ollama, LM Studio, and any gateway that
+- Used by OpenRouter, OpenAI, Groq, vLLM, Ollama, LM Studio, the catalogue's
+  Gemini-compatible, DeepSeek, xAI and Qwen endpoints, and any gateway that
   speaks OpenAI.
+
+Wire quirks of the compatible endpoints:
+
+- `reasoning_content` is captured from the response and replayed on the
+  assistant turn; DeepSeek, GLM and Kimi require it when tools are present.
+  Ollama names the same text `reasoning`.
+- Gemini's compatible endpoint omits the tool-call `index` in streaming chunks
+  (calls are paired by position) and requires the `extra_content`
+  (`thought_signature`) of a tool call to be replayed with it.
+- xAI deprecates chat-completions in favour of its Responses API; benett uses
+  chat completions and does not rely on `finish_reason`.
 
 ### Image blocks
 
@@ -492,14 +507,60 @@ A model string is `provider/model` (e.g. `minimax/MiniMax-M3`,
 provider. An unknown provider or model → explicit error, never a silent
 fallback.
 
+### Provider catalogue
+
+The embedded catalogue (`internal/provider/catalog.go`) names every provider
+benett knows, with its wire format, default API root and key environment
+variable:
+
+| Provider | API type | Base URL | Key env |
+|---|---|---|---|
+| `anthropic` | anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
+| `minimax` | anthropic | `https://api.minimax.io/anthropic` | `MINIMAX_API_KEY` |
+| `zai` | anthropic | `https://api.z.ai/api/anthropic` | `ZAI_API_KEY` |
+| `moonshot` | anthropic | `https://api.moonshot.ai/anthropic` | `MOONSHOT_API_KEY` |
+| `openai` | openai | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openrouter` | openai | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| `gemini` | openai | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
+| `deepseek` | openai | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+| `xai` | openai | `https://api.grok.com/v1` | `XAI_API_KEY` |
+| `qwen` | openai | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
+| `ollama` | openai | `http://localhost:11434/v1` | none (`auth: "none"`) |
+
+`zai` uses the Anthropic endpoint because Z.ai officially verifies it for
+Claude-Code-shaped agents; its OpenAI coding endpoint is the alternative.
+`gemini` is the OpenAI-compatible endpoint only — there is no native Gemini
+client, since the compatibility layer is officially beta and a native client
+would be a third wire format. `xai`'s base URL is the current canonical
+host; `https://api.x.ai/v1` is legacy-documented and remains a configuration
+override. `ollama` has no catalogue models: local tags are the user's.
+
+`config.Default()` ships `anthropic`, `minimax`, `openrouter` and the `ollama`
+preset. The first three are the long-standing backends; `ollama` ships there
+because a key-less local endpoint cannot be introduced by `/connect`. Every
+other catalogue provider — `openai` included — is catalogue-only: it enters
+the configuration when `/connect` (`SaveAPIKey`) writes it to the user
+config. `SaveAPIKey` for `ollama` writes `auth: "none"` and stores no key.
+
 ### Context windows
 
 Declared per model in config. A model with no declared window takes the
 embedded catalogue value (`internal/provider/catalog.go`), and a model in
-neither takes the provider's built-in table. The order is strict — declared
-config always wins over the catalogue, which wins over the provider table —
-because a wrong window feeds straight into compaction. The window drives
-compaction, never the other way round.
+neither takes the provider's built-in table. The order is strict — the
+session-only override set with `/context`, then the declared config, then the
+catalogue, then the provider table — because a wrong window feeds straight
+into compaction. The window drives compaction, never the other way round.
+
+`/context [auto|<tokens>]` sets a session-only override; a positive integer
+token count only (an invalid value is refused with the usage note), and
+`auto` (or `off`) clears it back to the config > catalogue > provider
+resolution. The picker presets are auto, 32k, 64k, 128k, 200k,
+256k, 512k and 1M, plus the current override when it is not a preset. An
+explicit override survives switching model (`SetModel` keeps it) until it is
+cleared; it is recorded in the transcript as `model_switch.context_window`,
+restored on resume, and inherited by subagents (a child gets its parent's
+effective override). It shows as `(override)` in the `/models` picker's
+current row, in `/usage` and in the status bar.
 
 The catalogue (`CatalogProviders`, `CatalogModels`, `CatalogWindow`) is
 embedded in the binary and curated by hand: it is not fetched from a network
@@ -537,18 +598,32 @@ provider is an error that says to run `/connect` first. `Loop.SetEffort`
 validates `off|low|medium|high` (normalized to `""|low|medium|high`), keeps the
 setting even when the current model family does not support it, and reports
 whether it does. `provider.Request.Effort` is one additive field; subagents
-copy the parent's model, provider and effort at spawn.
+copy the parent's model, provider and effort at spawn. Support is
+provider-aware (`SupportsEffortFor(provider, model)`): an Ollama tag like
+`qwen3:8b` is not the Qwen API and does not support effort.
+
+The default effort is persisted: the `--effort` flag, then `BENNETT_EFFORT`,
+then the last effort recorded by a resumed transcript, then the `"effort"`
+config key. An unknown value fails the config load or the flag loudly, and
+`off` clears the effort set by a lower layer.
 
 Effort is applied only where the wire format supports it:
 
 | Model family | Wire mapping | Notes |
 |---|---|---|
 | `claude-*` (Anthropic format) | `thinking: {type: "enabled", budget_tokens}` | Budget `low` 2048, `medium` 8192, `high` 32768; `max_tokens` is raised to `budget + 4096` when it would not exceed the budget |
-| `o*`, `gpt-5*` (OpenAI-compatible) | `reasoning_effort: "low" \| "medium" \| "high"` | Field absent when effort is off or the model is another family |
-| everything else (e.g. MiniMax M3, `gpt-4o`) | nothing sent | The loop keeps the setting; `/effort` reports "not supported by <model>" |
+| `glm-*` (Anthropic format) | `thinking: {type: "enabled"}` (no budget) + `output_config.effort` | Effort mapped `low`→`low`, `medium`→`high`, `high`→`max` |
+| `kimi-*` (Anthropic format) | `output_config.effort`, no thinking block | Same mapping as `glm-*` on the Anthropic wire |
+| `o*`, `gpt-5*` (OpenAI format) | `reasoning_effort: "low" \| "medium" \| "high"` | Sent verbatim |
+| `gemini-*` (OpenAI format) | `reasoning_effort: "low" \| "medium" \| "high"` | The server maps it to `thinking_level`/budget; the server also accepts `minimal` and `xhigh`, which benett does not send |
+| `deepseek-*` | `reasoning_effort` sent verbatim | Server accepts `none\|low\|high\|max` and aliases `medium`→`high` |
+| `grok-*` | `reasoning_effort: "low" \| "medium" \| "high"` | Sent verbatim |
+| `qwen*` | `reasoning_effort` | The server aliases values such as `medium` |
+| `glm-*`, `kimi-*` (OpenAI format, custom gateways) | `reasoning_effort` mapped `low`→`low`, `medium`→`high`, `high`→`max` | GLM-5.3/5.4 and Kimi reject `medium`, hence the mapping |
+| MiniMax, `gpt-4o`, Ollama (any local model) | nothing sent | The setting is kept; `/effort` reports "not supported by <model>" |
 
 MiniMax M3 thinking is server-side behaviour and has no request knob in
-benett, so a non-Claude Anthropic-format model is never sent a thinking block.
+benett, so MiniMax receives neither a thinking block nor an effort field.
 
 ---
 

@@ -1250,6 +1250,7 @@ Credentials come from the environment (`ANTHROPIC_API_KEY`, `MINIMAX_API_KEY`,
 ```json
 {
   "model": "minimax/MiniMax-M3.1-Flash",
+  "effort": "low",
   "providers": {
     "minimax": { "api_key": "your-key-here" }
   }
@@ -1262,11 +1263,33 @@ file lives inside the repository, so it would be committed.
 ### Provider catalogue, sign-in and mid-session model switching
 
 benett ships a small embedded provider catalogue: `anthropic`, `minimax`,
-`openai` and `openrouter`, with curated context windows for the models this
-repository documents. The catalogue works offline and is deliberately small;
-a context window declared in the configuration always wins over the catalogue,
-which wins over the provider's built-in table, because a wrong window feeds
-straight into compaction.
+`openai`, `openrouter`, `gemini`, `deepseek`, `xai`, `zai`, `qwen`, `moonshot`
+and `ollama`, with curated context windows for the models this repository
+documents. The Anthropic format covers `anthropic`, `minimax`, `zai` and
+`moonshot`; the rest are OpenAI-compatible chat completions. The catalogue
+works offline and is deliberately small; a context window declared in the
+configuration always wins over the catalogue, which wins over the provider's
+built-in table, because a wrong window feeds straight into compaction.
+
+`anthropic`, `minimax` and `openrouter` are the long-standing backends of the
+built-in defaults; `ollama` ships with them because a key-less local endpoint
+cannot be introduced by `/connect`. Every other catalogue provider — `openai`
+included — is catalogue-only: it enters your configuration when `/connect`
+saves its key. `ollama` needs no key: `/connect` writes `"auth": "none"` and
+stores no key. A local Ollama entry declares its own model tags:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "api_type": "openai",
+      "base_url": "http://localhost:11434/v1",
+      "auth": "none",
+      "models": { "qwen3:8b": { "context_window": 32768 } }
+    }
+  }
+}
+```
 
 **Sign-in is an API key or an environment variable.** Browser OAuth
 subscription flows are not implemented: paste a key or token from the
@@ -1296,12 +1319,28 @@ and the context window change — and the switch is recorded as a
 listed but cannot be switched to until it is connected and benett restarts.
 `/effort` (picker) or `/effort off|low|medium|high` sets reasoning effort; it
 applies only where the wire format supports it: Anthropic `thinking` for
-`claude-*` models (budget 2048 / 8192 / 32768 tokens) and OpenAI
-`reasoning_effort` for `o*` and `gpt-5*` names. On any other model the setting
-is kept and nothing is sent, and the note says "not supported by <model>". The
-status line shows `effort:<level>` when an effort is set. On resume the last
-recorded switch sits below `--model` and `BENNETT_MODEL` and above the config
-model, and the recorded effort is restored.
+`claude-*` models (budget 2048 / 8192 / 32768 tokens), and Anthropic
+`output_config.effort` with `thinking` for `glm-*` and without it for
+`kimi-*`; OpenAI-compatible `reasoning_effort` for `o*`, `gpt-5*`, `gemini-*`,
+`deepseek-*`, `grok-*`, `qwen*` and custom-gateway `glm-*`/`kimi-*` names. On
+any other model (MiniMax, `gpt-4o`, any Ollama model) the setting is kept and
+nothing is sent, and the note says "not supported by <model>". A persisted
+default comes from `--effort`, `BENNETT_EFFORT` or the `"effort"` config key
+(flag > environment > resumed transcript's last effort > config); an unknown
+value fails loudly, and `off` clears it. The status line shows `effort:<level>`
+when an effort is set. On resume the last recorded switch sits below `--model`
+and `BENNETT_MODEL` and above the config model, and the recorded effort is
+restored unless `--effort` or `BENNETT_EFFORT` overrides it.
+
+**Session context window.** `/context` (picker) or `/context <tokens>` sets a
+session-only context-window override: a positive integer number of tokens, or
+`auto` (or `off`) to clear it. The picker presets are
+auto, 32k, 64k, 128k, 200k, 256k, 512k and 1M, plus the current override when
+it is not a preset; an invalid value is refused with the usage note. The
+override wins over the config `context_window`, the catalogue and the provider
+table; it survives a model switch, is recorded in the transcript and restored
+on resume, is inherited by subagents, and shows as `(override)` in the
+`/models` picker's current row, in `/usage` and in the status bar.
 
 A project is not trusted by default. Its providers, endpoints, credentials,
 additional write roots, session retention, hooks, MCP servers, plugins,
@@ -1446,8 +1485,10 @@ reference values only (they go stale; verify them before relying on a budget):
 ```
 
 A positive input price declares the pair. The catalogue carries published list
-prices for the Claude entries only; MiniMax models are left unpriced until the
-configuration declares them. A deploy overlays price fields like the context
+prices for the Claude, Gemini, DeepSeek, xAI, Z.ai and Moonshot entries;
+MiniMax and Qwen models are left unpriced (MiniMax publishes no reliable list
+price, and Model Studio prices Qwen in CNY, not USD) until the configuration
+declares them. A deploy overlays price fields like the context
 window: a model setting that omits the price keeps the one of the lower layer,
 and a positive price of the higher layer wins.
 

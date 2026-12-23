@@ -109,6 +109,18 @@ func (s *Session) ModelList() []tui.ModelInfo {
 	for i := range entries {
 		entries[i].Current = entries[i].Qualified == current
 	}
+	// The current entry shows the effective window, which carries a
+	// session-only override over the configured value.
+	if s.Loop != nil && current != "" {
+		for i := range entries {
+			if entries[i].Current {
+				if window := s.Loop.ContextWindow(); window > 0 {
+					entries[i].Window = window
+				}
+				break
+			}
+		}
+	}
 	return entries
 }
 
@@ -123,8 +135,12 @@ func (s *Session) SetModel(model string) (prev string, window int, err error) {
 		return prev, window, err
 	}
 	if err := s.Loop.AppendEvent(session.Event{
-		Type:        session.EventModelSwitch,
-		ModelSwitch: &session.ModelSwitchInfo{Model: s.Loop.Model(), Effort: s.Loop.Effort()},
+		Type: session.EventModelSwitch,
+		ModelSwitch: &session.ModelSwitchInfo{
+			Model:         s.Loop.Model(),
+			Effort:        s.Loop.Effort(),
+			ContextWindow: s.Loop.ContextOverride(),
+		},
 	}); err != nil {
 		return prev, window, fmt.Errorf("record the model switch: %w", err)
 	}
@@ -145,12 +161,49 @@ func (s *Session) SetEffort(level string) (supported bool, err error) {
 		return false, err
 	}
 	if err := s.Loop.AppendEvent(session.Event{
-		Type:        session.EventModelSwitch,
-		ModelSwitch: &session.ModelSwitchInfo{Model: s.Loop.Model(), Effort: s.Loop.Effort()},
+		Type: session.EventModelSwitch,
+		ModelSwitch: &session.ModelSwitchInfo{
+			Model:         s.Loop.Model(),
+			Effort:        s.Loop.Effort(),
+			ContextWindow: s.Loop.ContextOverride(),
+		},
 	}); err != nil {
 		return supported, fmt.Errorf("record the effort change: %w", err)
 	}
 	return supported, nil
+}
+
+// SetContextWindow sets a session-only context-window override in tokens
+// and records the change in the transcript. Zero clears the override.
+func (s *Session) SetContextWindow(tokens int) (effective int, override int, err error) {
+	if s.Loop == nil {
+		return 0, 0, fmt.Errorf("no agent loop configured")
+	}
+	effective, err = s.Loop.SetContextWindow(tokens)
+	if err != nil {
+		return 0, s.Loop.ContextOverride(), err
+	}
+	if err := s.Loop.AppendEvent(session.Event{
+		Type: session.EventModelSwitch,
+		ModelSwitch: &session.ModelSwitchInfo{
+			Model:         s.Loop.Model(),
+			Effort:        s.Loop.Effort(),
+			ContextWindow: s.Loop.ContextOverride(),
+		},
+	}); err != nil {
+		return effective, s.Loop.ContextOverride(), fmt.Errorf("record the context-window change: %w", err)
+	}
+	s.ContextWindow = effective
+	return effective, s.Loop.ContextOverride(), nil
+}
+
+// ContextOverride returns the session-only context-window override in
+// tokens, or 0 when there is none.
+func (s *Session) ContextOverride() int {
+	if s.Loop == nil {
+		return 0
+	}
+	return s.Loop.ContextOverride()
 }
 
 // Effort returns the reasoning effort level of the running session, empty

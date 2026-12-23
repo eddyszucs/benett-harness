@@ -362,6 +362,16 @@ type Options struct {
 	// when off. It may be nil.
 	Effort func() string
 
+	// SetContextWindow sets the session-only context window override in
+	// tokens: zero clears it to auto. It returns the effective window and
+	// the override that is now in force. It may be nil, and then /context
+	// says it is not available.
+	SetContextWindow func(tokens int) (effective int, override int, err error)
+
+	// ContextOverride returns the context window override of the session:
+	// zero means auto. It may be nil.
+	ContextOverride func() int
+
 	// Connect saves the API key of a provider to the user configuration,
 	// outside the project. It may be nil.
 	Connect func(provider, key string) error
@@ -558,6 +568,12 @@ type OpenedSession struct {
 
 	// Effort returns the reasoning effort level of the session.
 	Effort func() string
+
+	// SetContextWindow sets the session-only context window override.
+	SetContextWindow func(tokens int) (effective int, override int, err error)
+
+	// ContextOverride returns the context window override of the session.
+	ContextOverride func() int
 
 	// Connect saves the API key of a provider to the user configuration.
 	Connect func(provider, key string) error
@@ -937,6 +953,10 @@ type model struct {
 
 	// effortPicker is the modal of the effort picker opened with /effort.
 	effortPicker *effortState
+
+	// contextPicker is the modal of the context window picker opened with
+	// /context.
+	contextPicker *contextState
 
 	// connect is the modal of the provider picker opened with /connect.
 	connect *connectState
@@ -1619,6 +1639,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleEffortKey(msg)
 	}
 
+	// The context window picker owns the keyboard while it is open.
+	if m.contextPicker != nil {
+		return m.handleContextKey(msg)
+	}
+
 	// The connect modal owns the keyboard while it is open.
 	if m.connect != nil {
 		return m.handleConnectKey(msg)
@@ -1979,6 +2004,12 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 			return m.openEffort()
 		}
 		return m.setEffortDirect(strings.TrimSpace(arg))
+	}
+	if arg, ok := parseContextCommand(text); ok {
+		if strings.TrimSpace(arg) == "" {
+			return m.openContext()
+		}
+		return m.setContextDirect(strings.TrimSpace(arg))
 	}
 	// /theme picks a palette; /keybindings shows and reloads the keys;
 	// /thinking toggles the display of reasoning blocks. All three are
@@ -2384,6 +2415,8 @@ func (m *model) View() string {
 		lines = overlayInset(lines, m.modelsBox(boxWidth), inset)
 	case m.effortPicker != nil:
 		lines = overlayInset(lines, m.effortBox(boxWidth), inset)
+	case m.contextPicker != nil:
+		lines = overlayInset(lines, m.contextBox(boxWidth), inset)
 	case m.connect != nil:
 		lines = overlayInset(lines, m.connectBox(boxWidth), inset)
 	case m.themes != nil:
@@ -2450,15 +2483,15 @@ func (m *model) modalOpen() bool {
 		m.permissions != nil || m.mcp != nil || m.usageModal != nil ||
 		m.doctor != nil || m.hooks != nil || m.agents != nil ||
 		m.loops != nil || m.models != nil || m.effortPicker != nil ||
-		m.connect != nil || m.themes != nil || m.keybindings != nil ||
-		m.help
+		m.contextPicker != nil || m.connect != nil || m.themes != nil ||
+		m.keybindings != nil || m.help
 }
 
 // builtinCommandNames lists the built-in slash commands the prompt
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "help", "thinking", "vim", "editor"}
+	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "context", "theme", "keybindings", "help", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2694,6 +2727,9 @@ func (m *model) statusLine(width int) string {
 		ctx := "?% ctx"
 		if !m.contextUnmeasured {
 			ctx = fmt.Sprintf("%d%% ctx", m.contextTokens*100/m.contextWindow)
+		}
+		if m.contextOverride > 0 {
+			ctx += " (override)"
 		}
 		add(ctx, m.theme.dim, dropCtx)
 	}
@@ -3049,6 +3085,7 @@ func (m *model) helpBox(width int) []string {
 	addCommand("/models", "list provider models with context windows and switch mid-session")
 	addCommand("/model [name]", "switch the model mid-session; the conversation continues")
 	addCommand("/effort [off|low|medium|high]", "set reasoning effort where the model supports it")
+	addCommand("/context [auto|<tokens>]", "set a session-only context window override, or auto to clear it")
 	addCommand("/theme [name]", "pick a palette with live preview and save it; [t] cycles auto, dark and light")
 	addCommand("/keybindings", "show the effective keys and reload keybindings.json; [r] reloads")
 	addCommand("/help", "show the keys, the commands and the plugins of this session")

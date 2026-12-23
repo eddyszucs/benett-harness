@@ -155,24 +155,25 @@ type tab struct {
 	statusFailed   map[string]bool
 
 	// The session-scoped values of the tab.
-	model         string
-	workDir       string
-	branch        string
-	contextWindow int
-	projectTrust  string
-	profile       string
-	preview       func(call permission.ToolCall) (string, error)
-	skills        []skills.Skill
-	commands      []commands.Command
-	subagents     []subagent.Agent
-	mcpSessions   func() []mcp.Session
-	mcpServersFn  func() []MCPAuthState
-	mcpAuthFn     func(ctx context.Context, name string) error
-	mcpLogoutFn   func(name string) error
-	plugins       []plugins.Plugin
-	todosFn       func() []todo.Item
-	filesFn       func() []string
-	modeFn        func() string
+	model           string
+	workDir         string
+	branch          string
+	contextWindow   int
+	contextOverride int
+	projectTrust    string
+	profile         string
+	preview         func(call permission.ToolCall) (string, error)
+	skills          []skills.Skill
+	commands        []commands.Command
+	subagents       []subagent.Agent
+	mcpSessions     func() []mcp.Session
+	mcpServersFn    func() []MCPAuthState
+	mcpAuthFn       func(ctx context.Context, name string) error
+	mcpLogoutFn     func(name string) error
+	plugins         []plugins.Plugin
+	todosFn         func() []todo.Item
+	filesFn         func() []string
+	modeFn          func() string
 	// prevMode is the mode the plan toggle returns to on this tab,
 	// captured when the tab switches to plan. It belongs to the tab so
 	// toggling plan in one tab never changes the restore mode of another.
@@ -190,69 +191,74 @@ func newTabFromOptions(th theme, opts Options) *tab {
 	if sessionID == "" {
 		sessionID = opts.CurrentSessionID
 	}
+	contextOverride := 0
+	if opts.ContextOverride != nil {
+		contextOverride = opts.ContextOverride()
+	}
 	t := &tab{
-		sessionID:      sessionID,
-		title:          opts.Title,
-		loop:           opts.Loop,
-		conv:           newConversation(th),
-		input:          newInputArea(defaultWidth, th),
-		sink:           newEventSink(),
-		approver:       &approver{},
-		planApprover:   opts.PlanApprover,
-		undoFn:         opts.Undo,
-		redoFn:         opts.Redo,
-		rewindToFn:     opts.RewindTo,
-		diffFn:         opts.Diff,
-		compactFn:      opts.CompactNow,
-		approveLastFn:  opts.ApproveLast,
-		memoryFn:       opts.Memory,
-		toggleMemoryFn: opts.ToggleMemory,
-		wipeMemoryFn:   opts.WipeMemory,
-		permissionsFn:  opts.PermissionsInfo,
-		sessionUsageFn: opts.SessionUsage,
-		sessionCostFn:  opts.SessionCost,
-		doctorFn:       opts.Doctor,
-		hooksInfoFn:    opts.HooksInfo,
-		approveHookFn:  opts.ApproveHook,
-		hookNotifyFn:   opts.HookNotify,
-		agentsFn:       opts.Agents,
-		steerAgentFn:   opts.SteerAgent,
-		closeAgentFn:   opts.CloseAgent,
-		spawnAgentFn:   opts.SpawnAgent,
-		loopsFn:        opts.Loops,
-		createLoopFn:   opts.CreateLoop,
-		deleteLoopFn:   opts.DeleteLoop,
-		modelListFn:    opts.ModelList,
-		setModelFn:     opts.SetModel,
-		setModeFn:      opts.SetMode,
-		setEffortFn:    opts.SetEffort,
-		effortFn:       opts.Effort,
-		connectFn:      opts.Connect,
-		providersFn:    opts.Providers,
-		usage:          opts.Usage,
-		model:          opts.Model,
-		workDir:        opts.WorkDir,
-		branch:         opts.Branch,
-		contextWindow:  opts.ContextWindow,
-		projectTrust:   opts.ProjectTrust,
-		profile:        opts.Profile,
-		preview:        opts.Preview,
-		skills:         opts.Skills,
-		commands:       opts.Commands,
-		subagents:      opts.Subagents,
-		mcpSessions:    opts.MCPSessions,
-		mcpServersFn:   opts.MCPServers,
-		mcpAuthFn:      opts.MCPAuthenticate,
-		mcpLogoutFn:    opts.MCPLogout,
-		plugins:        opts.Plugins,
-		todosFn:        opts.Todos,
-		filesFn:        opts.Files,
-		modeFn:         opts.Mode,
-		runtimeNotices: opts.RuntimeNotices,
-		closeFn:        opts.Close,
-		showThinking:   opts.ShowThinking,
-		statusCmd:      opts.StatusLineCommand,
-		statusInterval: normalizeStatusInterval(opts.StatusLineInterval),
+		sessionID:       sessionID,
+		title:           opts.Title,
+		loop:            opts.Loop,
+		conv:            newConversation(th),
+		input:           newInputArea(defaultWidth, th),
+		sink:            newEventSink(),
+		approver:        &approver{},
+		planApprover:    opts.PlanApprover,
+		undoFn:          opts.Undo,
+		redoFn:          opts.Redo,
+		rewindToFn:      opts.RewindTo,
+		diffFn:          opts.Diff,
+		compactFn:       opts.CompactNow,
+		approveLastFn:   opts.ApproveLast,
+		memoryFn:        opts.Memory,
+		toggleMemoryFn:  opts.ToggleMemory,
+		wipeMemoryFn:    opts.WipeMemory,
+		permissionsFn:   opts.PermissionsInfo,
+		sessionUsageFn:  opts.SessionUsage,
+		sessionCostFn:   opts.SessionCost,
+		doctorFn:        opts.Doctor,
+		hooksInfoFn:     opts.HooksInfo,
+		approveHookFn:   opts.ApproveHook,
+		hookNotifyFn:    opts.HookNotify,
+		agentsFn:        opts.Agents,
+		steerAgentFn:    opts.SteerAgent,
+		closeAgentFn:    opts.CloseAgent,
+		spawnAgentFn:    opts.SpawnAgent,
+		loopsFn:         opts.Loops,
+		createLoopFn:    opts.CreateLoop,
+		deleteLoopFn:    opts.DeleteLoop,
+		modelListFn:     opts.ModelList,
+		setModelFn:      opts.SetModel,
+		setModeFn:       opts.SetMode,
+		setEffortFn:     opts.SetEffort,
+		effortFn:        opts.Effort,
+		connectFn:       opts.Connect,
+		providersFn:     opts.Providers,
+		usage:           opts.Usage,
+		model:           opts.Model,
+		workDir:         opts.WorkDir,
+		branch:          opts.Branch,
+		contextWindow:   opts.ContextWindow,
+		contextOverride: contextOverride,
+		projectTrust:    opts.ProjectTrust,
+		profile:         opts.Profile,
+		preview:         opts.Preview,
+		skills:          opts.Skills,
+		commands:        opts.Commands,
+		subagents:       opts.Subagents,
+		mcpSessions:     opts.MCPSessions,
+		mcpServersFn:    opts.MCPServers,
+		mcpAuthFn:       opts.MCPAuthenticate,
+		mcpLogoutFn:     opts.MCPLogout,
+		plugins:         opts.Plugins,
+		todosFn:         opts.Todos,
+		filesFn:         opts.Files,
+		modeFn:          opts.Mode,
+		runtimeNotices:  opts.RuntimeNotices,
+		closeFn:         opts.Close,
+		showThinking:    opts.ShowThinking,
+		statusCmd:       opts.StatusLineCommand,
+		statusInterval:  normalizeStatusInterval(opts.StatusLineInterval),
 	}
 	t.input.setVim(opts.VimMode)
 	t.conv.showThinking = opts.ShowThinking
@@ -274,69 +280,74 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 	if title == "" {
 		title = fallbackTitle
 	}
+	contextOverride := 0
+	if opened.ContextOverride != nil {
+		contextOverride = opened.ContextOverride()
+	}
 	t := &tab{
-		sessionID:      opened.SessionID,
-		title:          title,
-		loop:           opened.Loop,
-		conv:           newConversation(m.theme),
-		input:          newInputArea(m.width, m.theme),
-		sink:           newEventSink(),
-		approver:       &approver{},
-		planApprover:   opened.PlanApprover,
-		undoFn:         opened.Undo,
-		redoFn:         opened.Redo,
-		rewindToFn:     opened.RewindTo,
-		diffFn:         opened.Diff,
-		compactFn:      opened.CompactNow,
-		approveLastFn:  opened.ApproveLast,
-		memoryFn:       opened.Memory,
-		toggleMemoryFn: opened.ToggleMemory,
-		wipeMemoryFn:   opened.WipeMemory,
-		permissionsFn:  opened.PermissionsInfo,
-		sessionUsageFn: opened.SessionUsage,
-		sessionCostFn:  opened.SessionCost,
-		doctorFn:       opened.Doctor,
-		hooksInfoFn:    opened.HooksInfo,
-		approveHookFn:  opened.ApproveHook,
-		hookNotifyFn:   opened.HookNotify,
-		agentsFn:       opened.Agents,
-		steerAgentFn:   opened.SteerAgent,
-		closeAgentFn:   opened.CloseAgent,
-		spawnAgentFn:   opened.SpawnAgent,
-		loopsFn:        opened.Loops,
-		createLoopFn:   opened.CreateLoop,
-		deleteLoopFn:   opened.DeleteLoop,
-		modelListFn:    opened.ModelList,
-		setModelFn:     opened.SetModel,
-		setModeFn:      opened.SetMode,
-		setEffortFn:    opened.SetEffort,
-		effortFn:       opened.Effort,
-		connectFn:      opened.Connect,
-		providersFn:    opened.Providers,
-		usage:          opened.Usage,
-		model:          opened.Model,
-		workDir:        opened.WorkDir,
-		branch:         opened.Branch,
-		contextWindow:  opened.ContextWindow,
-		projectTrust:   opened.ProjectTrust,
-		profile:        opened.Profile,
-		preview:        opened.Preview,
-		skills:         opened.Skills,
-		commands:       opened.Commands,
-		subagents:      opened.Subagents,
-		mcpSessions:    opened.MCPSessions,
-		mcpServersFn:   opened.MCPServers,
-		mcpAuthFn:      opened.MCPAuthenticate,
-		mcpLogoutFn:    opened.MCPLogout,
-		plugins:        opened.Plugins,
-		todosFn:        opened.Todos,
-		filesFn:        opened.Files,
-		modeFn:         opened.Mode,
-		runtimeNotices: opened.RuntimeNotices,
-		closeFn:        opened.Close,
-		showThinking:   m.opts.ShowThinking,
-		statusCmd:      m.opts.StatusLineCommand,
-		statusInterval: normalizeStatusInterval(m.opts.StatusLineInterval),
+		sessionID:       opened.SessionID,
+		title:           title,
+		loop:            opened.Loop,
+		conv:            newConversation(m.theme),
+		input:           newInputArea(m.width, m.theme),
+		sink:            newEventSink(),
+		approver:        &approver{},
+		planApprover:    opened.PlanApprover,
+		undoFn:          opened.Undo,
+		redoFn:          opened.Redo,
+		rewindToFn:      opened.RewindTo,
+		diffFn:          opened.Diff,
+		compactFn:       opened.CompactNow,
+		approveLastFn:   opened.ApproveLast,
+		memoryFn:        opened.Memory,
+		toggleMemoryFn:  opened.ToggleMemory,
+		wipeMemoryFn:    opened.WipeMemory,
+		permissionsFn:   opened.PermissionsInfo,
+		sessionUsageFn:  opened.SessionUsage,
+		sessionCostFn:   opened.SessionCost,
+		doctorFn:        opened.Doctor,
+		hooksInfoFn:     opened.HooksInfo,
+		approveHookFn:   opened.ApproveHook,
+		hookNotifyFn:    opened.HookNotify,
+		agentsFn:        opened.Agents,
+		steerAgentFn:    opened.SteerAgent,
+		closeAgentFn:    opened.CloseAgent,
+		spawnAgentFn:    opened.SpawnAgent,
+		loopsFn:         opened.Loops,
+		createLoopFn:    opened.CreateLoop,
+		deleteLoopFn:    opened.DeleteLoop,
+		modelListFn:     opened.ModelList,
+		setModelFn:      opened.SetModel,
+		setModeFn:       opened.SetMode,
+		setEffortFn:     opened.SetEffort,
+		effortFn:        opened.Effort,
+		connectFn:       opened.Connect,
+		providersFn:     opened.Providers,
+		usage:           opened.Usage,
+		model:           opened.Model,
+		workDir:         opened.WorkDir,
+		branch:          opened.Branch,
+		contextWindow:   opened.ContextWindow,
+		contextOverride: contextOverride,
+		projectTrust:    opened.ProjectTrust,
+		profile:         opened.Profile,
+		preview:         opened.Preview,
+		skills:          opened.Skills,
+		commands:        opened.Commands,
+		subagents:       opened.Subagents,
+		mcpSessions:     opened.MCPSessions,
+		mcpServersFn:    opened.MCPServers,
+		mcpAuthFn:       opened.MCPAuthenticate,
+		mcpLogoutFn:     opened.MCPLogout,
+		plugins:         opened.Plugins,
+		todosFn:         opened.Todos,
+		filesFn:         opened.Files,
+		modeFn:          opened.Mode,
+		runtimeNotices:  opened.RuntimeNotices,
+		closeFn:         opened.Close,
+		showThinking:    m.opts.ShowThinking,
+		statusCmd:       m.opts.StatusLineCommand,
+		statusInterval:  normalizeStatusInterval(m.opts.StatusLineInterval),
 	}
 	t.input.setVim(m.opts.VimMode)
 	t.input.ta.Blur()

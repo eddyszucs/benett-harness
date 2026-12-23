@@ -114,15 +114,16 @@ type SubagentRunner struct {
 	skills     *skills.Registry
 	hooks      *hooks.Executor
 
-	// provider, model, providerName, contextWindow and effort are getters
-	// of the parent loop: a child inherits the state of its parent at the
-	// moment it is spawned, including a mid-session model or effort
-	// switch.
-	provider      func() provider.Provider
-	model         func() string
-	providerName  func() string
-	contextWindow func() int
-	effort        func() string
+	// provider, model, providerName, contextWindow, contextOverride and
+	// effort are getters of the parent loop: a child inherits the state of
+	// its parent at the moment it is spawned, including a mid-session
+	// model, effort or context-window override switch.
+	provider        func() provider.Provider
+	model           func() string
+	providerName    func() string
+	contextWindow   func() int
+	contextOverride func() int
+	effort          func() string
 
 	// approver asks the user when the permission layer says "prompt". It
 	// is a getter because the interactive session installs the approver
@@ -314,9 +315,17 @@ func (r *SubagentRunner) spawn(ctx context.Context, name, brief, modelOverride s
 // is wired to a single backend, and a model of another backend cannot be
 // reached from here. An override is the model a custom command asked for
 // its agent, and it replaces the model of the definition.
+//
+// A session-only context-window override of the parent wins over the window
+// of the model the child asks for, the same way it survives a mid-session
+// model switch.
 func (r *SubagentRunner) modelFor(def subagent.Agent, override string) (model string, window int, err error) {
 	if override == "" && def.Model == "" {
-		return r.model(), r.contextWindow(), nil
+		window = r.contextWindow()
+		if o := r.contextWindowOverride(); o > 0 {
+			window = o
+		}
+		return r.model(), window, nil
 	}
 
 	requested := def.Model
@@ -336,12 +345,27 @@ func (r *SubagentRunner) modelFor(def subagent.Agent, override string) (model st
 	}
 
 	window = r.contextWindow()
-	if r.windows != nil {
+	if o := r.contextWindowOverride(); o > 0 {
+		window = o
+	} else if r.windows != nil {
 		if w := r.windows(name); w > 0 {
 			window = w
 		}
 	}
 	return name, window, nil
+}
+
+// contextWindowOverride returns the session-only context-window override of
+// the parent in tokens, or 0 when there is none. A runner constructed
+// without the getter has no override.
+func (r *SubagentRunner) contextWindowOverride() int {
+	if r.contextOverride == nil {
+		return 0
+	}
+	if o := r.contextOverride(); o > 0 {
+		return o
+	}
+	return 0
 }
 
 // qualifiedModel returns the qualified "provider/model" id of a model of
@@ -474,25 +498,26 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 	}
 
 	child := New(Options{
-		Provider:            r.provider(),
-		Tools:               r.childToolsFrom(def, source),
-		HiddenTools:         []string{taskToolName},
-		Permission:          childPermission,
-		AgentRules:          agentRules,
-		Approver:            approver,
-		Sink:                sink,
-		SystemBlocks:        r.childBlocks(def),
-		MemoryBlock:         memoryBlock,
-		Model:               model,
-		Effort:              r.effort(),
-		MaxTurns:            r.maxTurns,
-		ContextWindow:       window,
-		CompactionThreshold: r.threshold,
-		KeepTail:            r.keepTail,
-		MaxToolResultBytes:  r.maxResultBytes,
-		CompactionPrompt:    r.compactionPrompt,
-		ProviderName:        r.providerName(),
-		Windows:             r.windows,
+		Provider:              r.provider(),
+		Tools:                 r.childToolsFrom(def, source),
+		HiddenTools:           []string{taskToolName},
+		Permission:            childPermission,
+		AgentRules:            agentRules,
+		Approver:              approver,
+		Sink:                  sink,
+		SystemBlocks:          r.childBlocks(def),
+		MemoryBlock:           memoryBlock,
+		Model:                 model,
+		Effort:                r.effort(),
+		MaxTurns:              r.maxTurns,
+		ContextWindow:         window,
+		ContextWindowOverride: r.contextWindowOverride(),
+		CompactionThreshold:   r.threshold,
+		KeepTail:              r.keepTail,
+		MaxToolResultBytes:    r.maxResultBytes,
+		CompactionPrompt:      r.compactionPrompt,
+		ProviderName:          r.providerName(),
+		Windows:               r.windows,
 		// The hooks of the session surround the calls of the child as
 		// well: a guard rail that a subagent walks around is not a
 		// guard rail.

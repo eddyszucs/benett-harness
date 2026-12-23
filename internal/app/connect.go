@@ -20,6 +20,11 @@ import (
 // preserved, the provider object is created with the catalog defaults
 // when it is missing (existing fields are kept), and the file is replaced
 // atomically with mode 0600.
+//
+// A catalog provider that needs no key (Ollama, auth "none") gets no
+// api_key stored: the call writes the marker instead and removes a key a
+// previous save may have left. The key argument is still required by the
+// caller contract; it is simply not persisted for such a provider.
 func SaveAPIKey(providerName, key string) error {
 	providerName = strings.TrimSpace(providerName)
 	key = strings.TrimSpace(key)
@@ -62,7 +67,18 @@ func SaveAPIKey(providerName, key string) error {
 		if cat, ok := provider.CatalogProviderByName(providerName); ok {
 			setDefaultString(entry, "api_type", cat.APIType)
 			setDefaultString(entry, "base_url", cat.BaseURL)
-			setDefaultString(entry, "api_key_env", cat.KeyEnv)
+			if cat.KeyEnv != "" {
+				setDefaultString(entry, "api_key_env", cat.KeyEnv)
+			}
+			if cat.Auth == config.AuthNone {
+				// The provider needs no key: mark it unauthenticated and
+				// never persist the key, removing one an earlier save or a
+				// hand edit may have left behind.
+				entry["auth"] = config.AuthNone
+				delete(entry, "api_key")
+				providersMap[providerName] = entry
+				return nil
+			}
 		}
 		entry["api_key"] = key
 		providersMap[providerName] = entry

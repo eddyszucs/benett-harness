@@ -186,6 +186,12 @@ type ModelSwitchInfo struct {
 	// Effort is the reasoning effort level in use: "low", "medium",
 	// "high", or empty when it is off.
 	Effort string `json:"effort,omitempty"`
+
+	// ContextWindow is the session-only context-window override in
+	// tokens; 0 means no override (auto: config > catalog > provider
+	// resolution). Additive: transcripts written before this field
+	// existed read as 0 = no override.
+	ContextWindow int `json:"context_window,omitempty"`
 }
 
 // PermReviewInfo is the payload of a permission_review event.

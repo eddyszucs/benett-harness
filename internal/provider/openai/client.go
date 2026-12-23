@@ -48,8 +48,9 @@ const (
 
 // Client calls an OpenAI-compatible chat completions endpoint.
 type Client struct {
-	apiKey  string
-	baseURL string
+	apiKey       string
+	baseURL      string
+	providerName string
 
 	// completeClient has an overall timeout; streamClient does not.
 	completeClient *http.Client
@@ -61,18 +62,37 @@ type Client struct {
 	retryDelay time.Duration
 }
 
+// Option configures a Client at construction.
+type Option func(*Client)
+
+// WithProviderName records the routing name of the provider the client
+// serves. Provider-specific quirks of the wire key off it (Ollama, for
+// example, takes no reasoning_effort for a model that would accept it
+// elsewhere).
+func WithProviderName(name string) Option {
+	return func(c *Client) {
+		c.providerName = name
+	}
+}
+
 // New returns a client for the OpenAI-compatible format.
 //
 // baseURL is the API root, e.g. "https://openrouter.ai/api/v1" or
 // "http://localhost:11434/v1" for a local runtime.
-func New(apiKey, baseURL string) *Client {
-	return &Client{
+func New(apiKey, baseURL string, opts ...Option) *Client {
+	c := &Client{
 		apiKey:         apiKey,
 		baseURL:        baseURL,
 		completeClient: &http.Client{Timeout: completeTimeout},
 		streamClient:   &http.Client{},
 		retryDelay:     defaultRetryDelay,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
 }
 
 // Name returns the provider's routing name.
@@ -224,8 +244,12 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
-	if req.Effort != "" && provider.IsReasoningModel(req.Model) {
-		wire.ReasoningEffort = req.Effort
+	if req.Effort != "" {
+		// Claude on this wire has its effort set through the Anthropic
+		// thinking budget, never reasoning_effort.
+		if provider.SupportsEffortFor(c.providerName, req.Model) && !provider.IsClaudeModel(req.Model) {
+			wire.ReasoningEffort = effortValue(req.Model, req.Effort)
+		}
 	}
 	if stream && includeUsage {
 		wire.StreamOptions = &wireStreamOptions{IncludeUsage: true}
@@ -236,6 +260,25 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		return nil, fmt.Errorf("openai: encode request: %w", err)
 	}
 	return payload, nil
+}
+
+// effortValue maps the effort vocabulary of the harness to the value a model
+// family accepts on the OpenAI wire.
+//
+// GLM and Kimi accept low, high and max but reject medium, so medium maps
+// to high there; every other family takes the value verbatim.
+func effortValue(model, effort string) string {
+	if provider.IsGLMModel(model) || provider.IsKimiModel(model) {
+		switch effort {
+		case "low":
+			return "low"
+		case "medium":
+			return "high"
+		case "high":
+			return "max"
+		}
+	}
+	return effort
 }
 
 // post performs the request and hands the response body to fn.
@@ -370,7 +413,11 @@ func buildMessages(req provider.Request) ([]wireMessage, error) {
 		case provider.RoleAssistant:
 			wire := wireMessage{Role: "assistant"}
 			var text strings.Builder
+			var reasoning strings.Builder
 			for _, c := range msg.Content {
+				if c.ReasoningContent != "" {
+					reasoning.WriteString(c.ReasoningContent)
+				}
 				switch c.Type {
 				case provider.BlockText:
 					text.WriteString(c.Text)
@@ -386,8 +433,12 @@ func buildMessages(req provider.Request) ([]wireMessage, error) {
 							Name:      c.Name,
 							Arguments: args,
 						},
+						ExtraContent: c.ExtraContent,
 					})
 				}
+			}
+			if reasoning.Len() > 0 {
+				wire.ReasoningContent = reasoning.String()
 			}
 			if text.Len() > 0 {
 				wire.Content = stringPtr(text.String())
@@ -497,6 +548,12 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 
 	choice := w.Choices[0]
 	out.StopReason = choice.FinishReason
+	if reasoning := choice.Message.reasoningText(); reasoning != "" {
+		out.Content = append(out.Content, provider.Content{
+			Type:             provider.BlockOpaque,
+			ReasoningContent: reasoning,
+		})
+	}
 	if choice.Message.Content != "" {
 		out.Content = append(out.Content, provider.Content{
 			Type: provider.BlockText,
@@ -509,10 +566,11 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 			return nil, err
 		}
 		out.Content = append(out.Content, provider.Content{
-			Type:  provider.BlockToolUse,
-			ID:    call.ID,
-			Name:  call.Function.Name,
-			Input: input,
+			Type:         provider.BlockToolUse,
+			ID:           call.ID,
+			Name:         call.Function.Name,
+			Input:        input,
+			ExtraContent: call.ExtraContent,
 		})
 	}
 	return out, nil
@@ -540,12 +598,13 @@ func parseArgs(name, arguments string) (map[string]any, error) {
 
 // streamToolCall accumulates one tool call as its fragments stream in.
 type streamToolCall struct {
-	id        string
-	name      string
-	args      strings.Builder
-	parsed    map[string]any
-	started   bool
-	finalized bool
+	id           string
+	name         string
+	args         strings.Builder
+	parsed       map[string]any
+	extraContent json.RawMessage
+	started      bool
+	finalized    bool
 }
 
 // finalize parses the accumulated arguments and reports the completed
@@ -572,6 +631,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 
 	resp := &provider.Response{}
 	var text strings.Builder
+	var reasoning strings.Builder
 	calls := map[int]*streamToolCall{}
 	var order []int
 	stopReason := ""
@@ -623,13 +683,26 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 
 		for _, choice := range chunk.Choices {
-			for _, frag := range choice.Delta.ToolCalls {
-				call := callAt(frag.Index)
+			if r := choice.Delta.reasoningText(); r != "" {
+				reasoning.WriteString(r)
+			}
+			for position, frag := range choice.Delta.ToolCalls {
+				// Some compatible providers (Gemini compat) omit the
+				// index and send every call complete in one chunk: the
+				// position of the fragment identifies the call then.
+				index := position
+				if frag.Index != nil {
+					index = *frag.Index
+				}
+				call := callAt(index)
 				if call.id == "" {
 					call.id = frag.ID
 				}
 				if call.name == "" {
 					call.name = frag.Function.Name
+				}
+				if len(call.extraContent) == 0 && len(frag.ExtraContent) > 0 {
+					call.extraContent = frag.ExtraContent
 				}
 				if !call.started {
 					call.started = true
@@ -671,6 +744,12 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 	}
 
+	if reasoning.Len() > 0 {
+		resp.Content = append(resp.Content, provider.Content{
+			Type:             provider.BlockOpaque,
+			ReasoningContent: reasoning.String(),
+		})
+	}
 	if text.Len() > 0 {
 		resp.Content = append(resp.Content, provider.Content{
 			Type: provider.BlockText,
@@ -680,10 +759,11 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	for _, index := range order {
 		call := calls[index]
 		resp.Content = append(resp.Content, provider.Content{
-			Type:  provider.BlockToolUse,
-			ID:    call.id,
-			Name:  call.name,
-			Input: call.parsed,
+			Type:         provider.BlockToolUse,
+			ID:           call.id,
+			Name:         call.name,
+			Input:        call.parsed,
+			ExtraContent: call.extraContent,
 		})
 	}
 

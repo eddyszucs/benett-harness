@@ -11,6 +11,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -120,6 +121,24 @@ func (s *effortState) setStatus(text string, isErr bool) {
 // to the empty level.
 var effortChoices = []string{"off", "low", "medium", "high"}
 
+// contextState is what the modal of the context window picker shows.
+type contextState struct {
+	choices   []int
+	selected  int
+	status    string
+	statusErr bool
+}
+
+// setStatus records the result of an action.
+func (s *contextState) setStatus(text string, isErr bool) {
+	s.status = text
+	s.statusErr = isErr
+}
+
+// contextWindowChoices are the context window presets of the picker, in
+// order. Zero is auto: the window resolved for the configured model.
+var contextWindowChoices = []int{0, 32_000, 64_000, 128_000, 200_000, 256_000, 512_000, 1_000_000}
+
 // connectState is what the modal of the provider picker shows.
 type connectState struct {
 	providers []ProviderInfo
@@ -188,6 +207,12 @@ func parseModelCommand(text string) (string, bool) {
 // returns its argument.
 func parseEffortCommand(text string) (string, bool) {
 	return parseNamedCommand(text, "effort")
+}
+
+// parseContextCommand reports whether a prompt is the /context command and
+// returns its argument.
+func parseContextCommand(text string) (string, bool) {
+	return parseNamedCommand(text, "context")
 }
 
 // parseConnectCommand reports whether a prompt is the /connect command.
@@ -369,6 +394,11 @@ func (m *model) noteModelSwitched(entry ModelInfo, window int) {
 	} else if entry.Window > 0 {
 		m.contextWindow = entry.Window
 	}
+	// The effective window of the new model already accounts for the
+	// session override, so the override marker follows it.
+	if m.opts.ContextOverride != nil {
+		m.contextOverride = m.opts.ContextOverride()
+	}
 	m.conv.addNote(fmt.Sprintf("model switched to %s (context %s)",
 		entry.Qualified, formatModelWindow(m.contextWindow)))
 	if effort := m.effort(); effort != "" && !provider.SupportsEffort(entry.Model) {
@@ -517,6 +547,157 @@ func (m *model) effort() string {
 		return ""
 	}
 	return m.effortFn()
+}
+
+// openContext opens the context window picker.
+func (m *model) openContext() (tea.Model, tea.Cmd) {
+	if m.running || m.loopBusy() {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	if m.opts.SetContextWindow == nil {
+		m.conv.addNote("context window is not available in this session")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+
+	state := &contextState{}
+	// A current override outside the presets stays selectable, right after
+	// auto, so the picker can show it as the current choice.
+	for _, choice := range contextWindowChoices {
+		state.choices = append(state.choices, choice)
+		if choice == 0 && m.contextOverride > 0 && !isContextPreset(m.contextOverride) {
+			state.choices = append(state.choices, m.contextOverride)
+		}
+	}
+	for i, choice := range state.choices {
+		if choice == m.contextOverride {
+			state.selected = i
+			break
+		}
+	}
+	m.contextPicker = state
+	m.input.blur()
+	return m, nil
+}
+
+// isContextPreset reports whether a context window is one of the picker
+// presets.
+func isContextPreset(tokens int) bool {
+	for _, choice := range contextWindowChoices {
+		if choice == tokens {
+			return true
+		}
+	}
+	return false
+}
+
+// contextChoiceLabel renders one choice of the context window picker.
+func contextChoiceLabel(choice, override, effective int) string {
+	if choice == 0 {
+		if override == 0 {
+			return fmt.Sprintf("auto (resolved %s)", formatModelWindow(effective))
+		}
+		return "auto"
+	}
+	label := formatModelWindow(choice)
+	if !isContextPreset(choice) {
+		label += " (override)"
+	}
+	return label
+}
+
+// handleContextKey handles the keys of the context window picker.
+func (m *model) handleContextKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	state := m.contextPicker
+	if state == nil {
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "esc":
+		m.contextPicker = nil
+		return m, m.input.focus()
+	case "ctrl+c":
+		m.stop()
+		return m, tea.Quit
+	case "up":
+		if state.selected > 0 {
+			state.selected--
+		}
+		return m, nil
+	case "down":
+		if state.selected < len(state.choices)-1 {
+			state.selected++
+		}
+		return m, nil
+	case "enter":
+		if state.selected < 0 || state.selected >= len(state.choices) {
+			return m, nil
+		}
+		choice := state.choices[state.selected]
+		if err := m.applyContext(choice); err != nil {
+			state.setStatus(fmt.Sprintf("context failed: %v", err), true)
+			return m, nil
+		}
+		m.contextPicker = nil
+		return m, m.input.focus()
+	default:
+		return m, nil
+	}
+}
+
+// setContextDirect handles /context <tokens> and /context auto.
+func (m *model) setContextDirect(arg string) (tea.Model, tea.Cmd) {
+	if m.running || m.loopBusy() {
+		m.conv.addNote("finish the current request first")
+		m.scroll = 0
+		return m, nil
+	}
+	m.input.pushHistory(m.input.value())
+	m.input.reset()
+	normalized := strings.ToLower(strings.TrimSpace(arg))
+	tokens := 0
+	switch normalized {
+	case "auto", "off":
+	default:
+		value, err := strconv.Atoi(normalized)
+		if err != nil || value <= 0 {
+			m.conv.addNote("usage: /context [auto|<tokens>]")
+			m.scroll = 0
+			return m, nil
+		}
+		tokens = value
+	}
+	if err := m.applyContext(tokens); err != nil {
+		m.conv.addNote(fmt.Sprintf("context failed: %v", err))
+		m.scroll = 0
+	}
+	return m, nil
+}
+
+// applyContext sets the session context window override through the session
+// and notes the result.
+func (m *model) applyContext(tokens int) error {
+	if m.opts.SetContextWindow == nil {
+		return fmt.Errorf("context window is not available in this session")
+	}
+	effective, override, err := m.opts.SetContextWindow(tokens)
+	if err != nil {
+		return err
+	}
+	m.contextWindow = effective
+	m.contextOverride = override
+	if tokens == 0 || override == 0 {
+		m.conv.addNote(fmt.Sprintf("context window auto (%s)", formatModelWindow(effective)))
+	} else {
+		m.conv.addNote(fmt.Sprintf("context window set to %s (override)", formatModelWindow(effective)))
+	}
+	m.scroll = 0
+	return nil
 }
 
 // openConnect opens the provider picker.
@@ -745,6 +926,13 @@ func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
 	label := entry.Qualified
 	if entry.Current {
 		label += " (current)"
+		if m.contextOverride > 0 {
+			label += " (override)"
+		}
+	}
+	window := entry.Window
+	if entry.Current && m.contextOverride > 0 {
+		window = m.contextWindow
 	}
 	source := entry.Source
 	if source == "" {
@@ -755,7 +943,7 @@ func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
 		suffix = "  not configured — run /connect"
 	}
 	row := truncateEnd(fmt.Sprintf("%s%s  [%s %s]%s",
-		marker, label, source, formatModelWindow(entry.Window), suffix), width)
+		marker, label, source, formatModelWindow(window), suffix), width)
 	if index == m.models.selected {
 		return m.theme.accent.Render(row)
 	}
@@ -792,6 +980,52 @@ func (m *model) effortBox(width int) []string {
 		}
 		label := choice
 		if choice == current {
+			label += " (current)"
+		}
+		row := truncateEnd(marker+label, contentWidth)
+		if i == state.selected {
+			content = append(content, m.theme.accent.Render(row))
+		} else {
+			content = append(content, row)
+		}
+	}
+
+	content = append(content, "")
+	if state.status != "" {
+		style := m.theme.success
+		if state.statusErr {
+			style = m.theme.errText
+		}
+		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+	}
+	content = append(content, m.footerStyle(truncateEnd(
+		"[enter] set  [up/down] choose  [esc] close", contentWidth)))
+	return boxLines(m.theme.box, content, width)
+}
+
+// contextBox renders the modal of the context window picker.
+func (m *model) contextBox(width int) []string {
+	state := m.contextPicker
+	if state == nil {
+		return nil
+	}
+	contentWidth := width - 6
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+
+	content := []string{m.theme.boxTitle.Render("Context window")}
+	content = append(content, m.theme.dim.Render(truncateEnd(
+		"applies to this session only; not saved to config", contentWidth)))
+	content = append(content, "")
+
+	for i, choice := range state.choices {
+		marker := "  "
+		if i == state.selected {
+			marker = "> "
+		}
+		label := contextChoiceLabel(choice, m.contextOverride, m.contextWindow)
+		if choice == m.contextOverride {
 			label += " (current)"
 		}
 		row := truncateEnd(marker+label, contentWidth)

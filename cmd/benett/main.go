@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/app"
+	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
@@ -93,6 +94,7 @@ func main() {
 	worktreeMode := &optionalString{}
 	fs.Var(worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
+	effort := fs.String("effort", "", "reasoning effort: off, low, medium or high")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
 	format := fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)")
@@ -460,6 +462,12 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	if *effort != "" {
+		if _, err := config.NormalizeEffort(*effort); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: --effort: %v\n", appName, err)
+			os.Exit(2)
+		}
+	}
 	if *format == "json" && task == "" {
 		fmt.Fprintf(os.Stderr, "%s: --format %s requires --print\n", appName, *format)
 		os.Exit(2)
@@ -468,6 +476,7 @@ func main() {
 	opts := app.Options{
 		Version:        version,
 		Model:          *model,
+		Effort:         *effort,
 		Profile:        *profile,
 		WorkDir:        *workDir,
 		Print:          task,
