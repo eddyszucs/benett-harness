@@ -1421,7 +1421,7 @@ need no sign-in.
 ### Cost, usage stats and doctor
 
 The status bar shows the estimated cost of the session next to the token
-spend once every model that spent tokens has a known price: `tokens 45k/1k ·
+spend once every model that spent tokens has a known price: `12.4k tok ·
 $0.0042`. A model without a known price is never shown as free: the cost
 segment is left off, and the usage view says `unpriced`.
 
@@ -1840,7 +1840,9 @@ falls back to the same side or field of `default`:
   "name": "mine",
   "light": { "accent": "#1e66f5", "muted": "#6c6f85" },
   "dark":  { "accent": "#89b4fa", "success": "#a6e3a1", "failure": "#f38ba8",
-             "muted": "#7f849c", "tool": "#cba6f7", "cursor": "#313244" }
+             "muted": "#7f849c", "tool": "#cba6f7", "background": "#1e1e2e",
+             "text": "#cdd6f4", "quote": "#f9e2af", "code": "#89b4fa",
+             "border": "#45475a" }
 }
 ```
 
@@ -1868,11 +1870,13 @@ remap your quit or approval keys.
 }
 ```
 
-- The action names are the ones `/keybindings` and the help list: `send`,
-  `history-previous`, `history-next`, `toggle-output`, `toggle-thinking`,
-  `open-editor`, `clear`, `cancel`, `help`, `scroll-up`, `scroll-down`,
-  `quit`, `quit-empty`, `next-tab`, `previous-tab`, `select-tab`,
-  `close-tab`.
+- The action names are the ones `/keybindings` and the help overlay (`?` or
+  `/help`) list: `send`, `history-previous`, `history-next`, `toggle-output`,
+  `toggle-thinking`, `plan`, `open-editor`, `clear`, `cancel`, `help`,
+  `scroll-up`, `scroll-down`, `quit`, `quit-empty`, `next-tab`,
+  `previous-tab`, `select-tab`, `close-tab`. `plan` toggles the plan mode and
+  is bound to `ctrl+p` by default; inside the sessions modal `ctrl+p` still
+  pins a session.
 - Naming an action replaces its default keys with the list; an empty list
   unbinds it. An unknown action is ignored and reported once.
 - A key claimed by two actions belongs to the first in table order, and the
