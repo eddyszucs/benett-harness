@@ -20,6 +20,13 @@ type Config struct {
 	// means the built-in default.
 	Model string `json:"model"`
 
+	// Effort is the default reasoning effort level: "low", "medium" or
+	// "high". Empty (or "off" in a file, normalized away at load) means
+	// off. It is the persisted default below --effort/BENNETT_EFFORT and
+	// above nothing else; a resumed transcript's last effort sits above
+	// it (see app wiring).
+	Effort string `json:"effort,omitempty"`
+
 	// Profile names the configuration profile to layer over the user
 	// configuration. The loader sets it to the name that was actually
 	// selected; a profile file's own profile field is never honored for
@@ -503,8 +510,13 @@ const DefaultWebSearchProvider = "brave"
 // names a model.
 const DefaultModel = "minimax/MiniMax-M3.1-Flash"
 
-// Default returns the built-in configuration: the three providers benett
-// ships with, and the default model.
+// Default returns the built-in configuration: the long-standing backends of
+// benett (anthropic, minimax and openrouter), the local Ollama preset that
+// needs no key, and the default model.
+//
+// Every other catalog provider — openai included — is catalog-only and
+// enters the configuration through /connect: it is known to the catalog and
+// selectable once a key is saved, but it is not shipped in Default().
 func Default() Config {
 	return Config{
 		Model: DefaultModel,
@@ -528,6 +540,16 @@ func Default() Config {
 				APIType:   APITypeOpenAI,
 				BaseURL:   "https://openrouter.ai/api/v1",
 				APIKeyEnv: "OPENROUTER_API_KEY",
+				Models:    map[string]ModelConfig{},
+			},
+			// Ollama is the one catalog provider Default() ships with:
+			// its endpoint is local and needs no key, so /connect cannot
+			// be the thing that introduces it.
+			"ollama": {
+				APIType:   APITypeOpenAI,
+				BaseURL:   "http://localhost:11434/v1",
+				Auth:      AuthNone,
+				APIKeyEnv: "",
 				Models:    map[string]ModelConfig{},
 			},
 		},
@@ -580,6 +602,12 @@ func (c Config) merge(other Config, from fileScope) Config {
 
 	if other.Model != "" {
 		out.Model = other.Model
+	}
+	if other.Effort != "" {
+		// The raw value is kept here, including "off": a higher layer may
+		// clear the effort of a lower one. Normalization happens at the
+		// end of the load.
+		out.Effort = other.Effort
 	}
 	if other.Profile != "" {
 		out.Profile = other.Profile
@@ -872,25 +900,6 @@ func modelName(model string) string {
 		}
 	}
 	return model
-}
-
-// WebSearchMode returns which web search a session of the provider uses.
-//
-// The configuration decides: "provider" is the search the provider runs on
-// its own servers, "harness" is the search of this harness. An empty value
-// lets the session decide, and the session takes the search of the provider
-// when the provider has one — the Anthropic API and MiniMax do — and the
-// search of the harness otherwise.
-func WebSearchMode(pc ProviderConfig) string {
-	switch pc.WebSearch {
-	case WebSearchProvider, WebSearchHarness:
-		return pc.WebSearch
-	}
-
-	if pc.APIType == APITypeAnthropic {
-		return WebSearchProvider
-	}
-	return WebSearchHarness
 }
 
 // ResolveProvider returns the provider configuration and the bare model name

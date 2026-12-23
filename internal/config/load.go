@@ -18,6 +18,8 @@ import (
 const (
 	// EnvModel overrides the model.
 	EnvModel = "BENNETT_MODEL"
+	// EnvEffort overrides the reasoning effort level.
+	EnvEffort = "BENNETT_EFFORT"
 	// EnvPermissionMode overrides the permission mode.
 	EnvPermissionMode = "BENNETT_PERMISSION_MODE"
 	// EnvMaxTurns overrides the agent turn cap.
@@ -132,6 +134,15 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 
 	applyEnv(&cfg)
 
+	// The effort is normalized here so "off" clears a lower layer's
+	// level and an unknown value fails the load loudly instead of
+	// silently running without the reasoning effort that was asked for.
+	normalizedEffort, err := NormalizeEffort(cfg.Effort)
+	if err != nil {
+		return Config{}, fmt.Errorf("effort: %w", err)
+	}
+	cfg.Effort = normalizedEffort
+
 	// The ordered permission rules are parsed here so a malformed rule
 	// fails the load loudly instead of quietly leaving the session with
 	// a rule that does not do what it says. Only the final merged list is
@@ -153,6 +164,20 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 		return Config{}, fmt.Errorf("sandbox: %w", err)
 	}
 	return cfg, nil
+}
+
+// NormalizeEffort canonicalizes an effort level from a flag, the
+// environment or a configuration file: trimmed, lower-cased, "off" becomes
+// empty. An unknown value is an error.
+func NormalizeEffort(s string) (string, error) {
+	switch normalized := strings.ToLower(strings.TrimSpace(s)); normalized {
+	case "", "off":
+		return "", nil
+	case "low", "medium", "high":
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("unknown effort %q (want off, low, medium or high)", s)
+	}
 }
 
 // normalizeSandbox validates the sandbox level and rewrites the "readonly"
@@ -297,6 +322,11 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 
 	if project.Model != "" {
 		warnings = append(warnings, "the project model is ignored until the project is trusted")
+	}
+	if project.Effort != "" {
+		// Effort is a per-run cost and model choice: an untrusted
+		// project may not pick it.
+		warnings = append(warnings, "the project effort is ignored until the project is trusted")
 	}
 	if project.Profile != "" {
 		warnings = append(warnings, "the project profile is ignored until the project is trusted")
@@ -466,6 +496,9 @@ func trimByteOrderMark(data []byte) []byte {
 func applyEnv(cfg *Config) {
 	if v := os.Getenv(EnvModel); v != "" {
 		cfg.Model = v
+	}
+	if v := os.Getenv(EnvEffort); v != "" {
+		cfg.Effort = v
 	}
 	if v := os.Getenv(EnvPermissionMode); v != "" {
 		cfg.Permissions.Mode = v

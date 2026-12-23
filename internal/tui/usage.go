@@ -50,6 +50,7 @@ type usageState struct {
 	// context fill at the moment the modal opened.
 	contextTokens     int
 	contextWindow     int
+	contextOverride   int
 	contextUnmeasured bool
 
 	// scroll is the first body line that is shown.
@@ -88,6 +89,7 @@ func (m *model) openUsage() (tea.Model, tea.Cmd) {
 		models:            snapshot,
 		contextTokens:     t.contextTokens,
 		contextWindow:     t.contextWindow,
+		contextOverride:   t.contextOverride,
 		contextUnmeasured: t.contextUnmeasured,
 	}
 	m.input.blur()
@@ -185,6 +187,9 @@ func (m *model) usageBox(width int) []string {
 				formatContextWindow(state.contextWindow),
 				percent)
 		}
+	}
+	if state.contextOverride > 0 {
+		contextLine += " (override)"
 	}
 	body = append(body, m.theme.dim.Render(truncateEnd(contextLine, contentWidth)))
 

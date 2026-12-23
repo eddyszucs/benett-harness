@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/trust"
 )
 
 // TestIsConnectCommand pins the dispatch rule: the subcommand is only the
@@ -111,6 +113,164 @@ func TestTheConnectCommandSavesTheKeyWithoutEchoingIt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, ".benett", "config.json.tmp")); !os.IsNotExist(err) {
 		t.Errorf("a temporary file was left behind")
 	}
+}
+
+func TestTheConnectCommandAcceptsAnEmptyKeyForKeyLessProviders(t *testing.T) {
+	t.Run("catalog key-less provider", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+
+		code, stdout, stderr := runMainInput(t, "\n", "connect", "ollama")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		entry := readConnectProviderEntry(t, home, "ollama")
+		if entry["auth"] != "none" {
+			t.Errorf("ollama auth = %v, want none", entry["auth"])
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("ollama entry holds api_key: %+v", entry)
+		}
+	})
+
+	t.Run("custom provider with auth none in the user config", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+
+		configDir := filepath.Join(home, ".benett")
+		if err := os.MkdirAll(configDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(`{
+		  "providers": {
+		    "lmstudio": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:1234/v1",
+		      "auth": "none"
+		    }
+		  }
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		code, stdout, stderr := runMainInput(t, "", "connect", "lmstudio")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		entry := readConnectProviderEntry(t, home, "lmstudio")
+		if entry["auth"] != "none" {
+			t.Errorf("lmstudio auth = %v, want none", entry["auth"])
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("lmstudio entry holds api_key: %+v", entry)
+		}
+	})
+}
+
+// TestTheConnectCommandHonorsProjectTrustForAuthNone checks the CLI path of
+// the trust boundary: an untrusted project's auth "none" must not make an
+// empty connect succeed, while a trusted project's key-less custom provider
+// saves a complete user entry copied from the project endpoint.
+func TestTheConnectCommandHonorsProjectTrustForAuthNone(t *testing.T) {
+	t.Run("an untrusted project auth none is ignored", func(t *testing.T) {
+		home := t.TempDir()
+		work := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+		t.Chdir(work)
+
+		projectConfigDir := filepath.Join(work, ".benett")
+		if err := os.MkdirAll(projectConfigDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectConfigDir, "config.json"), []byte(`{
+		  "providers": {"anthropic": {"auth": "none"}}
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		code, stdout, stderr := runMainInput(t, "\n", "connect", "anthropic")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "no key given on stdin") {
+			t.Errorf("stderr = %q, want the empty key refused", stderr)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".benett", "config.json")); !os.IsNotExist(err) {
+			t.Error("the refused connect wrote the user config")
+		}
+	})
+
+	t.Run("a trusted project auth none saves a complete entry", func(t *testing.T) {
+		home := t.TempDir()
+		work := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+		t.Chdir(work)
+
+		projectConfigDir := filepath.Join(work, ".benett")
+		if err := os.MkdirAll(projectConfigDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectConfigDir, "config.json"), []byte(`{
+		  "providers": {
+		    "localgw": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:8080/v1",
+		      "auth": "none"
+		    }
+		  }
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := trust.NewStore(filepath.Join(home, ".benett")).Trust(work); err != nil {
+			t.Fatalf("Trust: %v", err)
+		}
+
+		code, stdout, stderr := runMainInput(t, "\n", "connect", "localgw")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		entry := readConnectProviderEntry(t, home, "localgw")
+		if entry["auth"] != "none" {
+			t.Errorf("localgw auth = %v, want none", entry["auth"])
+		}
+		if entry["api_type"] != "openai" || entry["base_url"] != "http://localhost:8080/v1" {
+			t.Errorf("localgw entry = %+v, want the project endpoint copied", entry)
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("localgw entry holds api_key: %+v", entry)
+		}
+	})
+}
+
+// readConnectProviderEntry decodes the user config under home and returns
+// one provider entry.
+func readConnectProviderEntry(t *testing.T, home, providerName string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".benett", "config.json"))
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode config: %v\n%s", err, data)
+	}
+	providersMap, ok := doc["providers"].(map[string]any)
+	if !ok {
+		t.Fatalf("config has no providers object: %s", data)
+	}
+	entry, ok := providersMap[providerName].(map[string]any)
+	if !ok {
+		t.Fatalf("config has no %s provider: %s", providerName, data)
+	}
+	return entry
 }
 
 func TestTheConnectCommandRefusesBadInput(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/app"
+	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
@@ -93,6 +94,7 @@ func main() {
 	worktreeMode := &optionalString{}
 	fs.Var(worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
 	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
+	effort := fs.String("effort", "", "reasoning effort: off, low, medium or high")
 	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
 	fs.StringVar(profile, "p", "", "alias for --profile")
 	format := fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)")
@@ -399,7 +401,7 @@ func main() {
 			os.Exit(2)
 		}
 		providerName := positional[1]
-		key, err := readConnectKey(os.Stdin)
+		key, err := readConnectKey(os.Stdin, providerName)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			os.Exit(1)
@@ -460,6 +462,12 @@ func main() {
 			os.Exit(2)
 		}
 	}
+	if *effort != "" {
+		if _, err := config.NormalizeEffort(*effort); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: --effort: %v\n", appName, err)
+			os.Exit(2)
+		}
+	}
 	if *format == "json" && task == "" {
 		fmt.Fprintf(os.Stderr, "%s: --format %s requires --print\n", appName, *format)
 		os.Exit(2)
@@ -468,6 +476,7 @@ func main() {
 	opts := app.Options{
 		Version:        version,
 		Model:          *model,
+		Effort:         *effort,
 		Profile:        *profile,
 		WorkDir:        *workDir,
 		Print:          task,
@@ -563,14 +572,20 @@ func flagWasSet(fs *flag.FlagSet, name string) bool {
 }
 
 // readConnectKey reads one line from the input, trimmed. An empty line is
-// an error: a key is never silently stored empty.
-func readConnectKey(r io.Reader) (string, error) {
+// an error unless the named provider needs no key by its effective auth
+// (a catalog entry with auth "none", or a user entry or a trusted project
+// entry with auth "none"): such a provider is marked unauthenticated and
+// the empty key is accepted.
+func readConnectKey(r io.Reader, providerName string) (string, error) {
 	line, err := bufio.NewReader(r).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) && line == "" {
 		return "", fmt.Errorf("read the key from stdin: %w", err)
 	}
 	key := strings.TrimSpace(line)
 	if key == "" {
+		if app.ProviderNeedsNoKey(providerName) {
+			return "", nil
+		}
 		return "", fmt.Errorf("no key given on stdin")
 	}
 	return key, nil

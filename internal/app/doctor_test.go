@@ -167,6 +167,37 @@ func TestDoctorReportsUnreachableProviders(t *testing.T) {
 	}
 }
 
+func TestDoctorLoopbackUnreachableIsWarn(t *testing.T) {
+	home, work := appTestEnv(t)
+	clearProviderKeys(t)
+
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
+	  "providers": {
+	    "localnone": {"api_type": "openai", "base_url": "http://127.0.0.1:1/v1", "auth": "none", "models": {"m": {"context_window": 1000}}}
+	  }
+	}`)
+	paths, err := config.ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	checks := RunDoctorChecks(context.Background(), paths, DoctorOptions{
+		Probe: fixedProbe(0, 0, errors.New("dial tcp 127.0.0.1:1: connectex: connection refused\nsecond line")),
+		MCP:   &fakeMCPChecker{},
+	})
+	reach := findCheck(t, checks, "provider localnone reachability")
+	if reach.Status != tui.DoctorWarn ||
+		!strings.Contains(reach.Detail, "unreachable") ||
+		!strings.Contains(reach.Detail, "local endpoint not running") {
+		t.Errorf("reachability = %+v, want warn with the local endpoint hint", reach)
+	}
+	if strings.Contains(reach.Detail, "check network/proxy") {
+		t.Errorf("loopback reachability carries the remote proxy hint: %+v", reach)
+	}
+	if strings.Contains(reach.Detail, "\n") {
+		t.Errorf("loopback reachability detail is not single-line: %q", reach.Detail)
+	}
+}
+
 func TestDoctorConfigErrorAndWarnings(t *testing.T) {
 	t.Run("a parse error is a fail line", func(t *testing.T) {
 		home, work := appTestEnv(t)

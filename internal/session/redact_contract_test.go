@@ -1,6 +1,8 @@
 package session
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -247,5 +249,235 @@ func TestTheSummaryOfACompactionIsRedacted(t *testing.T) {
 	want := "the key is " + Redacted
 	if got != want {
 		t.Errorf("the summary = %q, want %q", got, want)
+	}
+}
+
+// TestReasoningContentIsRedacted checks that the reasoning text of an
+// assistant message goes through the same door as its blocks.
+//
+// The reasoning text is persisted for replay, and a provider that quotes a
+// tool result in its reasoning can carry a credential shape into the file.
+func TestReasoningContentIsRedacted(t *testing.T) {
+	secret := fakeUpperCredential("AKIA", 16)
+
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventAssistantMessage, Message: &MessageInfo{
+			Blocks:           []string{"the answer"},
+			ReasoningContent: "the tool returned " + secret,
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	got := transcript.Events[1].Message.ReasoningContent
+	if strings.Contains(got, secret) {
+		t.Errorf("the reasoning = %q, want the credential to be gone", got)
+	}
+	if !strings.Contains(got, Redacted) {
+		t.Errorf("the reasoning = %q, want it to contain %q", got, Redacted)
+	}
+}
+
+// TestToolExtraContentIsRedactedStructurally checks that a credential inside
+// the provider extension object is redacted while the JSON stays parseable
+// and the sibling fields survive.
+//
+// extra_content is an opaque object replayed on resume, so it is walked
+// structurally rather than as a flat string.
+func TestToolExtraContentIsRedactedStructurally(t *testing.T) {
+	secret := fakeUpperCredential("AKIA", 16)
+	signature := "opaque-thought-signature-7f3a9c"
+
+	extra := `{"thought_signature":"` + signature + `","nested":{"leak":"` + secret + `"}}`
+
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventToolCall, Tool: &ToolInfo{
+			ID:           "call-1",
+			Name:         "shell",
+			ExtraContent: json.RawMessage(extra),
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	stored := transcript.Events[1].Tool.ExtraContent
+	var decoded map[string]any
+	if err := json.Unmarshal(stored, &decoded); err != nil {
+		t.Fatalf("the stored extra_content = %q, want valid JSON: %v", stored, err)
+	}
+
+	if strings.Contains(string(stored), secret) {
+		t.Errorf("the stored extra_content = %s, want the credential to be gone", stored)
+	}
+	if got, _ := decoded["thought_signature"].(string); got != signature {
+		t.Errorf("the thought_signature = %q, want %q preserved verbatim", got, signature)
+	}
+	nested, ok := decoded["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("the nested value = %v, want an object", decoded["nested"])
+	}
+	leak, _ := nested["leak"].(string)
+	if strings.Contains(leak, secret) {
+		t.Errorf("the nested leak = %q, want the credential to be gone", leak)
+	}
+	if !strings.Contains(leak, Redacted) {
+		t.Errorf("the nested leak = %q, want it to contain %q", leak, Redacted)
+	}
+}
+
+// TestUnparseableExtraContentIsDropped checks that an extra_content which is
+// not valid JSON never reaches the transcript verbatim.
+//
+// Failing closed is the only safe choice: a value the redactor cannot walk
+// could hide a credential in a form the string patterns cannot see.
+func TestUnparseableExtraContentIsDropped(t *testing.T) {
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventToolCall, Tool: &ToolInfo{
+			ID:           "call-1",
+			Name:         "shell",
+			ExtraContent: json.RawMessage(`{"broken":`),
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if got := transcript.Events[1].Tool.ExtraContent; len(got) != 0 {
+		t.Errorf("the stored extra_content = %q, want it dropped", got)
+	}
+}
+
+// TestToolExtraContentPreservesLargeIntegers checks that a number in the
+// provider extension object keeps its exact value through redaction.
+//
+// Decoding into any would turn 2^53+1 into a float64 and lose the low bit on
+// re-marshal; the decoder uses json.Number so the integer round-trips exactly
+// while a credential in a sibling string is still redacted.
+func TestToolExtraContentPreservesLargeIntegers(t *testing.T) {
+	secret := fakeUpperCredential("AKIA", 16)
+	large := "9007199254740993"
+	extra := `{"big":` + large + `,"nested":{"leak":"` + secret + `"},"list":[` + large + `,` + large + `]}`
+
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventToolCall, Tool: &ToolInfo{
+			ID:           "call-1",
+			Name:         "shell",
+			ExtraContent: json.RawMessage(extra),
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	stored := transcript.Events[1].Tool.ExtraContent
+	decoder := json.NewDecoder(strings.NewReader(string(stored)))
+	decoder.UseNumber()
+	var decoded map[string]any
+	if err := decoder.Decode(&decoded); err != nil {
+		t.Fatalf("the stored extra_content = %q, want valid JSON: %v", stored, err)
+	}
+
+	big, ok := decoded["big"].(json.Number)
+	if !ok {
+		t.Fatalf("the big value = %v (%T), want a json.Number", decoded["big"], decoded["big"])
+	}
+	if big.String() != large {
+		t.Errorf("the big value = %q, want %q preserved exactly", big.String(), large)
+	}
+
+	list, ok := decoded["list"].([]any)
+	if !ok || len(list) != 2 {
+		t.Fatalf("the list value = %v, want two items", decoded["list"])
+	}
+	for i, item := range list {
+		number, ok := item.(json.Number)
+		if !ok || number.String() != large {
+			t.Errorf("the list[%d] = %v (%T), want %q preserved exactly", i, item, item, large)
+		}
+	}
+
+	nested, ok := decoded["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("the nested value = %v, want an object", decoded["nested"])
+	}
+	leak, _ := nested["leak"].(string)
+	if strings.Contains(leak, secret) {
+		t.Errorf("the nested leak = %q, want the credential to be gone", leak)
+	}
+	if !strings.Contains(leak, Redacted) {
+		t.Errorf("the nested leak = %q, want it to contain %q", leak, Redacted)
+	}
+}
+
+// TestCleanReasoningAndExtraContentPassThrough checks that text with no
+// credential shape is left semantically intact.
+//
+// extra_content is compared semantically rather than byte-for-byte because
+// redaction re-marshals it through a generic map and json.Marshal sorts keys;
+// key order is not semantic for the object.
+func TestCleanReasoningAndExtraContentPassThrough(t *testing.T) {
+	reasoning := "I should check the file first."
+	extra := `{"z_last":1,"thought_signature":"opaque-thought-signature-7f3a9c","a_first":{"ok":true,"items":["one","two"]}}`
+
+	store := testStore(t)
+	writer := writeEvents(t, store, "20261122-153000-a3f1", []Event{
+		{Type: EventAssistantMessage, Message: &MessageInfo{
+			Blocks:           []string{"done"},
+			ReasoningContent: reasoning,
+		}},
+		{Type: EventToolCall, Tool: &ToolInfo{
+			ID:           "call-1",
+			Name:         "shell",
+			ExtraContent: json.RawMessage(extra),
+		}},
+	})
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	transcript, err := store.Open("20261122-153000-a3f1")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if got := transcript.Events[1].Message.ReasoningContent; got != reasoning {
+		t.Errorf("the reasoning = %q, want %q unchanged", got, reasoning)
+	}
+
+	var want, got any
+	if err := json.Unmarshal([]byte(extra), &want); err != nil {
+		t.Fatalf("unmarshal the original extra_content: %v", err)
+	}
+	if err := json.Unmarshal(transcript.Events[2].Tool.ExtraContent, &got); err != nil {
+		t.Fatalf("unmarshal the stored extra_content: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the stored extra_content = %#v, want %#v semantically equal", got, want)
 	}
 }

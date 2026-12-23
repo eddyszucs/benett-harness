@@ -1,6 +1,11 @@
 package session
 
-import "regexp"
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"regexp"
+)
 
 // Redacted is what a credential is replaced with.
 //
@@ -106,6 +111,9 @@ func redactValue(value any) any {
 		return out
 
 	default:
+		// json.Number reaches here from the decoder of ExtraContent and is
+		// returned unchanged, so a large integer does not round-trip through
+		// float64 and lose precision.
 		return value
 	}
 }
@@ -134,6 +142,7 @@ func redactEvent(ev *Event) {
 			blocks[i] = Redact(block)
 		}
 		message.Blocks = blocks
+		message.ReasoningContent = Redact(message.ReasoningContent)
 		ev.Message = &message
 	}
 
@@ -143,6 +152,32 @@ func redactEvent(ev *Event) {
 		tool.Output = Redact(tool.Output)
 		if tool.Input != nil {
 			tool.Input, _ = redactValue(tool.Input).(map[string]any)
+		}
+		// ExtraContent is an opaque provider object, so walk it structurally
+		// rather than as text. Re-marshaling sorts its keys, which is
+		// acceptable: key order is not semantic for the providers that
+		// consume it, and a thought_signature value survives unless it
+		// matches a credential pattern, in which case redaction wins over
+		// replay. An object that does not parse, or that does not re-encode,
+		// is dropped rather than stored verbatim, because an extension the
+		// redactor cannot walk could hide a credential in a form the string
+		// patterns cannot see. Numbers are decoded as json.Number so a large
+		// integer in the extension survives the round trip exactly.
+		if len(tool.ExtraContent) > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(tool.ExtraContent))
+			decoder.UseNumber()
+			var v any
+			if err := decoder.Decode(&v); err != nil {
+				tool.ExtraContent = nil
+			} else if _, err := decoder.Token(); err != io.EOF {
+				// Trailing content after the first JSON value: refuse it
+				// rather than silently discarding the extra tokens.
+				tool.ExtraContent = nil
+			} else if encoded, err := json.Marshal(redactValue(v)); err != nil {
+				tool.ExtraContent = nil
+			} else {
+				tool.ExtraContent = encoded
+			}
 		}
 		ev.Tool = &tool
 	}

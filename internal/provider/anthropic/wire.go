@@ -17,15 +17,29 @@ type wireRequest struct {
 	StopSequences []string      `json:"stop_sequences,omitempty"`
 	Stream        bool          `json:"stream,omitempty"`
 	Thinking      *wireThinking `json:"thinking,omitempty"`
+
+	// OutputConfig carries the reasoning effort for the endpoints that
+	// take a level (Z.ai's GLM, Moonshot's Kimi) instead of a token
+	// budget.
+	OutputConfig *wireOutputConfig `json:"output_config,omitempty"`
+}
+
+// wireOutputConfig is the reasoning configuration some Anthropic-format
+// endpoints accept: an effort of low, high or max.
+type wireOutputConfig struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 // wireThinking asks the Anthropic API to reason before it answers.
 //
-// Only the Claude models accept it; MiniMax M3 thinks on its own servers
-// and has no request field of this kind, so it is never sent one.
+// Only the Claude models and the Z.ai endpoint of GLM accept it; MiniMax
+// M3 thinks on its own servers and has no request field of this kind, so
+// it is never sent one. A provider whose reasoning has no token budget
+// (GLM-5.3 and later think on their own and reject a disabled block)
+// receives the enabled type alone, with the budget left out.
 type wireThinking struct {
 	Type         string `json:"type"`
-	BudgetTokens int    `json:"budget_tokens"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
 }
 
 // wireSystemBlock is one block of the system prompt.

@@ -167,6 +167,11 @@ type Options struct {
 	// compacted.
 	ContextWindow int
 
+	// ContextWindowOverride is a session-only context-window override in
+	// tokens. Positive wins over ContextWindow; zero (or negative) means
+	// no override.
+	ContextWindowOverride int
+
 	// CompactionThreshold is the fraction of the context window that
 	// triggers a compaction. Zero means DefaultCompactionThreshold.
 	CompactionThreshold float64
@@ -342,24 +347,26 @@ type Loop struct {
 	checkpointer Checkpointer
 	userTurns    int
 
-	systemPrompt     string
-	systemBlocks     []provider.SystemBlock
-	memoryBlock      func() string
-	hiddenTools      map[string]bool
-	prepareTools     func(ctx context.Context) error
-	prepared         bool
-	model            string
-	modelProviders   *provider.Registry
-	providerName     string
-	effort           string
-	windows          func(model string) int
-	maxTurns         int
-	contextWindow    int
-	threshold        float64
-	keepTail         int
-	minGrowth        int
-	maxResultBytes   int
-	compactionPrompt string
+	systemPrompt      string
+	systemBlocks      []provider.SystemBlock
+	memoryBlock       func() string
+	hiddenTools       map[string]bool
+	prepareTools      func(ctx context.Context) error
+	prepared          bool
+	model             string
+	modelProviders    *provider.Registry
+	providerName      string
+	effort            string
+	windows           func(model string) int
+	maxTurns          int
+	contextWindow     int
+	contextOverride   int
+	baseContextWindow int
+	threshold         float64
+	keepTail          int
+	minGrowth         int
+	maxResultBytes    int
+	compactionPrompt  string
 
 	messages []provider.Message
 
@@ -423,43 +430,65 @@ func New(opts Options) *Loop {
 		maxResultBytes = MaxToolResultBytes
 	}
 
+	contextWindow := opts.ContextWindow
+	contextOverride := 0
+	if opts.ContextWindowOverride > 0 {
+		contextWindow = opts.ContextWindowOverride
+		contextOverride = opts.ContextWindowOverride
+	}
+
 	l := &Loop{
-		provider:         opts.Provider,
-		tools:            opts.Tools,
-		permission:       opts.Permission,
-		approver:         opts.Approver,
-		sink:             opts.Sink,
-		recorder:         opts.Recorder,
-		skills:           opts.Skills,
-		commands:         opts.Commands,
-		hooks:            opts.Hooks,
-		sandbox:          opts.Sandbox,
-		sessionID:        opts.SessionID,
-		workDir:          opts.WorkDir,
-		factories:        opts.Factories,
-		delegated:        opts.Delegated,
-		agentRules:       append([]permission.OrderedRule(nil), opts.AgentRules...),
-		autoReview:       opts.AutoReview,
-		reviewTimeout:    autoReviewTimeout,
-		checkpointer:     opts.Checkpointer,
-		systemPrompt:     opts.SystemPrompt,
-		systemBlocks:     opts.SystemBlocks,
-		memoryBlock:      opts.MemoryBlock,
-		hiddenTools:      map[string]bool{},
-		prepareTools:     opts.PrepareTools,
-		model:            opts.Model,
-		modelProviders:   opts.Providers,
-		providerName:     opts.ProviderName,
-		effort:           normalizeEffort(opts.Effort),
-		windows:          opts.Windows,
-		maxTurns:         maxTurns,
-		contextWindow:    opts.ContextWindow,
-		threshold:        threshold,
-		keepTail:         keepTail,
-		minGrowth:        opts.ContextWindow / 10,
-		maxResultBytes:   maxResultBytes,
-		compactionPrompt: opts.CompactionPrompt,
-		scheduler:        opts.Scheduler,
+		provider:          opts.Provider,
+		tools:             opts.Tools,
+		permission:        opts.Permission,
+		approver:          opts.Approver,
+		sink:              opts.Sink,
+		recorder:          opts.Recorder,
+		skills:            opts.Skills,
+		commands:          opts.Commands,
+		hooks:             opts.Hooks,
+		sandbox:           opts.Sandbox,
+		sessionID:         opts.SessionID,
+		workDir:           opts.WorkDir,
+		factories:         opts.Factories,
+		delegated:         opts.Delegated,
+		agentRules:        append([]permission.OrderedRule(nil), opts.AgentRules...),
+		autoReview:        opts.AutoReview,
+		reviewTimeout:     autoReviewTimeout,
+		checkpointer:      opts.Checkpointer,
+		systemPrompt:      opts.SystemPrompt,
+		systemBlocks:      opts.SystemBlocks,
+		memoryBlock:       opts.MemoryBlock,
+		hiddenTools:       map[string]bool{},
+		prepareTools:      opts.PrepareTools,
+		model:             opts.Model,
+		modelProviders:    opts.Providers,
+		providerName:      opts.ProviderName,
+		effort:            normalizeEffort(opts.Effort),
+		windows:           opts.Windows,
+		maxTurns:          maxTurns,
+		contextWindow:     contextWindow,
+		contextOverride:   contextOverride,
+		baseContextWindow: opts.ContextWindow,
+		threshold:         threshold,
+		keepTail:          keepTail,
+		minGrowth:         contextWindow / 10,
+		maxResultBytes:    maxResultBytes,
+		compactionPrompt:  opts.CompactionPrompt,
+		scheduler:         opts.Scheduler,
+	}
+
+	if contextOverride > 0 {
+		// The base window is the last window resolved without an override:
+		// when an override is present at construction, ask the windows
+		// lookup for the model so clearing the override has somewhere to
+		// fall back to, and keep the pre-override ContextWindow when the
+		// lookup has nothing.
+		if opts.Windows != nil {
+			if w := opts.Windows(l.Model()); w > 0 {
+				l.baseContextWindow = w
+			}
+		}
 	}
 
 	if l.scheduler != nil {
@@ -491,6 +520,7 @@ func New(opts Options) *Loop {
 		effort:           func() string { return l.effort },
 		windows:          opts.Windows,
 		contextWindow:    func() int { return l.contextWindow },
+		contextOverride:  func() int { return l.contextOverride },
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
@@ -729,7 +759,8 @@ func normalizeEffort(level string) string {
 
 // SetEffort sets the reasoning effort level of the session: "low",
 // "medium", "high", or "off" (and the empty string). It reports whether
-// the family of the current model accepts an effort level at all.
+// the family of the current model accepts an effort level at all, as the
+// provider of the session decides it.
 //
 // A model whose family does not support effort is not an error: the
 // setting is kept for a later switch and the wire layer sends nothing for
@@ -745,7 +776,7 @@ func (l *Loop) SetEffort(level string) (bool, error) {
 		return false, fmt.Errorf("unknown effort %q: want off, low, medium or high", level)
 	}
 	l.effort = normalized
-	return provider.SupportsEffort(l.model), nil
+	return provider.SupportsEffortFor(l.providerName, l.model), nil
 }
 
 // Effort returns the reasoning effort level in use: "low", "medium",
@@ -767,6 +798,53 @@ func (l *Loop) ContextWindow() int {
 	return l.contextWindow
 }
 
+// ContextOverride returns the session-only context-window override in
+// tokens, or 0 when there is none.
+func (l *Loop) ContextOverride() int {
+	return l.contextOverride
+}
+
+// SetContextWindow sets a session-only override of the context window in
+// tokens and returns the effective window. Zero clears the override and
+// re-resolves the window of the current model: the windows lookup wins when
+// it has a value; otherwise the base window (the last window resolved
+// without an override) is used; as a last resort the prior effective window
+// is kept.
+//
+// Negative tokens are refused. The override is a live-session setting (the
+// composition root records it in the transcript so a resumed session
+// restores it), and an explicit override survives a model switch.
+func (l *Loop) SetContextWindow(tokens int) (effective int, err error) {
+	if l.Busy() {
+		return 0, errLoopBusy
+	}
+	if tokens < 0 {
+		return 0, fmt.Errorf("invalid context window %d: want a positive token count, or 0/auto to clear the override", tokens)
+	}
+
+	window := tokens
+	if tokens > 0 {
+		l.contextOverride = tokens
+	} else {
+		l.contextOverride = 0
+		window = l.contextWindow
+		resolved := false
+		if l.windows != nil {
+			if w := l.windows(l.Model()); w > 0 {
+				window = w
+				l.baseContextWindow = w
+				resolved = true
+			}
+		}
+		if !resolved && l.baseContextWindow > 0 {
+			window = l.baseContextWindow
+		}
+	}
+	l.contextWindow = window
+	l.minGrowth = window / 10
+	return window, nil
+}
+
 // SetModel switches the session to another model mid-session and returns
 // the previous qualified model and the context window of the new one.
 //
@@ -777,7 +855,10 @@ func (l *Loop) ContextWindow() int {
 // same way a bare model resolves at launch.
 //
 // The conversation is not touched: only the model and the context budget
-// of the calls that follow change.
+// of the calls that follow change. An explicit context-window override
+// survives the switch: while it is set, the override is the effective window
+// and the windows lookup of the new model only refreshes the base window a
+// later clear falls back to.
 func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	if l.Busy() {
 		return "", 0, errLoopBusy
@@ -836,10 +917,20 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	}
 
 	window = l.contextWindow
-	if l.windows != nil {
-		if w := l.windows(l.Model()); w > 0 {
-			window = w
+	if l.contextOverride > 0 {
+		window = l.contextOverride
+		if l.windows != nil {
+			if w := l.windows(l.Model()); w > 0 {
+				l.baseContextWindow = w
+			}
 		}
+	} else {
+		if l.windows != nil {
+			if w := l.windows(l.Model()); w > 0 {
+				window = w
+			}
+		}
+		l.baseContextWindow = window
 	}
 	l.contextWindow = window
 	l.minGrowth = window / 10
@@ -1219,13 +1310,14 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			systemBlocks = append(systemBlocks, hookBlocks...)
 		}
 
+		webSearch := l.allowServerSearch(ctx)
 		req := provider.Request{
 			Model:        model,
 			System:       l.systemPrompt,
 			SystemBlocks: systemBlocks,
 			Messages:     l.messages,
-			Tools:        l.toolDefinitions(),
-			WebSearch:    l.allowServerSearch(ctx),
+			Tools:        l.toolDefinitions(webSearch),
+			WebSearch:    webSearch,
 			Effort:       l.effort,
 		}
 
@@ -1263,7 +1355,8 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		if err := l.record(session.Event{
 			Type: session.EventAssistantMessage,
 			Message: &session.MessageInfo{
-				Blocks: textBlocks(content),
+				Blocks:           textBlocks(content),
+				ReasoningContent: reasoningText(content),
 				Usage: &session.Usage{
 					Input:         resp.Usage.TotalInputTokens(),
 					Output:        resp.Usage.OutputTokens,
@@ -1427,7 +1520,9 @@ func (l *Loop) modelFor(invocation skills.Invocation, commandModel string) (mode
 	}
 
 	window = l.contextWindow
-	if l.windows != nil {
+	if l.contextOverride > 0 {
+		window = l.contextOverride
+	} else if l.windows != nil {
 		if w := l.windows(name); w > 0 {
 			window = w
 		}
@@ -1572,6 +1667,12 @@ func (l *Loop) emitThinking(resp *provider.Response) {
 		return
 	}
 	for _, block := range resp.Content {
+		// A provider that carries its reasoning beside the opaque block
+		// (the OpenAI-compatible format) reports it as the data of the
+		// block, at the place the block has in the response.
+		if block.ReasoningContent != "" {
+			sink.ThinkingBlock(block.ReasoningContent)
+		}
 		if block.Type != provider.BlockOpaque {
 			continue
 		}
@@ -1606,9 +1707,10 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 		if err := l.record(session.Event{
 			Type: session.EventToolCall,
 			Tool: &session.ToolInfo{
-				ID:    call.ID,
-				Name:  call.Name,
-				Input: call.Input,
+				ID:           call.ID,
+				Name:         call.Name,
+				Input:        call.Input,
+				ExtraContent: call.ExtraContent,
 			},
 		}); err != nil {
 			return nil, err
@@ -2081,7 +2183,11 @@ func (l *Loop) record(ev session.Event) error {
 }
 
 // toolDefinitions describes the registered tools to the model.
-func (l *Loop) toolDefinitions() []provider.ToolDefinition {
+//
+// When the call carries the web search of the provider, the harness tool of
+// the same name is left out: the provider exposes its own web_search, and a
+// provider switch mid-session must never offer both under one name.
+func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 	if l.tools == nil {
 		return nil
 	}
@@ -2092,6 +2198,9 @@ func (l *Loop) toolDefinitions() []provider.ToolDefinition {
 		// A hidden tool is runnable but not offered: the model does not
 		// know it exists.
 		if l.hiddenTools[t.Name()] {
+			continue
+		}
+		if serverSearch && t.Name() == "web_search" {
 			continue
 		}
 		// A gated tool is offered only while it applies: a factory tool
@@ -2148,6 +2257,17 @@ func normalizeContent(content []provider.Content) []provider.Content {
 	}
 
 	return out
+}
+
+// reasoningText returns the reasoning of a response: every block's
+// ReasoningContent concatenated, the same aggregation the OpenAI wire
+// performs when the turn is replayed to the provider.
+func reasoningText(content []provider.Content) string {
+	var out strings.Builder
+	for _, c := range content {
+		out.WriteString(c.ReasoningContent)
+	}
+	return out.String()
 }
 
 // textBlocks returns the text blocks of the content of a turn.

@@ -231,17 +231,34 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		maxTokens = defaultMaxTokens
 	}
 
-	// The reasoning budget is a Claude feature. MiniMax M3 thinks on its
-	// own servers and the harness has no request knob for it, so a
-	// non-Claude model receives no thinking block at all.
+	// What the reasoning knob looks like differs by endpoint. Claude takes
+	// a token budget in thinking. GLM (Z.ai) and Kimi (Moonshot) take an
+	// effort in output_config; GLM-5.3 and later force thinking and reject
+	// a disabled block, so GLM gets thinking.type enabled with no budget
+	// and Kimi gets no thinking block at all. MiniMax M3 thinks on its own
+	// servers and the harness has no request knob for it, so it receives
+	// neither field.
 	var thinking *wireThinking
-	if budget := thinkingBudget(req.Effort); budget > 0 && provider.IsClaudeModel(req.Model) {
-		thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
-		// The API rejects max_tokens <= budget_tokens. The budget is
-		// charged to the response, so the cap has to leave room for the
-		// answer behind it.
-		if maxTokens <= budget {
-			maxTokens = budget + 4096
+	var outputConfig *wireOutputConfig
+	switch {
+	case provider.IsClaudeModel(req.Model):
+		if budget := thinkingBudget(req.Effort); budget > 0 {
+			thinking = &wireThinking{Type: "enabled", BudgetTokens: budget}
+			// The API rejects max_tokens <= budget_tokens. The budget is
+			// charged to the response, so the cap has to leave room for
+			// the answer behind it.
+			if maxTokens <= budget {
+				maxTokens = budget + 4096
+			}
+		}
+	case provider.IsGLMModel(req.Model) && req.Effort != "":
+		if effort := mappedEffort(req.Effort); effort != "" {
+			thinking = &wireThinking{Type: "enabled"}
+			outputConfig = &wireOutputConfig{Effort: effort}
+		}
+	case provider.IsKimiModel(req.Model) && req.Effort != "":
+		if effort := mappedEffort(req.Effort); effort != "" {
+			outputConfig = &wireOutputConfig{Effort: effort}
 		}
 	}
 
@@ -255,6 +272,7 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		StopSequences: req.StopSequences,
 		Stream:        stream,
 		Thinking:      thinking,
+		OutputConfig:  outputConfig,
 	}
 
 	payload, err := json.Marshal(wire)
@@ -276,6 +294,25 @@ func thinkingBudget(effort string) int {
 		return 32768
 	default:
 		return 0
+	}
+}
+
+// mappedEffort maps a harness effort level to the effort scale of the
+// endpoints that take a level rather than a budget: low, high or max.
+//
+// The middle level is high and the top level is max, so the ordering of
+// low < medium < high is preserved on a scale that has no medium and no
+// level above max. Zero means no mapped level: off or an unknown value.
+func mappedEffort(effort string) string {
+	switch effort {
+	case "low":
+		return "low"
+	case "medium":
+		return "high"
+	case "high":
+		return "max"
+	default:
+		return ""
 	}
 }
 

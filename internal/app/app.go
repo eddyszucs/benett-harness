@@ -65,6 +65,10 @@ type Options struct {
 	// Model overrides the configured model.
 	Model string
 
+	// Effort overrides the configured reasoning effort level: "off", "low",
+	// "medium" or "high". Empty means no flag override.
+	Effort string
+
 	// Profile selects a named configuration profile from the user
 	// directory, layered over the user configuration. Empty falls back to
 	// BENNETT_PROFILE or a profile named by a configuration file.
@@ -570,6 +574,8 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		SetMode:            sess.SetMode,
 		SetEffort:          sess.SetEffort,
 		Effort:             sess.Effort,
+		SetContextWindow:   sess.SetContextWindow,
+		ContextOverride:    sess.ContextOverride,
 		Connect:            sess.Connect,
 		Providers:          sess.Providers,
 		Close: func() {
@@ -1080,15 +1086,29 @@ func Build(opts Options) (result *Session, err error) {
 	}
 	// The last mid-session switch of a resumed transcript sits below the
 	// --model flag and the environment and above the config model. The
-	// effort has no configuration key, so it is restored as recorded.
-	effort := ""
+	// effort follows the same order: the --effort flag, then the
+	// environment, then the recorded effort, then the config files.
+	effort := cfg.Effort
+	var contextOverride int
 	if opts.Resume != nil {
 		if switched := lastModelSwitch(paths, *opts.Resume, paths.WorkDir); switched != nil {
-			effort = switched.Effort
+			if opts.Effort == "" && os.Getenv(config.EnvEffort) == "" {
+				effort = switched.Effort
+			}
+			if switched.ContextWindow > 0 {
+				contextOverride = switched.ContextWindow
+			}
 			if opts.Model == "" && os.Getenv(config.EnvModel) == "" && switched.Model != "" {
 				cfg.Model = switched.Model
 			}
 		}
+	}
+	if opts.Effort != "" {
+		normalized, normalizeErr := config.NormalizeEffort(opts.Effort)
+		if normalizeErr != nil {
+			return nil, fmt.Errorf("--effort: %w", normalizeErr)
+		}
+		effort = normalized
 	}
 	if opts.Model != "" {
 		cfg.Model = opts.Model
@@ -1233,24 +1253,31 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	// The search of the harness is the one that works with every
-	// provider. It is registered when the provider of the session does
-	// not search on its own servers and when the user brought a key: a
-	// search without a key is a request that cannot be answered, and
-	// the session says so instead of offering a tool that always fails.
-	if config.WebSearchMode(providerConfigOf(cfg, cfg.Model)) == config.WebSearchHarness {
-		searcher, err := buildSearcher(cfg)
-		if err != nil {
+	// provider, and the provider of a session can switch mid-session: the
+	// tool is registered whenever the user brought a key, whatever search
+	// the initial provider runs, and the loop leaves it out on the
+	// requests where the provider searches on its own servers. A search
+	// without a key is a request that cannot be answered, and the session
+	// says so instead of offering a tool that always fails.
+	providerOwnsSearch := providerServesWebSearch(providerName, providerConfigOf(cfg, cfg.Model))
+	searcher, err := buildSearcher(cfg)
+	if err != nil {
+		// A broken configuration of the harness search fails the build only
+		// when the session relies on that search: a provider that searches
+		// on its own servers keeps the server search and reports the
+		// misconfiguration as a warning instead.
+		if !providerOwnsSearch {
 			return nil, err
 		}
-		if searcher != nil {
-			if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
-				return nil, fmt.Errorf("register the web_search tool: %w", err)
-			}
-		} else {
-			warnings = append(warnings, fmt.Errorf(
-				"the web search of the harness is not configured: set %s in the environment",
-				cfg.Web.Search.APIKeyEnv))
+		warnings = append(warnings, err)
+	} else if searcher != nil {
+		if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
+			return nil, fmt.Errorf("register the web_search tool: %w", err)
 		}
+	} else if !providerOwnsSearch {
+		warnings = append(warnings, fmt.Errorf(
+			"the web search of the harness is not configured: set %s in the environment",
+			cfg.Web.Search.APIKeyEnv))
 	}
 
 	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
@@ -1410,10 +1437,16 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	// The declared window of the configuration wins over the provider's
-	// own table: the configuration is what the user declared.
-	contextWindow := cfg.ContextWindowFor(cfg.Model)
-	if contextWindow <= 0 {
-		contextWindow = prov.ContextWindow(modelName)
+	// own table: the configuration is what the user declared. A resumed
+	// session-only override wins over the resolution.
+	windows := windowFor(cfg, providers, prov)
+	resolvedWindow := windows(cfg.Model)
+	if resolvedWindow <= 0 {
+		resolvedWindow = prov.ContextWindow(modelName)
+	}
+	contextWindow := resolvedWindow
+	if contextOverride > 0 {
+		contextWindow = contextOverride
 	}
 
 	// The static part of the prompt is the same from session to session,
@@ -1512,39 +1545,40 @@ func Build(opts Options) (result *Session, err error) {
 	scheduler := agent.NewScheduler(filepath.Join(paths.SchedulesDir(), sessionID+".json"))
 
 	loop := agent.New(agent.Options{
-		Provider:            prov,
-		Providers:           providers,
-		Tools:               registry,
-		Permission:          policy,
-		Recorder:            writer,
-		SystemPrompt:        systemPrompt.Text(),
-		SystemBlocks:        systemBlocks,
-		MemoryBlock:         sessionMemory.mainBlock,
-		SubagentMemory:      subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
-		Isolator:            isolator,
-		Sandbox:             sandboxEnv,
-		Model:               modelName,
-		Effort:              effort,
-		MaxTurns:            cfg.Agent.MaxTurns,
-		ContextWindow:       contextWindow,
-		CompactionThreshold: cfg.Agent.CompactionThreshold,
-		KeepTail:            cfg.Agent.CompactionKeepTail,
-		MaxToolResultBytes:  cfg.Agent.MaxToolResultBytes,
-		CompactionPrompt:    compactionPath,
-		Skills:              skillRegistry,
-		Commands:            commandRegistry,
-		Subagents:           agentRegistry,
-		SubagentBlocks:      subagentBlocks,
-		ProviderName:        providerName,
-		Windows:             windowFor(cfg, providers, prov),
-		PrepareTools:        mcpManager.Start,
-		Hooks:               hookExecutor,
-		SessionID:           sessionID,
-		WorkDir:             paths.WorkDir,
-		Factories:           factoryEngine,
-		Checkpointer:        checkpointer,
-		AutoReview:          autoReviewOptions(cfg.Permissions.AutoReview),
-		Scheduler:           scheduler,
+		Provider:              prov,
+		Providers:             providers,
+		Tools:                 registry,
+		Permission:            policy,
+		Recorder:              writer,
+		SystemPrompt:          systemPrompt.Text(),
+		SystemBlocks:          systemBlocks,
+		MemoryBlock:           sessionMemory.mainBlock,
+		SubagentMemory:        subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
+		Isolator:              isolator,
+		Sandbox:               sandboxEnv,
+		Model:                 modelName,
+		Effort:                effort,
+		MaxTurns:              cfg.Agent.MaxTurns,
+		ContextWindow:         resolvedWindow,
+		ContextWindowOverride: contextOverride,
+		CompactionThreshold:   cfg.Agent.CompactionThreshold,
+		KeepTail:              cfg.Agent.CompactionKeepTail,
+		MaxToolResultBytes:    cfg.Agent.MaxToolResultBytes,
+		CompactionPrompt:      compactionPath,
+		Skills:                skillRegistry,
+		Commands:              commandRegistry,
+		Subagents:             agentRegistry,
+		SubagentBlocks:        subagentBlocks,
+		ProviderName:          providerName,
+		Windows:               windows,
+		PrepareTools:          mcpManager.Start,
+		Hooks:                 hookExecutor,
+		SessionID:             sessionID,
+		WorkDir:               paths.WorkDir,
+		Factories:             factoryEngine,
+		Checkpointer:          checkpointer,
+		AutoReview:            autoReviewOptions(cfg.Permissions.AutoReview),
+		Scheduler:             scheduler,
 	})
 
 	// The failures of asynchronous hooks are remarks of the session, and
@@ -1805,13 +1839,44 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 		// The Anthropic API and MiniMax search the web on their own
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
-		client.SetServerWebSearch(config.WebSearchMode(pc) == config.WebSearchProvider)
+		client.SetServerWebSearch(providerServesWebSearch(providerName, pc))
 		return client, nil
 	case config.APITypeOpenAI:
-		return openai.New(apiKey, baseURL), nil
+		return openai.New(apiKey, baseURL, openai.WithProviderName(providerName)), nil
 	default:
 		return nil, fmt.Errorf("provider %q: unknown api_type %q", providerName, pc.APIType)
 	}
+}
+
+// providerServesWebSearch reports whether a provider runs the web search on
+// its own servers, so the session uses that search instead of the one of the
+// harness.
+//
+// An explicit "provider" in the configuration opts in and "harness" opts
+// out. An empty value leaves the decision to the default: the Anthropic API
+// and MiniMax serve web_search_20250305, a cataloged provider in the
+// Anthropic format that is not one of those two does not (Z.ai and Moonshot
+// today — their endpoints would receive an unknown tool type), and a custom
+// Anthropic-format gateway keeps the historical default because it may
+// serve the tool. This is the single rule that decides both the client flag
+// and the registration of the harness search tool, so the two agree.
+func providerServesWebSearch(providerName string, pc config.ProviderConfig) bool {
+	switch pc.WebSearch {
+	case config.WebSearchProvider:
+		return true
+	case config.WebSearchHarness:
+		return false
+	}
+	if pc.APIType != config.APITypeAnthropic {
+		return false
+	}
+	if providerName == "anthropic" || providerName == "minimax" {
+		return true
+	}
+	if cat, ok := provider.CatalogProviderByName(providerName); ok {
+		return cat.APIType != config.APITypeAnthropic
+	}
+	return true
 }
 
 // windowFor returns the context window of a model.

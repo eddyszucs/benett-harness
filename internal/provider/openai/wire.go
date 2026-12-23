@@ -37,6 +37,11 @@ type wireMessage struct {
 	Parts      []wireContentPart `json:"-"`
 	ToolCalls  []wireToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
+
+	// ReasoningContent is the reasoning text of an assistant turn. DeepSeek
+	// and the preserved-thinking families require it replayed when tools are
+	// present or they reject the conversation.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // MarshalJSON writes content as a string, or as an array of parts when the
@@ -72,6 +77,12 @@ type wireToolCall struct {
 	ID       string           `json:"id"`
 	Type     string           `json:"type"`
 	Function wireFunctionCall `json:"function"`
+
+	// ExtraContent is the provider extension object of the call, as it
+	// came. Gemini compat carries extra_content.google.thought_signature
+	// here and requires it back on the matching call. A nil or empty value
+	// is omitted from the encoded message.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // wireFunctionCall names the tool and carries its arguments as a JSON
@@ -111,6 +122,21 @@ type wireChoice struct {
 type wireResponseMessage struct {
 	Content   string         `json:"content"`
 	ToolCalls []wireToolCall `json:"tool_calls"`
+
+	// ReasoningContent is the reasoning text some OpenAI-compatible
+	// providers return beside the answer (DeepSeek, Qwen, Kimi, GLM).
+	// Reasoning is the key Ollama uses for the same text.
+	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string `json:"reasoning"`
+}
+
+// reasoningText returns the reasoning text of the message, preferring the
+// reasoning_content field and falling back to Ollama's reasoning field.
+func (m wireResponseMessage) reasoningText() string {
+	if m.ReasoningContent != "" {
+		return m.ReasoningContent
+	}
+	return m.Reasoning
 }
 
 // wireUsage is the token accounting of a response.
@@ -143,17 +169,37 @@ type wireChunkChoice struct {
 type wireDelta struct {
 	Content   string              `json:"content"`
 	ToolCalls []wireDeltaToolCall `json:"tool_calls"`
+
+	// ReasoningContent and Reasoning carry the reasoning text of a
+	// streamed chunk: reasoning_content on the providers that name it so
+	// (DeepSeek, Qwen, Kimi, GLM), reasoning on Ollama.
+	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string `json:"reasoning"`
+}
+
+// reasoningText returns the reasoning text of the delta, preferring
+// reasoning_content over Ollama's reasoning.
+func (d wireDelta) reasoningText() string {
+	if d.ReasoningContent != "" {
+		return d.ReasoningContent
+	}
+	return d.Reasoning
 }
 
 // wireDeltaToolCall is a fragment of a tool call.
 //
 // Index ties the fragments of one call together, because the fragments
-// arrive one at a time.
+// arrive one at a time. It is a pointer because some compatible providers
+// (Gemini compat) omit it and send each call complete in one chunk.
 type wireDeltaToolCall struct {
-	Index    int               `json:"index"`
+	Index    *int              `json:"index"`
 	ID       string            `json:"id"`
 	Type     string            `json:"type"`
 	Function wireDeltaFunction `json:"function"`
+
+	// ExtraContent is the provider extension object of the call, as it
+	// came (Gemini compat extra_content carrying thought_signature).
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // wireDeltaFunction is a fragment of a tool call's name and arguments.
