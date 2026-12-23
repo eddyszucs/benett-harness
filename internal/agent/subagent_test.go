@@ -416,11 +416,18 @@ func TestAChildsSearchToolFollowsTheAllowlistAndTheDenylist(t *testing.T) {
 			wantSearch:   false,
 		},
 		{
-			// search_tools only loads the schemas of tools the child is
-			// already allowed to see, so it comes with the deferred tool
-			// even when the allowlist does not name it.
-			name:         "an allowlist of the deferred tool gets search_tools",
+			// search_tools is not added behind the allowlist's back: a
+			// definition that names only the deferred tool does not get
+			// the tool that would load it.
+			name:         "an allowlist of the deferred tool alone does not get search_tools",
 			def:          subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"srv_tool"}},
+			wantEager:    false,
+			wantDeferred: true,
+			wantSearch:   false,
+		},
+		{
+			name:         "an allowlist of the deferred tool and search_tools gets search_tools",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"srv_tool", "search_tools"}},
 			wantEager:    false,
 			wantDeferred: true,
 			wantSearch:   true,
@@ -437,6 +444,13 @@ func TestAChildsSearchToolFollowsTheAllowlistAndTheDenylist(t *testing.T) {
 			def:          subagent.Agent{Name: "reviewer", Description: "d", DisallowedTools: []string{"srv_tool"}},
 			wantEager:    true,
 			wantDeferred: false,
+			wantSearch:   false,
+		},
+		{
+			name:         "a denylist of search_tools with the deferred tool allowed",
+			def:          subagent.Agent{Name: "reviewer", Description: "d", DisallowedTools: []string{"search_tools"}},
+			wantEager:    true,
+			wantDeferred: true,
 			wantSearch:   false,
 		},
 	}
@@ -461,6 +475,64 @@ func TestAChildsSearchToolFollowsTheAllowlistAndTheDenylist(t *testing.T) {
 			}
 			if _, ok := child.Get("search_tools"); ok != tt.wantSearch {
 				t.Errorf("the child has search_tools = %v, want %v", ok, tt.wantSearch)
+			}
+		})
+	}
+}
+
+func TestAChildsDeferredCatalogFollowsSearchToolsPermission(t *testing.T) {
+	tests := []struct {
+		name        string
+		def         subagent.Agent
+		wantCatalog bool
+	}{
+		{
+			name:        "search_tools allowed shows the catalog",
+			def:         subagent.Agent{Name: "reviewer", Description: "d"},
+			wantCatalog: true,
+		},
+		{
+			name:        "allowlist without search_tools hides the catalog",
+			def:         subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"srv_tool"}},
+			wantCatalog: false,
+		},
+		{
+			name:        "denylist of search_tools hides the catalog",
+			def:         subagent.Agent{Name: "reviewer", Description: "d", DisallowedTools: []string{"search_tools"}},
+			wantCatalog: false,
+		},
+		{
+			name:        "allowlist with deferred tool and search_tools shows the catalog",
+			def:         subagent.Agent{Name: "reviewer", Description: "d", Tools: []string{"srv_tool", "search_tools"}},
+			wantCatalog: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deferred := &deferredFakeTool{fakeTool: fakeTool{name: "srv_tool"}, display: "srv/tool"}
+			runner := &SubagentRunner{
+				tools:        tools.NewRegistry(deferred),
+				provider:     func() provider.Provider { return nil },
+				effort:       func() string { return "" },
+				providerName: func() string { return "" },
+			}
+			child, finish, err := runner.newChild(context.Background(), tt.def, "model", 1000, nil, nil)
+			if err != nil {
+				t.Fatalf("newChild: %v", err)
+			}
+			if finish != nil {
+				t.Cleanup(func() { _, _ = finish() })
+			}
+
+			hasCatalog := false
+			for _, block := range child.requestBlocks("") {
+				if strings.Contains(block.Text, "srv/tool") {
+					hasCatalog = true
+				}
+			}
+			if hasCatalog != tt.wantCatalog {
+				t.Errorf("the deferred catalog is present = %v, want %v", hasCatalog, tt.wantCatalog)
 			}
 		})
 	}

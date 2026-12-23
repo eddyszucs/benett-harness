@@ -332,11 +332,32 @@ func enumValues(raw any) ([]any, bool) {
 
 // inEnum reports whether a value equals one of the allowed values. Numbers
 // are compared as float64, so an int and a float64 of the same value are the
-// same enum member.
+// same enum member. A string matches a string member ignoring case and
+// surrounding spaces, and a boolean member accepts the boolean strings the
+// argument accessors parse; both mirror the normalization the tools apply.
 func inEnum(value any, allowed []any) bool {
 	actual := normalizeForCompare(value)
+	valueStr, valueIsString := value.(string)
+	var parsedBool bool
+	boolParsed := false
+	if valueIsString {
+		if parsed, err := strconv.ParseBool(valueStr); err == nil {
+			parsedBool = parsed
+			boolParsed = true
+		}
+	}
 	for _, candidate := range allowed {
 		if reflect.DeepEqual(actual, normalizeForCompare(candidate)) {
+			return true
+		}
+		if !valueIsString {
+			continue
+		}
+		if candidateStr, ok := candidate.(string); ok &&
+			strings.EqualFold(strings.TrimSpace(valueStr), strings.TrimSpace(candidateStr)) {
+			return true
+		}
+		if candidateBool, ok := candidate.(bool); ok && boolParsed && parsedBool == candidateBool {
 			return true
 		}
 	}

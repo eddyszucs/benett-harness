@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -108,6 +109,37 @@ func (m *countingPermission) count() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.calls
+}
+
+// decidingPermission delegates the permission decision to a function.
+type decidingPermission func(ctx context.Context, call permission.ToolCall) (permission.Decision, error)
+
+var _ permission.Manager = decidingPermission(nil)
+
+func (f decidingPermission) Decide(ctx context.Context, call permission.ToolCall) (permission.Decision, error) {
+	return f(ctx, call)
+}
+
+func (decidingPermission) Remember(context.Context, permission.ToolCall, bool, permission.Scope) error {
+	return nil
+}
+
+// failingToolCallRecorder records every event except the tool_call of failID,
+// which fails, and stops recording afterwards to simulate a full disk.
+type failingToolCallRecorder struct {
+	mu     sync.Mutex
+	events []session.Event
+	failID string
+}
+
+func (r *failingToolCallRecorder) Record(ev session.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ev.Type == session.EventToolCall && ev.Tool != nil && ev.Tool.ID == r.failID {
+		return errors.New("the disk is full")
+	}
+	r.events = append(r.events, ev)
+	return nil
 }
 
 func toolDefinitionNames(defs []provider.ToolDefinition) string {
@@ -443,6 +475,143 @@ func TestGatedCallsSkipPreToolUseAndFirePostToolUseFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunToolsRefusesUnknownToolsAtTheGate(t *testing.T) {
+	perm := &countingPermission{decision: permission.Allow}
+	loop := New(Options{
+		Tools:      tools.NewRegistry(&probeTool{name: "known"}),
+		Permission: perm,
+	})
+	calls := []provider.Content{{
+		Type:  provider.BlockToolUse,
+		ID:    "call-1",
+		Name:  "missing",
+		Input: map[string]any{},
+	}}
+
+	msgs, err := loop.runTools(context.Background(), calls)
+	if err != nil {
+		t.Fatalf("runTools: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("results = %d, want 1", len(msgs))
+	}
+	block := msgs[0].Content[0]
+	if !block.IsError {
+		t.Error("the unknown tool call was not an error")
+	}
+	if !strings.Contains(block.Text, "unknown tool: missing") {
+		t.Errorf("result = %q, want it to say unknown tool: missing", block.Text)
+	}
+	if perm.count() != 0 {
+		t.Errorf("the permission manager was asked %d times, want 0", perm.count())
+	}
+}
+
+func TestRunToolsFlushesQueuedResultsOnGateError(t *testing.T) {
+	t.Run("a decide error flushes the approved call already queued", func(t *testing.T) {
+		base := &probeTool{name: "probe"}
+		safe := &safeProbeTool{probeTool: base}
+		recorder := &eventRecorder{}
+		decides := 0
+		perm := decidingPermission(func(context.Context, permission.ToolCall) (permission.Decision, error) {
+			decides++
+			if decides == 2 {
+				return permission.Allow, errors.New("the policy cannot be read")
+			}
+			return permission.Allow, nil
+		})
+		loop := New(Options{
+			Tools:      tools.NewRegistry(safe),
+			Permission: perm,
+			Recorder:   recorder,
+		})
+		calls := []provider.Content{
+			{Type: provider.BlockToolUse, ID: "call-1", Name: "probe", Input: map[string]any{}},
+			{Type: provider.BlockToolUse, ID: "call-2", Name: "probe", Input: map[string]any{}},
+		}
+
+		if _, err := loop.runTools(context.Background(), calls); err == nil {
+			t.Fatal("runTools returned no error, want the decision failure")
+		}
+		if base.callCount() != 0 {
+			t.Errorf("the tool ran %d times, want 0", base.callCount())
+		}
+
+		recorder.mu.Lock()
+		events := append([]session.Event(nil), recorder.events...)
+		recorder.mu.Unlock()
+		var results []session.ToolInfo
+		for _, ev := range events {
+			if ev.Type == session.EventToolResult && ev.Tool != nil {
+				results = append(results, *ev.Tool)
+			}
+		}
+		if len(results) != 1 {
+			t.Fatalf("recorded tool results = %d, want 1 for the queued call", len(results))
+		}
+		if results[0].ID != "call-1" || !results[0].IsError || !strings.Contains(results[0].Output, "the policy cannot be read") {
+			t.Errorf("flushed result = %+v, want the gate error on call-1", results[0])
+		}
+	})
+
+	t.Run("a record error flushes the immediate call already queued", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"n": map[string]any{"type": "string"},
+			},
+			"required": []string{"n"},
+		}
+		base := &probeTool{name: "probe", schema: schema}
+		safe := &safeProbeTool{probeTool: base}
+		recorder := &failingToolCallRecorder{failID: "call-2"}
+		marker := filepath.Join(t.TempDir(), "hooks.log")
+		loop := New(Options{
+			Tools:      tools.NewRegistry(safe),
+			Permission: &countingPermission{decision: permission.Allow},
+			Recorder:   recorder,
+			Hooks: hooks.NewExecutor([]hooks.Hook{{
+				Event:   hooks.EventPostToolUseFailure,
+				Matcher: "probe",
+				Command: markerCommand("post", marker),
+				Source:  hooks.SourceUser,
+			}}, nil),
+		})
+		calls := []provider.Content{
+			{Type: provider.BlockToolUse, ID: "call-1", Name: "probe", Input: map[string]any{}},
+			{Type: provider.BlockToolUse, ID: "call-2", Name: "probe", Input: map[string]any{"n": "ok"}},
+		}
+
+		if _, err := loop.runTools(context.Background(), calls); err == nil {
+			t.Fatal("runTools returned no error, want the record failure")
+		}
+		if base.callCount() != 0 {
+			t.Errorf("the tool ran %d times, want 0", base.callCount())
+		}
+
+		recorder.mu.Lock()
+		events := append([]session.Event(nil), recorder.events...)
+		recorder.mu.Unlock()
+		var results []session.ToolInfo
+		for _, ev := range events {
+			if ev.Type == session.EventToolResult && ev.Tool != nil {
+				results = append(results, *ev.Tool)
+			}
+		}
+		if len(results) != 1 {
+			t.Fatalf("recorded tool results = %d, want 1 for the queued call", len(results))
+		}
+		if results[0].ID != "call-1" || !results[0].IsError || !strings.Contains(results[0].Output, "missing required argument") {
+			t.Errorf("flushed result = %+v, want the validation refusal of call-1", results[0])
+		}
+
+		lines := readMarkerLines(t, marker)
+		if len(lines) != 1 || lines[0] != "post" {
+			t.Errorf("hook markers = %v, want the PostToolUseFailure of the immediate refusal", lines)
+		}
+	})
 }
 
 func TestRunToolsRunsSafeCallsConcurrently(t *testing.T) {

@@ -364,6 +364,7 @@ func fakeManager(t *testing.T, registry *tools.Registry, transport *fakeTranspor
 	// The manager is already started: CallTool must not try to start the
 	// fake server over the network.
 	manager.started = true
+	close(manager.startReady)
 	manager.sessions = []*session{{
 		server:    server,
 		client:    client,
@@ -496,6 +497,7 @@ func TestManagerCallToolAndRefreshToolsRunConcurrently(t *testing.T) {
 
 	manager := NewManager([]Server{server}, registry, nil)
 	manager.started = true
+	close(manager.startReady)
 	manager.sessions = []*session{{
 		server:    server,
 		client:    callClient,
@@ -734,5 +736,131 @@ func TestManagerRefreshesTheToolsAfterAListChangedNotification(t *testing.T) {
 	out, failed, err := manager.CallTool(context.Background(), "helper/gamma", map[string]any{})
 	if err != nil || failed || !strings.Contains(out, "gamma called") {
 		t.Errorf("the call of the new tool = (%q, %v, %v), want the answer of gamma", out, failed, err)
+	}
+}
+
+func TestManagerScheduleRefreshSingleFlight(t *testing.T) {
+	registry := newTestRegistry()
+	transport := modernServer()
+	transport.setTools(Tool{Name: "alpha"}, Tool{Name: "beta"})
+
+	manager, server, client := fakeManager(t, registry, transport)
+
+	gate := make(chan struct{})
+	transport.blockTools = gate
+	before := transport.toolsListCalls.Load()
+
+	transport.setTools(Tool{Name: "beta"}, Tool{Name: "gamma"})
+	manager.scheduleRefresh(server, client)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for transport.toolsListCalls.Load() == before {
+		if time.Now().After(deadline) {
+			t.Fatal("the scheduled refresh did not send tools/list")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// More notifications while the refresh is in flight are dropped.
+	manager.scheduleRefresh(server, client)
+	manager.scheduleRefresh(server, client)
+
+	close(gate)
+
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		manager.mu.Lock()
+		active := len(manager.refreshActive)
+		manager.mu.Unlock()
+		_, hasGamma := registry.Get(providerToolName("fake", "gamma"))
+		if active == 0 && hasGamma {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the scheduled refresh did not finish: active=%d hasGamma=%v", active, hasGamma)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if got := transport.toolsListCalls.Load(); got != before+1 {
+		t.Errorf("tools/list calls = %d, want %d", got, before+1)
+	}
+}
+
+func TestManagerConcurrentStartWaitsForTheServers(t *testing.T) {
+	list := []Tool{{Name: "reader", InputSchema: map[string]any{"type": "object"}}}
+	url := httpTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var req message
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		if req.Method == methodDiscover {
+			_ = json.NewEncoder(w).Encode(message{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: mustJSON(discoverResult{
+					ResultType:        "complete",
+					SupportedVersions: []string{VersionModern},
+					Capabilities:      map[string]any{"tools": map[string]any{}},
+				}),
+			})
+			return
+		}
+		if req.Method == methodToolsList {
+			time.Sleep(20 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(message{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: mustJSON(listResult{
+					ResultType: "complete",
+					Tools:      list,
+				}),
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(message{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: CodeMethodNotFound, Message: "unknown method " + req.Method},
+		})
+	})
+
+	registry := newTestRegistry()
+	manager := NewManager([]Server{{Name: "fake", Type: "http", URL: url}}, registry, nil)
+	defer manager.Close()
+
+	const callers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	missing := make(chan struct{}, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := manager.Start(context.Background()); err != nil {
+				errs <- err
+				return
+			}
+			if _, ok := registry.Get(providerToolName("fake", "reader")); !ok {
+				missing <- struct{}{}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("Start: %v", err)
+	}
+	if got := len(missing); got != 0 {
+		t.Errorf("%d of %d callers saw the registry without the server's tools", got, callers)
+	}
+	if len(manager.Failures()) != 0 {
+		t.Errorf("the failures = %v, want none", manager.Failures())
 	}
 }

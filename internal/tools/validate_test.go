@@ -267,6 +267,101 @@ func TestValidateArgs(t *testing.T) {
 			wantErr: `n: value 3 is not one of [1 2]`,
 		},
 		{
+			name: "enum accepts a string differing in case",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "enum": []string{"interval", "cron"}},
+				},
+			},
+			args: map[string]any{"kind": "Interval"},
+		},
+		{
+			name: "enum accepts a string with surrounding spaces",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "enum": []string{"interval", "cron"}},
+				},
+			},
+			args: map[string]any{"kind": "cron "},
+		},
+		{
+			name: "enum rejects a string outside the list",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "enum": []string{"interval", "cron"}},
+				},
+			},
+			args:    map[string]any{"kind": "weekly"},
+			wantErr: `kind: value "weekly" is not one of ["interval" "cron"]`,
+		},
+		{
+			name: "boolean enum accepts the string true",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{true}},
+				},
+			},
+			args: map[string]any{"enabled": "true"},
+		},
+		{
+			name: "boolean enum accepts bool true",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{true}},
+				},
+			},
+			args: map[string]any{"enabled": true},
+		},
+		{
+			name: "boolean enum rejects the string false against true",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{true}},
+				},
+			},
+			args:    map[string]any{"enabled": "false"},
+			wantErr: `enabled: value "false" is not one of [true]`,
+		},
+		{
+			name: "boolean enum rejects bool false against true",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{true}},
+				},
+			},
+			args:    map[string]any{"enabled": false},
+			wantErr: `enabled: value false is not one of [true]`,
+		},
+		{
+			name: "boolean enum rejects bool true against false",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{false}},
+				},
+			},
+			args:    map[string]any{"enabled": true},
+			wantErr: `enabled: value true is not one of [false]`,
+		},
+		{
+			name: "boolean enum rejects the string true against false",
+			schema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"enabled": map[string]any{"type": "boolean", "enum": []any{false}},
+				},
+			},
+			args:    map[string]any{"enabled": "true"},
+			wantErr: `enabled: value "true" is not one of [false]`,
+		},
+		{
 			name: "additionalProperties false accepts declared",
 			schema: map[string]any{
 				"type":                 "object",

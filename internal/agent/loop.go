@@ -1861,8 +1861,8 @@ type pendingCall struct {
 	immediate string
 
 	// immediateFailure says the refusal fires the PostToolUseFailure hook:
-	// a deferred tool not loaded and a validation failure do, a PreToolUse
-	// refusal and a permission deny do not.
+	// an unknown tool, a deferred tool not loaded and a validation failure
+	// do, a PreToolUse refusal and a permission deny do not.
 	immediateFailure bool
 }
 
@@ -1906,6 +1906,30 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 	for _, batch := range batches {
 		pending := make([]pendingCall, 0, len(batch.slots))
 
+		// flushAborted emits the results of the calls of this batch that
+		// were already queued when a gate-phase error (a failed transcript
+		// record or permission check) aborts the batch. Without it, the
+		// recorded tool_call events of those slots would have no result in
+		// the transcript and the model would see the calls without an
+		// answer. A secondary recorder error during the flush is ignored:
+		// the gate error is the one that is reported.
+		flushAborted := func(gateErr error) {
+			for _, p := range pending {
+				if p.immediate != "" {
+					if p.immediateFailure {
+						l.fire(ctx, hooks.EventPostToolUseFailure, p.hookCall, p.immediate)
+					}
+					result := l.result(p.call, p.immediate, true)
+					_ = l.recordToolResult(p.call, result)
+					results[p.idx] = result
+					continue
+				}
+				result := l.result(p.call, gateErr.Error(), true)
+				_ = l.recordToolResult(p.call, result)
+				results[p.idx] = result
+			}
+		}
+
 		// Gate the calls of the batch in order. A gate refusal is queued
 		// with its refusal text; its result is emitted in the report phase,
 		// in call order, so a refusal never lands in the transcript before
@@ -1925,6 +1949,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 					ExtraContent: call.ExtraContent,
 				},
 			}); err != nil {
+				flushAborted(err)
 				return nil, err
 			}
 
@@ -1937,11 +1962,28 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				hookCall.Name = tools.PermissionName(slot.tool)
 			}
 
+			// A call to a tool that is not registered is refused before
+			// the hooks and the permission layer: there is no tool to run
+			// and no question to ask about a call that cannot happen. The
+			// text is the one runTool reports, and runTool keeps the check
+			// as a defense for callers that bypass the gate.
+			if !slot.hasTool {
+				errText := fmt.Sprintf("unknown tool: %s%s", call.Name, l.suggestion(call.Name))
+				pending = append(pending, pendingCall{
+					idx:              slot.idx,
+					call:             call,
+					hookCall:         hookCall,
+					immediate:        errText,
+					immediateFailure: true,
+				})
+				continue
+			}
+
 			// A deferred tool whose schema was not loaded cannot run: the
 			// model has to load it with search_tools first. The call runs
 			// no hook, no permission check and no observation, because it
 			// does not reach the tool.
-			if slot.hasTool && tools.IsDeferred(slot.tool) && !l.loadedTools.has(call.Name) {
+			if tools.IsDeferred(slot.tool) && !l.loadedTools.has(call.Name) {
 				errText := fmt.Sprintf("%s: tool exists but is not loaded: call search_tools with %q to load its schema first",
 					call.Name, tools.DisplayName(slot.tool))
 				pending = append(pending, pendingCall{
@@ -1957,18 +1999,16 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			// The arguments are validated before the hooks and the
 			// permission layer see the call: a malformed call is refused
 			// without asking the user about it.
-			if slot.hasTool {
-				if verr := tools.ValidateArgs(slot.tool.Schema(), call.Input); verr != nil {
-					errText := call.Name + ": " + verr.Error()
-					pending = append(pending, pendingCall{
-						idx:              slot.idx,
-						call:             call,
-						hookCall:         hookCall,
-						immediate:        errText,
-						immediateFailure: true,
-					})
-					continue
-				}
+			if verr := tools.ValidateArgs(slot.tool.Schema(), call.Input); verr != nil {
+				errText := call.Name + ": " + verr.Error()
+				pending = append(pending, pendingCall{
+					idx:              slot.idx,
+					call:             call,
+					hookCall:         hookCall,
+					immediate:        errText,
+					immediateFailure: true,
+				})
+				continue
 			}
 
 			// The PreToolUse hooks run before the permission check: a hook
@@ -1997,6 +2037,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 
 			decision, err := l.decide(ctx, call, request)
 			if err != nil {
+				flushAborted(err)
 				return nil, err
 			}
 

@@ -15,10 +15,10 @@ type pruneItem struct {
 	text string
 }
 
-// buildPruneConvo builds an assistant message of the tool_use blocks with a
+// buildPruneTurn builds an assistant message of the tool_use blocks with a
 // name, followed by one tool message per result. A result is its own message
 // so its position is easy to reason about.
-func buildPruneConvo(items []pruneItem) []provider.Message {
+func buildPruneTurn(items []pruneItem) []provider.Message {
 	var uses []provider.Content
 	for _, item := range items {
 		if item.name == "" {
@@ -45,6 +45,15 @@ func buildPruneConvo(items []pruneItem) []provider.Message {
 				Text:      item.text,
 			}},
 		})
+	}
+	return messages
+}
+
+// buildPruneTurns builds a conversation of turns in order.
+func buildPruneTurns(turns ...[]pruneItem) []provider.Message {
+	var messages []provider.Message
+	for _, turn := range turns {
+		messages = append(messages, buildPruneTurn(turn)...)
 	}
 	return messages
 }
@@ -90,49 +99,98 @@ func TestPruneToolResults(t *testing.T) {
 
 	cases := []struct {
 		name       string
-		items      []pruneItem
+		turns      [][]pruneItem
 		wantPruned []int
 	}{
 		{
-			name: "prunes all but the last five large results",
-			items: []pruneItem{
-				{id: "use-1", name: "read_file", text: large},
-				{id: "use-2", name: "shell", text: large},
-				{id: "use-3", name: "grep", text: large},
-				{id: "use-4", name: "glob", text: large},
-				{id: "use-5", name: "ls", text: large},
-				{id: "use-6", name: "edit_file", text: large},
-				{id: "use-7", name: "write_file", text: large},
+			name: "prunes old large results beyond the last five across turns",
+			turns: [][]pruneItem{
+				{
+					{id: "use-1", name: "read_file", text: large},
+					{id: "use-2", name: "shell", text: large},
+					{id: "use-3", name: "grep", text: large},
+					{id: "use-4", name: "glob", text: large},
+					{id: "use-5", name: "ls", text: large},
+					{id: "use-6", name: "edit_file", text: large},
+					{id: "use-7", name: "write_file", text: large},
+				},
+				{
+					{id: "use-8", name: "read_file", text: large},
+				},
 			},
 			wantPruned: []int{0, 1},
 		},
 		{
-			name:  "keeps exactly five large results",
-			items: items(5, large),
+			name: "keeps the most recent five old results verbatim",
+			turns: [][]pruneItem{
+				items(5, large),
+				{
+					{id: "use-6", name: "read_file", text: large},
+				},
+			},
+		},
+		{
+			name: "keeps every result of the latest turn whole",
+			turns: [][]pruneItem{
+				items(6, large),
+			},
+		},
+		{
+			name: "old results prune while the latest turn keeps all six whole",
+			turns: [][]pruneItem{
+				{
+					{id: "use-1", name: "read_file", text: large},
+					{id: "use-2", name: "shell", text: large},
+					{id: "use-3", name: "grep", text: large},
+					{id: "use-4", name: "glob", text: large},
+					{id: "use-5", name: "ls", text: large},
+					{id: "use-6", name: "edit_file", text: large},
+					{id: "use-7", name: "write_file", text: large},
+				},
+				{
+					{id: "use-8", name: "tool_8", text: large},
+					{id: "use-9", name: "tool_9", text: large},
+					{id: "use-10", name: "tool_10", text: large},
+					{id: "use-11", name: "tool_11", text: large},
+					{id: "use-12", name: "tool_12", text: large},
+					{id: "use-13", name: "tool_13", text: large},
+				},
+			},
+			wantPruned: []int{0, 1},
 		},
 		{
 			name: "never prunes small results even when old",
-			items: []pruneItem{
-				{id: "use-1", name: "read_file", text: strings.Repeat("a", pruneMinBytes)},
-				{id: "use-2", name: "read_files", text: small},
-				{id: "use-3", name: "grep", text: strings.Repeat("b", old)},
-				{id: "use-4", name: "tool_4", text: large},
-				{id: "use-5", name: "tool_5", text: large},
-				{id: "use-6", name: "tool_6", text: large},
-				{id: "use-7", name: "tool_7", text: large},
-				{id: "use-8", name: "tool_8", text: large},
+			turns: [][]pruneItem{
+				{
+					{id: "use-1", name: "read_file", text: strings.Repeat("a", pruneMinBytes)},
+					{id: "use-2", name: "read_files", text: small},
+					{id: "use-3", name: "grep", text: strings.Repeat("b", old)},
+					{id: "use-4", name: "tool_4", text: large},
+					{id: "use-5", name: "tool_5", text: large},
+					{id: "use-6", name: "tool_6", text: large},
+					{id: "use-7", name: "tool_7", text: large},
+					{id: "use-8", name: "tool_8", text: large},
+				},
+				{
+					{id: "use-9", name: "read_file", text: large},
+				},
 			},
 			wantPruned: []int{2},
 		},
 		{
 			name: "missing tool use falls back to a tool",
-			items: []pruneItem{
-				{id: "use-1", text: large},
-				{id: "use-2", text: large},
-				{id: "use-3", text: large},
-				{id: "use-4", text: large},
-				{id: "use-5", text: large},
-				{id: "use-6", text: large},
+			turns: [][]pruneItem{
+				{
+					{id: "use-1", text: large},
+					{id: "use-2", text: large},
+					{id: "use-3", text: large},
+					{id: "use-4", text: large},
+					{id: "use-5", text: large},
+					{id: "use-6", text: large},
+				},
+				{
+					{id: "use-7", name: "read_file", text: large},
+				},
 			},
 			wantPruned: []int{0},
 		},
@@ -140,9 +198,14 @@ func TestPruneToolResults(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			before := buildPruneConvo(tc.items)
-			origTexts := make([]string, len(tc.items))
-			for i, item := range tc.items {
+			var flat []pruneItem
+			for _, turn := range tc.turns {
+				flat = append(flat, turn...)
+			}
+
+			before := buildPruneTurns(tc.turns...)
+			origTexts := make([]string, len(flat))
+			for i, item := range flat {
 				origTexts[i] = item.text
 			}
 			origMessages := len(before)
@@ -166,14 +229,14 @@ func TestPruneToolResults(t *testing.T) {
 			}
 
 			blocks := pruneResultBlocks(after)
-			if len(blocks) != len(tc.items) {
-				t.Fatalf("result count = %d, want %d", len(blocks), len(tc.items))
+			if len(blocks) != len(flat) {
+				t.Fatalf("result count = %d, want %d", len(blocks), len(flat))
 			}
 			pruned := make(map[int]bool, len(tc.wantPruned))
 			for _, idx := range tc.wantPruned {
 				pruned[idx] = true
 			}
-			for i, item := range tc.items {
+			for i, item := range flat {
 				got := blocks[i].Text
 				if pruned[i] {
 					want := prunePlaceholder(item.name, len(item.text))
@@ -190,7 +253,7 @@ func TestPruneToolResults(t *testing.T) {
 
 			// The input must not be mutated: the old texts are still there.
 			inputBlocks := pruneResultBlocks(before)
-			for i := range tc.items {
+			for i := range flat {
 				if inputBlocks[i].Text != origTexts[i] {
 					t.Fatalf("input result %d was mutated: %q", i, inputBlocks[i].Text)
 				}
@@ -229,6 +292,17 @@ func TestPruneToolResultsPreservesSharedMessageContent(t *testing.T) {
 		}},
 	}
 	before = append(before, others...)
+	// A later turn makes the six results above belong to earlier turns.
+	before = append(before,
+		provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{
+			{Type: provider.BlockToolUse, ID: "use-7", Name: "read_file"},
+		}},
+		provider.Message{Role: provider.RoleTool, Content: []provider.Content{{
+			Type:      provider.BlockToolResult,
+			ToolUseID: "use-7",
+			Text:      big,
+		}}},
+	)
 
 	after := pruneToolResults(before)
 
@@ -250,6 +324,9 @@ func TestPruneToolResultsPreservesSharedMessageContent(t *testing.T) {
 	}
 	if after[1].Content[1].Text != "short" {
 		t.Errorf("kept result = %q, want it unchanged", after[1].Content[1].Text)
+	}
+	if got := after[len(after)-1].Content[0].Text; got != big {
+		t.Errorf("latest turn result = %q, want it unchanged", got)
 	}
 	if before[1].Content[0].Text != big {
 		t.Fatal("the input tool message content was mutated")

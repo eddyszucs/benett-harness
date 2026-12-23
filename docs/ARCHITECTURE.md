@@ -426,9 +426,11 @@ error, it fires `PostToolUseFailure`. The suggestion for an unknown name
 gives the same pointer.
 
 **Subagents.** A child receives its allowlist-filtered deferred tools in the
-deferred state, plus its own `search_tools` whenever it has a deferred tool,
-bound to the child's own loaded set; the allowlist still decides which
-deferred tools the child has at all. The parent's `search_tools` is never
+deferred state, plus its own `search_tools`, bound to the child's own loaded
+set, when the definition allows it (an allowlist must name `search_tools`; a
+deny wins) and the child has a deferred, offered tool to load; the allowlist
+still decides which deferred tools the child has at all, and the child's
+deferred catalog is shown only then. The parent's `search_tools` is never
 inherited, and the loaded sets of parent and child are independent.
 
 ### Argument validation
@@ -443,13 +445,19 @@ when the schema declares its fields only through composition keywords
 (`allOf`, `anyOf`, `oneOf`, `$ref`) the validator does not read: rejecting
 every key would refuse a valid call. The validator is as tolerant as the
 argument helpers of the tools have always been: a null value for an
-optional (non-required) argument is treated as absent, and the strings
-`"true"` and `"false"` satisfy a boolean argument.
+optional (non-required) argument is treated as absent, the strings `"true"`
+and `"false"` satisfy a boolean argument, string enum membership is
+case-insensitive and trims surrounding whitespace (matching the argument
+normalization tools already apply, e.g. `loop_create`'s `kind`), and a
+boolean enum member accepts the strings `"true"` and `"false"`.
 
 The check runs after the call is recorded and before the `PreToolUse` hooks
 and the permission layer: an invalid call never prompts the user and never
 runs a `PreToolUse` hook. The failure is an error result `<tool>: <precise
-message>` that fires `PostToolUseFailure`.
+message>` that fires `PostToolUseFailure`. A call naming no registered tool
+is refused at the same gate with `unknown tool: <name>` (with a suggestion
+when a close name exists), firing `PostToolUseFailure` and running no
+`PreToolUse` hook and no permission check.
 
 ### Parallel batches
 
@@ -485,10 +493,12 @@ calls.
 - A tool result that exceeds a size cap is truncated with a marker rather
   than silently cut.
 - Before every model call, old tool results are micro-pruned in memory
-  (`internal/agent/prune.go`): a tool-result text older than the most recent
-  five results and larger than 4096 bytes is replaced by a placeholder that
-  names the tool and the byte count and says to call it again if needed. The
-  transcript on disk is untouched. It sits below the 70% compaction.
+  (`internal/agent/prune.go`): the results of the latest turn (after the last
+  assistant `tool_use` message) are always kept whole; among the results of
+  earlier turns, the five most recent are kept and older ones larger than 4096
+  bytes are replaced by a placeholder that names the tool and the byte count
+  and says to call it again if needed. The transcript on disk is untouched. It
+  sits below the 70% compaction.
 
 ### The system prompt
 
@@ -2340,7 +2350,10 @@ their loaded-by-name state, the tools that disappeared leave the registry
 stays stable. On an **HTTP** server the limitation is plain: the client
 never opens the standalone GET event stream of the protocol, so it sees
 only a notification that rides the event-stream response of a request; a
-`list_changed` pushed on the standalone stream is not received.
+`list_changed` pushed on the standalone stream is not received. Refreshes are
+single-flight per server: a notification that arrives while a refresh of that
+server is in flight is dropped, which also breaks self-trigger loops where a
+refresh's own `tools/list` response carries the notification.
 
 **What doctor reports.** For each MCP server, `benett doctor` prints the
 tool count and the estimated schema tokens, split into deferred and eager

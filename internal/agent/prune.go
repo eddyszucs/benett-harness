@@ -12,8 +12,9 @@ const (
 	// model needs.
 	pruneMinBytes = 4096
 
-	// pruneKeepRecent is how many of the most recent tool results are kept
-	// verbatim, so the model still sees what the tools just returned.
+	// pruneKeepRecent is how many of the most recent tool results of earlier
+	// turns are kept verbatim. The results of the latest turn are always
+	// kept whole, so the model still sees what the tools just returned.
 	pruneKeepRecent = 5
 )
 
@@ -21,6 +22,13 @@ const (
 // placeholder that names the tool and the size of the omitted result. It does
 // not mutate the input messages or their contents: the returned slice and
 // any message content it changes are copies.
+//
+// Only the results of earlier turns are candidates. The boundary is the last
+// assistant message that carries a tool_use block, and every result at or
+// after it belongs to the latest turn, which is kept whole so the model sees
+// what the tools just returned. Among the earlier results the five most
+// recent are kept verbatim and the older ones are replaced when they are
+// larger than pruneMinBytes.
 func pruneToolResults(messages []provider.Message) []provider.Message {
 	out := make([]provider.Message, len(messages))
 	copy(out, messages)
@@ -34,13 +42,28 @@ func pruneToolResults(messages []provider.Message) []provider.Message {
 		}
 	}
 
+	boundary := len(messages)
+	found := false
+	for mi := len(messages) - 1; mi >= 0 && !found; mi-- {
+		if messages[mi].Role != provider.RoleAssistant {
+			continue
+		}
+		for _, block := range messages[mi].Content {
+			if block.Type == provider.BlockToolUse {
+				boundary = mi
+				found = true
+				break
+			}
+		}
+	}
+
 	type resultPos struct {
 		msg   int
 		block int
 	}
 	var positions []resultPos
-	for mi, message := range messages {
-		for bi, block := range message.Content {
+	for mi := 0; mi < boundary; mi++ {
+		for bi, block := range messages[mi].Content {
 			if block.Type == provider.BlockToolResult {
 				positions = append(positions, resultPos{msg: mi, block: bi})
 			}

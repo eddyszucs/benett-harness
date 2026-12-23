@@ -55,6 +55,16 @@ type Manager struct {
 	started  bool
 	sessions []*session
 	failures []error
+
+	// startReady is closed when the startup that set started has finished.
+	// Concurrent callers of Start wait on it so none of them observes a
+	// half-started manager. It is created in NewManager and lazily for a
+	// zero-value Manager.
+	startReady chan struct{}
+
+	// refreshActive marks the servers whose tool list is being refreshed.
+	// It is guarded by mu and lazily initialized.
+	refreshActive map[string]bool
 }
 
 // session is one server that came up.
@@ -72,9 +82,10 @@ type session struct {
 // with every server that did not come up.
 func NewManager(servers []Server, registry *tools.Registry, report func(error)) *Manager {
 	return &Manager{
-		servers:  servers,
-		registry: registry,
-		report:   report,
+		servers:    servers,
+		registry:   registry,
+		report:     report,
+		startReady: make(chan struct{}),
 	}
 }
 
@@ -145,12 +156,25 @@ func (m *Manager) CatalogBlock() string {
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	if m.started {
+		ch := m.startReady
 		m.mu.Unlock()
+		if ch != nil {
+			<-ch
+		}
 		return nil
 	}
 	m.started = true
+	if m.startReady == nil {
+		m.startReady = make(chan struct{})
+	}
+	startReady := m.startReady
 	servers := m.servers
 	m.mu.Unlock()
+
+	// Every path after started is set reaches this close, and the refresh
+	// lock is released before it, so a waiting caller never observes the
+	// servers half-started or the startup lock still held.
+	defer close(startReady)
 
 	// A notification that arrives while the servers are starting (the
 	// handler is installed as soon as each server comes up) launches a
@@ -266,7 +290,7 @@ func (m *Manager) startServer(ctx context.Context, server Server) startOutcome {
 		sessServer := server
 		ns.setNotificationHandler(func(method string) {
 			if method == methodToolsListChanged {
-				go m.refreshTools(sessServer, sessClient)
+				m.scheduleRefresh(sessServer, sessClient)
 			}
 		})
 	}
@@ -294,6 +318,36 @@ func exposeTools(server Server, client *Client, list []Tool) []tools.Tool {
 	return exposed
 }
 
+// scheduleRefresh starts a refresh of one server's tools on its own
+// goroutine unless a refresh of that server is already in flight.
+//
+// A notification that arrives while a refresh of the same server is running
+// is dropped. Dropping instead of queueing breaks the notification loop a
+// server would otherwise cause when its tools/list response re-triggers
+// notifications/tools/list_changed: the refresh in flight already carries
+// the current list, and another refresh of it would notify again.
+func (m *Manager) scheduleRefresh(server Server, client *Client) {
+	m.mu.Lock()
+	if m.refreshActive[server.Name] {
+		m.mu.Unlock()
+		return
+	}
+	if m.refreshActive == nil {
+		m.refreshActive = make(map[string]bool)
+	}
+	m.refreshActive[server.Name] = true
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			delete(m.refreshActive, server.Name)
+			m.mu.Unlock()
+		}()
+		m.refreshTools(server, client)
+	}()
+}
+
 // refreshTools re-lists one server's tools after notifications/tools/list_changed
 // and swaps them in the registry. Failures are reported like start failures.
 func (m *Manager) refreshTools(server Server, client *Client) {
@@ -310,6 +364,11 @@ func (m *Manager) refreshTools(server Server, client *Client) {
 	}
 
 	newTools := exposeTools(server, client, defs)
+
+	toolNames := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		toolNames[def.Name] = true
+	}
 
 	m.mu.Lock()
 	var current *session
@@ -348,16 +407,14 @@ func (m *Manager) refreshTools(server Server, client *Client) {
 		}
 	}
 
+	// The registry and the session are updated under one lock hold: a
+	// caller that reads the tools of the session never sees the new
+	// session list beside the old registry tools or the reverse. Lock
+	// order is mu -> registry.mu, and no path takes them in reverse.
+	m.mu.Lock()
 	if m.registry != nil {
 		m.registry.Replace(oldNames, newTools)
 	}
-
-	toolNames := make(map[string]bool, len(defs))
-	for _, def := range defs {
-		toolNames[def.Name] = true
-	}
-
-	m.mu.Lock()
 	if current != nil {
 		current.tools = newTools
 		current.toolNames = toolNames

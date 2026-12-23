@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -33,6 +34,14 @@ type fakeTransport struct {
 	// handler is the function called with the method of a notification
 	// the fake server pushes.
 	handler func(string)
+
+	// blockTools, when non-nil, makes a tools/list request wait until the
+	// channel is closed or receives a value before it is answered. Nil
+	// means the request is not gated.
+	blockTools chan struct{}
+
+	// toolsListCalls counts the tools/list requests the client sent.
+	toolsListCalls atomic.Int32
 }
 
 // notificationSource is implemented by the fake transport: a test fires a
@@ -41,6 +50,17 @@ var _ notificationSource = (*fakeTransport)(nil)
 
 func (t *fakeTransport) request(ctx context.Context, req *message) (*message, error) {
 	t.requests = append(t.requests, req)
+
+	if req.Method == methodToolsList {
+		t.toolsListCalls.Add(1)
+		if gate := t.blockTools; gate != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-gate:
+			}
+		}
+	}
 
 	if t.fail != nil {
 		return nil, t.fail
