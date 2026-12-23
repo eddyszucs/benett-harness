@@ -43,6 +43,13 @@ const (
 	defaultHeight = 24
 )
 
+// The pinned header and the dashed rule above the prompt zone each take
+// one row of every screen.
+const (
+	headerRows    = 1
+	separatorRows = 1
+)
+
 // Options configures the interactive session.
 type Options struct {
 	// Loop is the agent loop the session drives. The TUI installs its
@@ -343,6 +350,10 @@ type Options struct {
 	// nil, and then the picker cannot switch.
 	SetModel func(model string) (prev string, window int, err error)
 
+	// SetMode switches the permission mode of the session. It may be nil,
+	// and then the plan toggle cannot switch.
+	SetMode func(mode string) error
+
 	// SetEffort sets the reasoning effort level of the session: "off",
 	// "low", "medium" or "high". It may be nil.
 	SetEffort func(level string) (supported bool, err error)
@@ -538,6 +549,9 @@ type OpenedSession struct {
 
 	// SetModel switches the model of the session mid-session.
 	SetModel func(model string) (prev string, window int, err error)
+
+	// SetMode switches the permission mode of the session.
+	SetMode func(mode string) error
 
 	// SetEffort sets the reasoning effort level of the session.
 	SetEffort func(level string) (supported bool, err error)
@@ -1722,6 +1736,10 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.toggleThinking()
 			return m, nil
 
+		case ActionTogglePlan:
+			m.togglePlanMode()
+			return m, nil
+
 		case ActionOpenEditor:
 			return m.openEditor()
 
@@ -1974,6 +1992,13 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if parseKeybindingsCommand(text) {
 		return m.openKeybindings()
 	}
+	if _, ok := parseNamedCommand(text, "help"); ok {
+		m.input.pushHistory(m.input.value())
+		m.input.reset()
+		m.help = true
+		m.helpScroll = 0
+		return m, nil
+	}
 	if _, ok := parseNamedCommand(text, "thinking"); ok {
 		m.input.pushHistory(m.input.value())
 		m.input.reset()
@@ -2041,6 +2066,37 @@ func (m *model) toggleThinking() {
 	m.scroll = 0
 }
 
+// togglePlanMode switches between the plan mode and the mode that was
+// active before it. Nothing changes while a run is in flight or when the
+// session cannot change its mode; a failed switch leaves the restore mode
+// of the tab untouched.
+func (m *model) togglePlanMode() {
+	if m.tab == nil || m.running || m.loopBusy() || m.modeFn == nil || m.setModeFn == nil {
+		return
+	}
+	if m.mode() != "plan" {
+		prev := m.mode()
+		if prev == "" {
+			prev = "default"
+		}
+		if err := m.setModeFn("plan"); err != nil {
+			m.conv.addNote(fmt.Sprintf("plan mode switch failed: %v", err))
+			m.scroll = 0
+			return
+		}
+		m.prevMode = prev
+		return
+	}
+	prev := m.prevMode
+	if prev == "" {
+		prev = "default"
+	}
+	if err := m.setModeFn(prev); err != nil {
+		m.conv.addNote(fmt.Sprintf("plan mode switch failed: %v", err))
+		m.scroll = 0
+	}
+}
+
 // todos returns the task list of the model.
 func (m *model) todos() []todo.Item {
 	if m.todosFn == nil {
@@ -2097,11 +2153,70 @@ func (m *model) scrollBy(delta int) {
 
 // availableHeight is the number of rows the conversation may use.
 func (m *model) availableHeight() int {
-	available := m.height - m.input.height() - 1
+	available := m.height - m.input.height() - 1 - headerRows - separatorRows
 	if available < 1 {
 		available = 1
 	}
 	return available
+}
+
+// headerLine renders the pinned header: the name of the harness and its
+// one-line description. It is cut to the terminal so a narrow screen never
+// wraps it.
+func (m *model) headerLine(width int) string {
+	const brand = "benett"
+	const tagline = " · terminal-first AI coding-agent harness"
+
+	if width < 1 {
+		width = 1
+	}
+	brandStyle := m.theme.accent.Bold(true)
+	if width <= lipgloss.Width(brand) {
+		return brandStyle.Render(truncateEnd(brand, width))
+	}
+	text := tagline
+	if room := width - lipgloss.Width(brand); lipgloss.Width(text) > room {
+		text = truncateEnd(text, room)
+	}
+	return brandStyle.Render(brand) + m.theme.dim.Render(text)
+}
+
+// welcomeLines centers the opening block in the available conversation
+// area: the wordmark, the tagline and the key hint.
+func (m *model) welcomeLines(width, available int) []string {
+	if available < 1 {
+		return nil
+	}
+	lines := []string{
+		centreLine(m.theme.accent.Bold(true), "benett", width),
+		centreLine(m.theme.dim, "terminal-first AI coding-agent harness", width),
+		centreLine(m.theme.dim, "type below — ? lists keys and commands", width),
+	}
+	start := (available - len(lines)) / 2
+	if start < 0 {
+		start = 0
+	}
+	out := make([]string, available)
+	for i, line := range lines {
+		if start+i < available {
+			out[start+i] = line
+		}
+	}
+	return out
+}
+
+// centreLine cuts the text to width and pads its left so it sits in the
+// middle of the columns. The screen background pads the right side.
+func centreLine(style lipgloss.Style, text string, width int) string {
+	if width < 1 {
+		return ""
+	}
+	text = truncateEnd(text, width)
+	pad := (width - lipgloss.Width(text)) / 2
+	if pad < 1 {
+		return style.Render(text)
+	}
+	return strings.Repeat(" ", pad) + style.Render(text)
 }
 
 // View renders the session.
@@ -2117,14 +2232,48 @@ func (m *model) View() string {
 	inputHeight := m.input.height()
 	m.input.ta.SetHeight(inputHeight)
 
+	inset := ""
+	contentWidth := width
+	if width >= 8 {
+		inset = conversationInset
+		contentWidth = width - len(conversationInset)
+	}
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+
 	// The hint sits between the conversation and the prompt: the slash
 	// command suggestion, the @-file completion list, or the preview line
 	// of the attachments of the prompt.
-	hint := m.promptHints(width)
+	hint := m.promptHints(contentWidth)
+	for i := range hint {
+		hint[i] = inset + hint[i]
+	}
+
+	// The pinned header appears only once the conversation has begun; the
+	// opening screen carries the wordmark instead.
+	hasEntries := len(m.conv.entries) > 0
+
+	// A modal owns the conversation area while it is open: the task panel
+	// and its separator give their rows back to it.
+	modalOpen := m.modalOpen()
 
 	// The task list of the model sits above the prompt: the user watches
-	// the steps of the work while it happens.
-	tasks := m.todoPanel(width)
+	// the steps of the work while it happens. It is inset like the
+	// conversation, with a separator directly above it.
+	var tasks []string
+	if !modalOpen {
+		tasks = m.todoPanel(contentWidth)
+	}
+	for i := range tasks {
+		tasks[i] = inset + tasks[i]
+	}
+	var separator []string
+	separatorRowsUsed := 0
+	if hasEntries && len(tasks) > 0 {
+		separator = []string{inset + dashedRule(m.theme, width-len(inset))}
+		separatorRowsUsed = separatorRows
+	}
 
 	// The output of the custom status-line script sits between the task
 	// panel and the prompt. It is nil until the script produced text.
@@ -2133,6 +2282,17 @@ func (m *model) View() string {
 	// The tab bar sits above the status bar. At a terminal too short to
 	// hold the conversation, the prompt and the bar, the bar is dropped.
 	tabs := m.tabBar(width)
+
+	// The pinned header appears only once the conversation has begun; the
+	// opening screen carries the wordmark instead.
+	headerRowsUsed := 0
+	blankAfterHeader := false
+	var header []string
+	if hasEntries {
+		header = []string{inset + m.headerLine(contentWidth)}
+		headerRowsUsed = headerRows + 1
+		blankAfterHeader = true
+	}
 
 	var lines []string
 	if !m.running && m.cacheReady && m.cacheWidth == width && m.cacheRevision == m.conv.revision {
@@ -2146,91 +2306,159 @@ func (m *model) View() string {
 			m.cacheReady = true
 		}
 	}
-	if len(lines) == 0 {
-		// The greeting has to fit the terminal: a line that is too
-		// wide is cut by the renderer, and the cut text is gone.
-		lines = []string{m.theme.dim.Render(truncateEnd("benett is ready. Type a request and press enter.", width))}
-	}
 	m.lines = len(lines)
 
-	available := height - inputHeight - 1 - len(hint) - len(tasks) - len(script) - len(tabs)
+	availableOf := func() int {
+		return height - headerRowsUsed - separatorRowsUsed - inputHeight - 1 -
+			len(hint) - len(tasks) - len(script) - len(tabs)
+	}
+	available := availableOf()
+	if available < 1 && blankAfterHeader {
+		blankAfterHeader = false
+		headerRowsUsed = headerRows
+		available = availableOf()
+	}
 	if available < 1 {
 		tabs = nil
-		available = height - inputHeight - 1 - len(hint) - len(tasks) - len(script)
+		available = availableOf()
 	}
 	if available < 1 {
 		script = nil
-		available = height - inputHeight - 1 - len(hint) - len(tasks)
+		available = availableOf()
+	}
+	if available < 1 {
+		// A long task list must not push the view past the terminal:
+		// the panel and its separator give their rows back last.
+		tasks = nil
+		separator = nil
+		separatorRowsUsed = 0
+		available = availableOf()
 	}
 	if available < 1 {
 		available = 1
 	}
-	lines = m.visibleLines(lines, available)
+	if hasEntries {
+		lines = m.visibleLines(lines, available)
+	} else {
+		lines = m.welcomeLines(width, available)
+	}
 
+	boxWidth := width - 2
+	if boxWidth < 1 {
+		boxWidth = 1
+	}
 	switch {
 	case m.approval != nil:
-		lines = overlay(lines, m.approvalBox(width))
+		lines = overlayInset(lines, m.approvalBoxFor(boxWidth, available), inset)
 	case m.plan != nil:
-		lines = overlay(lines, m.planBox(width))
+		lines = overlayInset(lines, m.planBoxFor(boxWidth, available), inset)
 	case m.side != nil:
-		lines = overlay(lines, m.sideBox(width))
+		lines = overlayInset(lines, m.sideBox(boxWidth), inset)
 	case m.fork != nil:
-		lines = overlay(lines, m.forkBox(width))
+		lines = overlayInset(lines, m.forkBox(boxWidth), inset)
 	case m.rewind != nil:
-		lines = overlay(lines, m.rewindBox(width))
+		lines = overlayInset(lines, m.rewindBox(boxWidth), inset)
 	case m.diff != nil:
-		lines = overlay(lines, m.diffBox(width))
+		lines = overlayInset(lines, m.diffBox(boxWidth), inset)
 	case m.export != nil:
-		lines = overlay(lines, m.exportBox(width))
+		lines = overlayInset(lines, m.exportBox(boxWidth), inset)
 	case m.sessions != nil:
-		lines = overlay(lines, m.sessionsBox(width))
+		lines = overlayInset(lines, m.sessionsBoxFor(boxWidth, available), inset)
 	case m.memory != nil:
-		lines = overlay(lines, m.memoryBox(width))
+		lines = overlayInset(lines, m.memoryBox(boxWidth), inset)
 	case m.permissions != nil:
-		lines = overlay(lines, m.permissionsBox(width))
+		lines = overlayInset(lines, m.permissionsBox(boxWidth), inset)
 	case m.mcp != nil:
-		lines = overlay(lines, m.mcpBox(width))
+		lines = overlayInset(lines, m.mcpBox(boxWidth), inset)
 	case m.usageModal != nil:
-		lines = overlay(lines, m.usageBox(width))
+		lines = overlayInset(lines, m.usageBox(boxWidth), inset)
 	case m.doctor != nil:
-		lines = overlay(lines, m.doctorBox(width))
+		lines = overlayInset(lines, m.doctorBox(boxWidth), inset)
 	case m.hooks != nil:
-		lines = overlay(lines, m.hooksBox(width))
+		lines = overlayInset(lines, m.hooksBox(boxWidth), inset)
 	case m.agents != nil:
-		lines = overlay(lines, m.agentsBox(width))
+		lines = overlayInset(lines, m.agentsBox(boxWidth), inset)
 	case m.loops != nil:
-		lines = overlay(lines, m.loopsBox(width))
+		lines = overlayInset(lines, m.loopsBox(boxWidth), inset)
 	case m.models != nil:
-		lines = overlay(lines, m.modelsBox(width))
+		lines = overlayInset(lines, m.modelsBox(boxWidth), inset)
 	case m.effortPicker != nil:
-		lines = overlay(lines, m.effortBox(width))
+		lines = overlayInset(lines, m.effortBox(boxWidth), inset)
 	case m.connect != nil:
-		lines = overlay(lines, m.connectBox(width))
+		lines = overlayInset(lines, m.connectBox(boxWidth), inset)
 	case m.themes != nil:
-		lines = overlay(lines, m.themeBox(width))
+		lines = overlayInset(lines, m.themeBox(boxWidth), inset)
 	case m.keybindings != nil:
-		lines = overlay(lines, m.keybindingsBox(width))
+		lines = overlayInset(lines, m.keybindingsBox(boxWidth), inset)
 	case m.help:
-		lines = overlay(lines, m.scrolledHelp(width))
+		lines = overlayInset(lines, m.scrolledHelp(boxWidth, available), inset)
 	}
 
 	out := make([]string, 0, height)
+	if hasEntries {
+		out = append(out, header...)
+		if blankAfterHeader {
+			out = append(out, "")
+		}
+	}
 	out = append(out, lines...)
 	out = append(out, hint...)
-	out = append(out, tasks...)
+	if len(separator) > 0 {
+		out = append(out, separator...)
+	}
+	if len(tasks) > 0 {
+		out = append(out, tasks...)
+	}
 	out = append(out, script...)
-	out = append(out, m.inputLines(inputHeight)...)
+	composer := m.inputLines(inputHeight)
+	if inset != "" {
+		for i := range composer {
+			composer[i] = inset + composer[i]
+		}
+	}
+	out = append(out, composer...)
 	out = append(out, tabs...)
-	out = append(out, m.statusLine(width))
+	// The status row keeps one column of slack at the right edge: the
+	// terminal renderer can lose the last column of a row after a resize
+	// on Windows, and without the slack it cuts the final character of
+	// the right-aligned hint. The screen background fills the slack
+	// column in the paint loop below.
+	statusWidth := max(1, width-1)
+	if width >= 8 {
+		statusWidth = max(1, width-len(conversationInset)-1)
+	}
+	status := m.statusLine(statusWidth)
+	if inset != "" {
+		status = inset + status
+	}
+	out = append(out, status)
+
+	// Every row carries the background of the screen up to the full width
+	// of the terminal, including the padding rows of the conversation.
+	for i, line := range out {
+		out[i] = m.theme.screen.Width(width).Render(line)
+	}
 
 	return strings.Join(out, "\n")
+}
+
+// modalOpen reports whether a modal overlay owns the conversation area.
+func (m *model) modalOpen() bool {
+	return m.approval != nil || m.plan != nil || m.side != nil ||
+		m.fork != nil || m.rewind != nil || m.diff != nil ||
+		m.export != nil || m.sessions != nil || m.memory != nil ||
+		m.permissions != nil || m.mcp != nil || m.usageModal != nil ||
+		m.doctor != nil || m.hooks != nil || m.agents != nil ||
+		m.loops != nil || m.models != nil || m.effortPicker != nil ||
+		m.connect != nil || m.themes != nil || m.keybindings != nil ||
+		m.help
 }
 
 // builtinCommandNames lists the built-in slash commands the prompt
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "thinking", "vim", "editor"}
+	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "theme", "keybindings", "help", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2332,112 +2560,281 @@ func (m *model) inputLines(height int) []string {
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
+	// The viewport of the text area pads a short line with plain spaces,
+	// which would fall back to the terminal background after the inner
+	// style resets. Re-assert the screen background after every reset that
+	// still has text or padding after it.
+	bg := strings.TrimSuffix(m.theme.screen.Render(""), "\x1b[0m")
+	for i, line := range lines {
+		lines[i] = repairBackground(line, bg)
+	}
 	return lines
 }
 
+// repairBackground re-asserts the screen background after an inner reset
+// that is followed by more content on the line.
+func repairBackground(line, bg string) string {
+	const reset = "\x1b[0m"
+	if bg == "" || !strings.Contains(line, reset) {
+		return line
+	}
+	var b strings.Builder
+	rest := line
+	for {
+		idx := strings.Index(rest, reset)
+		if idx < 0 {
+			b.WriteString(rest)
+			break
+		}
+		after := idx + len(reset)
+		b.WriteString(rest[:after])
+		rest = rest[after:]
+		if rest == "" {
+			break
+		}
+		b.WriteString(bg)
+	}
+	return b.String()
+}
+
+// statusSegment is one part of the status bar: its plain text, the style
+// it is rendered in and its drop priority. The layout is measured on the
+// plain text, so the colors never change the width of the line.
+type statusSegment struct {
+	text  string
+	style lipgloss.Style
+	drop  int
+}
+
+// The drop order of the status bar: a smaller rank is dropped first when
+// the terminal is too narrow. The model is kept to the end and truncated
+// only as a last resort.
+const (
+	dropSession    = 1
+	dropTrust      = 2
+	dropProfile    = 3
+	dropNotify     = 4
+	dropAutoReview = 5
+	dropLoops      = 6
+	dropTasks      = 7
+	dropWorkDir    = 8
+	dropSandbox    = 9
+	dropEffort     = 10
+	dropHint       = 11
+	dropCost       = 12
+	dropTokens     = 13
+	dropBranch     = 14
+	dropCtx        = 15
+	dropMode       = 16
+	dropRunning    = 17
+	dropModel      = 18
+)
+
+// statusSegmentsWidth is the width of segments joined by " · ".
+func statusSegmentsWidth(segments []statusSegment) int {
+	if len(segments) == 0 {
+		return 0
+	}
+	width := 0
+	for i, segment := range segments {
+		if i > 0 {
+			width += 3
+		}
+		width += lipgloss.Width(segment.text)
+	}
+	return width
+}
+
+// renderStatusSegments joins the segments with a muted separator.
+func (m *model) renderStatusSegments(segments []statusSegment) string {
+	parts := make([]string, 0, len(segments))
+	for _, segment := range segments {
+		parts = append(parts, segment.style.Render(segment.text))
+	}
+	return strings.Join(parts, m.theme.dim.Render(" · "))
+}
+
+// plainStatusSegments joins the plain texts of the segments the way the
+// styled bar does, so fallback cuts are measured without escape codes.
+func plainStatusSegments(segments []statusSegment) string {
+	parts := make([]string, len(segments))
+	for i, segment := range segments {
+		parts[i] = segment.text
+	}
+	return strings.Join(parts, " · ")
+}
+
 // statusLine renders the bottom line of the session.
+//
+// The left side carries the session segments in a fixed order and each
+// in its own color. The right side carries the key hints, right-aligned
+// when they fit. On a narrow terminal the segments are dropped in the
+// drop order above, the hints degrade to a shorter form, and the model is
+// truncated only as a last resort.
 func (m *model) statusLine(width int) string {
-	head := make([]string, 0, 5)
-	if m.model != "" {
-		head = append(head, stripControlSequences(m.model))
+	segments := make([]statusSegment, 0, 16)
+	add := func(text string, style lipgloss.Style, drop int) {
+		if text == "" {
+			return
+		}
+		segments = append(segments, statusSegment{text: text, style: style, drop: drop})
 	}
-	if effort := m.effort(); effort != "" {
-		head = append(head, "effort:"+stripControlSequences(effort))
-	}
-	if dir := shortenPath(m.workDir); dir != "" {
-		head = append(head, stripControlSequences(dir))
+
+	if model := stripControlSequences(m.model); model != "" {
+		add(model, m.theme.text, dropModel)
 	}
 	if m.running {
-		head = append(head, m.spin.View()+" running")
+		status := "running"
+		if frame := strings.TrimSpace(stripControlSequences(m.spin.View())); frame != "" {
+			status = frame + " running"
+		}
+		add(status, m.theme.dim, dropRunning)
 	}
-
+	if m.contextWindow > 0 {
+		ctx := "?% ctx"
+		if !m.contextUnmeasured {
+			ctx = fmt.Sprintf("%d%% ctx", m.contextTokens*100/m.contextWindow)
+		}
+		add(ctx, m.theme.dim, dropCtx)
+	}
+	if m.branch != "" {
+		add(stripControlSequences(m.branch), m.theme.code, dropBranch)
+	}
+	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
+		total := m.usage.InputTokens + m.usage.OutputTokens
+		add(formatCompactTokens(total)+" tok", m.theme.accent, dropTokens)
+		if cost, priced := m.sessionCost(); priced {
+			add(formatUSD(cost), m.theme.dim, dropCost)
+		}
+	}
+	if effort := m.effort(); effort != "" {
+		add("effort:"+stripControlSequences(effort), m.theme.dim, dropEffort)
+	}
 	// The mode decides what the model may do, and it can change while the
-	// session runs: an approved plan leaves the plan mode. The user has
-	// to see it, because a session that writes in the plan mode is a
-	// session that broke its own rule.
+	// session runs: an approved plan leaves the plan mode. The bare mode
+	// name keeps the row short; it always carries the quote color.
 	if mode := m.mode(); mode != "" {
-		head = append(head, "mode "+mode)
+		mode = stripControlSequences(mode)
+		add(mode, m.theme.modeStyle(), dropMode)
 	}
-
+	if dir := shortenPath(m.workDir); dir != "" {
+		add(stripControlSequences(dir), m.theme.dim, dropWorkDir)
+	}
 	// The OS sandbox fences the shell commands even when they are
 	// approved. The segment is shown whenever the fence is on (the full
 	// level is the absence of a fence, so it has nothing to show), and it
 	// says "(degraded)" on Windows where the restricted token strips
 	// privileges but does not fence the filesystem or the network.
 	if sandboxLevel := m.sandboxSegment(); sandboxLevel != "" {
-		head = append(head, sandboxLevel)
-	}
-
-	// The profile says which configuration is active: the same binary can
-	// run with different models and modes under different profiles.
-	if m.profile != "" {
-		head = append(head, "profile "+stripControlSequences(m.profile))
-	}
-
-	// Auto-review approves mode-default prompts without asking: the user
-	// has to see that the session is doing that.
-	if m.autoReviewEnabled() {
-		head = append(head, "auto-review")
-	}
-	if m.notificationsEnabled() {
-		head = append(head, "notify")
-	}
-
-	// The optional parts go from the least important to the most
-	// important, because they are dropped from the end when the
-	// terminal is too narrow: the measurement of the context and the
-	// spend of the session survive longer than the branch does.
-	optional := make([]string, 0, 5)
-	if m.projectTrust != "" {
-		optional = append(optional, stripControlSequences(m.projectTrust))
-	}
-	if m.sessionID != "" {
-		optional = append(optional, "session "+stripControlSequences(m.sessionID))
-	}
-	if m.branch != "" {
-		optional = append(optional, stripControlSequences(m.branch))
-	}
-	if m.contextWindow > 0 {
-		if m.contextUnmeasured {
-			optional = append(optional, "ctx ?/"+formatContextWindow(m.contextWindow))
-		} else {
-			optional = append(optional, "ctx "+formatContextWindow(m.contextTokens)+"/"+formatContextWindow(m.contextWindow))
-		}
+		add(sandboxLevel, m.theme.dim, dropSandbox)
 	}
 	if summary := todoSummary(m.todos()); summary != "" {
-		optional = append(optional, "tasks "+summary)
+		add("tasks "+summary, m.theme.dim, dropTasks)
 	}
 	if n := len(m.scheduledLoops()); n > 0 {
-		optional = append(optional, fmt.Sprintf("loops %d", n))
+		add(fmt.Sprintf("loops %d", n), m.theme.dim, dropLoops)
 	}
-	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
-		optional = append(optional, fmt.Sprintf("tokens %s/%s",
-			formatContextWindow(m.usage.InputTokens),
-			formatContextWindow(m.usage.OutputTokens)))
-		if cost, priced := m.sessionCost(); priced {
-			optional = append(optional, formatUSD(cost))
+	if m.profile != "" {
+		add("profile "+stripControlSequences(m.profile), m.theme.dim, dropProfile)
+	}
+	if m.autoReviewEnabled() {
+		add("auto-review", m.theme.dim, dropAutoReview)
+	}
+	if m.notificationsEnabled() {
+		add("notify", m.theme.dim, dropNotify)
+	}
+	if m.projectTrust != "" {
+		add(stripControlSequences(m.projectTrust), m.theme.dim, dropTrust)
+	}
+	if m.sessionID != "" {
+		add("session "+stripControlSequences(m.sessionID), m.theme.dim, dropSession)
+	}
+
+	hints := []string{
+		"Ctrl+O tools · Ctrl+P plan · /factory · /help",
+		"Ctrl+O tools · /help",
+		"/help",
+		"",
+	}
+	hintIdx := 0
+	// The fit uses the exact plain widths: the segments with their
+	// separators, at least one fill column, and the hint variant.
+	fits := func(segs []statusSegment, hint string) bool {
+		w := statusSegmentsWidth(segs)
+		if hint != "" {
+			w += 1 + lipgloss.Width(hint)
 		}
+		return w <= width
 	}
-	hint := "ctrl+c quit · ? help"
-
-	// The optional parts go first: the model and the hint stay.
-	for len(optional) > 0 && lipgloss.Width(statusText(head, optional, hint)) > width {
-		optional = optional[:len(optional)-1]
+	for !fits(segments, hints[hintIdx]) {
+		dropIdx := -1
+		dropRank := 0
+		for i, segment := range segments {
+			if segment.drop >= dropModel {
+				continue
+			}
+			if dropIdx == -1 || segment.drop < dropRank {
+				dropIdx = i
+				dropRank = segment.drop
+			}
+		}
+		// The hints degrade to their shorter forms before a segment of
+		// higher rank is dropped: the hint ranks below the tokens and
+		// the branch, so the bar sacrifices hints before the branch.
+		if hintIdx < len(hints)-1 && (dropIdx == -1 || dropRank > dropHint) {
+			hintIdx++
+			continue
+		}
+		if dropIdx == -1 {
+			break
+		}
+		segments = append(segments[:dropIdx], segments[dropIdx+1:]...)
 	}
 
-	// Then the working directory goes: a truncated path is less useful
-	// than a complete hint, and the model is the one thing that says
-	// which brain is answering.
-	if lipgloss.Width(statusText(head, optional, hint)) > width && len(head) > 1 {
-		head = head[:len(head)-1]
+	// The hint is never cut mid-word. The fit loop above guarantees the
+	// chosen variant leaves at least one fill column; should that ever
+	// fail (a styled segment wider than its plain text), all hints are
+	// dropped instead of letting the ellipsis fallback cut one.
+	hint := hints[hintIdx]
+	left := ""
+	if len(segments) > 0 {
+		left = m.renderStatusSegments(segments)
 	}
-
-	line := statusText(head, optional, hint)
-	if lipgloss.Width(line) > width {
-		line = truncateEnd(line, width)
+	leftWidth := lipgloss.Width(left)
+	if hint != "" && leftWidth+1+lipgloss.Width(hint) > width {
+		hint = ""
 	}
+	if hint == "" {
+		if leftWidth <= width {
+			return left
+		}
+		// The dropped segments still do not fit: cut the plain line with
+		// an ellipsis and keep it muted rather than cut a styled segment.
+		return m.theme.dim.Render(truncateEnd(plainStatusSegments(segments), width))
+	}
+	fill := width - leftWidth - lipgloss.Width(hint)
+	fillText := ""
+	if fill > 0 {
+		fillText = m.theme.screen.Render(strings.Repeat(" ", fill))
+	}
+	return left + fillText + m.theme.dim.Render(hint)
+}
 
-	return m.theme.dim.Render(line)
+// formatCompactTokens renders a token count for the status bar: 12.4k,
+// 1.2M or a plain number, with one decimal trimmed when it is zero.
+func formatCompactTokens(tokens int) string {
+	if tokens >= 1_000_000 {
+		return trimZeroDecimal(fmt.Sprintf("%.1f", float64(tokens)/1_000_000)) + "M"
+	}
+	if tokens >= 1_000 {
+		return trimZeroDecimal(fmt.Sprintf("%.1f", float64(tokens)/1_000)) + "k"
+	}
+	return fmt.Sprintf("%d", tokens)
+}
+
+// trimZeroDecimal removes a trailing ".0" from a one-decimal number.
+func trimZeroDecimal(text string) string {
+	return strings.TrimSuffix(text, ".0")
 }
 
 // mode returns the permission mode of the session.
@@ -2483,15 +2880,6 @@ func (m *model) autoReviewEnabled() bool {
 	return m.permissionsFn().AutoReviewEnabled
 }
 
-// statusText joins the parts of the status bar.
-func statusText(head, optional []string, hint string) string {
-	parts := make([]string, 0, len(head)+len(optional)+1)
-	parts = append(parts, head...)
-	parts = append(parts, optional...)
-	parts = append(parts, hint)
-	return strings.Join(parts, " · ")
-}
-
 // formatContextWindow renders a token count the way the status bar shows
 // it: "1M" reads faster than "1000000".
 func formatContextWindow(tokens int) string {
@@ -2509,116 +2897,164 @@ func formatContextWindow(tokens int) string {
 // it says how many were left out.
 const maxHelpCommands = 20
 
+// footerStyle renders a modal footer line: bracketed keys in accent bold,
+// labels muted.
+func (m *model) footerStyle(text string) string {
+	var b strings.Builder
+	rest := text
+	for len(rest) > 0 {
+		start := strings.IndexByte(rest, '[')
+		if start < 0 {
+			b.WriteString(m.theme.dim.Render(rest))
+			break
+		}
+		if start > 0 {
+			b.WriteString(m.theme.dim.Render(rest[:start]))
+		}
+		after := rest[start:]
+		end := strings.IndexByte(after, ']')
+		if end < 0 {
+			b.WriteString(m.theme.dim.Render(after))
+			break
+		}
+		b.WriteString(m.theme.accent.Bold(true).Render(after[:end+1]))
+		rest = after[end+1:]
+	}
+	return b.String()
+}
+
+// helpKeys renders the keys of a binding for the key column of the help.
+//
+// A run of alt+1 .. alt+9 is abbreviated to its first and last key: the
+// full list is too long for the column and reads worse than the range.
+func helpKeys(keys []string) string {
+	if len(keys) > 1 {
+		consecutive := true
+		for i, key := range keys {
+			if key != fmt.Sprintf("alt+%d", i+1) {
+				consecutive = false
+				break
+			}
+		}
+		if consecutive {
+			return keys[0] + " … " + keys[len(keys)-1]
+		}
+	}
+	return strings.Join(keys, " / ")
+}
+
+// helpRow renders one row of the help with a fixed key column: the key
+// side is cut to keyWidth and the description starts at the same column.
+//
+// A description longer than the column wraps onto continuation lines
+// aligned under the description, so no part of it is lost. The key is
+// cut with an ellipsis when it does not fit its column.
+func (m *model) helpRow(key, desc string, keyWidth, inner int) string {
+	if keyWidth < 1 {
+		keyWidth = 1
+	}
+	shown := truncateEnd(stripControlSequences(key), keyWidth)
+	pad := keyWidth - lipgloss.Width(shown)
+	if pad < 0 {
+		pad = 0
+	}
+	prefix := m.theme.accent.Render(shown) + m.theme.screen.Render(strings.Repeat(" ", pad)+"  ")
+	descRoom := inner - keyWidth - 2
+	if descRoom < 1 {
+		descRoom = 1
+	}
+	desc = stripControlSequences(desc)
+	if desc == "" {
+		return prefix
+	}
+
+	lines := wrapText(desc, descRoom)
+	indent := strings.Repeat(" ", keyWidth+2)
+	var b strings.Builder
+	for i, line := range lines {
+		if i == 0 {
+			b.WriteString(prefix)
+		} else {
+			b.WriteString("\n")
+			b.WriteString(m.theme.screen.Render(indent))
+		}
+		b.WriteString(m.theme.dim.Render(line))
+	}
+	return b.String()
+}
+
 // helpBox renders the overlay that lists the keys.
 //
 // The list comes from the table of the keys: a binding that is not in the
 // table does not exist, and a binding in the table is documented.
 func (m *model) helpBox(width int) []string {
+	inner := width - 6
+	if inner < 1 {
+		inner = 1
+	}
+	keyWidth := 0
+	for _, binding := range m.km.effectiveBindings() {
+		if len(binding.Keys) == 0 {
+			continue
+		}
+		if w := lipgloss.Width(strings.Join(binding.Keys, " / ")); w > keyWidth {
+			keyWidth = w
+		}
+	}
+	if cap := inner * 45 / 100; keyWidth > cap {
+		keyWidth = cap
+	}
+	if keyWidth < 1 {
+		keyWidth = 1
+	}
+
 	content := []string{m.theme.boxTitle.Render("Keys")}
 	for _, binding := range m.km.effectiveBindings() {
 		if len(binding.Keys) == 0 {
 			// An action the user unbound has no key to document.
 			continue
 		}
-		content = append(content,
-			m.theme.accent.Render(strings.Join(binding.Keys, " / "))+"  "+
-				m.theme.dim.Render(binding.Help))
+		content = append(content, m.helpRow(helpKeys(binding.Keys), binding.Help, keyWidth, inner))
 	}
 
 	// The commands of the harness are what the user can type in the
 	// prompt, so they belong in the help next to the keys.
 	content = append(content, "")
 	content = append(content, m.theme.boxTitle.Render("Commands"))
-	content = append(content,
-		m.theme.accent.Render("/btw <question>")+"  "+
-			m.theme.dim.Render("side question answered from context, not kept in the thread"))
-	content = append(content,
-		m.theme.accent.Render("/compact")+"  "+
-			m.theme.dim.Render("summarize the conversation now and keep the recent tail"))
-	content = append(content,
-		m.theme.accent.Render("/sessions [query]")+"  "+
-			m.theme.dim.Render("browse, search and resume past sessions"))
-	content = append(content,
-		m.theme.accent.Render("/fork")+"  "+
-			m.theme.dim.Render("branch the conversation here; files on disk are not rolled back"))
-	content = append(content,
-		m.theme.accent.Render("/undo")+"  "+
-			m.theme.dim.Render("undo the last turn (conversation and files benett's edit tools changed; shell edits are not restored)"))
-	content = append(content,
-		m.theme.accent.Render("/redo")+"  "+
-			m.theme.dim.Render("bring back the turn the last undo rolled back"))
-	content = append(content,
-		m.theme.accent.Render("/rewind")+"  "+
-			m.theme.dim.Render("roll back to before an earlier prompt: both, code only or conversation only (shell edits are not restored)"))
-	content = append(content,
-		m.theme.accent.Render("/diff")+"  "+
-			m.theme.dim.Render("review what changed: scopes, split view, hunk jump and mark-reviewed (last turn = edit-tool snapshots)"))
-	content = append(content,
-		m.theme.accent.Render("/export")+"  "+
-			m.theme.dim.Render("export this session as Markdown or JSON, scrubbed for known credential patterns"))
-	content = append(content,
-		m.theme.accent.Render("/memory")+"  "+
-			m.theme.dim.Render("view, switch off or wipe the notes the agent keeps between sessions for this project"))
-	content = append(content,
-		m.theme.accent.Render("/permissions")+"  "+
-			m.theme.dim.Render("show the permission mode, the ordered rules, the allowlist counts and the auto-review policy"))
-	content = append(content,
-		m.theme.accent.Render("/mcp")+"  "+
-			m.theme.dim.Render("show the remote MCP sign-in state, sign in with [a] or log out with [l]"))
-	content = append(content,
-		m.theme.accent.Render("/usage")+"  "+
-			m.theme.dim.Render("show the session spend by model, totals, estimated cost and context fill (/cost and /stats are aliases)"))
-	content = append(content,
-		m.theme.accent.Render("/doctor")+"  "+
-			m.theme.dim.Render("check the configuration, credential presence, provider reachability and MCP server health"))
-	content = append(content,
-		m.theme.accent.Render("/hooks")+"  "+
-			m.theme.dim.Render("list the hooks, review the project hooks that are skipped and approve one with [a]"))
-	content = append(content,
-		m.theme.accent.Render("/approve-last")+"  "+
-			m.theme.dim.Render("override the last auto-review denial for this session, then ask benett to retry it"))
-	content = append(content,
-		m.theme.accent.Render("/agents")+"  "+
-			m.theme.dim.Render("background agents by state: peek, steer or close one without leaving the main session"))
-	content = append(content,
-		m.theme.accent.Render("/agent <name> <brief>")+"  "+
-			m.theme.dim.Render("start a subagent in the background on the brief"))
-	content = append(content,
-		m.theme.accent.Render("/loop <interval> <prompt>")+"  "+
-			m.theme.dim.Render("repeat a prompt on an interval (min 5s); /loop <prompt> is self-paced, /loop once <RFC3339> <prompt> a reminder, /loop cron:<expr> <prompt> a cron"))
-	content = append(content,
-		m.theme.accent.Render("/loop list | stop <id>")+"  "+
-			m.theme.dim.Render("list the scheduled loops or cancel one (/loops opens the list too)"))
-	content = append(content,
-		m.theme.accent.Render("/loops")+"  "+
-			m.theme.dim.Render("scheduled loops: next run, runs and expiry; [d] deletes the selected loop"))
-	content = append(content,
-		m.theme.accent.Render("/connect")+"  "+
-			m.theme.dim.Render("save a provider's API key to the user config outside the project (restart benett to use it)"))
-	content = append(content,
-		m.theme.accent.Render("/models")+"  "+
-			m.theme.dim.Render("list provider models with context windows and switch mid-session"))
-	content = append(content,
-		m.theme.accent.Render("/model [name]")+"  "+
-			m.theme.dim.Render("switch the model mid-session; the conversation continues"))
-	content = append(content,
-		m.theme.accent.Render("/effort [off|low|medium|high]")+"  "+
-			m.theme.dim.Render("set reasoning effort where the model supports it"))
-	content = append(content,
-		m.theme.accent.Render("/theme [name]")+"  "+
-			m.theme.dim.Render("pick a palette with live preview and save it; [t] cycles auto, dark and light"))
-	content = append(content,
-		m.theme.accent.Render("/keybindings")+"  "+
-			m.theme.dim.Render("show the effective keys and reload keybindings.json; [r] reloads"))
-	content = append(content,
-		m.theme.accent.Render("/thinking")+"  "+
-			m.theme.dim.Render("show or hide the model's reasoning blocks (config: ui.show_thinking)"))
-	content = append(content,
-		m.theme.accent.Render("/vim")+"  "+
-			m.theme.dim.Render("toggle vim editing of the prompt for the session (config: ui.vim_mode)"))
-	content = append(content,
-		m.theme.accent.Render("/editor")+"  "+
-			m.theme.dim.Render("write the prompt in $EDITOR and read it back on save (ctrl+e)"))
+	addCommand := func(command, desc string) {
+		content = append(content, m.helpRow(command, desc, keyWidth, inner))
+	}
+	addCommand("/btw <question>", "side question answered from context, not kept in the thread")
+	addCommand("/compact", "summarize the conversation now and keep the recent tail")
+	addCommand("/sessions [query]", "browse, search and resume past sessions")
+	addCommand("/fork", "branch the conversation here; files on disk are not rolled back")
+	addCommand("/undo", "undo the last turn (conversation and files benett's edit tools changed; shell edits are not restored)")
+	addCommand("/redo", "bring back the turn the last undo rolled back")
+	addCommand("/rewind", "roll back to before an earlier prompt: both, code only or conversation only (shell edits are not restored)")
+	addCommand("/diff", "review what changed: scopes, split view, hunk jump and mark-reviewed (last turn = edit-tool snapshots)")
+	addCommand("/export", "export this session as Markdown or JSON, scrubbed for known credential patterns")
+	addCommand("/memory", "view, switch off or wipe the notes the agent keeps between sessions for this project")
+	addCommand("/permissions", "show the permission mode, the ordered rules, the allowlist counts and the auto-review policy")
+	addCommand("/mcp", "show the remote MCP sign-in state, sign in with [a] or log out with [l]")
+	addCommand("/usage", "show the session spend by model, totals, estimated cost and context fill (/cost and /stats are aliases)")
+	addCommand("/doctor", "check the configuration, credential presence, provider reachability and MCP server health")
+	addCommand("/hooks", "list the hooks, review the project hooks that are skipped and approve one with [a]")
+	addCommand("/approve-last", "override the last auto-review denial for this session, then ask benett to retry it")
+	addCommand("/agents", "background agents by state: peek, steer or close one without leaving the main session")
+	addCommand("/agent <name> <brief>", "start a subagent in the background on the brief")
+	addCommand("/loop <interval> <prompt>", "repeat a prompt on an interval (min 5s); /loop <prompt> is self-paced, /loop once <RFC3339> <prompt> a reminder, /loop cron:<expr> <prompt> a cron")
+	addCommand("/loop list | stop <id>", "list the scheduled loops or cancel one (/loops opens the list too)")
+	addCommand("/loops", "scheduled loops: next run, runs and expiry; [d] deletes the selected loop")
+	addCommand("/connect", "save a provider's API key to the user config outside the project (restart benett to use it)")
+	addCommand("/models", "list provider models with context windows and switch mid-session")
+	addCommand("/model [name]", "switch the model mid-session; the conversation continues")
+	addCommand("/effort [off|low|medium|high]", "set reasoning effort where the model supports it")
+	addCommand("/theme [name]", "pick a palette with live preview and save it; [t] cycles auto, dark and light")
+	addCommand("/keybindings", "show the effective keys and reload keybindings.json; [r] reloads")
+	addCommand("/help", "show the keys, the commands and the plugins of this session")
+	addCommand("/thinking", "show or hide the model's reasoning blocks (config: ui.show_thinking)")
+	addCommand("/vim", "toggle vim editing of the prompt for the session (config: ui.vim_mode)")
+	addCommand("/editor", "write the prompt in $EDITOR and read it back on save (ctrl+e)")
 
 	// The custom commands of the session are what the user can type in the
 	// prompt, so they belong in the Commands section beside the built-ins.
@@ -2626,14 +3062,11 @@ func (m *model) helpBox(width int) []string {
 	// the help is a help nobody reads.
 	for i, command := range m.commands {
 		if i >= maxHelpCommands {
-			content = append(content, m.theme.dim.Render(fmt.Sprintf("… and %d more", len(m.commands)-i)))
+			content = append(content, m.theme.dim.Render(truncateEnd(
+				fmt.Sprintf("… and %d more", len(m.commands)-i), inner)))
 			break
 		}
-		line := m.theme.accent.Render("/" + stripControlSequences(command.Name))
-		if desc := firstLine(stripControlSequences(command.Description)); desc != "" {
-			line += "  " + m.theme.dim.Render(desc)
-		}
-		content = append(content, line)
+		addCommand("/"+stripControlSequences(command.Name), firstLine(stripControlSequences(command.Description)))
 	}
 
 	// The skills are part of what the user can do, so they belong in the
@@ -2642,8 +3075,8 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Skills"))
 		for _, skill := range m.skills {
-			content = append(content, m.theme.accent.Render("/"+stripControlSequences(skill.Name))+"  "+
-				m.theme.dim.Render(stripControlSequences(skill.Description)))
+			content = append(content, m.helpRow("/"+stripControlSequences(skill.Name),
+				stripControlSequences(skill.Description), keyWidth, inner))
 		}
 	}
 
@@ -2653,8 +3086,8 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, "")
 		content = append(content, m.theme.boxTitle.Render("Subagents"))
 		for _, agent := range m.subagents {
-			content = append(content, m.theme.accent.Render(stripControlSequences(agent.Name))+"  "+
-				m.theme.dim.Render(stripControlSequences(agent.Description)))
+			content = append(content, m.helpRow(stripControlSequences(agent.Name),
+				stripControlSequences(agent.Description), keyWidth, inner))
 		}
 	}
 
@@ -2667,13 +3100,12 @@ func (m *model) helpBox(width int) []string {
 			content = append(content, "")
 			content = append(content, m.theme.boxTitle.Render("MCP servers"))
 			for _, session := range sessions {
-				content = append(content,
-					m.theme.accent.Render(stripControlSequences(session.Name))+"  "+
-						m.theme.dim.Render(stripControlSequences(fmt.Sprintf(
-							"%d tools, protocol %s", session.Tools, session.Version))))
+				content = append(content, m.helpRow(stripControlSequences(session.Name),
+					stripControlSequences(fmt.Sprintf("%d tools, protocol %s", session.Tools, session.Version)),
+					keyWidth, inner))
 				if instructions := stripControlSequences(session.Instructions); instructions != "" {
-					content = append(content,
-						m.theme.dim.Render("  instructions: "+truncateEnd(instructions, max(8, width-18))))
+					content = append(content, m.theme.dim.Render(truncateEnd(
+						"  instructions: "+instructions, inner)))
 				}
 			}
 		}
@@ -2691,37 +3123,66 @@ func (m *model) helpBox(width int) []string {
 				name += " " + stripControlSequences(plugin.Version)
 			}
 			if plugin.Disabled {
-				content = append(content, m.theme.dim.Render(name+" (disabled)"))
+				content = append(content, m.theme.dim.Render(truncateEnd(name+" (disabled)", inner)))
 				continue
 			}
-			content = append(content,
-				m.theme.accent.Render(name)+"  "+m.theme.dim.Render(stripControlSequences(pluginDescription(plugin))))
+			content = append(content, m.helpRow(name, stripControlSequences(pluginDescription(plugin)), keyWidth, inner))
 		}
 	}
 
+	content = append(content, m.footerStyle(truncateEnd("[esc] close · [pgup/pgdn] scroll", inner)))
 	return boxLines(m.theme.box, content, width)
 }
 
-// scrolledHelp clips the help box to the terminal and applies the help
-// scroll. The border is allowed to disappear while scrolling; the content
-// remains readable.
-func (m *model) scrolledHelp(width int) []string {
+// scrolledHelp clips the help box to the rows the conversation area
+// actually shows and applies the help scroll.
+//
+// The top and bottom borders stay on screen while the interior scrolls,
+// and the footer line stays pinned above the bottom border, so the box
+// never looks cut off at the prompt.
+func (m *model) scrolledHelp(width, available int) []string {
 	box := m.helpBox(width)
-	limit := m.height - 2
-	if limit < 3 {
-		limit = 3
+	if available < 1 {
+		available = 1
 	}
-	if len(box) <= limit {
+	if len(box) <= available {
 		return box
 	}
-	maxScroll := len(box) - limit
+	if available < 3 {
+		return box[:available]
+	}
+
+	interior := box[1 : len(box)-1]
+	if len(interior) == 0 {
+		return box[:available]
+	}
+	footer := interior[len(interior)-1]
+	scrollable := interior[:len(interior)-1]
+	window := available - 3
+	if window < 1 {
+		window = 1
+	}
+	maxScroll := len(scrollable) - window
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
 	if m.helpScroll > maxScroll {
 		m.helpScroll = maxScroll
 	}
 	if m.helpScroll < 0 {
 		m.helpScroll = 0
 	}
-	return box[m.helpScroll : m.helpScroll+limit]
+
+	end := m.helpScroll + window
+	if end > len(scrollable) {
+		end = len(scrollable)
+	}
+	out := make([]string, 0, available)
+	out = append(out, box[0])
+	out = append(out, scrollable[m.helpScroll:end]...)
+	out = append(out, footer)
+	out = append(out, box[len(box)-1])
+	return out
 }
 
 // pluginDescription renders what a plugin contributes to the session.
@@ -2750,8 +3211,15 @@ func pluginDescription(plugin plugins.Plugin) string {
 	return description + " (" + strings.Join(parts, ", ") + ")"
 }
 
-// overlay draws a box over the conversation.
+// overlay draws a box over the conversation with the standard content inset.
 func overlay(bg, box []string) []string {
+	return overlayInset(bg, box, conversationInset)
+}
+
+// overlayInset draws a box over the conversation with the given left inset:
+// a terminal narrower than the inset guard uses none, so the box stays
+// inside the terminal.
+func overlayInset(bg, box []string, inset string) []string {
 	if len(box) == 0 {
 		return bg
 	}
@@ -2759,7 +3227,10 @@ func overlay(bg, box []string) []string {
 	out := make([]string, len(bg))
 	copy(out, bg)
 
-	start := (len(out) - len(box)) / 2
+	// The box docks at the bottom of the conversation area, directly
+	// above the composer zone: it never floats mid-void or splits a
+	// paragraph in half.
+	start := len(out) - len(box)
 	if start < 0 {
 		start = 0
 	}
@@ -2768,7 +3239,7 @@ func overlay(bg, box []string) []string {
 		if idx >= len(out) {
 			break
 		}
-		out[idx] = line
+		out[idx] = inset + line
 	}
 	return out
 }

@@ -819,7 +819,7 @@ func (m *model) renderDiffRow(row diffRow, split bool, width int) string {
 // wrapped: a wrapped row would break the one-line-per-row accounting.
 func (m *model) renderSplitCell(kind byte, text string, width int) string {
 	if kind == 0 {
-		return strings.Repeat(" ", width)
+		return m.theme.screen.Render(strings.Repeat(" ", width))
 	}
 	plain := stripControlSequences(string(kind) + text)
 	plain = truncateEnd(plain, width)
@@ -873,9 +873,9 @@ func (m *model) diffBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[s] scope  [v] split/unified  [[/]] prev/next file  [n/N] hunk", contentWidth)))
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[up/down] scroll  [pgup/pgdn] page  [r] reviewed  [esc] close", contentWidth)))
 	content = append(content, m.diffNoteLine(contentWidth))
 

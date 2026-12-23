@@ -22,6 +22,7 @@ func assertThemePalette(t *testing.T, th theme, p Palette) {
 		want string
 	}{
 		{"user", th.user.GetForeground(), p.Accent},
+		{"assistant", th.assistant.GetForeground(), p.Text},
 		{"tool", th.tool.GetForeground(), p.Tool},
 		{"success", th.success.GetForeground(), p.Success},
 		{"failure", th.failure.GetForeground(), p.Failure},
@@ -29,8 +30,11 @@ func assertThemePalette(t *testing.T, th theme, p Palette) {
 		{"dim", th.dim.GetForeground(), p.Muted},
 		{"accent", th.accent.GetForeground(), p.Accent},
 		{"boxTitle", th.boxTitle.GetForeground(), p.Accent},
-		{"box", th.box.GetBorderTopForeground(), p.Muted},
-		{"cursorBg", th.cursorBg.GetBackground(), p.Cursor},
+		{"box", th.box.GetBorderTopForeground(), p.Border},
+		{"screen", th.screen.GetBackground(), p.Background},
+		{"text", th.text.GetForeground(), p.Text},
+		{"quote", th.quote.GetForeground(), p.Quote},
+		{"code", th.code.GetForeground(), p.Code},
 	}
 	for _, c := range checks {
 		if c.got != lipgloss.Color(c.want) {
@@ -40,28 +44,33 @@ func assertThemePalette(t *testing.T, th theme, p Palette) {
 	if !th.user.GetBold() || !th.boxTitle.GetBold() {
 		t.Error("the user symbol and the box title are not bold")
 	}
-	if th.assistant.GetForeground() != (lipgloss.NoColor{}) {
-		t.Errorf("assistant style carries a color: %v", th.assistant.GetForeground())
-	}
 }
 
-// The default palette must stay exactly the colors benett has always shown.
-func TestDefaultThemeColorsAreUnchanged(t *testing.T) {
+// The default palette carries the navy colors of the session design.
+func TestDefaultThemePaletteValues(t *testing.T) {
 	darkWant := Palette{
-		Accent:  "#7aa2f7",
-		Success: "#7ee787",
-		Failure: "#ff7b72",
-		Muted:   "#8b949e",
-		Tool:    "#d2a8ff",
-		Cursor:  "#262626",
+		Accent:     "#35C9B8",
+		Success:    "#34C98E",
+		Failure:    "#FF7B72",
+		Muted:      "#8B9BB4",
+		Tool:       "#E6EDF3",
+		Background: "#0E1626",
+		Text:       "#E6EDF3",
+		Quote:      "#E8B33D",
+		Code:       "#79B8FF",
+		Border:     "#3B5170",
 	}
 	lightWant := Palette{
-		Accent:  "#1a56db",
-		Success: "#1a7f37",
-		Failure: "#cf222e",
-		Muted:   "#6e7781",
-		Tool:    "#8250df",
-		Cursor:  "#f0f0f0",
+		Accent:     "#0F766E",
+		Success:    "#15803D",
+		Failure:    "#CF222E",
+		Muted:      "#64748B",
+		Tool:       "#1F2328",
+		Background: "#F7F9FB",
+		Text:       "#1F2328",
+		Quote:      "#8A6100",
+		Code:       "#1A56DB",
+		Border:     "#D0D7DE",
 	}
 
 	dark, resolved := resolveTheme("default", "dark", nil)

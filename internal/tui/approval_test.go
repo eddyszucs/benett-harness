@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 )
 
@@ -517,9 +519,109 @@ func TestPendingApprovalsAreRefusedWhenTheRunEnds(t *testing.T) {
 	}
 }
 
+// TestApprovalPreviewHeadersAreRelative checks that the --- and +++ lines
+// of the preview show a path under the workdir relative to it, like the
+// conversation summaries, and keep an outside path absolute.
+func TestApprovalPreviewHeadersAreRelative(t *testing.T) {
+	work := t.TempDir()
+	inside := filepath.Join(work, "internal", "app", "app.go")
+	outside := filepath.Join(t.TempDir(), "elsewhere", "x.go")
+
+	box := func(t *testing.T, preview string) string {
+		t.Helper()
+		m := newTestModel(t)
+		m.height = 40
+		m.workDir = work
+		m.approval = &approvalRequestMsg{
+			call:    permission.ToolCall{Name: "write_file"},
+			respond: make(chan approvalResponse, 1),
+		}
+		m.approvalPreview = preview
+		return strings.Join(m.approvalBox(400), "\n")
+	}
+
+	t.Run("path under the workdir is relative", func(t *testing.T) {
+		got := box(t, "--- "+inside+"\n+++ "+inside+"\n-old\n+new")
+		for _, want := range []string{"--- internal/app/app.go", "+++ internal/app/app.go"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the preview does not show %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "+++ "+inside) || strings.Contains(got, "--- "+inside) {
+			t.Errorf("the preview headers keep the absolute path:\n%s", got)
+		}
+	})
+
+	t.Run("path outside the workdir stays absolute", func(t *testing.T) {
+		got := box(t, "--- "+outside+"\n+++ "+outside+"\n-old\n+new")
+		for _, want := range []string{"--- " + outside, "+++ " + outside} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the preview does not show %q:\n%s", want, got)
+			}
+		}
+	})
+}
+
 // errPreview is the failure of a preview that cannot be rendered.
 var errPreview = errPreviewType{}
 
 type errPreviewType struct{}
 
 func (errPreviewType) Error() string { return "no preview" }
+
+// TestApprovalModalFooterStaysVisibleAtSmallHeights checks that the keys
+// and the bottom border of the approval modal stay on screen when the
+// terminal is short, and that no row overflows the width.
+func TestApprovalModalFooterStaysVisibleAtSmallHeights(t *testing.T) {
+	for _, size := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"80x24", 80, 24},
+		{"24x10", 24, 10},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m.conv.addUser("hello")
+			m.preview = func(permission.ToolCall) (string, error) {
+				return strings.Join([]string{
+					"--- a.go",
+					"+++ a.go",
+					"@@ -1,1 +1,1 @@",
+					"-old line",
+					"+new line",
+					"+another very long added line that wraps at narrow widths",
+				}, "\n"), nil
+			}
+			m.running = true
+			m.Update(approvalRequestMsg{
+				call: permission.ToolCall{
+					Name: "write_file",
+					Args: map[string]any{"path": "a.go", "content": "new line"},
+					Note: "        averyveryverylongtokenwithoutanyspacesatallinthemiddle",
+				},
+				respond: make(chan approvalResponse, 1),
+			})
+
+			view := m.View()
+			plain := stripControlSequences(view)
+			if !strings.Contains(plain, "[n] deny") {
+				t.Errorf("the footer deny key is missing:\n%s", plain)
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the approval box is missing:\n%s", plain)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("the view is %d lines tall, want at most %d", len(lines), size.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > size.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, w, size.width, line)
+				}
+			}
+		})
+	}
+}

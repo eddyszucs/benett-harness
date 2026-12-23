@@ -725,3 +725,50 @@ func TestRuntimeNoticesLandInTheirTab(t *testing.T) {
 		t.Error("the runtime notice of a background tab landed in the active conversation")
 	}
 }
+
+// TestTabOpenedFromPickerReceivesSetMode checks that the second tab
+// constructor, used when a session is opened from the picker, wires the
+// SetMode hook of the opened session into the tab so the plan toggle
+// works on the new tab.
+func TestTabOpenedFromPickerReceivesSetMode(t *testing.T) {
+	store := tuiSessionStore(t)
+	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	seedTUISession(t, store, "20261122-153000-a3f1", "first session", base)
+	seedTUISession(t, store, "20261122-153001-b2c2", "second session", base.Add(time.Minute))
+
+	m := newSessionsTestModel(t, store)
+	m.title = "one"
+	mode := "bypass"
+	var calls []string
+	m.opts.OpenSession = func(id string) (*OpenedSession, error) {
+		return &OpenedSession{
+			Loop:      newTestLoop(),
+			SessionID: id,
+			Title:     "Orders",
+			WorkDir:   "/work/orders",
+			Mode:      func() string { return mode },
+			SetMode: func(next string) error {
+				calls = append(calls, next)
+				mode = next
+				return nil
+			},
+		}, nil
+	}
+	t.Cleanup(func() {
+		m.stop()
+		m.waitForAllRuns(2 * time.Second)
+	})
+
+	openSessionsModal(t, m, "/sessions")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.tabs) != 2 || m.active != 1 {
+		t.Fatalf("tabs = %d active = %d, want the opened tab active", len(m.tabs), m.active)
+	}
+	if m.tabs[1].setModeFn == nil {
+		t.Fatal("the tab opened from the picker did not receive setModeFn")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if len(calls) != 1 || calls[0] != "plan" {
+		t.Fatalf("SetMode calls = %v, want [plan] from the opened tab", calls)
+	}
+}

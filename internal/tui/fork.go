@@ -292,7 +292,7 @@ func (m *model) forkBox(width int) []string {
 	// the files on disk are not rolled back.
 	content = append(content, m.theme.dim.Render(truncateEnd(
 		"copies everything before the chosen prompt; files on disk are not changed", contentWidth)))
-	content = append(content, m.theme.dim.Render(truncateEnd(
+	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] fork  [up/down] choose  [esc] close", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)

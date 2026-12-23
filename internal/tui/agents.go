@@ -521,10 +521,7 @@ func (m *model) agentsListBox(state *agentsState, width, contentWidth int) []str
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
 	content = append(content,
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close")+"   "+
-			m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("select")+"   "+
-			m.theme.accent.Render("[enter]")+" "+m.theme.dim.Render("peek")+"   "+
-			m.theme.accent.Render("[x]")+" "+m.theme.dim.Render("close agent"))
+		m.footerStyle("[esc] close   [up/down] select   [enter] peek   [x] close agent"))
 
 	return boxLines(m.theme.box, content, width)
 }
@@ -601,9 +598,7 @@ func (m *model) agentsPeekBox(state *agentsState, width, contentWidth int) []str
 			"steer> "+stripControlSequences(state.input)+"▌", contentWidth)))
 	}
 	content = append(content,
-		m.theme.accent.Render("[enter]")+" "+m.theme.dim.Render("send steer")+"   "+
-			m.theme.accent.Render("[x]")+" "+m.theme.dim.Render("close agent")+"   "+
-			m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("back"))
+		m.footerStyle("[enter] send steer   [x] close agent   [esc] back"))
 
 	return boxLines(m.theme.box, content, width)
 }

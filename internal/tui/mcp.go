@@ -326,11 +326,7 @@ func (m *model) mcpBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content,
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close")+"   "+
-			m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("select")+"   "+
-			m.theme.accent.Render("[a]")+" "+m.theme.dim.Render("sign in")+"   "+
-			m.theme.accent.Render("[l]")+" "+m.theme.dim.Render("log out"))
+	content = append(content, m.footerStyle("[esc] close   [up/down] select   [a] sign in   [l] log out"))
 
 	return boxLines(m.theme.box, content, width)
 }

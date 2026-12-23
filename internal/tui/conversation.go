@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -9,6 +10,10 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
+
+// conversationInset is the left gutter of every conversation line, so the
+// stream lines up with the prompt and the task panel.
+const conversationInset = "  "
 
 // entryKind tells the renderer what a conversation entry holds.
 type entryKind int
@@ -51,6 +56,7 @@ type toolEntry struct {
 	id       string
 	name     string
 	summary  string
+	paths    []string
 	state    toolState
 	output   string
 	expanded bool
@@ -82,6 +88,10 @@ type conversation struct {
 	entries  []entry
 	theme    theme
 	revision int
+
+	// workDir is the working directory of the session. Tool summaries
+	// show paths under it relative to it.
+	workDir string
 
 	// showThinking says whether reasoning blocks are rendered. It is the
 	// display state of the tab and is checked at render time, so toggling
@@ -165,7 +175,16 @@ func (c *conversation) completeTool(id, name string, args map[string]any) {
 	if name != "" {
 		t.name = name
 	}
-	t.summary = summarizeArgs(args)
+	t.summary = summarizeArgsIn(c.workDir, t.name, args)
+	if t.name == "apply_patch" {
+		// A patch can touch several files: all of them count towards the
+		// files-changed aggregate, while the summary keeps the first path.
+		for _, path := range patchPaths(scalarText(args, "patch")) {
+			if shown := relativePath(c.workDir, path); shown != "" {
+				t.paths = append(t.paths, shown)
+			}
+		}
+	}
 	c.touch()
 }
 
@@ -314,7 +333,49 @@ func (c *conversation) toggleLastOutput() {
 	c.touch()
 }
 
-// render turns the stream into lines of at most width columns.
+// blockKind groups the entry kinds into the blocks that the transcript
+// rhythm separates with a blank row.
+func blockKind(kind entryKind) string {
+	switch kind {
+	case entryUser:
+		return "user"
+	case entryAssistant, entryThinking:
+		return "assistant"
+	case entryTool, entrySubagent:
+		return "tool"
+	case entryError:
+		return "error"
+	case entryNote:
+		return "note"
+	default:
+		return ""
+	}
+}
+
+// proseWidth is the column budget of assistant prose: narrower than the
+// full line so a long answer stays readable beside the terminal edge.
+func proseWidth(total int) int {
+	if total < 1 {
+		total = 1
+	}
+	limit := total - 4
+	if limit < 1 {
+		limit = 1
+	}
+	cap := max(48, total*2/3)
+	n := limit
+	if cap < n {
+		n = cap
+	}
+	cols := n - len(conversationInset)
+	if cols < 1 {
+		cols = 1
+	}
+	return cols
+}
+
+// render turns the stream into lines of at most width columns, inset two
+// columns from the left edge.
 //
 // The spinner is the frame of the running indicator, so a tool call that
 // is still working shows movement.
@@ -322,50 +383,186 @@ func (c *conversation) render(width int, spinner string) []string {
 	if width < 1 {
 		width = 1
 	}
+	inset := ""
+	contentWidth := width
+	if width >= 8 {
+		inset = conversationInset
+		contentWidth = width - len(conversationInset)
+	}
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+	prose := proseWidth(width)
 
 	var out []string
-	for _, e := range c.entries {
-		switch e.kind {
-		case entryUser:
-			out = append(out, c.renderUser(e.text, width)...)
-		case entryAssistant:
-			out = append(out, c.renderAssistant(e.text, width)...)
-		case entryTool:
-			out = append(out, c.renderTool(e.tool, width, spinner)...)
-		case entryError:
-			out = append(out, c.renderError(e.text, width)...)
-		case entryNote:
-			out = append(out, c.renderNote(e.text, width)...)
-		case entrySubagent:
-			out = append(out, c.renderSubagent(e.sub, width, spinner)...)
-		case entryThinking:
-			if c.showThinking {
-				out = append(out, c.renderThinking(e.text, width)...)
+	// filesChanged tracks the distinct paths an edit tool succeeded on in
+	// the current run of work. The count is flushed as one line before the
+	// answer that closes the run, and at a turn boundary or the end.
+	filesChanged := map[string]bool{}
+	var filesChangedOrder []string
+	addChanged := func(t *toolEntry) {
+		if t == nil || t.state != toolSucceeded {
+			return
+		}
+		switch t.name {
+		case "write_file", "edit_file", "apply_patch":
+		default:
+			return
+		}
+		addPath := func(path string) {
+			path = strings.TrimSpace(path)
+			if path == "" || filesChanged[path] {
+				return
+			}
+			filesChanged[path] = true
+			filesChangedOrder = append(filesChangedOrder, path)
+		}
+		if t.name == "apply_patch" && len(t.paths) > 0 {
+			for _, path := range t.paths {
+				addPath(path)
+			}
+			return
+		}
+		addPath(t.summary)
+	}
+	flushChanged := func() {
+		if len(filesChangedOrder) == 0 {
+			return
+		}
+		out = append(out, c.renderFilesChanged(len(filesChangedOrder), contentWidth))
+		filesChanged = map[string]bool{}
+		filesChangedOrder = nil
+	}
+	// laterWork reports whether another tool or subagent follows the
+	// entry before the next user turn (or the end of the stream). A
+	// commentary line mid-turn is followed by more work, so the aggregate
+	// waits for the prose that actually closes the run.
+	laterWork := func(index int) bool {
+		for j := index + 1; j < len(c.entries); j++ {
+			switch c.entries[j].kind {
+			case entryUser:
+				return false
+			case entryTool, entrySubagent:
+				return true
 			}
 		}
+		return false
+	}
+
+	prev := ""
+	rendered := 0
+	for i, e := range c.entries {
+		if e.kind == entryThinking && !c.showThinking {
+			continue
+		}
+		kind := blockKind(e.kind)
+		switch e.kind {
+		case entryUser:
+			// A new request closes the previous unit of work: a count
+			// still pending is shown before the request it belonged to.
+			flushChanged()
+			if rendered > 0 {
+				out = append(out, "")
+			}
+			out = append(out, c.renderUser(e.text, contentWidth)...)
+		case entryAssistant, entryThinking:
+			if e.kind == entryAssistant && len(filesChangedOrder) > 0 && !laterWork(i) {
+				flushChanged()
+			}
+			if prev == "tool" || prev == "error" || prev == "note" {
+				out = append(out, "")
+			}
+			if e.kind == entryThinking {
+				out = append(out, c.renderThinking(e.text, contentWidth)...)
+			} else {
+				out = append(out, c.renderAssistant(e.text, contentWidth, prose)...)
+			}
+		case entryTool:
+			if prev == "user" || prev == "assistant" {
+				out = append(out, "")
+			}
+			out = append(out, c.renderTool(e.tool, contentWidth, spinner)...)
+			addChanged(e.tool)
+		case entrySubagent:
+			if prev == "user" || prev == "assistant" {
+				out = append(out, "")
+			}
+			out = append(out, c.renderSubagent(e.sub, contentWidth, spinner)...)
+		case entryError:
+			if len(filesChangedOrder) > 0 && !laterWork(i) {
+				flushChanged()
+			}
+			if prev != "" && prev != "error" {
+				out = append(out, "")
+			}
+			out = append(out, c.renderError(e.text, contentWidth)...)
+		case entryNote:
+			if prev != "" && prev != "note" {
+				out = append(out, "")
+			}
+			out = append(out, c.renderNote(e.text, contentWidth)...)
+		}
+		prev = kind
+		rendered++
+	}
+	flushChanged()
+
+	if inset != "" {
+		for i := range out {
+			out[i] = inset + out[i]
+		}
+	}
+	// A line is never wider than the width it was rendered for: a prefix
+	// or a name that cannot shrink below its minimum would otherwise wrap
+	// or be cut by the renderer, losing text.
+	clamp := lipgloss.NewStyle().MaxWidth(width)
+	for i := range out {
+		out[i] = clamp.Render(out[i])
 	}
 	return out
 }
 
+// renderFilesChanged renders the summary line of the files an edit tool
+// changed, cut to the content width it is given.
+func (c *conversation) renderFilesChanged(count, width int) string {
+	noun := "files"
+	if count == 1 {
+		noun = "file"
+	}
+	prefix := symSuccess + " "
+	if width < lipgloss.Width(prefix)+1 {
+		return c.theme.success.Render(truncateEnd(symSuccess, width))
+	}
+	text := truncateEnd(fmt.Sprintf("%d %s changed", count, noun), width-lipgloss.Width(prefix))
+	return c.theme.success.Render(symSuccess) + c.theme.text.Render(" "+text)
+}
+
 // renderUser renders a message of the human.
+//
+// The body wraps at the same prose measure as the assistant, so a long
+// request stays readable beside the edge of the terminal and its
+// continuation lines align under the text.
 func (c *conversation) renderUser(text string, width int) []string {
 	text = stripControlSequences(text)
-	indent := strings.Repeat(" ", lipgloss.Width(symUser)+1)
-	body := wrapText(text, width-lipgloss.Width(indent))
+	prefix := symUser + " user: "
+	prefixWidth := lipgloss.Width(prefix)
+	indent := strings.Repeat(" ", prefixWidth)
+	measure := max(1, proseWidth(width+len(conversationInset))-prefixWidth)
+	body := wrapText(text, measure)
 
 	out := make([]string, 0, len(body))
 	for i, line := range body {
 		if i == 0 {
-			out = append(out, c.theme.user.Render(symUser+" "+line))
+			out = append(out, c.theme.dim.Render(prefix)+c.theme.text.Render(line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.text.Render(indent+line))
 	}
 	return out
 }
 
-// renderAssistant renders the answer of the model as plain text.
-func (c *conversation) renderAssistant(text string, width int) []string {
+// renderAssistant renders the answer of the model.
+func (c *conversation) renderAssistant(text string, width, proseWidth int) []string {
 	text = stripControlSequences(text)
 	var out []string
 	inCode := false
@@ -382,11 +579,105 @@ func (c *conversation) renderAssistant(text string, width int) []string {
 			out = append(out, c.theme.assistant.Render(truncateEnd(line, width)))
 			continue
 		}
-		for _, wrapped := range wrapText(line, width) {
-			out = append(out, c.theme.assistant.Render(wrapped))
+		if isHorizontalRule(trimmed) {
+			out = append(out, dashedRule(c.theme, width))
+			continue
+		}
+		if heading, ok := markdownHeading(trimmed); ok {
+			for _, wrapped := range wrapText(heading, proseWidth) {
+				out = append(out, c.theme.accent.Bold(true).Render(wrapped))
+			}
+			continue
+		}
+		for _, wrapped := range wrapText(line, proseWidth) {
+			out = append(out, c.renderInline(wrapped))
 		}
 	}
 	return out
+}
+
+// renderInline renders one line of prose with its inline code spans in the
+// code color and the backticks removed. An unmatched backtick stays
+// literal.
+func (c *conversation) renderInline(line string) string {
+	return renderInlineSpans(c.theme, c.theme.assistant, line)
+}
+
+// renderInlineSpans styles one line with its inline code spans in the code
+// color and the backticks removed, the rest in base.
+func renderInlineSpans(th theme, base lipgloss.Style, line string) string {
+	if line == "" {
+		return base.Render("")
+	}
+	var b strings.Builder
+	rest := line
+	for len(rest) > 0 {
+		start := strings.IndexByte(rest, '`')
+		if start < 0 {
+			b.WriteString(base.Render(rest))
+			break
+		}
+		if start > 0 {
+			b.WriteString(base.Render(rest[:start]))
+		}
+		after := rest[start+1:]
+		end := strings.IndexByte(after, '`')
+		if end < 0 {
+			b.WriteString(base.Render(rest[start:]))
+			break
+		}
+		b.WriteString(th.code.Render(after[:end]))
+		rest = after[end+1:]
+	}
+	return b.String()
+}
+
+// isHorizontalRule reports whether a trimmed line is a markdown rule.
+func isHorizontalRule(trimmed string) bool {
+	if len(trimmed) < 3 {
+		return false
+	}
+	first := trimmed[0]
+	if first != '-' && first != '*' && first != '_' {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != first {
+			return false
+		}
+	}
+	return true
+}
+
+// markdownHeading strips the leading hashes of a markdown heading and
+// reports whether the line was one.
+func markdownHeading(trimmed string) (string, bool) {
+	if !strings.HasPrefix(trimmed, "#") {
+		return "", false
+	}
+	rest := strings.TrimLeft(trimmed, "#")
+	if rest != "" && !strings.HasPrefix(rest, " ") && !strings.HasPrefix(rest, "\t") {
+		// A hashtag is not a heading.
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+// dashedRule renders the horizontal rule that separates the conversation
+// from the prompt zone: half the width of the line, at least 24 columns
+// and never wider than the line.
+func dashedRule(th theme, width int) string {
+	if width < 1 {
+		width = 1
+	}
+	n := width / 2
+	if n < 24 {
+		n = 24
+	}
+	if n > width {
+		n = width
+	}
+	return th.dim.Faint(true).Render(strings.Repeat("┄", n))
 }
 
 // renderError renders a failed run.
@@ -401,7 +692,7 @@ func (c *conversation) renderError(text string, width int) []string {
 			out = append(out, c.theme.errText.Render(symFailure+" "+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.errText.Render(indent+line))
 	}
 	return out
 }
@@ -427,7 +718,7 @@ func (c *conversation) renderThinking(text string, width int) []string {
 			out = append(out, c.theme.dim.Render(prefix+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.dim.Render(indent+line))
 	}
 	return out
 }
@@ -446,27 +737,19 @@ func (c *conversation) renderNote(text string, width int) []string {
 			out = append(out, c.theme.dim.Render(symPending+" "+line))
 			continue
 		}
-		out = append(out, indent+line)
+		out = append(out, c.theme.dim.Render(indent+line))
 	}
 	return out
 }
 
 // renderTool renders one tool call.
 //
-// The call stays on a single line: the symbol says whether it is running,
-// it worked or it was refused, so the line reads without color. The
-// output is collapsed behind a marker until the user asks for it.
+// The call stays on a single line: "· benett <tool> <args>", with the
+// outcome as a suffix when the call is still running or failed. The
+// output is collapsed until the user asks for it.
 func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []string {
 	if t == nil {
 		return nil
-	}
-
-	symbol, style := symTool, c.theme.tool
-	switch t.state {
-	case toolSucceeded:
-		symbol, style = symSuccess, c.theme.success
-	case toolFailed, toolDenied:
-		symbol, style = symFailure, c.theme.failure
 	}
 
 	name := stripControlSequences(t.name)
@@ -475,37 +758,90 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 	}
 	summary := stripControlSequences(t.summary)
 
-	status := ""
+	nameStyle := c.theme.text
+	if t.state == toolFailed || t.state == toolDenied {
+		// The name carries the failure when the tool line is read without
+		// the suffix.
+		nameStyle = c.theme.failure
+	}
+
+	var status string
 	switch t.state {
 	case toolRunning:
-		status = c.theme.dim.Render(spinner + " running")
-	case toolSucceeded:
-		if n := countLines(t.output); n > 0 {
-			status = c.theme.dim.Render(fmt.Sprintf("%s %d lines", symPending, n))
+		frame := strings.TrimSpace(stripControlSequences(spinner))
+		if frame == "" {
+			status = "running"
+		} else {
+			status = frame + " running"
 		}
 	case toolFailed:
-		status = c.theme.failure.Render("failed: " + firstLine(stripControlSequences(t.output)))
+		status = "failed: " + firstLine(stripControlSequences(t.output))
 	case toolDenied:
-		status = c.theme.failure.Render("denied")
+		status = "denied"
 	}
+	statusWidth := 0
+	if status != "" {
+		statusWidth = 2 + lipgloss.Width(status)
+	}
+
+	// The plain widths drive the layout: the styled prefix is assembled
+	// after the cuts are chosen.
+	const bullet = "·"
+	const brand = "benett"
+	prefixWidth := lipgloss.Width(bullet) + 1 + lipgloss.Width(brand) + 1
 
 	// The name of the tool is cut to the room it has: a name of an MCP
 	// tool is "server/tool" and it is longer than a narrow terminal, and
 	// a line that does not fit takes the argument and the outcome with
 	// it.
-	head := symbol + " " + truncateMiddle(name, max(8, width-4))
-	if summary != "" {
-		// The summary gives up room first: the name and the outcome
-		// matter more than the argument.
-		budget := width - lipgloss.Width(head) - lipgloss.Width(status) - 4
-		if budget >= 8 {
-			head += "  " + truncateMiddle(summary, budget)
+	nameText := truncateMiddle(name, max(8, width-prefixWidth-statusWidth))
+
+	// A suffix that cannot fit beside the name is cut rather than allowed
+	// to wrap the line.
+	if status != "" {
+		room := width - prefixWidth - lipgloss.Width(nameText) - 2
+		if room <= 0 {
+			status = ""
+		} else if lipgloss.Width(status) > room {
+			status = truncateEnd(status, room)
+		}
+		statusWidth = 0
+		if status != "" {
+			statusWidth = 2 + lipgloss.Width(status)
 		}
 	}
 
-	line := style.Render(head)
+	gap := c.theme.screen.Render(" ")
+	var head strings.Builder
+	head.WriteString(c.theme.dim.Render(bullet))
+	head.WriteString(gap)
+	head.WriteString(c.theme.accent.Bold(true).Render(brand))
+	head.WriteString(gap)
+	head.WriteString(nameStyle.Render(nameText))
+
+	if summary != "" {
+		// The summary gives up room first: the name and the outcome
+		// matter more than the argument.
+		budget := width - prefixWidth - lipgloss.Width(nameText) - statusWidth - 1
+		if budget >= 8 {
+			plain := summary
+			if strings.ContainsAny(plain, " \t") {
+				plain = truncateEnd(plain, budget)
+			} else {
+				plain = truncateMiddle(plain, budget)
+			}
+			head.WriteString(gap)
+			head.WriteString(c.renderArgs(plain))
+		}
+	}
+
+	line := head.String()
 	if status != "" {
-		line += "  " + status
+		style := c.theme.dim
+		if t.state == toolFailed || t.state == toolDenied {
+			style = c.theme.failure
+		}
+		line += c.theme.screen.Render("  ") + style.Render(status)
 	}
 
 	out := []string{line}
@@ -513,6 +849,33 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 		out = append(out, c.renderOutput(t.output, width)...)
 	}
 	return out
+}
+
+// renderArgs renders the argument summary of a tool call: muted text,
+// except a double-quoted span, which keeps its quotes and takes the quote
+// color.
+func (c *conversation) renderArgs(text string) string {
+	var b strings.Builder
+	rest := text
+	for len(rest) > 0 {
+		start := strings.IndexByte(rest, '"')
+		if start < 0 {
+			b.WriteString(c.theme.dim.Render(rest))
+			break
+		}
+		if start > 0 {
+			b.WriteString(c.theme.dim.Render(rest[:start]))
+		}
+		after := rest[start+1:]
+		end := strings.IndexByte(after, '"')
+		if end < 0 {
+			b.WriteString(c.theme.dim.Render(rest[start:]))
+			break
+		}
+		b.WriteString(c.theme.quote.Render(rest[start : start+end+2]))
+		rest = after[end+1:]
+	}
+	return b.String()
 }
 
 // renderSubagent renders one subagent.
@@ -536,7 +899,12 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 	status := ""
 	switch s.state {
 	case toolRunning:
-		status = c.theme.dim.Render(spinner + " running")
+		frame := strings.TrimSpace(stripControlSequences(spinner))
+		if frame == "" {
+			status = c.theme.dim.Render("running")
+		} else {
+			status = c.theme.dim.Render(frame + " running")
+		}
 	case toolSucceeded:
 		status = c.theme.dim.Render(fmt.Sprintf("%s %s in / %s out",
 			symPending,
@@ -558,7 +926,7 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 
 	line := style.Render(head)
 	if status != "" {
-		line += "  " + status
+		line += c.theme.screen.Render("  ") + status
 	}
 	return []string{line}
 }
@@ -588,46 +956,251 @@ func (c *conversation) renderOutput(output string, width int) []string {
 
 	out := make([]string, 0, len(lines)+1)
 	for _, line := range lines {
-		out = append(out, "  "+truncateEnd(line, width-2))
+		out = append(out, c.theme.screen.Render("  "+truncateEnd(line, width-2)))
 	}
 	if truncated {
-		out = append(out, "  "+c.theme.dim.Render(symPending+" more output"))
+		out = append(out, c.theme.screen.Render("  ")+c.theme.dim.Render(symPending+" more output"))
 	}
 	return out
 }
 
-// summarizeArgs renders the arguments of a tool call in one short line.
+// summarizeArgs returns the one primary display value of a tool call's
+// arguments.
 //
-// A path or a command is what the user has to judge, so it comes first;
-// anything else follows.
-func summarizeArgs(args map[string]any) string {
+// The line of a tool call shows what the call is about, not the whole
+// argument object: a patch, a file body or a prompt would flood the
+// conversation.
+func summarizeArgs(name string, args map[string]any) string {
+	return summarizeArgsIn("", name, args)
+}
+
+// summarizeArgsIn is summarizeArgs with the working directory of the
+// session: paths under it are shown relative to it.
+func summarizeArgsIn(workDir, name string, args map[string]any) string {
 	if len(args) == 0 {
 		return ""
 	}
+	rel := func(path string) string { return relativePath(workDir, path) }
 
-	preferred := []string{"path", "file_path", "file", "filename", "command", "cmd"}
+	switch name {
+	case "read_file", "write_file", "edit_file":
+		return rel(scalarText(args, "path"))
+	case "read_files":
+		paths := scalarList(args, "paths", "files")
+		for i, path := range paths {
+			paths[i] = rel(path)
+		}
+		return strings.Join(paths, ", ")
+	case "apply_patch":
+		return rel(firstPatchPath(scalarText(args, "patch")))
+	case "grep":
+		summary := `"` + scalarText(args, "pattern") + `"`
+		if path := scalarText(args, "path"); path != "" && path != "." {
+			if shown := rel(path); shown != "" && shown != "." {
+				summary += " in " + shown
+			}
+		}
+		return summary
+	case "glob":
+		return rel(scalarText(args, "pattern"))
+	case "ls":
+		if path := scalarText(args, "path"); path != "." {
+			if shown := rel(path); shown != "." {
+				return shown
+			}
+			return ""
+		}
+		return ""
+	case "shell":
+		return strings.Join(strings.Fields(scalarText(args, "command")), " ")
+	case "web_fetch":
+		return scalarText(args, "url")
+	case "web_search":
+		return `"` + scalarText(args, "query") + `"`
+	case "todo":
+		return plural(todoItemCount(args), "task")
+	case "task", "agent_spawn":
+		if desc := scalarText(args, "description"); desc != "" {
+			return desc
+		}
+		if sub := scalarText(args, "subagent_type"); sub != "" {
+			return sub
+		}
+		return scalarText(args, "name")
+	case "memory_read", "memory_write":
+		return scalarText(args, "section")
+	case "plan", "factory_step", "factory_show", "factory_brief":
+		return scalarText(args, "name")
+	}
 
-	values := make([]string, 0, len(args))
-	used := make(map[string]bool, len(args))
+	preferred := []string{"path", "file_path", "file", "filename", "command", "cmd", "url", "pattern", "query"}
 	for _, key := range preferred {
-		if v, ok := args[key]; ok {
-			values = append(values, fmt.Sprintf("%v", v))
-			used[key] = true
+		if isDumpArg(key) {
+			continue
+		}
+		if value, ok := args[key]; ok {
+			if text, ok := scalarArg(value); ok {
+				return text
+			}
 		}
 	}
 
-	rest := make([]string, 0, len(args))
+	keys := make([]string, 0, len(args))
 	for key := range args {
-		if !used[key] {
-			rest = append(rest, key)
+		if !isDumpArg(key) {
+			keys = append(keys, key)
 		}
 	}
-	sort.Strings(rest)
-	for _, key := range rest {
-		values = append(values, fmt.Sprintf("%s=%v", key, args[key]))
+	sort.Strings(keys)
+	for _, key := range keys {
+		if text, ok := scalarArg(args[key]); ok {
+			return text
+		}
 	}
+	return ""
+}
 
-	return strings.Join(values, " ")
+// relativePath shows a path under the working directory relative to it,
+// with forward slashes. A relative path, or a path outside the directory,
+// stays as it was written.
+func relativePath(workDir, path string) string {
+	if workDir == "" || path == "" || !filepath.IsAbs(path) {
+		return path
+	}
+	rel, err := filepath.Rel(workDir, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+// isDumpArg reports whether an argument holds a body that must never be
+// shown in the one-line form of a tool call.
+func isDumpArg(key string) bool {
+	switch key {
+	case "content", "patch", "prompt", "todos":
+		return true
+	default:
+		return false
+	}
+}
+
+// scalarArg renders one scalar argument. Maps, slices and nil are not
+// scalars.
+func scalarArg(value any) (string, bool) {
+	switch v := value.(type) {
+	case nil:
+		return "", false
+	case string:
+		return v, true
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return fmt.Sprintf("%v", v), true
+	default:
+		return "", false
+	}
+}
+
+// scalarText returns the scalar argument of a key, or "".
+func scalarText(args map[string]any, key string) string {
+	text, _ := scalarArg(args[key])
+	return text
+}
+
+// scalarList returns the items of the first list argument under keys,
+// each rendered as a scalar.
+func scalarList(args map[string]any, keys ...string) []string {
+	for _, key := range keys {
+		value, ok := args[key]
+		if !ok || value == nil {
+			continue
+		}
+		switch items := value.(type) {
+		case []any:
+			out := make([]string, 0, len(items))
+			for _, item := range items {
+				if text, ok := scalarArg(item); ok {
+					out = append(out, text)
+				}
+			}
+			return out
+		case []string:
+			return append([]string(nil), items...)
+		case string:
+			if items != "" {
+				return []string{items}
+			}
+		}
+	}
+	return nil
+}
+
+// todoItemCount returns the length of the todo list argument.
+func todoItemCount(args map[string]any) int {
+	switch items := args["todos"].(type) {
+	case []any:
+		return len(items)
+	case []map[string]any:
+		return len(items)
+	case []string:
+		return len(items)
+	default:
+		return 0
+	}
+}
+
+// firstPatchPath returns the first file path of a patch: a "File:" header
+// wins, then a unified diff "+++ b/" or "--- a/" line.
+func firstPatchPath(patch string) string {
+	fallback := ""
+	for _, line := range strings.Split(patch, "\n") {
+		if idx := strings.Index(line, "File:"); idx >= 0 {
+			if path := strings.TrimSpace(line[idx+len("File:"):]); path != "" {
+				return path
+			}
+		}
+		if fallback == "" {
+			for _, marker := range []string{"+++ b/", "--- a/"} {
+				if idx := strings.Index(line, marker); idx >= 0 {
+					fields := strings.Fields(line[idx+len(marker):])
+					if len(fields) > 0 {
+						fallback = fields[0]
+					}
+				}
+			}
+		}
+	}
+	return fallback
+}
+
+// patchPaths returns every file path named by the headers of a patch: the
+// "File:" headers win, then the unified diff "+++ b/" and "--- a/" lines.
+// The paths are deduplicated in the order they first appear.
+func patchPaths(patch string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" || seen[path] {
+			return
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	for _, line := range strings.Split(patch, "\n") {
+		if idx := strings.Index(line, "File:"); idx >= 0 {
+			add(line[idx+len("File:"):])
+			continue
+		}
+		for _, marker := range []string{"+++ b/", "--- a/"} {
+			if idx := strings.Index(line, marker); idx >= 0 {
+				fields := strings.Fields(line[idx+len(marker):])
+				if len(fields) > 0 {
+					add(fields[0])
+				}
+			}
+		}
+	}
+	return out
 }
 
 // wrapText breaks text into lines of at most width columns.
@@ -647,11 +1220,43 @@ func wrapText(text string, width int) []string {
 }
 
 // wrapLine breaks one line into lines of at most width columns.
+//
+// The indent is kept on every produced line, so a word is split against
+// the columns the indent leaves: indenting a line never makes it wider
+// than its budget.
 func wrapLine(line string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
 	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 	body := strings.TrimLeft(line, " \t")
+	indentWidth := lipgloss.Width(indent)
 	if body == "" {
+		if lipgloss.Width(line) > width {
+			return []string{cutToWidth([]rune(line), width)}
+		}
 		return []string{line}
+	}
+	if indentWidth >= width {
+		// The indent alone would fill the line: cut it so the text keeps
+		// at least one column.
+		indent = cutToWidth([]rune(indent), width-1)
+		indentWidth = lipgloss.Width(indent)
+	}
+	wordWidth := width - indentWidth
+	if wordWidth < 1 {
+		wordWidth = 1
+	}
+
+	// startLine places the first piece of a line after the indent. A wide
+	// rune can leave too little room for the indent, so the indent is
+	// trimmed for that line: a line never exceeds the width.
+	startLine := func(part string, partWidth int) (string, int) {
+		if indentWidth+partWidth <= width {
+			return indent + part, indentWidth + partWidth
+		}
+		trimmed := cutToWidth([]rune(indent), width-partWidth)
+		return trimmed + part, lipgloss.Width(trimmed) + partWidth
 	}
 
 	var out []string
@@ -659,16 +1264,14 @@ func wrapLine(line string, width int) []string {
 	currentWidth := 0
 
 	for _, word := range strings.Fields(body) {
-		for _, part := range splitLongWord(word, width) {
+		for _, part := range splitLongWord(word, wordWidth) {
 			partWidth := lipgloss.Width(part)
 			switch {
 			case currentWidth == 0:
-				current = indent + part
-				currentWidth = lipgloss.Width(indent) + partWidth
+				current, currentWidth = startLine(part, partWidth)
 			case currentWidth+1+partWidth > width:
 				out = append(out, current)
-				current = indent + part
-				currentWidth = lipgloss.Width(indent) + partWidth
+				current, currentWidth = startLine(part, partWidth)
 			default:
 				current += " " + part
 				currentWidth += 1 + partWidth
@@ -699,10 +1302,12 @@ func splitLongWord(word string, width int) []string {
 	for lipgloss.Width(string(runes)) > width {
 		head := cutToWidth(runes, width)
 		if head == "" {
-			// A single character that is wider than the budget: keep
-			// it, or the text would be lost.
-			out = append(out, string(runes))
-			return out
+			// A single character that is wider than the budget: emit it
+			// alone and continue, so the rest of the word still fits its
+			// own lines and the loop makes progress.
+			out = append(out, string(runes[:1]))
+			runes = runes[1:]
+			continue
 		}
 		out = append(out, head)
 		runes = runes[len([]rune(head)):]
@@ -788,15 +1393,6 @@ func truncateEnd(s string, max int) string {
 		return "…"
 	}
 	return cutToWidth([]rune(s), max-1) + "…"
-}
-
-// countLines counts the lines of a text.
-func countLines(s string) int {
-	s = strings.TrimRight(s, "\n")
-	if s == "" {
-		return 0
-	}
-	return strings.Count(s, "\n") + 1
 }
 
 // firstLine returns the first line of a text.

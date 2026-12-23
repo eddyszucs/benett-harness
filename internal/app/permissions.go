@@ -1,9 +1,31 @@
 package app
 
 import (
+	"fmt"
+
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
+
+// SetMode switches the permission mode of the session.
+//
+// The mode lives in the permission policy, because the policy is the one
+// thing every part of the session asks when a tool call is decided.
+func (s *Session) SetMode(mode string) error {
+	if s == nil {
+		return fmt.Errorf("no session")
+	}
+	policy, ok := s.Permission.(*permission.Policy)
+	if !ok || policy == nil {
+		return fmt.Errorf("permission mode is not configurable")
+	}
+	parsed, err := permission.ParseMode(mode)
+	if err != nil {
+		return fmt.Errorf("permission mode %q: %w", mode, err)
+	}
+	policy.SetMode(parsed)
+	return nil
+}
 
 // PermissionsInfo returns the permission configuration of the session for
 // the /permissions modal: the current mode, the global ordered rules and

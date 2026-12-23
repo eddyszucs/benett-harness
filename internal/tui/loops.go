@@ -462,10 +462,7 @@ func (m *model) loopsBox(width int) []string {
 		}
 		content = append(content, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
 	}
-	content = append(content,
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close")+"   "+
-			m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("select")+"   "+
-			m.theme.accent.Render("[d]")+" "+m.theme.dim.Render("delete loop"))
+	content = append(content, m.footerStyle("[esc] close   [up/down] select   [d] delete loop"))
 
 	return boxLines(m.theme.box, content, width)
 }

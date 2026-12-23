@@ -177,9 +177,7 @@ func (m *model) hooksBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content, m.theme.accent.Render("[a]")+" "+m.theme.dim.Render("approve selected project hook")+"   "+
-		m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("select")+"   "+
-		m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close"))
+	content = append(content, m.footerStyle("[a] approve selected project hook   [up/down] select   [esc] close"))
 
 	return boxLines(m.theme.box, content, width)
 }

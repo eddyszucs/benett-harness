@@ -1772,16 +1772,18 @@ later interface options extend the same struct. The app resolves the pointer
 defaults into `Options.Notifications` (`Enabled` off, `Sound` on, every event
 on) and the status-line interval (default 5 s).
 
-`internal/tui/theme.go` holds a `Palette` of six roles and a `ThemeSpec`
-with a light and a dark side. Seven built-in palettes live there and are
-resolved by `resolveTheme(name, mode, customs)`: custom themes shadow
-built-ins, an unknown name falls back to `default` and reports the fallback
-through the returned name, missing fields or sides fall back to the same
-side and field of `default`, and `auto` asks `lipgloss.HasDarkBackground()`
-(a renderer without a terminal background is light). Styles are built
-directly from the chosen palette hexes; the default palette keeps exactly
-the adaptive colors the interface used before. The app reads
-`~/.benett/themes/*.json` always and `<project>/.benett/themes/*.json` only
+`internal/tui/theme.go` holds a `Palette` of ten fields — `accent`,
+`success`, `failure`, `muted`, `tool`, `background`, `text`, `quote`, `code`
+and `border` — and a `ThemeSpec` with a light and a dark side. Seven built-in
+palettes live there and are resolved by `resolveTheme(name, mode, customs)`:
+custom themes shadow built-ins, an unknown name falls back to `default` and
+reports the fallback through the returned name, missing fields or sides fall
+back to the same side and field of `default`, and `auto` asks
+`lipgloss.HasDarkBackground()` (a renderer without a terminal background is
+light). Styles are built directly from the chosen palette hexes. The default
+palette is the restyled navy-and-teal theme: a navy background (`#0E1626`)
+with a teal accent on the dark side, and its adapted light counterpart. The
+app reads `~/.benett/themes/*.json` always and `<project>/.benett/themes/*.json` only
 when the project is trusted (`loadThemes` in `internal/app/ui.go`), reports
 a malformed file in the session warnings and skips it, and passes the map
 as `Options.ThemeCustoms`. `/theme` previews a candidate by recoloring the
@@ -3199,17 +3201,22 @@ Views:
   closes; tabs are runtime-only.
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
-- **Status bar** — model, working directory, mode, context usage, branch,
-  session id, token spend.
+- **Status bar** — model, context usage (`42% ctx`), branch, total tokens
+  (`12.4k tok`), cost, bare mode name, working directory, session id and the
+  right-aligned key hints (`Ctrl+O tools · Ctrl+P plan · /factory · /help`).
 
 Key bindings are defined in one place (`internal/tui/keymap.go`) and rendered
 in a help overlay: a binding that is not in the table does not exist, and a
-binding in the table is documented. The conversation view must remain
-readable when the terminal is 80 columns wide.
+binding in the table is documented. `?` or the built-in `/help` command opens
+the help overlay, which lists the effective bindings, the built-in commands
+and the plugins of the session. The conversation view must remain readable
+when the terminal is 80 columns wide.
 
 The mode is in the status bar, because the mode decides what the model may
 do and it can change while the session runs: an approved plan leaves the plan
-mode.
+mode. `ctrl+p` (the rebindable `plan` action) toggles between the plan mode
+and the mode that was active before; inside the sessions modal `ctrl+p` still
+pins a session.
 
 ---
 

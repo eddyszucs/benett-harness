@@ -112,8 +112,8 @@ func TestToolCallRendersItsOutcome(t *testing.T) {
 	if !strings.Contains(view, "main.go") {
 		t.Fatalf("the conversation does not show the argument:\n%s", view)
 	}
-	if !strings.Contains(view, symSuccess) {
-		t.Fatalf("the conversation does not show the outcome:\n%s", view)
+	if !strings.Contains(view, "· benett read_file main.go") {
+		t.Fatalf("the conversation does not render the clean tool line:\n%s", view)
 	}
 }
 

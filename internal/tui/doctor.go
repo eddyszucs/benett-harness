@@ -122,7 +122,7 @@ func (m *model) doctorBox(width int) []string {
 	if state.loading {
 		content = append(content, m.theme.dim.Render(truncateEnd("checking… (providers, MCP)", contentWidth)))
 		content = append(content, "")
-		content = append(content, m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close"))
+		content = append(content, m.footerStyle("[esc] close"))
 		return boxLines(m.theme.box, content, width)
 	}
 
@@ -166,8 +166,7 @@ func (m *model) doctorBox(width int) []string {
 	content = append(content, body[state.scroll:end]...)
 
 	content = append(content, "")
-	content = append(content, m.theme.accent.Render("[esc]")+" "+m.theme.dim.Render("close")+"   "+
-		m.theme.accent.Render("[up/down]")+" "+m.theme.dim.Render("scroll"))
+	content = append(content, m.footerStyle("[esc] close   [up/down] scroll"))
 
 	return boxLines(m.theme.box, content, width)
 }

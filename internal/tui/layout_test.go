@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/permission"
+	"github.com/eddyszucs/benett-harness/internal/todo"
 )
 
 // The view has to fit the terminal exactly: no line may be wider than the
@@ -102,6 +103,18 @@ func TestViewFitsTheTerminal(t *testing.T) {
 				m.conv.appendAssistant("日本語のテキストは1文字が2カラムを使うので、幅の計算を間違えると切れてしまいます。これはテスト用の長い行です。")
 			},
 		},
+		{
+			name: "a task list above the prompt",
+			setup: func(m *model) {
+				m.todosFn = func() []todo.Item {
+					return []todo.Item{
+						{Content: "read the config", Status: todo.StatusCompleted},
+						{Content: "write the tool", Status: todo.StatusInProgress},
+						{Content: "run the tests", Status: todo.StatusPending},
+					}
+				}
+			},
+		},
 	}
 
 	widths := []int{24, 40, 60, 80, 100, 120}
@@ -147,7 +160,7 @@ func TestStatusBarKeepsTheHint(t *testing.T) {
 	m.contextWindow = 1000000
 
 	line := m.statusLine(80)
-	if !strings.Contains(line, "? help") {
+	if !strings.Contains(line, "/help") {
 		t.Errorf("the status bar is %q, want the hint to survive", line)
 	}
 	if lipgloss.Width(line) > 80 {
@@ -256,23 +269,55 @@ func TestTheViewFillsTheTerminal(t *testing.T) {
 	}
 }
 
-// The greeting has to fit the terminal: a line that is too wide is cut
-// by the renderer, and the cut text is gone.
+// The header has to fit the terminal: a line that is too wide is cut by
+// the renderer, and the cut text is gone.
 func TestTheGreetingIsCutToTheTerminal(t *testing.T) {
 	m := newTestModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 20, Height: 24})
+	m.conv.addUser("hello")
 
 	view := m.View()
-	greeting := strings.Split(view, "\n")[0]
+	header := strings.Split(view, "\n")[0]
 
-	if w := lipgloss.Width(greeting); w != 20 {
-		t.Errorf("the greeting is %d columns wide, want the 20 columns of the terminal", w)
+	if w := lipgloss.Width(header); w != 20 {
+		t.Errorf("the header is %d columns wide, want the 20 columns of the terminal", w)
 	}
-	if !strings.Contains(greeting, "…") {
-		t.Errorf("the greeting %q does not say that it was cut", greeting)
+	if !strings.Contains(header, "…") {
+		t.Errorf("the header %q does not say that it was cut", header)
 	}
-	if strings.Contains(view, "press enter") {
-		t.Errorf("the greeting was not cut:\n%s", view)
+	if strings.Contains(header, "coding-agent") {
+		t.Errorf("the header was not cut: %q", header)
+	}
+	if !strings.HasPrefix(header, "  ") {
+		t.Errorf("the header %q is not inset two columns", header)
+	}
+}
+
+func TestOpeningScreenIsCentredAndHasNoPinnedHeader(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	if strings.Contains(lines[0], "benett") {
+		t.Errorf("the pinned header is shown on the opening screen: %q", lines[0])
+	}
+	if strings.Contains(view, "┄") {
+		t.Errorf("the separator is shown on the opening screen without a task list:\n%s", view)
+	}
+	found := false
+	for i, line := range lines {
+		if strings.Contains(line, "terminal-first AI coding-agent harness") {
+			found = true
+			trimmed := strings.TrimSpace(line)
+			left := strings.Index(line, trimmed)
+			if left < 10 {
+				t.Errorf("the tagline on row %d is not centered: %q", i, line)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the opening screen does not show the tagline:\n%s", view)
 	}
 }
 
@@ -294,7 +339,7 @@ func TestTheStatusBarFitsEightyColumns(t *testing.T) {
 	if !strings.Contains(line, "minimax/MiniMax-M3.1-Flash") {
 		t.Errorf("the status bar is %q, want the model", line)
 	}
-	if !strings.Contains(line, "? help") {
+	if !strings.Contains(line, "/help") {
 		t.Errorf("the status bar is %q, want the hint", line)
 	}
 }

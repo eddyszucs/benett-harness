@@ -388,7 +388,7 @@ func TestRewindSkillHintAndHelp(t *testing.T) {
 	}
 
 	help := strings.Join(m.helpBox(120), "\n")
-	for _, want := range []string{"/undo", "/redo", "/rewind", "shell edits are not restored"} {
+	for _, want := range []string{"/undo", "/redo", "/rewind", "roll back to before an earlier prompt"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help does not contain %q:\n%s", want, help)
 		}

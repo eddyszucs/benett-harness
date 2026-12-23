@@ -19,7 +19,11 @@ func TestStatusBarShowsCostWhenPriced(t *testing.T) {
 	if !strings.Contains(line, "$0.0042") {
 		t.Errorf("the status bar is %q, want it to show the session cost", line)
 	}
-	if strings.Index(line, "tokens ") > strings.Index(line, "$0.0042") {
+	tokensAt := strings.Index(line, "46.2k tok")
+	if tokensAt < 0 {
+		t.Errorf("the status bar is %q, want the token total", line)
+	}
+	if tokensAt > strings.Index(line, "$0.0042") {
 		t.Errorf("the status bar is %q, want the cost after the tokens", line)
 	}
 }

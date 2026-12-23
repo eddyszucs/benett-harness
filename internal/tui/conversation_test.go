@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // conversationLines renders the stream of a session, without the rest of
@@ -102,27 +103,31 @@ func TestTheConversationShowsTheToolCall(t *testing.T) {
 	m.conv.completeTool("call-1", "read_file", map[string]any{"path": "internal/app/app.go"})
 
 	lines := conversationLines(m)
-	for _, want := range []string{symTool, "read_file", "internal/app/app.go"} {
+	for _, want := range []string{"· benett", "read_file", "internal/app/app.go", "running"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("the tool call does not show %q:\n%s", want, lines)
 		}
 	}
 }
 
-// The outcome of a tool call is on the same line as the call: the user
-// reads what happened without looking for it.
+// A successful tool call carries no line count suffix: the line ends at
+// the arguments and the outcome is read from the rest of the session.
 func TestTheConversationShowsTheOutcomeOfTheTool(t *testing.T) {
 	m := newTestModel(t)
 
 	m.conv.startTool("call-1", "shell")
+	m.conv.completeTool("call-1", "shell", map[string]any{"command": "ls"})
 	m.conv.finishTool("call-1", "shell", "one\ntwo\nthree", false)
 
 	lines := conversationLines(m)
-	if !strings.Contains(lines, symSuccess) {
-		t.Errorf("the tool call is not marked as successful:\n%s", lines)
+	if !strings.Contains(lines, "· benett shell ls") {
+		t.Errorf("the tool line is not clean:\n%s", lines)
 	}
-	if !strings.Contains(lines, "3 lines") {
-		t.Errorf("the tool call does not say how much it returned:\n%s", lines)
+	if strings.Contains(lines, "lines") {
+		t.Errorf("the succeeded tool call still shows a line count:\n%s", lines)
+	}
+	if strings.Contains(lines, symSuccess) || strings.Contains(lines, symFailure) {
+		t.Errorf("the succeeded tool call carries a state symbol:\n%s", lines)
 	}
 }
 
@@ -212,8 +217,8 @@ func TestTheConversationCanBeCleared(t *testing.T) {
 	if strings.Contains(view, "the answer") {
 		t.Errorf("the view still shows the conversation:\n%s", view)
 	}
-	if !strings.Contains(view, "benett is ready") {
-		t.Errorf("the view does not greet the user again:\n%s", view)
+	if !strings.Contains(view, "terminal-first AI coding-agent harness") {
+		t.Errorf("the view does not keep its header:\n%s", view)
 	}
 }
 
@@ -264,4 +269,56 @@ func TestTheOutputOfAToolCarriesNoEscapeSequence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWrapTextKeepsIndentedLinesWithinTheWidth checks that the inline
+// indent of a line is counted against the wrap width: a long token is split
+// against the columns the indent leaves, so an indented line never wider
+// than its budget reaches a modal body.
+func TestWrapTextKeepsIndentedLinesWithinTheWidth(t *testing.T) {
+	cases := []struct {
+		name      string
+		text      string
+		width     int
+		wantLines int
+	}{
+		{"indent and long token", "        abcdefghijklmnopqrstuvwxyz0123456789", 20, 3},
+		{"indent and word at the exact budget", "        abcdefghijkl", 20, 1},
+		{"indent wider than the line", "            word", 8, 4},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := wrapText(tc.text, tc.width)
+			if len(lines) != tc.wantLines {
+				t.Fatalf("wrapText(%q, %d) returned %d lines, want %d: %#v", tc.text, tc.width, len(lines), tc.wantLines, lines)
+			}
+			for i, line := range lines {
+				if got := lipgloss.Width(line); got > tc.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, got, tc.width, line)
+				}
+			}
+		})
+	}
+
+	// An indent that leaves one column with a double-width rune: each
+	// piece is a single rune, the word survives across the pieces, and a
+	// line never exceeds the width.
+	t.Run("indent leaves one column for a wide rune", func(t *testing.T) {
+		const word = "日日日"
+		lines := wrapText("       "+word, 8)
+		if len(lines) != 3 {
+			t.Fatalf("wrapText returned %d lines, want 3: %#v", len(lines), lines)
+		}
+		var joined strings.Builder
+		for i, line := range lines {
+			if got := lipgloss.Width(line); got > 8 {
+				t.Errorf("line %d is %d columns wide, want at most 8: %q", i+1, got, line)
+			}
+			joined.WriteString(strings.TrimSpace(line))
+		}
+		if got := joined.String(); got != word {
+			t.Errorf("the pieces spell %q, want %q", got, word)
+		}
+	})
 }

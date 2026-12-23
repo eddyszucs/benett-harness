@@ -64,10 +64,17 @@ func TestEveryBindingIsDocumented(t *testing.T) {
 func TestTheHelpOverlayComesFromTheTable(t *testing.T) {
 	m := newTestModel(t)
 
-	help := strings.Join(m.helpBox(80), "\n")
+	help := strings.Join(m.helpBox(200), "\n")
 
 	for _, binding := range bindings {
-		if !strings.Contains(help, strings.Join(binding.Keys, " / ")) {
+		// The tab-switching binding's alt+1 .. alt+9 list is abbreviated
+		// in the help key column to fit it; every other binding keeps the
+		// joined form.
+		expected := strings.Join(binding.Keys, " / ")
+		if binding.Action == ActionSelectTab && len(binding.Keys) == 9 {
+			expected = "alt+1 … alt+9"
+		}
+		if !strings.Contains(help, expected) {
 			t.Fatalf("the help does not name the binding of %v", binding.Keys)
 		}
 		if !strings.Contains(help, binding.Help) {
