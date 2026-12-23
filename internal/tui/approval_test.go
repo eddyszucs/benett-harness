@@ -600,6 +600,7 @@ func TestApprovalModalFooterStaysVisibleAtSmallHeights(t *testing.T) {
 				call: permission.ToolCall{
 					Name: "write_file",
 					Args: map[string]any{"path": "a.go", "content": "new line"},
+					Note: "        averyveryverylongtokenwithoutanyspacesatallinthemiddle",
 				},
 				respond: make(chan approvalResponse, 1),
 			})

@@ -819,7 +819,7 @@ func (m *model) renderDiffRow(row diffRow, split bool, width int) string {
 // wrapped: a wrapped row would break the one-line-per-row accounting.
 func (m *model) renderSplitCell(kind byte, text string, width int) string {
 	if kind == 0 {
-		return strings.Repeat(" ", width)
+		return m.theme.screen.Render(strings.Repeat(" ", width))
 	}
 	plain := stripControlSequences(string(kind) + text)
 	plain = truncateEnd(plain, width)

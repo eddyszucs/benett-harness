@@ -1220,11 +1220,32 @@ func wrapText(text string, width int) []string {
 }
 
 // wrapLine breaks one line into lines of at most width columns.
+//
+// The indent is kept on every produced line, so a word is split against
+// the columns the indent leaves: indenting a line never makes it wider
+// than its budget.
 func wrapLine(line string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
 	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
 	body := strings.TrimLeft(line, " \t")
+	indentWidth := lipgloss.Width(indent)
 	if body == "" {
+		if lipgloss.Width(line) > width {
+			return []string{cutToWidth([]rune(line), width)}
+		}
 		return []string{line}
+	}
+	if indentWidth >= width {
+		// The indent alone would fill the line: cut it so the text keeps
+		// at least one column.
+		indent = cutToWidth([]rune(indent), width-1)
+		indentWidth = lipgloss.Width(indent)
+	}
+	wordWidth := width - indentWidth
+	if wordWidth < 1 {
+		wordWidth = 1
 	}
 
 	var out []string
@@ -1232,16 +1253,16 @@ func wrapLine(line string, width int) []string {
 	currentWidth := 0
 
 	for _, word := range strings.Fields(body) {
-		for _, part := range splitLongWord(word, width) {
+		for _, part := range splitLongWord(word, wordWidth) {
 			partWidth := lipgloss.Width(part)
 			switch {
 			case currentWidth == 0:
 				current = indent + part
-				currentWidth = lipgloss.Width(indent) + partWidth
+				currentWidth = indentWidth + partWidth
 			case currentWidth+1+partWidth > width:
 				out = append(out, current)
 				current = indent + part
-				currentWidth = lipgloss.Width(indent) + partWidth
+				currentWidth = indentWidth + partWidth
 			default:
 				current += " " + part
 				currentWidth += 1 + partWidth

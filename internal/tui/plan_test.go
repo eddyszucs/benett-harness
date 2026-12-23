@@ -213,7 +213,7 @@ func TestTheModalOfThePlanScrollsWithTheKeys(t *testing.T) {
 // TestPlanModalFooterAndRowsFitTheScreen checks that a long plan keeps its
 // footer and bottom border on screen and that every row fits the terminal.
 func TestPlanModalFooterAndRowsFitTheScreen(t *testing.T) {
-	longPlan := []string{"# Plan"}
+	longPlan := []string{"# Plan", "        averyveryverylongtokenwithoutanyspacesatallinthemiddle"}
 	for i := 1; i <= 40; i++ {
 		longPlan = append(longPlan, fmt.Sprintf("%d. a long plan step that wraps across the modal width with plenty of words", i))
 	}
@@ -241,6 +241,55 @@ func TestPlanModalFooterAndRowsFitTheScreen(t *testing.T) {
 			plain := stripControlSequences(view)
 			if !strings.Contains(plain, "[y] approve   [n] refuse   [pgup/pgdn] scroll") {
 				t.Errorf("the plan footer is missing:\n%s", plain)
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the plan modal is missing:\n%s", plain)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("the view is %d lines tall, want at most %d", len(lines), size.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > size.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, w, size.width, line)
+				}
+			}
+		})
+	}
+}
+
+// TestPlanModalFooterWrapsAtNarrowWidths checks that the plan modal keeps
+// the refuse key and the bottom border on a narrow screen: the footer wraps
+// onto several rows instead of being truncated away.
+func TestPlanModalFooterWrapsAtNarrowWidths(t *testing.T) {
+	longPlan := []string{"# Plan", "        averyveryverylongtokenwithoutanyspacesatallinthemiddle"}
+	for i := 1; i <= 40; i++ {
+		longPlan = append(longPlan, fmt.Sprintf("%d. a long plan step that wraps across the modal width with plenty of words", i))
+	}
+	plan := strings.Join(longPlan, "\n")
+
+	for _, size := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"24x10", 24, 10},
+		{"24x24", 24, 24},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m.conv.addUser("make a plan")
+			m.running = true
+			m.Update(planRequestMsg{plan: plan, respond: make(chan bool, 1)})
+			if m.plan == nil {
+				t.Fatal("the plan modal did not open")
+			}
+
+			view := m.View()
+			plain := stripControlSequences(view)
+			if !strings.Contains(plain, "[n] refuse") {
+				t.Errorf("the plan footer lost the refuse key:\n%s", plain)
 			}
 			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
 				t.Errorf("the bottom border of the plan modal is missing:\n%s", plain)

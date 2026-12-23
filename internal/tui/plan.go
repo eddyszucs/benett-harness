@@ -188,16 +188,21 @@ func (m *model) planBoxFor(width, available int) []string {
 	}
 
 	title := m.theme.boxTitle.Render(truncateEnd("Plan", contentWidth))
-	footer := m.footerStyle(truncateEnd("[y] approve   [n] refuse   [pgup/pgdn] scroll", contentWidth))
+	var footer []string
+	for _, line := range wrapFooterChoices("[y] approve   [n] refuse   [pgup/pgdn] scroll", contentWidth) {
+		footer = append(footer, m.footerStyle(line))
+	}
 
 	contentBudget := available - 2
 	if contentBudget < 0 {
 		contentBudget = 0
 	}
-	bodyBudget := contentBudget
-	if bodyBudget >= 1 {
-		bodyBudget-- // the footer keeps its row
+	if len(footer) > contentBudget {
+		// Keep the last rows: the refuse key is the one that must never
+		// vanish from a very short screen.
+		footer = footer[len(footer)-contentBudget:]
 	}
+	bodyBudget := contentBudget - len(footer)
 	blank := false
 	if bodyBudget >= 2 {
 		blank = true
@@ -228,8 +233,8 @@ func (m *model) planBoxFor(width, available int) []string {
 	if blank {
 		content = append(content, "")
 	}
-	if contentBudget >= 1 {
-		content = append(content, footer)
+	if len(footer) > 0 {
+		content = append(content, footer...)
 	}
 	return boxLines(m.theme.box, content, width)
 }

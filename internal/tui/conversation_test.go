@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // conversationLines renders the stream of a session, without the rest of
@@ -265,6 +266,37 @@ func TestTheOutputOfAToolCarriesNoEscapeSequence(t *testing.T) {
 			got := stripControlSequences(tt.text)
 			if got != tt.want {
 				t.Errorf("the text is %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWrapTextKeepsIndentedLinesWithinTheWidth checks that the inline
+// indent of a line is counted against the wrap width: a long token is split
+// against the columns the indent leaves, so an indented line never wider
+// than its budget reaches a modal body.
+func TestWrapTextKeepsIndentedLinesWithinTheWidth(t *testing.T) {
+	cases := []struct {
+		name      string
+		text      string
+		width     int
+		wantLines int
+	}{
+		{"indent and long token", "        abcdefghijklmnopqrstuvwxyz0123456789", 20, 3},
+		{"indent and word at the exact budget", "        abcdefghijkl", 20, 1},
+		{"indent wider than the line", "            word", 8, 4},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := wrapText(tc.text, tc.width)
+			if len(lines) != tc.wantLines {
+				t.Fatalf("wrapText(%q, %d) returned %d lines, want %d: %#v", tc.text, tc.width, len(lines), tc.wantLines, lines)
+			}
+			for i, line := range lines {
+				if got := lipgloss.Width(line); got > tc.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, got, tc.width, line)
+				}
 			}
 		})
 	}

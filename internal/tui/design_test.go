@@ -464,45 +464,11 @@ func TestStatusBarModeStyleIsTheQuoteStyle(t *testing.T) {
 	}
 }
 
-// TestViewPaintsTheScreenBackgroundAcrossInnerSpans checks that every
-// printable cell of the view sits on the screen background: the reset of an
-// inner span never leaves the text after it on the terminal default
-// background.
-func TestViewPaintsTheScreenBackgroundAcrossInnerSpans(t *testing.T) {
-	forceColor(t)
-
-	loop := agent.New(agent.Options{Provider: &stubProvider{reply: "the answer"}})
-	m := newModel(context.Background(), Options{
-		Loop:      loop,
-		Model:     "stub/model",
-		WorkDir:   "/tmp/project",
-		Branch:    "feat/test",
-		ThemeName: "default",
-		ThemeMode: "dark",
-	})
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.conv.addUser("hello there")
-	m.conv.appendAssistant("edit `config.json` and run a tool")
-	m.conv.startTool("1", "shell")
-	m.conv.completeTool("1", "shell", map[string]any{"command": "ls"})
-	m.conv.finishTool("1", "shell", "ok", false)
-	m.conv.startTool("2", "shell")
-	m.conv.completeTool("2", "shell", map[string]any{"command": "ls"})
-	m.conv.finishTool("2", "shell", "line one\nline two", false)
-	m.conv.toggleLastOutput()
-	m.conv.showThinking = true
-	m.conv.addThinking("thinking about the next step")
-	m.conv.addError(errors.New("a long error that will wrap across the conversation columns for the narrow test"))
-	m.conv.startSubagent("reviewer")
-	m.conv.addNote("a note that is long enough to wrap onto a second line in the conversation")
-	m.todosFn = func() []todo.Item {
-		return []todo.Item{
-			{Content: "read the config", Status: todo.StatusInProgress},
-			{Content: "run the tests", Status: todo.StatusPending},
-		}
-	}
-
-	view := m.View()
+// assertScreenBackground checks that every printable cell of the view sits
+// on the screen background: the reset of an inner span never leaves the text
+// after it on the terminal default background.
+func assertScreenBackground(t *testing.T, view string) {
+	t.Helper()
 	const bg = "48;2;14;22;38"
 	for n, line := range strings.Split(view, "\n") {
 		bgActive := false
@@ -539,6 +505,108 @@ func TestViewPaintsTheScreenBackgroundAcrossInnerSpans(t *testing.T) {
 			i = j + 1
 		}
 	}
+}
+
+// newBackgroundTestModel builds a model with the dark default theme, so the
+// background invariant test knows which background code to expect.
+func newBackgroundTestModel(t *testing.T, files []string) *model {
+	t.Helper()
+	loop := agent.New(agent.Options{Provider: &stubProvider{reply: "the answer"}})
+	opts := Options{
+		Loop:      loop,
+		Model:     "stub/model",
+		WorkDir:   "/tmp/project",
+		Branch:    "feat/test",
+		ThemeName: "default",
+		ThemeMode: "dark",
+	}
+	if files != nil {
+		opts.Files = func() []string { return files }
+	}
+	m := newModel(context.Background(), opts)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	return m
+}
+
+// TestViewPaintsTheScreenBackgroundAcrossInnerSpans checks that every
+// printable cell of the view sits on the screen background: the reset of an
+// inner span never leaves the text after it on the terminal default
+// background.
+func TestViewPaintsTheScreenBackgroundAcrossInnerSpans(t *testing.T) {
+	forceColor(t)
+
+	m := newBackgroundTestModel(t, nil)
+	m.conv.addUser("hello there")
+	m.conv.appendAssistant("edit `config.json` and run a tool")
+	m.conv.startTool("1", "shell")
+	m.conv.completeTool("1", "shell", map[string]any{"command": "ls"})
+	m.conv.finishTool("1", "shell", "ok", false)
+	m.conv.startTool("2", "shell")
+	m.conv.completeTool("2", "shell", map[string]any{"command": "ls"})
+	m.conv.finishTool("2", "shell", "line one\nline two", false)
+	m.conv.toggleLastOutput()
+	m.conv.showThinking = true
+	m.conv.addThinking("thinking about the next step")
+	m.conv.addError(errors.New("a long error that will wrap across the conversation columns for the narrow test"))
+	m.conv.startSubagent("reviewer")
+	m.conv.addNote("a note that is long enough to wrap onto a second line in the conversation")
+	m.todosFn = func() []todo.Item {
+		return []todo.Item{
+			{Content: "read the config", Status: todo.StatusInProgress},
+			{Content: "run the tests", Status: todo.StatusPending},
+		}
+	}
+
+	assertScreenBackground(t, m.View())
+}
+
+// TestModalsHintsAndTabsPaintTheScreenBackground runs the background
+// invariant over the keybindings modal, the split diff view, the completion
+// hint row and the multi-tab bar.
+func TestModalsHintsAndTabsPaintTheScreenBackground(t *testing.T) {
+	forceColor(t)
+
+	t.Run("keybindings modal", func(t *testing.T) {
+		m := newBackgroundTestModel(t, nil)
+		m.conv.addUser("hello")
+		sendPrompt(t, m, "/keybindings")
+		if m.keybindings == nil {
+			t.Fatal("the keybindings modal did not open")
+		}
+		assertScreenBackground(t, m.View())
+	})
+
+	t.Run("split diff view", func(t *testing.T) {
+		m := newBackgroundTestModel(t, nil)
+		openDiffViewer(t, m, func(DiffScope) (*DiffView, error) { return testDiffView(), nil })
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+		// The added file has no removed line: the empty left cell of the
+		// split row is the placeholder path.
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]")})
+		if m.diff == nil || !m.diff.split || m.diff.fileIndex != 1 {
+			t.Fatalf("the split view is not on the added file: %+v", m.diff)
+		}
+		assertScreenBackground(t, m.View())
+	})
+
+	t.Run("completion hint row", func(t *testing.T) {
+		m := newBackgroundTestModel(t, []string{"README.md", "src/auth.ts"})
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@")})
+		if !m.completionActive() {
+			t.Fatal("the completion hint did not open")
+		}
+		assertScreenBackground(t, m.View())
+	})
+
+	t.Run("multi-tab bar", func(t *testing.T) {
+		m := newBackgroundTestModel(t, nil)
+		m.title = "one"
+		addTestTab(m, "two", "two")
+		if len(m.tabs) < 2 {
+			t.Fatalf("tabs = %d, want at least 2", len(m.tabs))
+		}
+		assertScreenBackground(t, m.View())
+	})
 }
 
 // TestFilesChangedCountsEveryPathInAPatch checks that a patch touching

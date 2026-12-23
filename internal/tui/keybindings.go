@@ -336,10 +336,10 @@ func (m *model) keybindingsBox(width int) []string {
 			remaining = 1
 		}
 		keysShown := truncateEnd(stripControlSequences(keys), remaining)
-		line := m.theme.accent.Render(action) + "  " + keysShown
+		line := m.theme.accent.Render(action) + m.theme.screen.Render("  ") + m.theme.text.Render(keysShown)
 		remaining -= len(keysShown) + 2
 		if remaining >= 8 && binding.Help != "" {
-			line += "  " + m.theme.dim.Render(truncateEnd(binding.Help, remaining))
+			line += m.theme.screen.Render("  ") + m.theme.dim.Render(truncateEnd(binding.Help, remaining))
 		}
 		content = append(content, line)
 	}
