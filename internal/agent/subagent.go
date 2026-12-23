@@ -144,6 +144,7 @@ type SubagentRunner struct {
 	usage func(model string, u provider.Usage)
 
 	windows          func(model string) int
+	inputWindow      func(model string) int
 	maxTurns         int
 	threshold        float64
 	keepTail         int
@@ -348,11 +349,27 @@ func (r *SubagentRunner) modelFor(def subagent.Agent, override string) (model st
 	if o := r.contextWindowOverride(); o > 0 {
 		window = o
 	} else if r.windows != nil {
-		if w := r.windows(name); w > 0 {
+		if w := r.windows(r.qualifyModel(name)); w > 0 {
 			window = w
 		}
 	}
 	return name, window, nil
+}
+
+// qualifyModel returns a model id as the provider of the parent session
+// names it: a model without that provider's prefix is qualified with it,
+// including an OpenRouter vendor-prefixed id ("amazon/ergo-1.0:tee"), and a
+// model already prefixed with the provider, an empty model or a runner
+// without a provider is returned unchanged.
+func (r *SubagentRunner) qualifyModel(model string) string {
+	if model == "" || r.providerName == nil {
+		return model
+	}
+	name := r.providerName()
+	if name == "" || strings.HasPrefix(model, name+"/") {
+		return model
+	}
+	return name + "/" + model
 }
 
 // contextWindowOverride returns the session-only context-window override of
@@ -369,18 +386,18 @@ func (r *SubagentRunner) contextWindowOverride() int {
 }
 
 // qualifiedModel returns the qualified "provider/model" id of a model of
-// the session's provider.
+// the session's provider. A model already prefixed with that provider is
+// returned unchanged; a vendor-prefixed model id is qualified like any
+// other model.
 func (r *SubagentRunner) qualifiedModel(model string) string {
-	if model == "" || strings.Contains(model, "/") {
+	if model == "" || r.providerName == nil {
 		return model
 	}
-	if r.providerName == nil {
+	name := r.providerName()
+	if name == "" || strings.HasPrefix(model, name+"/") {
 		return model
 	}
-	if name := r.providerName(); name != "" {
-		return name + "/" + model
-	}
-	return model
+	return name + "/" + model
 }
 
 // childResult is what the goroutine of a subagent hands back.
@@ -518,6 +535,7 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		CompactionPrompt:      r.compactionPrompt,
 		ProviderName:          r.providerName(),
 		Windows:               r.windows,
+		InputWindow:           r.inputWindow,
 		// The hooks of the session surround the calls of the child as
 		// well: a guard rail that a subagent walks around is not a
 		// guard rail.

@@ -184,8 +184,8 @@ type ModelSwitchInfo struct {
 	// Model is the model in use, as "provider/model".
 	Model string `json:"model,omitempty"`
 
-	// Effort is the reasoning effort level in use: "low", "medium",
-	// "high", or empty when it is off.
+	// Effort is the reasoning effort level in use: "none", "minimal",
+	// "low", "medium", "high", "xhigh", "max", or empty when it is off.
 	Effort string `json:"effort,omitempty"`
 
 	// ContextWindow is the session-only context-window override in

@@ -1,0 +1,4874 @@
+[
+  {
+    "provider": "anthropic",
+    "model": "claude-fable-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 10,
+    "price_output_per_mtok": 50,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-fable-5-1",
+    "context_window": 1000000,
+    "price_input_per_mtok": 10,
+    "price_output_per_mtok": 50,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-fable-5-1"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-fable-5-2",
+    "context_window": 1000000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-fable-5-2"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+    "context_window": 200000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 5,
+    "output_tokens": 64000,
+    "reasoning_kind": "budget",
+    "canonical_model_id": "anthropic/claude-haiku-4-5"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5-20251001",
+    "context_window": 200000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 5,
+    "output_tokens": 64000,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-haiku-5-5"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-6",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 25,
+    "output_tokens": 128000,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-7",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 25,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-4-8",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 25,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 25,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-opus-5"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-opus-5-5"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-opus-5-6",
+    "context_window": 1000000,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-opus-5-6"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "context_window": 1000000,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 128000,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-sonnet-5-5"
+  },
+  {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-6",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "anthropic/claude-sonnet-5-6"
+  },
+  {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash-1214"
+  },
+  {
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.66,
+    "price_output_per_mtok": 1.98,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4-pro-0813"
+  },
+  {
+    "provider": "gemini",
+    "model": "deep-research-max-preview-04-2026",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "google/deep-research-max-preview-04-2026"
+  },
+  {
+    "provider": "gemini",
+    "model": "deep-research-preview-04-2026",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "google/deep-research-preview-04-2026"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash-lite",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3-flash-preview",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 3,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.1-flash-lite",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.1-pro-preview",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.1-pro-preview-customtools",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-3.5-flash-lite"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.6-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-3.6-flash"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-3.8-flash"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-4-carbon",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 32768,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-4-carbon"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-4-hydrogen",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "google/gemini-4-hydrogen"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-4-neon",
+    "context_window": 1048576,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "google/gemini-4-neon"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-flash-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-flash-lite-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-helium",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "google/gemini-helium"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemini-pro-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-3.1-pro-preview"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemma-4-26b-a4b-it",
+    "context_window": 262144,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "gemini",
+    "model": "gemma-4-31b-it",
+    "context_window": 262144,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "minimax",
+    "model": "DeepSeek-Flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash-1214"
+  },
+  {
+    "provider": "minimax",
+    "model": "MiniMax-M3",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 524288,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "minimax",
+    "model": "MiniMax-M3.1-Flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 524288,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "minimax/MiniMax-M3.1-Flash"
+  },
+  {
+    "provider": "minimax",
+    "model": "MiniMax-M4",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 3.1,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "minimax/MiniMax-M4"
+  },
+  {
+    "provider": "minimax",
+    "model": "MiniMax-M4-Highspeed",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.6,
+    "price_output_per_mtok": 6.2,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "minimax/MiniMax-M4-Highspeed"
+  },
+  {
+    "provider": "moonshot",
+    "model": "kimi-k3",
+    "context_window": 1048576,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3"
+  },
+  {
+    "provider": "moonshot",
+    "model": "kimi-k3.1-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3.1-pro"
+  },
+  {
+    "provider": "moonshot",
+    "model": "kimi-k3.1-pro-highspeed",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3.1-pro-highspeed"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.2",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.75,
+    "price_output_per_mtok": 14,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.2-pro",
+    "context_window": 400000,
+    "price_input_per_mtok": 21,
+    "price_output_per_mtok": 168,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 15,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-mini",
+    "context_window": 400000,
+    "price_input_per_mtok": 0.75,
+    "price_output_per_mtok": 4.5,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.4-pro",
+    "context_window": 1050000,
+    "price_input_per_mtok": 30,
+    "price_output_per_mtok": 180,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5",
+    "context_window": 1050000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.5-pro",
+    "context_window": 1050000,
+    "price_input_per_mtok": 30,
+    "price_output_per_mtok": 180,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6",
+    "context_window": 1050000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-5.6-sol"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-luna",
+    "context_window": 1050000,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-5.6-luna"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-sol",
+    "context_window": 1050000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-5.6-sol"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 12,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-5.6-terra"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "context_window": 1050000,
+    "price_input_per_mtok": 10,
+    "price_output_per_mtok": 50,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6-astra"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 10,
+    "price_output_per_mtok": 50,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6-astra-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "context_window": 1050000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6-luna"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-luna-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6-luna-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-sol",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6-sol"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.1-sol"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-sol-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.1-sol-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-terra",
+    "context_window": 1050000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 5,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.1-terra"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-terra-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 5,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.1-terra-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.2-astra",
+    "context_window": 1050000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.2-astra"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.2-astra-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.2-astra-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.2-sol",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.2-sol"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.2-sol-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.2-sol-healthcare"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.3-astra",
+    "context_window": 1050000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.3-astra"
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.3-astra-healthcare",
+    "context_window": 1050000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "input_tokens": 922000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "openai/gpt-6.3-astra-healthcare"
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-2.0",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 1.6,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "aion-labs/aion-2.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-3.0",
+    "context_window": 131072,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 6,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "aion-labs/aion-3.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-3.0-mini",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.7,
+    "price_output_per_mtok": 1.4,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "aion-labs/aion-3.0-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-3.5",
+    "context_window": 262144,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 6,
+    "output_tokens": 32768,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-3.5-mini",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.7,
+    "price_output_per_mtok": 1.4,
+    "output_tokens": 32768,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "aion-labs/aion-rp-llama-3.1-8b",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 1.6,
+    "output_tokens": 29491,
+    "reasoning_kind": "none",
+    "canonical_model_id": "aion-labs/aion-rp-llama-3.1-8b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/ergo-1.0",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 3,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "amazon/ergo-1.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/ergo-1.0:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.85,
+    "price_output_per_mtok": 2.65,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "amazon/ergo-1.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/nova-2-lite-v1",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.33,
+    "price_output_per_mtok": 2.75,
+    "output_tokens": 65535,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "amazon/nova-2-lite-v1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/nova-lite-v1",
+    "context_window": 300000,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.24,
+    "output_tokens": 5120,
+    "reasoning_kind": "none",
+    "canonical_model_id": "amazon/nova-lite-v1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/nova-micro-v1",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.035,
+    "price_output_per_mtok": 0.14,
+    "output_tokens": 5120,
+    "reasoning_kind": "none",
+    "canonical_model_id": "amazon/nova-micro-v1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "amazon/nova-pro-v1",
+    "context_window": 300000,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 3.2,
+    "output_tokens": 5120,
+    "reasoning_kind": "none",
+    "canonical_model_id": "amazon/nova-pro-v1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "anthropic/claude-opus-4.5",
+    "context_window": 200000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 25,
+    "output_tokens": 64000,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "anthropic/claude-opus-4-5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "anthropic/claude-sonnet-4.5",
+    "context_window": 1000000,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 64000,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "anthropic/claude-sonnet-4-5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "baidu/ernie-5.5-flash-preview",
+    "context_window": 1024000,
+    "price_input_per_mtok": 0.28,
+    "price_output_per_mtok": 1.13,
+    "output_tokens": 921600,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "baidu/ernie-light-dt-1.0-intl",
+    "context_window": 1024000,
+    "price_input_per_mtok": 1.13,
+    "price_output_per_mtok": 3.94,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "bytedance-seed/seed-2-1-turbo",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 262144,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "bytedance-seed/seed-2.1-turbo"
+  },
+  {
+    "provider": "openrouter",
+    "model": "bytedance-seed/seed-2.0-lite",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 2,
+    "output_tokens": 131072,
+    "input_tokens": 229376,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "bytedance-seed/seed-2.0-lite"
+  },
+  {
+    "provider": "openrouter",
+    "model": "bytedance-seed/seed-2.0-mini",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 131072,
+    "input_tokens": 229376,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "bytedance-seed/seed-2.0-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "bytedance/ui-tars-1.5-7b",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.2,
+    "output_tokens": 2048,
+    "reasoning_kind": "none",
+    "canonical_model_id": "bytedance-seed/ui-tars-1.5-7b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cognitivecomputations/dolphin-mistral-24b-venice-edition",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.45,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "cognitivecomputations/dolphin-mistral-24b-venice-edition"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cohere/command-a",
+    "context_window": 256000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 10,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "cohere/command-a"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cohere/command-a-plus",
+    "context_window": 192000,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 64000,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "cohere/command-a-plus-05-2026"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cohere/command-r-08-2024",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 4000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "cohere/command-r-08-2024"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cohere/command-r-plus-08-2024",
+    "context_window": 128000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 10,
+    "output_tokens": 4000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "cohere/command-r-plus-08-2024"
+  },
+  {
+    "provider": "openrouter",
+    "model": "cohere/command-r7b-12-2024",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.0375,
+    "price_output_per_mtok": 0.15,
+    "output_tokens": 4000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "cohere/command-r7b-12-2024"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-chat",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.2574,
+    "price_output_per_mtok": 1.0287,
+    "output_tokens": 16000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "deepseek/deepseek-chat"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-chat-v3-0324",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 1,
+    "output_tokens": 147456,
+    "reasoning_kind": "none",
+    "canonical_model_id": "deepseek/deepseek-chat-v3-0324"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-chat-v3.1",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 0.95,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "deepseek/deepseek-chat-v3.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-r1-0528",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 2.15,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "deepseek/deepseek-r1-0528"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v3.1-terminus",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.27,
+    "price_output_per_mtok": 1,
+    "output_tokens": 163840,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "deepseek/deepseek-v3.1-terminus"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v3.2",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.26,
+    "price_output_per_mtok": 0.38,
+    "output_tokens": 64000,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "deepseek/deepseek-v3.2"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v3.2-exp",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.27,
+    "price_output_per_mtok": 0.41,
+    "output_tokens": 163840,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "deepseek/deepseek-v3.2-exp"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.09,
+    "price_output_per_mtok": 0.18,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4-flash-vision-exp",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.2156,
+    "price_output_per_mtok": 0.6468,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4-flash-vision-exp"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.888188,
+    "price_output_per_mtok": 1.5082,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4-pro"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.13,
+    "price_output_per_mtok": 0.59,
+    "output_tokens": 384000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.098,
+    "price_output_per_mtok": 0.294,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash-1017"
+  },
+  {
+    "provider": "openrouter",
+    "model": "deepseek/deepseek-v4.1-flash-1017:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 384000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash-1017"
+  },
+  {
+    "provider": "openrouter",
+    "model": "elorian/glimpse",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 3,
+    "output_tokens": 256000,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "elorian-labs/glimpse-1.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemini-3.5-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 9,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-3.5-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemini-4-argon",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "google/gemini-4-argon"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemma-2-27b-it",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.65,
+    "price_output_per_mtok": 0.65,
+    "output_tokens": 2048,
+    "reasoning_kind": "none",
+    "canonical_model_id": "google/gemma-2-27b-it"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemma-3-12b-it",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.15,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "google/gemma-3-12b-it"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemma-3-27b-it",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.16,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "google/gemma-3-27b-it"
+  },
+  {
+    "provider": "openrouter",
+    "model": "google/gemma-3-4b-it",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.1,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "google/gemma-3-4b-it"
+  },
+  {
+    "provider": "openrouter",
+    "model": "gryphe/mythomax-l2-13b",
+    "context_window": 4096,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.11,
+    "output_tokens": 3200,
+    "reasoning_kind": "none",
+    "canonical_model_id": "gryphe/mythomax-l2-13b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "ibm-granite/granite-4.2-8b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.15,
+    "output_tokens": 117964,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high"
+    ],
+    "canonical_model_id": "ibm/granite-4.2-8b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "inclusionai/ling-3.1-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.075,
+    "price_output_per_mtok": 0.225,
+    "output_tokens": 262144,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "inclusionai/ling-3.1-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "inclusionai/ling-3.2-air",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 1,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "inclusionai/ling-3.2-air"
+  },
+  {
+    "provider": "openrouter",
+    "model": "inclusionai/ling-3.2-flash",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 0.9,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "inclusionai/ling-3.2-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "inference-net/schematron-v2-small",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.23,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "inference-net/schematron-v2-small"
+  },
+  {
+    "provider": "openrouter",
+    "model": "inference-net/schematron-v2-turbo",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.03,
+    "price_output_per_mtok": 0.15,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "inference-net/schematron-v2-turbo"
+  },
+  {
+    "provider": "openrouter",
+    "model": "juice/juice-1",
+    "context_window": 32000,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 22,
+    "output_tokens": 32000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "magicpath/juice-1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "kt/midm-k-3.0-pro",
+    "context_window": 261795,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 0.8,
+    "output_tokens": 235615,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "liquid/lfm-2.5-24b-a2b",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.7,
+    "output_tokens": 8192,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "liquid/lfm2.5-24b-a2b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "liquid/lfm-3-1.7b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.2,
+    "output_tokens": 8192,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "liquid/lfm3-1.7b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "liquid/lfm-3-1.7b:free",
+    "context_window": 262144,
+    "output_tokens": 8192,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "liquid/lfm3-1.7b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-3.1-70b-instruct",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.72,
+    "price_output_per_mtok": 0.72,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-3.1-70b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-3.1-8b-instruct",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.08,
+    "output_tokens": 4096,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-3.1-8b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-3.2-3b-instruct",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.33,
+    "output_tokens": 131072,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-3.2-3b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-3.3-70b-instruct",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.59,
+    "price_output_per_mtok": 0.79,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-3.3-70b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-4-maverick",
+    "context_window": 524288,
+    "price_input_per_mtok": 0.35,
+    "price_output_per_mtok": 1,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-4-maverick-17b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-4-scout",
+    "context_window": 327680,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.3,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-4-scout-17b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta-llama/llama-guard-4-12b",
+    "context_window": 163840,
+    "price_input_per_mtok": 0.18,
+    "price_output_per_mtok": 0.18,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "meta/llama-guard-4-12b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-ember",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 524288,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "meta/muse-ember-1.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-ember-1.1",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.07,
+    "price_output_per_mtok": 0.35,
+    "output_tokens": 524288,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "meta/muse-ember-1.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-glimmer-1.5",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "meta/muse-glimmer-1.5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-glimmer-30b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 16384,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "meta/muse-glimmer-30b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-spark-1.1",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 4.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "meta/muse-spark-1.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-spark-1.2",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 4.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "meta/muse-spark-1.2"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-spark-1.3",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 4.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "meta/muse-spark-1.3"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-spark-open",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 4.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "meta/muse-spark-open"
+  },
+  {
+    "provider": "openrouter",
+    "model": "meta/muse-wonder",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "meta/muse-wonder-1.0"
+  },
+  {
+    "provider": "openrouter",
+    "model": "minimax/minimax-m2.5",
+    "context_window": 65536,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "minimax/MiniMax-M2.5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "minimax/minimax-m2.7",
+    "context_window": 196608,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 1.8,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "minimax/MiniMax-M2.7"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/ministral-14b-2512",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 0.2,
+    "output_tokens": 209715,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/ministral-14b-2512"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/ministral-3b-2512",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.1,
+    "output_tokens": 104857,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/ministral-3b-2512"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/ministral-8b-2512",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.15,
+    "output_tokens": 209715,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/ministral-8b-2512"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-5-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.084,
+    "price_output_per_mtok": 0.24,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "mistral/mistral-5-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-5-nano",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.042,
+    "price_output_per_mtok": 0.12,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "mistral/mistral-5-nano"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-large-2512",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 209715,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/mistral-large-2512"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-large-4-0",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.7,
+    "price_output_per_mtok": 2.1,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "mistral/mistral-large-4"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-medium-3-5",
+    "context_window": 262144,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 209715,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "high"
+    ],
+    "canonical_model_id": "mistral/mistral-medium-3-5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-nemo",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.029,
+    "price_output_per_mtok": 0.03,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/mistral-nemo"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-small-24b-instruct-2501",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.08,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/mistral-small-24b-instruct-2501"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-small-2603",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 209715,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "high"
+    ],
+    "canonical_model_id": "mistral/mistral-small-2603"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-small-3.1-24b-instruct",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.351,
+    "price_output_per_mtok": 0.555,
+    "output_tokens": 102400,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/mistral-small-3.1-24b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/mistral-small-3.2-24b-instruct",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.075,
+    "price_output_per_mtok": 0.2,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/mistral-small-3.2-24b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/pixtral-large-2502",
+    "context_window": 128000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 102400,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/pixtral-large-2502"
+  },
+  {
+    "provider": "openrouter",
+    "model": "mistralai/voxtral-small-24b-2507",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.3,
+    "output_tokens": 26214,
+    "reasoning_kind": "none",
+    "canonical_model_id": "mistral/voxtral-small-24b-2507"
+  },
+  {
+    "provider": "openrouter",
+    "model": "moonshotai/kimi-k2.6",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.65,
+    "price_output_per_mtok": 3.41,
+    "output_tokens": 262144,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "moonshotai/kimi-k2.6"
+  },
+  {
+    "provider": "openrouter",
+    "model": "moonshotai/kimi-k2.7-code",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.63,
+    "price_output_per_mtok": 3.5,
+    "output_tokens": 262144,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "moonshotai/kimi-k2.7-code"
+  },
+  {
+    "provider": "openrouter",
+    "model": "morph/morph-v3-fast",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 131072,
+    "reasoning_kind": "none",
+    "canonical_model_id": "morph/morph-v3-fast"
+  },
+  {
+    "provider": "openrouter",
+    "model": "morph/morph-v3-large",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.9,
+    "price_output_per_mtok": 1.9,
+    "output_tokens": 131072,
+    "reasoning_kind": "none",
+    "canonical_model_id": "morph/morph-v3-large"
+  },
+  {
+    "provider": "openrouter",
+    "model": "motif-technologies/motif-3",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 235929,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nex-agi/nex-ic",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 2.4,
+    "output_tokens": 235929,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "context_window": 256000,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget",
+    "canonical_model_id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.075,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 16384,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium"
+    ],
+    "canonical_model_id": "nvidia/nemotron-3-super-120b-a12b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 128000,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "none",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "nvidia/nemotron-3-ultra-550b-a55b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "context_window": 1000000,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "none",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "nvidia/nemotron-3-ultra-550b-a55b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3.5-lightning",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.025,
+    "price_output_per_mtok": 0.1,
+    "output_tokens": 262144,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "nvidia/nemotron-3.5-lightning"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3.5-lightning:free",
+    "context_window": 1000000,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "nvidia/nemotron-3.5-lightning"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3.5-super-vl",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.47,
+    "output_tokens": 8192,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "context_window": 1000000,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "nvidia/nemotron-3.5-super-vl-120b-a12b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4.1",
+    "context_window": 1047576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 8,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4.1-nano",
+    "context_window": 1047576,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4.1-nano"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o",
+    "context_window": 128000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 10,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4o"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o-2024-08-06",
+    "context_window": 128000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 10,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4o-2024-08-06"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o-2024-11-20",
+    "context_window": 128000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 10,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4o-2024-11-20"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o-mini",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4o-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-4o-mini-2024-07-18",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "openai/gpt-4o-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5-mini",
+    "context_window": 400000,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 2,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-5-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.1",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-5.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.1-codex",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-5.1-codex"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.1-codex-max",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "openai/gpt-5.1-codex-max"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.1-codex-mini",
+    "context_window": 400000,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 2,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-5.1-codex-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.2-codex",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.75,
+    "price_output_per_mtok": 14,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "openai/gpt-5.2-codex"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.3-codex",
+    "context_window": 400000,
+    "price_input_per_mtok": 1.75,
+    "price_output_per_mtok": 14,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "openai/gpt-5.3-codex"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-5.4-nano",
+    "context_window": 400000,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 1.25,
+    "output_tokens": 128000,
+    "input_tokens": 272000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "openai/gpt-5.4-nano"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-chat-latest",
+    "context_window": 400000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-oss-120b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.09,
+    "price_output_per_mtok": 0.36,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-oss-120b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-oss-20b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.03,
+    "price_output_per_mtok": 0.13,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-oss-20b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openai/gpt-oss-safeguard-20b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.17,
+    "price_output_per_mtok": 0.36,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "openai/gpt-oss-safeguard-20b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openrouter/auto",
+    "context_window": 2000000,
+    "output_tokens": 2000000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openrouter/free",
+    "context_window": 200000,
+    "output_tokens": 8000,
+    "input_tokens": 200000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openrouter/fusion",
+    "context_window": 1000000,
+    "output_tokens": 128000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "openrouter/pareto-code",
+    "context_window": 2000000,
+    "output_tokens": 200000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "particle-ai/particle-1",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.07,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "particle-ai/particle-1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "particle-ai/particle-1:free",
+    "context_window": 1048576,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "particle-ai/particle-1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perceptron/perceptron-mk1",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 8192,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "perceptron/perceptron-mk1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perceptron/perceptron-mk1.5",
+    "context_window": 36864,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 8192,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "perplexity/sonar",
+    "context_window": 127072,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 1,
+    "output_tokens": 114364,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perplexity/sonar-deep-research",
+    "context_window": 128000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 8,
+    "output_tokens": 115200,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perplexity/sonar-pro",
+    "context_window": 200000,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 8000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perplexity/sonar-pro-search",
+    "context_window": 200000,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 8000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "perplexity/sonar-reasoning-pro",
+    "context_window": 128000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 8,
+    "output_tokens": 115200,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "prime-intellect/intellect-4",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "prime-intellect/intellect-4:free",
+    "context_window": 1048576,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "prism-ml/ternary-bonsai-2-27b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.075,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 32768,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "medium",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "prism-ml/ternary-bonsai-2-9b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.13,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen-2.5-72b-instruct",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.36,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen2.5-72b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen-2.5-coder-32b-instruct",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.66,
+    "price_output_per_mtok": 1,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen2.5-coder-32b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen-plus",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.26,
+    "price_output_per_mtok": 0.78,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen-plus"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen2.5-vl-72b-instruct",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.8,
+    "price_output_per_mtok": 1,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen2-5-vl-72b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-14b",
+    "context_window": 40960,
+    "price_input_per_mtok": 0.12,
+    "price_output_per_mtok": 0.24,
+    "output_tokens": 16384,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3-14b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-235b-a22b-2507",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.14,
+    "price_output_per_mtok": 0.8,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-235b-a22b-instruct-2507"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-30b-a3b",
+    "context_window": 40960,
+    "price_input_per_mtok": 0.12,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 16384,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3-30b-a3b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-30b-a3b-instruct-2507",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.3,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-30b-a3b-instruct-2507"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-32b",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.28,
+    "output_tokens": 16384,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3-32b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-coder",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1,
+    "output_tokens": 65536,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-coder-480b-a35b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-coder-30b-a3b-instruct",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 65536,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-coder-30b-a3b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-coder-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.195,
+    "price_output_per_mtok": 0.975,
+    "output_tokens": 65536,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-coder-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-coder-next",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.12,
+    "price_output_per_mtok": 0.8,
+    "output_tokens": 65536,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-coder-next"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-next-80b-a3b-instruct",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.09,
+    "price_output_per_mtok": 1.1,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-next-80b-a3b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-vl-235b-a22b-instruct",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.21,
+    "price_output_per_mtok": 1.9,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-vl-235b-a22b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-vl-30b-a3b-instruct",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-vl-30b-a3b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3-vl-8b-instruct",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 0.75,
+    "output_tokens": 32768,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3-vl-8b-instruct"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-122b-a10b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.26,
+    "price_output_per_mtok": 2.08,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-122b-a10b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-27b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.26,
+    "price_output_per_mtok": 2.6,
+    "output_tokens": 81920,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-27b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-27b:tee",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.225,
+    "price_output_per_mtok": 1.88,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-27b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-35b-a3b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 1,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-35b-a3b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-397b-a17b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.45,
+    "price_output_per_mtok": 3,
+    "output_tokens": 81920,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-397b-a17b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-9b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.085,
+    "price_output_per_mtok": 0.125,
+    "output_tokens": 40960,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "alibaba/qwen3.5-9b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-flash-02-23",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.065,
+    "price_output_per_mtok": 0.26,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-plus-02-15",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.26,
+    "price_output_per_mtok": 1.56,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.5-plus-20260420",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.8,
+    "output_tokens": 65536,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.8-27b",
+    "context_window": 1024000,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 1.96,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-27b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.8-27b:tee",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.04,
+    "price_output_per_mtok": 1.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-27b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.8-max-0902",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-max-0902"
+  },
+  {
+    "provider": "openrouter",
+    "model": "qwen/qwen3.8-max-prime",
+    "context_window": 1000000,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 12,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-max-prime"
+  },
+  {
+    "provider": "openrouter",
+    "model": "radixark/daisyrose-27b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "radixark/daisyrose-27b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "recursive/flint-v1.1:free",
+    "context_window": 262144,
+    "output_tokens": 235929,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "reflection/beam-1.0-501b-a23b",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.125,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "reflection/beam-1.0-501b-a23b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "rekaai/reka-edge",
+    "context_window": 16384,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.1,
+    "output_tokens": 14745,
+    "reasoning_kind": "none",
+    "canonical_model_id": "rekaai/reka-edge"
+  },
+  {
+    "provider": "openrouter",
+    "model": "rekaai/reka-flash-3",
+    "context_window": 65536,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.2,
+    "output_tokens": 58982,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "rekaai/reka-flash-3"
+  },
+  {
+    "provider": "openrouter",
+    "model": "relace/relace-apply-3",
+    "context_window": 256000,
+    "price_input_per_mtok": 0.85,
+    "price_output_per_mtok": 1.25,
+    "output_tokens": 128000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "relace/relace-apply-3"
+  },
+  {
+    "provider": "openrouter",
+    "model": "relace/relace-search",
+    "context_window": 256000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 3,
+    "output_tokens": 128000,
+    "reasoning_kind": "none",
+    "canonical_model_id": "relace/relace-search"
+  },
+  {
+    "provider": "openrouter",
+    "model": "ricursiveai/ripple-65b-preview",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "ricursiveai/ripple-65b-preview"
+  },
+  {
+    "provider": "openrouter",
+    "model": "sakana/fugu-max",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "sakana/fugu-max"
+  },
+  {
+    "provider": "openrouter",
+    "model": "sakana/fugu-ultra",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "sakana/fugu-ultra"
+  },
+  {
+    "provider": "openrouter",
+    "model": "sakana/fugu-ultra-v2",
+    "context_window": 1000000,
+    "price_input_per_mtok": 5,
+    "price_output_per_mtok": 30,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "sakana/fugu-ultra-v2"
+  },
+  {
+    "provider": "openrouter",
+    "model": "sakana/sakana-namazu",
+    "context_window": 262144,
+    "price_input_per_mtok": 1.9,
+    "price_output_per_mtok": 6,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "high"
+    ],
+    "canonical_model_id": "sakana/sakana-namazu"
+  },
+  {
+    "provider": "openrouter",
+    "model": "sao10k/l3-lunaris-8b",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.04,
+    "price_output_per_mtok": 0.05,
+    "output_tokens": 7372,
+    "reasoning_kind": "none",
+    "canonical_model_id": "sao10k/l3-lunaris-8b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "scaledown/extract",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.04,
+    "output_tokens": 900000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "scaledown/summarize",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.04,
+    "output_tokens": 4000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "scaledown/toolcall:free",
+    "context_window": 1000000,
+    "output_tokens": 900000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "openrouter",
+    "model": "stepfun/step-3.7-flash",
+    "context_window": 256000,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 1.15,
+    "output_tokens": 256000,
+    "input_tokens": 256000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "canonical_model_id": "stepfun/step-3.7-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "stepfun/step-5",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 2.7,
+    "output_tokens": 64000,
+    "input_tokens": 1000000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "stepfun/step-5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "subquadratic/subq-savant-1.5",
+    "context_window": 4194304,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.25,
+    "output_tokens": 32768,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "subquadratic/subq-savant-1.5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tencent/hy-mt2-1.8b",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.044,
+    "price_output_per_mtok": 0.177,
+    "output_tokens": 4096,
+    "reasoning_kind": "none",
+    "canonical_model_id": "tencent/hy-mt2-1.8b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tencent/hy-mt2-30b-a3b",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.074,
+    "price_output_per_mtok": 0.295,
+    "output_tokens": 4096,
+    "reasoning_kind": "none",
+    "canonical_model_id": "tencent/hy-mt2-30b-a3b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tencent/hy-mt2-7b",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.074,
+    "price_output_per_mtok": 0.295,
+    "output_tokens": 4096,
+    "reasoning_kind": "none",
+    "canonical_model_id": "tencent/hy-mt2-7b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tencent/hy4",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.417,
+    "price_output_per_mtok": 1.2505,
+    "output_tokens": 65536,
+    "input_tokens": 983040,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high"
+    ],
+    "canonical_model_id": "tencent/hy4"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tencent/hy4-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.07,
+    "price_output_per_mtok": 0.281,
+    "output_tokens": 65536,
+    "input_tokens": 983040,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "tencent/hy4-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thedrummer/cydonia-24b-v4.1",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 117964,
+    "reasoning_kind": "none",
+    "canonical_model_id": "thedrummer/cydonia-24b-v4.1"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thedrummer/skyfall-36b-v2",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.55,
+    "price_output_per_mtok": 0.8,
+    "output_tokens": 29491,
+    "reasoning_kind": "none",
+    "canonical_model_id": "thedrummer/skyfall-36b-v2"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thedrummer/unslopnemo-12b",
+    "context_window": 1024000,
+    "price_input_per_mtok": 0.4,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 819200,
+    "reasoning_kind": "none",
+    "canonical_model_id": "thedrummer/unslopnemo-12b"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thinkingmachines/inkling",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.2,
+    "price_output_per_mtok": 5,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "thinkingmachines/inkling"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thinkingmachines/inkling-2-mini",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.24,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "thinkingmachines/inkling-2-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thinkingmachines/inkling-2-mini:tee",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.24,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "thinkingmachines/inkling-2-mini"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thinkingmachines/inkling-2-small",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "thinkingmachines/inkling-2-small"
+  },
+  {
+    "provider": "openrouter",
+    "model": "thinkingmachines/inkling-2-small:tee",
+    "context_window": 524288,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1,
+    "output_tokens": 262144,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "thinkingmachines/inkling-2-small"
+  },
+  {
+    "provider": "openrouter",
+    "model": "tngtech/deepseek-r1t2-chimera",
+    "context_window": 131072,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 2.625,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "tngtech/deepseek-tng-r1t2-chimera"
+  },
+  {
+    "provider": "openrouter",
+    "model": "upstage/solar-mini-4-5",
+    "context_window": 524288,
+    "price_input_per_mtok": 0.03,
+    "price_output_per_mtok": 0.12,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "upstage/solar-mini-4-5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "upstage/solar-pro-4-contributor",
+    "context_window": 524288,
+    "price_input_per_mtok": 0.09,
+    "price_output_per_mtok": 0.36,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "upstage/solar-pro4",
+    "context_window": 524288,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.6,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "upstage/solar-pro4"
+  },
+  {
+    "provider": "openrouter",
+    "model": "writer/palmyra-x5",
+    "context_window": 1040000,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 6,
+    "output_tokens": 8192,
+    "reasoning_kind": "none",
+    "canonical_model_id": "writer/palmyra-x5"
+  },
+  {
+    "provider": "openrouter",
+    "model": "x-ai/grok-4.20",
+    "context_window": 2000000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 1800000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "openrouter",
+    "model": "xiaomi/mimo-v2.6-flash",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.14,
+    "price_output_per_mtok": 0.28,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "xiaomi/mimo-v2.6-flash"
+  },
+  {
+    "provider": "openrouter",
+    "model": "xiaomi/mimo-v2.6-flash-mopd",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 1,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "xiaomi/mimo-v2.6-flash-mopd"
+  },
+  {
+    "provider": "openrouter",
+    "model": "xiaomi/mimo-v2.6-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.435,
+    "price_output_per_mtok": 0.87,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "xiaomi/mimo-v2.6-pro"
+  },
+  {
+    "provider": "openrouter",
+    "model": "xiaomi/mimo-v2.6-pro-ultraspeed",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4.35,
+    "price_output_per_mtok": 8.7,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "xiaomi/mimo-v2.6-pro-ultraspeed"
+  },
+  {
+    "provider": "openrouter",
+    "model": "z-ai/glm-5.3-prime",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.68,
+    "price_output_per_mtok": 5.28,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~anthropic/claude-fable-latest",
+    "context_window": 1000000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~anthropic/claude-haiku-latest",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~anthropic/claude-opus-latest",
+    "context_window": 1000000,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~anthropic/claude-sonnet-latest",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~deepseek/deepseek-flash-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.019,
+    "price_output_per_mtok": 0.13,
+    "output_tokens": 4096,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~deepseek/deepseek-flash-latest:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.55,
+    "price_output_per_mtok": 1.4,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~deepseek/deepseek-pro-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.66,
+    "price_output_per_mtok": 1.98,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~deepseek/deepseek-v4-flash-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.18,
+    "output_tokens": 384000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~google/gemini-carbon-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~google/gemini-flash-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~google/gemini-helium-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~google/gemini-neon-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~google/gemini-pro-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~moonshotai/kimi-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.192,
+    "price_output_per_mtok": 15.9,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~moonshotai/kimi-latest:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.85,
+    "price_output_per_mtok": 9.5,
+    "output_tokens": 65535,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~moonshotai/kimi-pro-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 8,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~moonshotai/kimi-pro-latest:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~openai/gpt-astra-latest",
+    "context_window": 1050000,
+    "price_input_per_mtok": 8,
+    "price_output_per_mtok": 40,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~openai/gpt-luna-latest",
+    "context_window": 1050000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~openai/gpt-mini-latest",
+    "context_window": 400000,
+    "price_input_per_mtok": 0.75,
+    "price_output_per_mtok": 4.5,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~openai/gpt-sol-latest",
+    "context_window": 1050000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~openai/gpt-terra-latest",
+    "context_window": 1050000,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 5,
+    "output_tokens": 128000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~x-ai/grok-latest",
+    "context_window": 500000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 450000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~z-ai/glm-flash-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.075,
+    "price_output_per_mtok": 0.25,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~z-ai/glm-flash-latest:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 0.08,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~z-ai/glm-latest",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "openrouter",
+    "model": "~z-ai/glm-latest:tee",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.8,
+    "price_output_per_mtok": 5.75,
+    "output_tokens": 943718,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ]
+  },
+  {
+    "provider": "qwen",
+    "model": "ZHIPU/GLM-5.2",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.2"
+  },
+  {
+    "provider": "qwen",
+    "model": "ZHIPU/GLM-5.3",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3"
+  },
+  {
+    "provider": "qwen",
+    "model": "deepseek-v4-flash-0731",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.44,
+    "price_output_per_mtok": 1.32,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4-flash-0731"
+  },
+  {
+    "provider": "qwen",
+    "model": "deepseek-v4.1-flash-1214",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 1.2,
+    "output_tokens": 393216,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "deepseek/deepseek-v4.1-flash-1214"
+  },
+  {
+    "provider": "qwen",
+    "model": "glm-5.2",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.2"
+  },
+  {
+    "provider": "qwen",
+    "model": "glm-5.2-fast-preview",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2.8,
+    "price_output_per_mtok": 8.8,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.2"
+  },
+  {
+    "provider": "qwen",
+    "model": "glm-5.3-prime",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2.8,
+    "price_output_per_mtok": 8.8,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3"
+  },
+  {
+    "provider": "qwen",
+    "model": "glm-5.4",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.4"
+  },
+  {
+    "provider": "qwen",
+    "model": "kimi-k3",
+    "context_window": 1048576,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3"
+  },
+  {
+    "provider": "qwen",
+    "model": "kimi-k3.1-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.837,
+    "price_output_per_mtok": 9.611,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3.1-pro"
+  },
+  {
+    "provider": "qwen",
+    "model": "kimi-k3.1-pro-prime",
+    "context_window": 1048576,
+    "price_input_per_mtok": 4,
+    "price_output_per_mtok": 20,
+    "output_tokens": 1048576,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "moonshotai/kimi-k3.1-pro"
+  },
+  {
+    "provider": "qwen",
+    "model": "kimi/kimi-k3",
+    "context_window": 1048576,
+    "price_input_per_mtok": 3,
+    "price_output_per_mtok": 15,
+    "output_tokens": 1048576,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "moonshotai/kimi-k3"
+  },
+  {
+    "provider": "qwen",
+    "model": "mindlab/macaron-v1-tall",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.45,
+    "price_output_per_mtok": 2.6,
+    "output_tokens": 65536,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "mindlab/macaron-v1-tall"
+  },
+  {
+    "provider": "qwen",
+    "model": "mindlab/macaron-v1.1-coding-venti",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.19,
+    "price_output_per_mtok": 3.74,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "mindlab/macaron-v1.1-venti"
+  },
+  {
+    "provider": "qwen",
+    "model": "mindlab/macaron-v1.1-venti",
+    "context_window": 1048576,
+    "price_input_per_mtok": 1.19,
+    "price_output_per_mtok": 3.74,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "mindlab/macaron-v1.1-venti"
+  },
+  {
+    "provider": "qwen",
+    "model": "mindlab/macaron-v1.1-venti-pro",
+    "context_window": 1048576,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 10,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "canonical_model_id": "mindlab/macaron-v1.1-venti"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-flash-character",
+    "context_window": 32768,
+    "price_input_per_mtok": 0.05,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 32768,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-mt-flash",
+    "context_window": 16384,
+    "price_input_per_mtok": 0.16,
+    "price_output_per_mtok": 0.49,
+    "output_tokens": 8192,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-mt-lite",
+    "context_window": 16384,
+    "price_input_per_mtok": 0.12,
+    "price_output_per_mtok": 0.36,
+    "output_tokens": 8192,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-mt-plus",
+    "context_window": 16384,
+    "price_input_per_mtok": 2.46,
+    "price_output_per_mtok": 7.37,
+    "output_tokens": 8192,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-plus-character",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 1.4,
+    "output_tokens": 32768,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-plus-character-ja",
+    "context_window": 8192,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 1.4,
+    "output_tokens": 512,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen-vl-ocr",
+    "context_window": 38192,
+    "price_input_per_mtok": 0.07,
+    "price_output_per_mtok": 0.16,
+    "output_tokens": 8192,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.5-omni-flash",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.4,
+    "price_output_per_mtok": 2.2,
+    "output_tokens": 65536,
+    "input_tokens": 196608,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3.5-omni-flash"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.5-omni-plus",
+    "context_window": 262144,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 8.3,
+    "output_tokens": 65536,
+    "input_tokens": 196608,
+    "reasoning_kind": "none",
+    "canonical_model_id": "alibaba/qwen3.5-omni-plus"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.6-27b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 3.6,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.6-35b-a3b",
+    "context_window": 262144,
+    "price_input_per_mtok": 0.375,
+    "price_output_per_mtok": 2.25,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.6-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.25,
+    "price_output_per_mtok": 1.5,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.6-plus",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.5,
+    "price_output_per_mtok": 3,
+    "output_tokens": 65536,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.7-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.03,
+    "price_output_per_mtok": 0.13,
+    "output_tokens": 131072,
+    "input_tokens": 991808,
+    "reasoning_kind": "budget",
+    "canonical_model_id": "alibaba/qwen3.7-flash"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.7-max",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2.5,
+    "price_output_per_mtok": 7.5,
+    "output_tokens": 131072,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.7-plus",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.276,
+    "price_output_per_mtok": 1.101,
+    "output_tokens": 131072,
+    "reasoning_kind": "budget"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.8-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.113,
+    "price_output_per_mtok": 0.382,
+    "output_tokens": 131072,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-flash"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.8-max",
+    "context_window": 1000000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 131072,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-max"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen3.8-omni-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.47,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen3.8-omni-flash"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen4-35b-a3b",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.06,
+    "price_output_per_mtok": 0.36,
+    "output_tokens": 262144,
+    "input_tokens": 991808,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen4-35b-a3b"
+  },
+  {
+    "provider": "qwen",
+    "model": "qwen4-max",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.413,
+    "price_output_per_mtok": 4.24,
+    "output_tokens": 262144,
+    "reasoning_kind": "budget",
+    "effort_levels": [
+      "none",
+      "low",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "alibaba/qwen4-max"
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.20-0309-non-reasoning",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 30000,
+    "reasoning_kind": "none"
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.20-0309-reasoning",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 30000,
+    "reasoning_kind": "toggle"
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.20-multi-agent-0309",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 30000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.3",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.25,
+    "price_output_per_mtok": 2.5,
+    "output_tokens": 30000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ]
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.5",
+    "context_window": 500000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 500000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "xai/grok-4.5"
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.6",
+    "context_window": 500000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 500000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "xai/grok-4.6"
+  },
+  {
+    "provider": "xai",
+    "model": "grok-4.7",
+    "context_window": 500000,
+    "price_input_per_mtok": 2,
+    "price_output_per_mtok": 6,
+    "output_tokens": 500000,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "canonical_model_id": "xai/grok-4.7"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4-32b-0414-128k",
+    "context_window": 128000,
+    "price_input_per_mtok": 0.1,
+    "price_output_per_mtok": 0.1,
+    "output_tokens": 16384,
+    "reasoning_kind": "none",
+    "canonical_model_id": "zhipuai/glm-4-32b-0414-128k"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.5",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 2.2,
+    "output_tokens": 98304,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.5"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.5-air",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.2,
+    "price_output_per_mtok": 1.1,
+    "output_tokens": 98304,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.5-air"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.5-flash",
+    "context_window": 131072,
+    "output_tokens": 98304,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.5-flash"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.5v",
+    "context_window": 65536,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 1.8,
+    "output_tokens": 16384,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.5v"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.6",
+    "context_window": 202752,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 2.2,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.6"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.6v",
+    "context_window": 131072,
+    "price_input_per_mtok": 0.3,
+    "price_output_per_mtok": 0.9,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.6v"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.6v-flash",
+    "context_window": 131072,
+    "output_tokens": 32768,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.6v-flash"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.7",
+    "context_window": 202752,
+    "price_input_per_mtok": 0.6,
+    "price_output_per_mtok": 2.2,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.7"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.7-flash",
+    "context_window": 202752,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.7-flash"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-4.7-flashx",
+    "context_window": 202752,
+    "price_input_per_mtok": 0.07,
+    "price_output_per_mtok": 0.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-4.7-flashx"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5",
+    "context_window": 202752,
+    "price_input_per_mtok": 1,
+    "price_output_per_mtok": 3.2,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-5"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5-turbo",
+    "context_window": 202752,
+    "price_input_per_mtok": 1.2,
+    "price_output_per_mtok": 4,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-5-turbo"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.1",
+    "context_window": 202752,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-5.1"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.2",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.2"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.3",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.3-flash",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.15,
+    "price_output_per_mtok": 0.5,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3-flash"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.3-flashx",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.37,
+    "price_output_per_mtok": 1.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3-flashx"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.3-flashx-legal",
+    "context_window": 1000000,
+    "price_input_per_mtok": 0.37,
+    "price_output_per_mtok": 1.25,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.3-flashx-legal"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5.4",
+    "context_window": 1000000,
+    "price_input_per_mtok": 1.4,
+    "price_output_per_mtok": 4.4,
+    "output_tokens": 131072,
+    "reasoning_kind": "effort",
+    "effort_levels": [
+      "low",
+      "high",
+      "max"
+    ],
+    "canonical_model_id": "zhipuai/glm-5.4"
+  },
+  {
+    "provider": "zai",
+    "model": "glm-5v-turbo",
+    "context_window": 202752,
+    "price_input_per_mtok": 1.2,
+    "price_output_per_mtok": 4,
+    "output_tokens": 131072,
+    "reasoning_kind": "toggle",
+    "canonical_model_id": "zhipuai/glm-5v-turbo"
+  }
+]

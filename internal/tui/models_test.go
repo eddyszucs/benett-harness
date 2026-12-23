@@ -312,16 +312,28 @@ func TestModelDirectForms(t *testing.T) {
 }
 
 func TestModelsSwitchNotesUnsupportedEffort(t *testing.T) {
+	// MiniMax-M3 is a toggle-only model: it has no effort level to send.
 	m := featureModel(t, Options{
-		ModelList: sampleModels,
+		ModelList: func() []ModelInfo {
+			return []ModelInfo{
+				{
+					Qualified: "minimax/MiniMax-M3.1-Flash", Provider: "minimax", Model: "MiniMax-M3.1-Flash",
+					Window: 1_000_000, Configured: true, Source: "config", Current: true,
+				},
+				{
+					Qualified: "minimax/MiniMax-M3", Provider: "minimax", Model: "MiniMax-M3",
+					Window: 1_000_000, Configured: true, Source: "config", ReasoningKind: "toggle",
+				},
+			}
+		},
 		SetModel: func(model string) (string, int, error) {
 			return "", 1_000_000, nil
 		},
 		Effort: func() string { return "high" },
 	})
-	enterCommand(t, m, "/model minimax/MiniMax-M3.1-Flash")
+	enterCommand(t, m, "/model minimax/MiniMax-M3")
 	view := m.View()
-	if !strings.Contains(view, "effort high is not supported by MiniMax-M3.1-Flash") {
+	if !strings.Contains(view, "effort high is not supported by MiniMax-M3") {
 		t.Errorf("the view does not mention the unsupported effort:\n%s", view)
 	}
 }
@@ -399,7 +411,7 @@ func TestEffortPickerAndDirectForms(t *testing.T) {
 	}
 
 	enterCommand(t, m, "/effort turbo")
-	if !strings.Contains(m.View(), "usage: /effort [off|low|medium|high]") {
+	if !strings.Contains(m.View(), "usage: /effort [off|none|minimal|low|medium|high|xhigh|max]") {
 		t.Errorf("the view does not carry the usage note:\n%s", m.View())
 	}
 
@@ -674,7 +686,7 @@ func TestModelsHelpAndHint(t *testing.T) {
 	}
 
 	box := strings.Join(m.helpBox(140), "\n")
-	for _, want := range []string{"/connect", "/models", "/model [name]", "/effort [off|low|medium|high]"} {
+	for _, want := range []string{"/connect", "/models", "/model [name]", "/effort [off|none|minimal|low|medium|high|xhigh|max]"} {
 		if !strings.Contains(box, want) {
 			t.Errorf("the help box does not list %q:\n%s", want, box)
 		}

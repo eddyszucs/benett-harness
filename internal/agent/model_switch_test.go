@@ -166,18 +166,20 @@ func TestSetModelSwitchesProvider(t *testing.T) {
 
 func TestSetEffortValidationAndSupportMatrix(t *testing.T) {
 	models := []struct {
+		provider  string
 		model     string
 		supported bool
 	}{
-		{model: "claude-sonnet-4-5", supported: true},
-		{model: "gpt-5", supported: true},
-		{model: "o1", supported: true},
-		{model: "MiniMax-M3.1-Flash", supported: false},
-		{model: "gpt-4o", supported: false},
+		{provider: "anthropic", model: "claude-sonnet-4-5", supported: true},
+		{provider: "openai", model: "gpt-5", supported: true},
+		{provider: "openai", model: "o1", supported: true},
+		// The snapshot reports MiniMax-M3.1-Flash as an effort model.
+		{provider: "minimax", model: "MiniMax-M3.1-Flash", supported: true},
+		{provider: "openai", model: "gpt-4o", supported: false},
 	}
 	for _, tc := range models {
 		t.Run(tc.model, func(t *testing.T) {
-			loop := New(Options{Provider: &fakeProvider{}, Model: tc.model})
+			loop := New(Options{Provider: &fakeProvider{}, ProviderName: tc.provider, Model: tc.model})
 			supported, err := loop.SetEffort("high")
 			if err != nil {
 				t.Fatalf("SetEffort: %v", err)
@@ -191,7 +193,7 @@ func TestSetEffortValidationAndSupportMatrix(t *testing.T) {
 		})
 	}
 
-	loop := New(Options{Provider: &fakeProvider{}, Model: "claude-sonnet-4-5"})
+	loop := New(Options{Provider: &fakeProvider{}, ProviderName: "anthropic", Model: "claude-sonnet-4-5"})
 	if _, err := loop.SetEffort("extreme"); err == nil {
 		t.Fatal("SetEffort accepted an unknown level")
 	}
@@ -210,6 +212,44 @@ func TestSetEffortValidationAndSupportMatrix(t *testing.T) {
 	}
 	if got := loop.Effort(); got != "low" {
 		t.Errorf("effort = %q, want low", got)
+	}
+}
+
+// TestSetEffortStoresExtendedVocabulary checks that SetEffort stores the
+// normalized request across the extended effort vocabulary (none, minimal,
+// xhigh, max) and that legacy high/off keep their old behavior.
+func TestSetEffortStoresExtendedVocabulary(t *testing.T) {
+	cases := []struct {
+		name          string
+		provider      string
+		model         string
+		level         string
+		wantStored    string
+		wantSupported bool
+	}{
+		{name: "none is stored on a model that supports it", provider: "openai", model: "gpt-5.6", level: "none", wantStored: "none", wantSupported: true},
+		{name: "minimal is stored even when clamped to none", provider: "openai", model: "gpt-5.6", level: "minimal", wantStored: "minimal", wantSupported: true},
+		{name: "xhigh is accepted on opus-4-8", provider: "anthropic", model: "claude-opus-4-8", level: "xhigh", wantStored: "xhigh", wantSupported: true},
+		{name: "max is accepted on opus-4-8", provider: "anthropic", model: "claude-opus-4-8", level: "max", wantStored: "max", wantSupported: true},
+		{name: "legacy high unchanged", provider: "anthropic", model: "claude-sonnet-4-6", level: "high", wantStored: "high", wantSupported: true},
+		{name: "legacy high upper case normalized", provider: "anthropic", model: "claude-sonnet-4-6", level: "HIGH", wantStored: "high", wantSupported: true},
+		{name: "legacy off clears unchanged", provider: "anthropic", model: "claude-sonnet-4-6", level: "off", wantStored: "", wantSupported: true},
+		{name: "unsupported level is still stored", provider: "minimax", model: "MiniMax-M3", level: "high", wantStored: "high", wantSupported: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := New(Options{Provider: &fakeProvider{}, ProviderName: tc.provider, Model: tc.model})
+			supported, err := loop.SetEffort(tc.level)
+			if err != nil {
+				t.Fatalf("SetEffort(%q): %v", tc.level, err)
+			}
+			if supported != tc.wantSupported {
+				t.Errorf("supported = %v, want %v", supported, tc.wantSupported)
+			}
+			if got := loop.Effort(); got != tc.wantStored {
+				t.Errorf("Effort = %q, want %q", got, tc.wantStored)
+			}
+		})
 	}
 }
 

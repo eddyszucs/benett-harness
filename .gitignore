@@ -29,6 +29,10 @@ coverage.*
 # tooling are private: they stay on this machine and are never published.
 /docs/PHASE-*.md
 /scripts/
+!/scripts/
+/scripts/*
+# The model snapshot generator is a public, committed development tool.
+!/scripts/generate-model-snapshot/
 
 # --- Secrets: never commit ---
 .env

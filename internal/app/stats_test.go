@@ -34,24 +34,25 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 	}
 
 	write("20261220-120000-a001",
-		session.SessionInfo{Model: "anthropic/claude-sonnet-4-5", WorkDir: work},
+		session.SessionInfo{Model: "anthropic/claude-sonnet-4-6", WorkDir: work},
 		[]session.Event{
 			{Type: session.EventAssistantMessage, Time: now.Add(-48 * time.Hour), Message: &session.MessageInfo{
-				Usage: &session.Usage{Input: 100, Output: 10, Model: "anthropic/claude-sonnet-4-5"},
+				Usage: &session.Usage{Input: 100, Output: 10, Model: "anthropic/claude-sonnet-4-6"},
 			}},
+			// Snapshot: gemini/gemma-4-26b-a4b-it carries no price fields.
 			{Type: session.EventAssistantMessage, Time: now.Add(-48 * time.Hour), Message: &session.MessageInfo{
-				Usage: &session.Usage{Input: 50, Output: 5, Model: "minimax/MiniMax-M3"},
+				Usage: &session.Usage{Input: 50, Output: 5, Model: "gemini/gemma-4-26b-a4b-it"},
 			}},
 			// Older than thirty days.
 			{Type: session.EventAssistantMessage, Time: now.Add(-40 * 24 * time.Hour), Message: &session.MessageInfo{
-				Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-5"},
+				Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-6"},
 			}},
 		})
 	write("20261220-120000-b002",
-		session.SessionInfo{Model: "anthropic/claude-sonnet-4-5", WorkDir: other},
+		session.SessionInfo{Model: "anthropic/claude-sonnet-4-6", WorkDir: other},
 		[]session.Event{
 			{Type: session.EventAssistantMessage, Time: now.Add(-48 * time.Hour), Message: &session.MessageInfo{
-				Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-5"},
+				Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-6"},
 			}},
 		})
 
@@ -64,10 +65,10 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 		for _, want := range []string{
 			"benett stats — last 30 days",
 			"MODEL", "IN", "OUT", "EST",
-			"anthropic/claude-sonnet-4-5",
-			"minimax/MiniMax-M3",
+			"anthropic/claude-sonnet-4-6",
+			"gemini/gemma-4-26b-a4b-it",
 			"unpriced",
-			"(+ unpriced: minimax/MiniMax-M3)",
+			"(+ unpriced: gemini/gemma-4-26b-a4b-it)",
 			"total: 1150 in · 115 out",
 		} {
 			if !strings.Contains(text, want) {
@@ -138,14 +139,14 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 		if len(report.Models) != 2 {
 			t.Fatalf("models = %+v, want 2", report.Models)
 		}
-		if report.Models[0].Model != "anthropic/claude-sonnet-4-5" || report.Models[0].CostUSD == nil {
+		if report.Models[0].Model != "anthropic/claude-sonnet-4-6" || report.Models[0].CostUSD == nil {
 			t.Errorf("the priced model row is wrong: %+v", report.Models[0])
 		}
-		if report.Models[1].Model != "minimax/MiniMax-M3" || report.Models[1].CostUSD != nil {
+		if report.Models[1].Model != "gemini/gemma-4-26b-a4b-it" || report.Models[1].CostUSD != nil {
 			t.Errorf("the unpriced model row must have a null cost: %+v", report.Models[1])
 		}
-		if len(report.UnpricedModels) != 1 || report.UnpricedModels[0] != "minimax/MiniMax-M3" {
-			t.Errorf("unpriced_models = %v, want minimax/MiniMax-M3", report.UnpricedModels)
+		if len(report.UnpricedModels) != 1 || report.UnpricedModels[0] != "gemini/gemma-4-26b-a4b-it" {
+			t.Errorf("unpriced_models = %v, want gemini/gemma-4-26b-a4b-it", report.UnpricedModels)
 		}
 		if report.Total.CostUSD != nil {
 			t.Errorf("the total cost is not null although a model is unpriced: %v", *report.Total.CostUSD)

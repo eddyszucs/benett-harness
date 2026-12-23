@@ -27,13 +27,13 @@ func TestPriceFor(t *testing.T) {
 
 	t.Run("a config price on a model absent from the catalog wins", func(t *testing.T) {
 		cfg := config.Default()
-		cfg.Providers["minimax"].Models["MiniMax-M3"] = config.ModelConfig{
+		cfg.Providers["minimax"].Models["MiniMax-M9"] = config.ModelConfig{
 			ContextWindow:      1000000,
 			PriceInputPerMTok:  1,
 			PriceOutputPerMTok: 5,
 		}
 
-		in, out, ok := PriceFor(cfg, "minimax/MiniMax-M3")
+		in, out, ok := PriceFor(cfg, "minimax/MiniMax-M9")
 		if !ok || in != 1 || out != 5 {
 			t.Fatalf("PriceFor = %v/%v, %v; want 1/5, true", in, out, ok)
 		}
@@ -41,15 +41,22 @@ func TestPriceFor(t *testing.T) {
 
 	t.Run("the catalog is the fallback", func(t *testing.T) {
 		cfg := config.Default()
-		in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-5")
+		// Snapshot: anthropic/claude-sonnet-4-6 carries the published price
+		// 3/15; the deprecated claude-sonnet-4-5 must stay absent.
+		in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-6")
 		if !ok || in != 3 || out != 15 {
 			t.Fatalf("PriceFor = %v/%v, %v; want 3/15, true", in, out, ok)
+		}
+		if in, out, ok := PriceFor(cfg, "anthropic/claude-sonnet-4-5"); ok || in != 0 || out != 0 {
+			t.Fatalf("deprecated qualified sonnet PriceFor = %v/%v, %v; want 0/0, false", in, out, ok)
 		}
 	})
 
 	t.Run("a model with no price anywhere is unpriced", func(t *testing.T) {
 		cfg := config.Default()
-		if in, out, ok := PriceFor(cfg, "minimax/MiniMax-M3"); ok || in != 0 || out != 0 {
+		// Snapshot: gemini/gemma-4-26b-a4b-it has no price fields
+		// (price_input_per_mtok omitted => 0 means unknown).
+		if in, out, ok := PriceFor(cfg, "gemini/gemma-4-26b-a4b-it"); ok || in != 0 || out != 0 {
 			t.Fatalf("PriceFor = %v/%v, %v; want 0/0, false", in, out, ok)
 		}
 		if _, _, ok := PriceFor(cfg, "nope/model"); ok {

@@ -143,6 +143,14 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	}
 	cfg.Effort = normalizedEffort
 
+	// The capability overrides of declared models are validated and
+	// canonicalized on the final merged configuration: an unknown effort
+	// word in a model's effort_levels or default_effort fails the load
+	// loudly instead of silently dropping the capability.
+	if err := normalizeModelCapabilities(&cfg); err != nil {
+		return Config{}, fmt.Errorf("models: %w", err)
+	}
+
 	// The ordered permission rules are parsed here so a malformed rule
 	// fails the load loudly instead of quietly leaving the session with
 	// a rule that does not do what it says. Only the final merged list is
@@ -168,15 +176,16 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 
 // NormalizeEffort canonicalizes an effort level from a flag, the
 // environment or a configuration file: trimmed, lower-cased, "off" becomes
-// empty. An unknown value is an error.
+// empty. "none" is a distinct explicit level some providers accept, not
+// an alias for off. An unknown value is an error.
 func NormalizeEffort(s string) (string, error) {
 	switch normalized := strings.ToLower(strings.TrimSpace(s)); normalized {
 	case "", "off":
 		return "", nil
-	case "low", "medium", "high":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		return normalized, nil
 	default:
-		return "", fmt.Errorf("unknown effort %q (want off, low, medium or high)", s)
+		return "", fmt.Errorf("unknown effort %q (want off, none, minimal, low, medium, high, xhigh or max)", s)
 	}
 }
 

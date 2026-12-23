@@ -185,6 +185,12 @@ func TestNormalizeEffort(t *testing.T) {
 		{name: "medium padded mixed", in: " Medium ", want: "medium"},
 		{name: "high", in: "high", want: "high"},
 		{name: "high upper", in: "HIGH", want: "high"},
+		{name: "none", in: "none", want: "none"},
+		{name: "none padded upper", in: " NONE ", want: "none"},
+		{name: "minimal", in: "minimal", want: "minimal"},
+		{name: "xhigh", in: "xhigh", want: "xhigh"},
+		{name: "max", in: "max", want: "max"},
+		{name: "max upper", in: "MAX", want: "max"},
 		{name: "unknown", in: "turbo", wantErr: true},
 		{name: "unknown padded", in: "  extreme ", wantErr: true},
 	}

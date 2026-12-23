@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -259,6 +260,60 @@ func TestTheContextWindowOfAModelSurvivesAMergeWithoutOne(t *testing.T) {
 
 	if got.Models["m"].ContextWindow != 1000 {
 		t.Errorf("the context window of m = %d, want 1000", got.Models["m"].ContextWindow)
+	}
+}
+
+// TestTheEffortCapabilitiesOfAModelSurviveAMergeWithoutThem checks that a
+// provider that redeclares a model without its effort_levels or
+// default_effort keeps the values the layer below declared.
+func TestTheEffortCapabilitiesOfAModelSurviveAMergeWithoutThem(t *testing.T) {
+	base := ProviderConfig{
+		Models: map[string]ModelConfig{
+			"m": {ContextWindow: 1000, EffortLevels: []string{"low", "medium"}, DefaultEffort: "medium"},
+		},
+	}
+
+	got := base.mergeProvider(ProviderConfig{
+		Models: map[string]ModelConfig{
+			"m": {ContextWindow: 2000},
+		},
+	})
+
+	if got.Models["m"].ContextWindow != 2000 {
+		t.Errorf("the context window of m = %d, want 2000", got.Models["m"].ContextWindow)
+	}
+	if !slices.Equal(got.Models["m"].EffortLevels, []string{"low", "medium"}) {
+		t.Errorf("the effort levels of m = %v, want [low medium] kept across the merge", got.Models["m"].EffortLevels)
+	}
+	if got.Models["m"].DefaultEffort != "medium" {
+		t.Errorf("the default effort of m = %q, want medium kept across the merge", got.Models["m"].DefaultEffort)
+	}
+}
+
+// TestAnOverlayEffortCapabilityWinsOverTheLowerLayer checks that a higher
+// layer naming effort_levels and default_effort replaces the lower values
+// while the fields it omits are kept.
+func TestAnOverlayEffortCapabilityWinsOverTheLowerLayer(t *testing.T) {
+	base := ProviderConfig{
+		Models: map[string]ModelConfig{
+			"m": {ContextWindow: 1000, EffortLevels: []string{"low", "medium"}, DefaultEffort: "medium"},
+		},
+	}
+
+	got := base.mergeProvider(ProviderConfig{
+		Models: map[string]ModelConfig{
+			"m": {EffortLevels: []string{"high", "max"}, DefaultEffort: "high"},
+		},
+	})
+
+	if !slices.Equal(got.Models["m"].EffortLevels, []string{"high", "max"}) {
+		t.Errorf("the effort levels of m = %v, want [high max] from the overlay", got.Models["m"].EffortLevels)
+	}
+	if got.Models["m"].DefaultEffort != "high" {
+		t.Errorf("the default effort of m = %q, want high from the overlay", got.Models["m"].DefaultEffort)
+	}
+	if got.Models["m"].ContextWindow != 1000 {
+		t.Errorf("the context window of m = %d, want 1000 kept", got.Models["m"].ContextWindow)
 	}
 }
 

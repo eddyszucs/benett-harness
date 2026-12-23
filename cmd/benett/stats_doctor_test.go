@@ -63,7 +63,7 @@ func TestTheStatsCommandReadsTheStore(t *testing.T) {
 
 	store := session.NewStore(filepath.Join(home, ".benett", "sessions"))
 	writer, err := store.Create("20261221-120000-a001", session.SessionInfo{
-		Model:   "anthropic/claude-sonnet-4-5",
+		Model:   "anthropic/claude-sonnet-4-6",
 		WorkDir: work,
 	})
 	if err != nil {
@@ -72,10 +72,11 @@ func TestTheStatsCommandReadsTheStore(t *testing.T) {
 	now := time.Now()
 	events := []session.Event{
 		{Type: session.EventAssistantMessage, Time: now, Message: &session.MessageInfo{
-			Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-5"},
+			Usage: &session.Usage{Input: 1000, Output: 100, Model: "anthropic/claude-sonnet-4-6"},
 		}},
+		// Snapshot: gemini/gemma-4-26b-a4b-it carries no price fields.
 		{Type: session.EventAssistantMessage, Time: now, Message: &session.MessageInfo{
-			Usage: &session.Usage{Input: 100, Output: 10, Model: "minimax/MiniMax-M3"},
+			Usage: &session.Usage{Input: 100, Output: 10, Model: "gemini/gemma-4-26b-a4b-it"},
 		}},
 	}
 	for _, ev := range events {
@@ -93,10 +94,10 @@ func TestTheStatsCommandReadsTheStore(t *testing.T) {
 	}
 	for _, want := range []string{
 		"benett stats — last 30 days",
-		"anthropic/claude-sonnet-4-5",
+		"anthropic/claude-sonnet-4-6",
 		"$0.0045",
-		"minimax/MiniMax-M3",
-		"(+ unpriced: minimax/MiniMax-M3)",
+		"gemini/gemma-4-26b-a4b-it",
+		"(+ unpriced: gemini/gemma-4-26b-a4b-it)",
 		"total: 1100 in · 110 out",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -123,7 +124,7 @@ func TestTheStatsCommandReadsTheStore(t *testing.T) {
 		if report.Days != 30 || report.Total.InputTokens != 1100 || report.Total.CostUSD != nil {
 			t.Errorf("report = %+v, want days 30, input 1100, null cost", report)
 		}
-		if len(report.UnpricedModels) != 1 || report.UnpricedModels[0] != "minimax/MiniMax-M3" {
+		if len(report.UnpricedModels) != 1 || report.UnpricedModels[0] != "gemini/gemma-4-26b-a4b-it" {
 			t.Errorf("unpriced_models = %v", report.UnpricedModels)
 		}
 	})

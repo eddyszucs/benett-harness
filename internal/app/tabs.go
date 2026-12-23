@@ -181,6 +181,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		SetMode:          sess.SetMode,
 		SetEffort:        sess.SetEffort,
 		Effort:           sess.Effort,
+		EffortInfo:       sess.EffortInfo,
 		SetContextWindow: sess.SetContextWindow,
 		ContextOverride:  sess.ContextOverride,
 		Connect:          sess.Connect,
