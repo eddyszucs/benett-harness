@@ -634,6 +634,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	var reasoning strings.Builder
 	calls := map[int]*streamToolCall{}
 	var order []int
+	nextSynthetic := 0
 	stopReason := ""
 	done := false
 	usage := provider.Usage{}
@@ -647,6 +648,29 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 		return call
 	}
+
+	// newIndexlessCall reserves the next synthetic index that no other
+	// call has taken, for providers that omit the index.
+	newIndexlessCall := func() *streamToolCall {
+		for {
+			if _, exists := calls[nextSynthetic]; !exists {
+				return callAt(nextSynthetic)
+			}
+			nextSynthetic++
+		}
+	}
+
+	// findCallByID locates the call already carrying id, if any.
+	findCallByID := func(id string) *streamToolCall {
+		for _, index := range order {
+			if calls[index].id == id {
+				return calls[index]
+			}
+		}
+		return nil
+	}
+
+	var lastCall *streamToolCall
 
 	for scanner.Scan() {
 		select {
@@ -686,15 +710,27 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 			if r := choice.Delta.reasoningText(); r != "" {
 				reasoning.WriteString(r)
 			}
-			for position, frag := range choice.Delta.ToolCalls {
-				// Some compatible providers (Gemini compat) omit the
-				// index and send every call complete in one chunk: the
-				// position of the fragment identifies the call then.
-				index := position
-				if frag.Index != nil {
-					index = *frag.Index
+			for _, frag := range choice.Delta.ToolCalls {
+				// Gemini compat omits the index and sends each parallel call
+				// whole in its own chunk, so chunk position would merge them:
+				// pair by id, start a new call for an unseen id, and attach
+				// an indexless fragment without an id (an argument
+				// continuation) to the call most recently started.
+				var call *streamToolCall
+				switch {
+				case frag.Index != nil:
+					call = callAt(*frag.Index)
+				case frag.ID != "":
+					call = findCallByID(frag.ID)
+					if call == nil {
+						call = newIndexlessCall()
+					}
+				case lastCall != nil:
+					call = lastCall
+				default:
+					call = callAt(0)
 				}
-				call := callAt(index)
+				lastCall = call
 				if call.id == "" {
 					call.id = frag.ID
 				}

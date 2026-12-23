@@ -228,6 +228,7 @@ func (s *Session) Providers() []tui.ProviderInfo {
 		keyEnv := cp.KeyEnv
 		baseURL := cp.BaseURL
 		apiType := cp.APIType
+		auth := cp.Auth
 		if hasConfig {
 			if pc.APIKeyEnv != "" {
 				keyEnv = pc.APIKeyEnv
@@ -237,6 +238,9 @@ func (s *Session) Providers() []tui.ProviderInfo {
 			}
 			if pc.APIType != "" {
 				apiType = pc.APIType
+			}
+			if pc.Auth != "" {
+				auth = pc.Auth
 			}
 		}
 		if override := s.Config.OverrideBaseURL(cp.Name); override != "" {
@@ -248,6 +252,7 @@ func (s *Session) Providers() []tui.ProviderInfo {
 			BaseURL:     baseURL,
 			APIType:     apiType,
 			KeyEnv:      keyEnv,
+			Auth:        auth,
 			EnvSet:      keyEnv != "" && os.Getenv(keyEnv) != "",
 			KeyInConfig: apiKeyInUserConfig(s.Paths, cp.Name) || (hasConfig && pc.APIKey != ""),
 			Configured:  s.hasProvider(cp.Name),
@@ -272,6 +277,7 @@ func (s *Session) Providers() []tui.ProviderInfo {
 			BaseURL:     baseURL,
 			APIType:     pc.APIType,
 			KeyEnv:      keyEnv,
+			Auth:        pc.Auth,
 			EnvSet:      keyEnv != "" && os.Getenv(keyEnv) != "",
 			KeyInConfig: apiKeyInUserConfig(s.Paths, name) || pc.APIKey != "",
 			Configured:  s.hasProvider(name),

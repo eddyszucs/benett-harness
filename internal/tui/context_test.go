@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -247,6 +248,65 @@ func TestUsageShowsContextOverrideMarker(t *testing.T) {
 			t.Errorf("the usage modal does not mark the unmeasured override:\n%s", box)
 		}
 	})
+}
+
+func TestContextUsesTheActiveTabsSetter(t *testing.T) {
+	var callsA, callsB []int
+	m := featureModel(t, Options{
+		ContextWindow: 1_000_000,
+		SetContextWindow: func(tokens int) (int, int, error) {
+			callsA = append(callsA, tokens)
+			return tokens, tokens, nil
+		},
+		ContextOverride: func() int { return 0 },
+	})
+	two := m.newOpenedTab(&OpenedSession{
+		Loop:          newTestLoop(),
+		SessionID:     "two",
+		Title:         "two",
+		WorkDir:       "/work/two",
+		ContextWindow: 200_000,
+		SetContextWindow: func(tokens int) (int, int, error) {
+			callsB = append(callsB, tokens)
+			return tokens, tokens, nil
+		},
+		ContextOverride: func() int { return 0 },
+	}, "two")
+	m.tabs = append(m.tabs, two)
+	t.Cleanup(func() {
+		m.stop()
+		m.waitForAllRuns(2 * time.Second)
+	})
+	m.activateTab(1)
+	if m.active != 1 {
+		t.Fatalf("active = %d, want the opened tab", m.active)
+	}
+
+	enterCommand(t, m, "/context 64000")
+	if len(callsB) != 1 || callsB[0] != 64_000 {
+		t.Fatalf("opened tab SetContextWindow calls = %v, want [64000]", callsB)
+	}
+	if len(callsA) != 0 {
+		t.Errorf("the first tab's SetContextWindow was called: %v", callsA)
+	}
+	if two.contextWindow != 64_000 {
+		t.Errorf("opened tab context window = %d, want 64000", two.contextWindow)
+	}
+
+	m.activateTab(0)
+	if m.active != 0 {
+		t.Fatalf("active = %d, want the first tab", m.active)
+	}
+	enterCommand(t, m, "/context 128000")
+	if len(callsA) != 1 || callsA[0] != 128_000 {
+		t.Fatalf("first tab SetContextWindow calls = %v, want [128000]", callsA)
+	}
+	if len(callsB) != 1 {
+		t.Errorf("the opened tab's SetContextWindow was called again: %v", callsB)
+	}
+	if m.contextWindow != 128_000 {
+		t.Errorf("first tab context window = %d, want 128000", m.contextWindow)
+	}
 }
 
 func TestStatusLineMarksContextOverride(t *testing.T) {

@@ -22,6 +22,7 @@ package session
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -292,6 +293,12 @@ type MessageInfo struct {
 	// Blocks are the text blocks of the message, in order.
 	Blocks []string `json:"blocks"`
 
+	// ReasoningContent is the reasoning text of this assistant turn from
+	// an OpenAI-compatible provider. It is replayed on resume, because
+	// providers such as DeepSeek require it when tools are present. It is
+	// only set on an assistant message.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+
 	// Usage is the token accounting of the call that produced the
 	// message. It is only set on an assistant message.
 	Usage *Usage `json:"usage,omitempty"`
@@ -313,6 +320,11 @@ type ToolInfo struct {
 
 	// IsError marks a call that failed.
 	IsError bool `json:"is_error,omitempty"`
+
+	// ExtraContent is the provider extension object of this tool call (for
+	// example Gemini's thought_signature). It is resent on resume. It is
+	// only set on a tool call.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // Usage is the token accounting of one call.

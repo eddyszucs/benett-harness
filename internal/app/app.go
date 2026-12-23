@@ -1253,24 +1253,24 @@ func Build(opts Options) (result *Session, err error) {
 	}
 
 	// The search of the harness is the one that works with every
-	// provider. It is registered when the provider of the session does
-	// not search on its own servers and when the user brought a key: a
-	// search without a key is a request that cannot be answered, and
-	// the session says so instead of offering a tool that always fails.
-	if !providerServesWebSearch(providerName, providerConfigOf(cfg, cfg.Model)) {
-		searcher, err := buildSearcher(cfg)
-		if err != nil {
-			return nil, err
+	// provider, and the provider of a session can switch mid-session: the
+	// tool is registered whenever the user brought a key, whatever search
+	// the initial provider runs, and the loop leaves it out on the
+	// requests where the provider searches on its own servers. A search
+	// without a key is a request that cannot be answered, and the session
+	// says so instead of offering a tool that always fails.
+	searcher, err := buildSearcher(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if searcher != nil {
+		if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
+			return nil, fmt.Errorf("register the web_search tool: %w", err)
 		}
-		if searcher != nil {
-			if err := registry.Register(tools.NewWebSearch(searcher, cfg.Web.Search.MaxResults)); err != nil {
-				return nil, fmt.Errorf("register the web_search tool: %w", err)
-			}
-		} else {
-			warnings = append(warnings, fmt.Errorf(
-				"the web search of the harness is not configured: set %s in the environment",
-				cfg.Web.Search.APIKeyEnv))
-		}
+	} else if !providerServesWebSearch(providerName, providerConfigOf(cfg, cfg.Model)) {
+		warnings = append(warnings, fmt.Errorf(
+			"the web search of the harness is not configured: set %s in the environment",
+			cfg.Web.Search.APIKeyEnv))
 	}
 
 	instructionFiles, err := prompt.Files(paths.UserDir, paths.WorkDir)
@@ -1850,9 +1850,8 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 // Anthropic format that is not one of those two does not (Z.ai and Moonshot
 // today — their endpoints would receive an unknown tool type), and a custom
 // Anthropic-format gateway keeps the historical default because it may
-// serve the tool. It is config.WebSearchMode's default, except that the
-// cataloged non-Anthropic-API providers are opted out by name so the client
-// flag and the registration of the harness search tool agree.
+// serve the tool. This is the single rule that decides both the client flag
+// and the registration of the harness search tool, so the two agree.
 func providerServesWebSearch(providerName string, pc config.ProviderConfig) bool {
 	switch pc.WebSearch {
 	case config.WebSearchProvider:

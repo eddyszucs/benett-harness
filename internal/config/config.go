@@ -902,25 +902,6 @@ func modelName(model string) string {
 	return model
 }
 
-// WebSearchMode returns which web search a session of the provider uses.
-//
-// The configuration decides: "provider" is the search the provider runs on
-// its own servers, "harness" is the search of this harness. An empty value
-// lets the session decide, and the session takes the search of the provider
-// when the provider has one — the Anthropic API and MiniMax do — and the
-// search of the harness otherwise.
-func WebSearchMode(pc ProviderConfig) string {
-	switch pc.WebSearch {
-	case WebSearchProvider, WebSearchHarness:
-		return pc.WebSearch
-	}
-
-	if pc.APIType == APITypeAnthropic {
-		return WebSearchProvider
-	}
-	return WebSearchHarness
-}
-
 // ResolveProvider returns the provider configuration and the bare model name
 // for a model string.
 // A model without a provider prefix resolves against the default provider,

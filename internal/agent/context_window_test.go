@@ -71,7 +71,7 @@ func TestSetContextWindow(t *testing.T) {
 		}
 	})
 
-	t.Run("clear without a windows lookup keeps prior window", func(t *testing.T) {
+	t.Run("clear without a windows lookup falls back to the base window", func(t *testing.T) {
 		loop := New(Options{
 			Provider:      &fakeProvider{},
 			Model:         "claude-sonnet-4-5",
@@ -86,17 +86,17 @@ func TestSetContextWindow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetContextWindow(0): %v", err)
 		}
-		if effective != 50_000 {
-			t.Errorf("effective after clear = %d, want the prior window 50000", effective)
+		if effective != 200_000 {
+			t.Errorf("effective after clear = %d, want the base window 200000", effective)
 		}
-		if got := loop.ContextWindow(); got != 50_000 {
-			t.Errorf("ContextWindow after clear = %d, want 50000", got)
+		if got := loop.ContextWindow(); got != 200_000 {
+			t.Errorf("ContextWindow after clear = %d, want 200000", got)
 		}
 		if got := loop.ContextOverride(); got != 0 {
 			t.Errorf("ContextOverride after clear = %d, want 0", got)
 		}
-		if got := loop.minGrowth; got != 5_000 {
-			t.Errorf("minGrowth after clear = %d, want 5000", got)
+		if got := loop.minGrowth; got != 20_000 {
+			t.Errorf("minGrowth after clear = %d, want 20000", got)
 		}
 	})
 

@@ -235,80 +235,180 @@ func TestReasoningText(t *testing.T) {
 }
 
 func TestStreamGeminiIndexlessToolCallsAndReasoning(t *testing.T) {
-	events := []string{
-		`data: {"choices":[{"index":0,"delta":{"reasoning_content":"step one "}}]}`,
-		``,
-		`data: {"choices":[{"index":0,"delta":{"reasoning_content":"step two"}}]}`,
-		``,
-		`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
-			`{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}},` +
-			`{"id":"call_2","type":"function","function":{"name":"ls","arguments":"{\"path\":\".\"}"},` +
-			`"extra_content":{"google":{"thought_signature":"sig-xyz"}}}` +
-			`]},"finish_reason":"stop"}]}`,
-		``,
-		`data: [DONE]`,
-		``,
-	}
+	runStream := func(t *testing.T, events []string) (*provider.Response, *recordingSink) {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "text/event-stream")
+			for _, line := range events {
+				fmt.Fprintln(w, line)
+			}
+		}))
+		defer srv.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("content-type", "text/event-stream")
-		for _, line := range events {
-			fmt.Fprintln(w, line)
+		sink := &recordingSink{}
+		client := testClient("secret-key", srv.URL)
+		resp, err := client.Stream(context.Background(), provider.Request{Model: "gemini-4-neon"}, sink)
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
 		}
-	}))
-	defer srv.Close()
-
-	sink := &recordingSink{}
-	client := testClient("secret-key", srv.URL)
-	resp, err := client.Stream(context.Background(), provider.Request{Model: "gemini-4-neon"}, sink)
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
+		return resp, sink
 	}
 
-	if resp.StopReason != "stop" {
-		t.Errorf("stop reason = %q, want stop", resp.StopReason)
-	}
-	if len(resp.Content) != 3 {
-		t.Fatalf("got %d content blocks, want 3: %+v", len(resp.Content), resp.Content)
-	}
-	if resp.Content[0].Type != provider.BlockOpaque || resp.Content[0].ReasoningContent != "step one step two" {
-		t.Errorf("first block = %+v, want the accumulated reasoning", resp.Content[0])
-	}
-
-	calls := resp.ToolCalls()
-	if len(calls) != 2 {
-		t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
-	}
-	if calls[0].ID != "call_1" || calls[0].Name != "read_file" {
-		t.Errorf("first call = %+v, want call_1/read_file", calls[0])
-	}
-	if calls[0].Input["path"] != "a.txt" {
-		t.Errorf("first call input = %v, want path a.txt", calls[0].Input)
-	}
-	if len(calls[0].ExtraContent) != 0 {
-		t.Errorf("first call extra content = %s, want none", calls[0].ExtraContent)
-	}
-	if calls[1].ID != "call_2" || calls[1].Name != "ls" {
-		t.Errorf("second call = %+v, want call_2/ls", calls[1])
-	}
-	if calls[1].Input["path"] != "." {
-		t.Errorf("second call input = %v, want path .", calls[1].Input)
-	}
-	if got := thoughtSignature(t, calls[1].ExtraContent); got != "sig-xyz" {
-		t.Errorf("second call thought signature = %q, want sig-xyz", got)
-	}
-
-	gotEvents := sink.snapshot()
-	for _, event := range []string{"start:call_1:read_file", "done:call_1:read_file", "start:call_2:ls", "done:call_2:ls"} {
-		found := false
-		for _, got := range gotEvents {
-			if got == event {
-				found = true
-				break
+	requireEvents := func(t *testing.T, sink *recordingSink, wants ...string) {
+		t.Helper()
+		gotEvents := sink.snapshot()
+		for _, want := range wants {
+			found := false
+			for _, got := range gotEvents {
+				if got == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("events %v do not carry %q", gotEvents, want)
 			}
 		}
-		if !found {
-			t.Errorf("events %v do not carry %q", gotEvents, event)
-		}
 	}
+
+	t.Run("one chunk with two calls and reasoning", func(t *testing.T) {
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"reasoning_content":"step one "}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"reasoning_content":"step two"}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.txt\"}"}},` +
+				`{"id":"call_2","type":"function","function":{"name":"ls","arguments":"{\"path\":\".\"}"},` +
+				`"extra_content":{"google":{"thought_signature":"sig-xyz"}}}` +
+				`]},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, sink := runStream(t, events)
+
+		if resp.StopReason != "stop" {
+			t.Errorf("stop reason = %q, want stop", resp.StopReason)
+		}
+		if len(resp.Content) != 3 {
+			t.Fatalf("got %d content blocks, want 3: %+v", len(resp.Content), resp.Content)
+		}
+		if resp.Content[0].Type != provider.BlockOpaque || resp.Content[0].ReasoningContent != "step one step two" {
+			t.Errorf("first block = %+v, want the accumulated reasoning", resp.Content[0])
+		}
+
+		calls := resp.ToolCalls()
+		if len(calls) != 2 {
+			t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
+		}
+		if calls[0].ID != "call_1" || calls[0].Name != "read_file" {
+			t.Errorf("first call = %+v, want call_1/read_file", calls[0])
+		}
+		if calls[0].Input["path"] != "a.txt" {
+			t.Errorf("first call input = %v, want path a.txt", calls[0].Input)
+		}
+		if len(calls[0].ExtraContent) != 0 {
+			t.Errorf("first call extra content = %s, want none", calls[0].ExtraContent)
+		}
+		if calls[1].ID != "call_2" || calls[1].Name != "ls" {
+			t.Errorf("second call = %+v, want call_2/ls", calls[1])
+		}
+		if calls[1].Input["path"] != "." {
+			t.Errorf("second call input = %v, want path .", calls[1].Input)
+		}
+		if got := thoughtSignature(t, calls[1].ExtraContent); got != "sig-xyz" {
+			t.Errorf("second call thought signature = %q, want sig-xyz", got)
+		}
+		requireEvents(t, sink, "start:call_1:read_file", "done:call_1:read_file", "start:call_2:ls", "done:call_2:ls")
+	})
+
+	t.Run("one whole index-less call per chunk", func(t *testing.T) {
+		// Gemini compat sends each parallel call whole in its own chunk
+		// with no index, and the finish reason in a later chunk.
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"id":"call_paris","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"id":"call_tokyo","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Tokyo\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, sink := runStream(t, events)
+
+		if resp.StopReason != "stop" {
+			t.Errorf("stop reason = %q, want stop", resp.StopReason)
+		}
+		if len(resp.Content) != 2 {
+			t.Fatalf("got %d content blocks, want 2: %+v", len(resp.Content), resp.Content)
+		}
+		calls := resp.ToolCalls()
+		if len(calls) != 2 {
+			t.Fatalf("got %d tool calls, want 2 distinct calls: %+v", len(calls), calls)
+		}
+		wants := []struct{ id, name, city string }{
+			{"call_paris", "weather", "Paris"},
+			{"call_tokyo", "weather", "Tokyo"},
+		}
+		for i, want := range wants {
+			if calls[i].ID != want.id || calls[i].Name != want.name {
+				t.Errorf("call %d = %+v, want %s/%s", i, calls[i], want.id, want.name)
+			}
+			if calls[i].Input["city"] != want.city {
+				t.Errorf("call %d input = %v, want city %s", i, calls[i].Input, want.city)
+			}
+		}
+		requireEvents(t, sink,
+			"start:call_paris:weather", "done:call_paris:weather",
+			"start:call_tokyo:weather", "done:call_tokyo:weather")
+	})
+
+	t.Run("split arguments across index-less chunks", func(t *testing.T) {
+		// An index-less continuation with no id belongs to the call most
+		// recently started.
+		events := []string{
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"id":"call_split","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Par"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"function":{"arguments":"is\"}"}}` +
+				`]}}]}`,
+			``,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}
+
+		resp, sink := runStream(t, events)
+
+		if resp.StopReason != "stop" {
+			t.Errorf("stop reason = %q, want stop", resp.StopReason)
+		}
+		if len(resp.Content) != 1 {
+			t.Fatalf("got %d content blocks, want 1: %+v", len(resp.Content), resp.Content)
+		}
+		calls := resp.ToolCalls()
+		if len(calls) != 1 {
+			t.Fatalf("got %d tool calls, want 1 merged call: %+v", len(calls), calls)
+		}
+		if calls[0].ID != "call_split" || calls[0].Name != "weather" {
+			t.Errorf("call = %+v, want call_split/weather", calls[0])
+		}
+		if calls[0].Input["city"] != "Paris" {
+			t.Errorf("call input = %v, want city Paris", calls[0].Input)
+		}
+		requireEvents(t, sink,
+			`delta:call_split:{"city":"Par`, `delta:call_split:is"}`,
+			"start:call_split:weather", "done:call_split:weather")
+	})
 }

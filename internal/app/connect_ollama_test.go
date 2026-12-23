@@ -84,6 +84,43 @@ func TestSaveAPIKeyForAuthNoneProviderSavesNoKey(t *testing.T) {
 		}
 	})
 
+	t.Run("an empty key is accepted for the key-less provider", func(t *testing.T) {
+		writeFileIn(t, userConfig, `{
+		  "theme": "dark",
+		  "providers": {
+		    "ollama": {"api_key": "stale-key-not-real", "api_key_env": "STALE_OLLAMA_KEY"}
+		  }
+		}`)
+		if err := SaveAPIKey("ollama", ""); err != nil {
+			t.Fatalf("SaveAPIKey ollama empty: %v", err)
+		}
+
+		data, err := os.ReadFile(userConfig)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if strings.Contains(string(data), "stale-key-not-real") || strings.Contains(string(data), "STALE_OLLAMA_KEY") {
+			t.Errorf("the user config carries a stale ollama key or env:\n%s", data)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("decode config: %v\n%s", err, data)
+		}
+		if doc["theme"] != "dark" {
+			t.Errorf("unrelated key theme = %v, want dark", doc["theme"])
+		}
+		entry := doc["providers"].(map[string]any)["ollama"].(map[string]any)
+		if entry["auth"] != config.AuthNone {
+			t.Errorf("ollama auth = %v, want %q", entry["auth"], config.AuthNone)
+		}
+		if _, has := entry["api_key"]; has {
+			t.Errorf("ollama entry holds api_key: %+v", entry)
+		}
+		if _, has := entry["api_key_env"]; has {
+			t.Errorf("ollama entry holds api_key_env: %+v", entry)
+		}
+	})
+
 	t.Run("fresh config", func(t *testing.T) {
 		freshHome := t.TempDir()
 		t.Setenv("HOME", freshHome)

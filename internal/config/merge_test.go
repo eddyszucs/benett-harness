@@ -312,54 +312,6 @@ func TestTheTwoListsOfTheSwitchedOffPluginsKeepTheirScope(t *testing.T) {
 	}
 }
 
-// TestWebSearchMode checks which search a session of a provider uses.
-func TestWebSearchMode(t *testing.T) {
-	tests := []struct {
-		name string
-		pc   ProviderConfig
-		want string
-	}{
-		{
-			name: "the provider searches on its own servers",
-			pc:   ProviderConfig{WebSearch: WebSearchProvider},
-			want: WebSearchProvider,
-		},
-		{
-			name: "the harness searches",
-			pc:   ProviderConfig{WebSearch: WebSearchHarness},
-			want: WebSearchHarness,
-		},
-		{
-			name: "an anthropic provider searches on its own servers",
-			pc:   ProviderConfig{APIType: APITypeAnthropic},
-			want: WebSearchProvider,
-		},
-		{
-			name: "an openai provider uses the search of the harness",
-			pc:   ProviderConfig{APIType: APITypeOpenAI},
-			want: WebSearchHarness,
-		},
-		{
-			name: "a provider of an unknown format uses the search of the harness",
-			pc:   ProviderConfig{APIType: "something-else"},
-			want: WebSearchHarness,
-		},
-		{
-			name: "a broken value of the search falls back to the type",
-			pc:   ProviderConfig{APIType: APITypeAnthropic, WebSearch: "nonsense"},
-			want: WebSearchProvider,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := WebSearchMode(tt.pc); got != tt.want {
-				t.Errorf("WebSearchMode = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 // TestResolveProviderWithoutAModel checks that a session without a model
 // says so instead of guessing one.
 func TestResolveProviderWithoutAModel(t *testing.T) {

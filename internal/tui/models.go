@@ -64,6 +64,10 @@ type ProviderInfo struct {
 	// Custom marks a configuration-declared provider that is not in the
 	// catalog.
 	Custom bool
+	// Auth says whether the provider requires an API key: empty means
+	// required, "none" is an unauthenticated local endpoint. It mirrors
+	// the catalog and the configuration.
+	Auth string
 }
 
 // modelsState is what the modal of the model picker shows.
@@ -232,12 +236,12 @@ func (m *model) openModels() (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.opts.ModelList == nil {
+	if m.modelListFn == nil {
 		m.conv.addNote("the model picker is not available in this session")
 		m.scroll = 0
 		return m, nil
 	}
-	entries := m.opts.ModelList()
+	entries := m.modelListFn()
 	if len(entries) == 0 {
 		m.conv.addNote("no models are available: configure a provider with /connect")
 		m.scroll = 0
@@ -295,11 +299,11 @@ func (m *model) handleModelsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				"%s is not configured in this session — run /connect first, then restart benett", entry.Provider), true)
 			return m, nil
 		}
-		if m.opts.SetModel == nil {
+		if m.setModelFn == nil {
 			state.setStatus("cannot switch the model in this session", true)
 			return m, nil
 		}
-		_, window, err := m.opts.SetModel(entry.Qualified)
+		_, window, err := m.setModelFn(entry.Qualified)
 		if err != nil {
 			state.setStatus(fmt.Sprintf("switch failed: %v", err), true)
 			return m, nil
@@ -322,12 +326,12 @@ func (m *model) switchModelDirect(name string) (tea.Model, tea.Cmd) {
 	}
 	m.input.pushHistory(m.input.value())
 	m.input.reset()
-	if m.opts.ModelList == nil {
+	if m.modelListFn == nil {
 		m.conv.addNote("the model picker is not available in this session")
 		m.scroll = 0
 		return m, nil
 	}
-	entries := m.opts.ModelList()
+	entries := m.modelListFn()
 	entry, err := resolveModelName(entries, name)
 	if err != nil {
 		m.conv.addNote(err.Error())
@@ -340,12 +344,12 @@ func (m *model) switchModelDirect(name string) (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.opts.SetModel == nil {
+	if m.setModelFn == nil {
 		m.conv.addNote("cannot switch the model in this session")
 		m.scroll = 0
 		return m, nil
 	}
-	if _, window, err := m.opts.SetModel(entry.Qualified); err != nil {
+	if _, window, err := m.setModelFn(entry.Qualified); err != nil {
 		m.conv.addNote(fmt.Sprintf("model switch failed: %v", err))
 		m.scroll = 0
 		return m, nil
@@ -396,12 +400,12 @@ func (m *model) noteModelSwitched(entry ModelInfo, window int) {
 	}
 	// The effective window of the new model already accounts for the
 	// session override, so the override marker follows it.
-	if m.opts.ContextOverride != nil {
-		m.contextOverride = m.opts.ContextOverride()
+	if m.contextOverrideFn != nil {
+		m.contextOverride = m.contextOverrideFn()
 	}
 	m.conv.addNote(fmt.Sprintf("model switched to %s (context %s)",
 		entry.Qualified, formatModelWindow(m.contextWindow)))
-	if effort := m.effort(); effort != "" && !provider.SupportsEffort(entry.Model) {
+	if effort := m.effort(); effort != "" && !provider.SupportsEffortFor(entry.Provider, entry.Model) {
 		m.conv.addNote(fmt.Sprintf(
 			"effort %s is not supported by %s: the setting is kept but not sent", effort, entry.Model))
 	}
@@ -415,7 +419,7 @@ func (m *model) openEffort() (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.opts.SetEffort == nil {
+	if m.setEffortFn == nil {
 		m.conv.addNote("effort is not available in this session")
 		m.scroll = 0
 		return m, nil
@@ -506,10 +510,10 @@ func (m *model) setEffortDirect(level string) (tea.Model, tea.Cmd) {
 // applyEffort sets the effort level through the session and notes the
 // result: whether the current model family supports it.
 func (m *model) applyEffort(level string) error {
-	if m.opts.SetEffort == nil {
+	if m.setEffortFn == nil {
 		return fmt.Errorf("effort is not available in this session")
 	}
-	supported, err := m.opts.SetEffort(level)
+	supported, err := m.setEffortFn(level)
 	if err != nil {
 		return err
 	}
@@ -556,7 +560,7 @@ func (m *model) openContext() (tea.Model, tea.Cmd) {
 		m.scroll = 0
 		return m, nil
 	}
-	if m.opts.SetContextWindow == nil {
+	if m.setContextWindowFn == nil {
 		m.conv.addNote("context window is not available in this session")
 		m.scroll = 0
 		return m, nil
@@ -682,10 +686,10 @@ func (m *model) setContextDirect(arg string) (tea.Model, tea.Cmd) {
 // applyContext sets the session context window override through the session
 // and notes the result.
 func (m *model) applyContext(tokens int) error {
-	if m.opts.SetContextWindow == nil {
+	if m.setContextWindowFn == nil {
 		return fmt.Errorf("context window is not available in this session")
 	}
-	effective, override, err := m.opts.SetContextWindow(tokens)
+	effective, override, err := m.setContextWindowFn(tokens)
 	if err != nil {
 		return err
 	}
@@ -702,7 +706,7 @@ func (m *model) applyContext(tokens int) error {
 
 // openConnect opens the provider picker.
 func (m *model) openConnect() (tea.Model, tea.Cmd) {
-	if m.opts.Connect == nil {
+	if m.connectFn == nil {
 		m.conv.addNote("connect is not available in this session")
 		m.scroll = 0
 		return m, nil
@@ -737,6 +741,7 @@ func (m *model) providerInfos() []ProviderInfo {
 			APIType: cp.APIType,
 			KeyEnv:  cp.KeyEnv,
 			EnvSet:  cp.KeyEnv != "" && os.Getenv(cp.KeyEnv) != "",
+			Auth:    cp.Auth,
 		})
 	}
 	return list
@@ -778,14 +783,45 @@ func (m *model) handleConnectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		state.target = state.providers[state.selected]
-		state.entering = true
 		state.key = nil
 		state.status = ""
 		state.statusErr = false
+		if state.target.Auth == "none" {
+			// A provider that needs no key is saved at once: there is no
+			// key to paste.
+			return m.saveConnectKey(state, "")
+		}
+		state.entering = true
 		return m, nil
 	default:
 		return m, nil
 	}
+}
+
+// saveConnectKey saves the key of the target provider of the connect modal
+// and closes the modal on success.
+//
+// The key must never reach the screen: an error that echoes it is scrubbed
+// before it is shown.
+func (m *model) saveConnectKey(state *connectState, key string) (tea.Model, tea.Cmd) {
+	if m.connectFn == nil {
+		state.setStatus("cannot save a key in this session", true)
+		return m, nil
+	}
+	if err := m.connectFn(state.target.Name, key); err != nil {
+		text := err.Error()
+		if key != "" {
+			text = strings.ReplaceAll(text, key, "[redacted]")
+		}
+		state.setStatus("could not save the key: "+text, true)
+		return m, nil
+	}
+	name := state.target.Name
+	state.key = nil
+	m.connect = nil
+	m.conv.addNote(fmt.Sprintf("saved to user config — restart benett to use %s", name))
+	m.scroll = 0
+	return m, m.input.focus()
 }
 
 // handleConnectKeyInput handles the masked input of a provider's key.
@@ -805,23 +841,7 @@ func (m *model) handleConnectKeyInput(state *connectState, msg tea.KeyMsg) (tea.
 			state.setStatus("a key is required", true)
 			return m, nil
 		}
-		if m.opts.Connect == nil {
-			state.setStatus("cannot save a key in this session", true)
-			return m, nil
-		}
-		if err := m.opts.Connect(state.target.Name, key); err != nil {
-			// The key must never reach the screen: an error that echoes it
-			// is scrubbed before it is shown.
-			text := strings.ReplaceAll(err.Error(), key, "[redacted]")
-			state.setStatus("could not save the key: "+text, true)
-			return m, nil
-		}
-		name := state.target.Name
-		state.key = nil
-		m.connect = nil
-		m.conv.addNote(fmt.Sprintf("saved to user config — restart benett to use %s", name))
-		m.scroll = 0
-		return m, m.input.focus()
+		return m.saveConnectKey(state, key)
 	case "backspace", "ctrl+h":
 		if len(state.key) > 0 {
 			state.key = state.key[:len(state.key)-1]

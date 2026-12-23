@@ -85,6 +85,7 @@ func (o *sessionOpener) Open(sessionID string) (*tui.OpenedSession, error) {
 		Model:          o.base.Model,
 		Profile:        o.base.Profile,
 		WorkDir:        workDir,
+		Effort:         o.base.Effort,
 		PermissionMode: o.base.PermissionMode,
 		Prompt:         o.base.Prompt,
 		Resume:         &resume,

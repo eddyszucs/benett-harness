@@ -326,6 +326,26 @@ func TestModelsSwitchNotesUnsupportedEffort(t *testing.T) {
 	}
 }
 
+func TestModelsSwitchNotesUnsupportedEffortForProvider(t *testing.T) {
+	m := featureModel(t, Options{
+		ModelList: sampleModels,
+		SetModel: func(model string) (string, int, error) {
+			return "", 32_000, nil
+		},
+		Effort: func() string { return "high" },
+	})
+	m.noteModelSwitched(ModelInfo{
+		Qualified: "ollama/qwen3:8b",
+		Provider:  "ollama",
+		Model:     "qwen3:8b",
+		Window:    32_000,
+	}, 32_000)
+	view := m.View()
+	if !strings.Contains(view, "effort high is not supported by qwen3:8b") {
+		t.Errorf("the view does not mention the unsupported effort for ollama:\n%s", view)
+	}
+}
+
 func TestEffortPickerAndDirectForms(t *testing.T) {
 	effort := ""
 	var calls []string
@@ -545,6 +565,67 @@ func TestConnectModalStaysOnErrorAndRedactsTheKey(t *testing.T) {
 	}
 	if !strings.Contains(box, "[redacted]") {
 		t.Errorf("the echoed key was not redacted:\n%s", box)
+	}
+}
+
+func TestConnectSavesKeylessProviderImmediately(t *testing.T) {
+	providers := []ProviderInfo{
+		{
+			Name: "anthropic", Label: "Anthropic", BaseURL: "https://api.anthropic.com",
+			APIType: "anthropic", KeyEnv: "BENETT_TEST_MISSING_KEY",
+		},
+		{
+			Name: "ollama", Label: "Ollama (local)", BaseURL: "http://localhost:11434/v1",
+			APIType: "openai", Auth: "none",
+		},
+	}
+	var calls int
+	var savedProvider, savedKey string
+	m := featureModel(t, Options{
+		Providers: func() []ProviderInfo { return providers },
+		Connect: func(providerName, key string) error {
+			calls++
+			savedProvider = providerName
+			savedKey = key
+			return nil
+		},
+	})
+
+	enterCommand(t, m, "/connect")
+	if m.connect == nil {
+		t.Fatal("/connect did not open the modal")
+	}
+	pressKey(m, tea.KeyMsg{Type: tea.KeyDown})
+	pressKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	if calls != 1 {
+		t.Fatalf("Connect calls = %d, want 1", calls)
+	}
+	if savedProvider != "ollama" || savedKey != "" {
+		t.Errorf("Connect(%q, %q), want ollama with an empty key", savedProvider, savedKey)
+	}
+	if m.connect != nil {
+		t.Error("the connect modal stayed open after saving a keyless provider")
+	}
+	view := m.View()
+	if !strings.Contains(view, "saved to user config — restart benett to use ollama") {
+		t.Errorf("the view does not show the saved note:\n%s", view)
+	}
+}
+
+func TestProviderInfosCatalogFallbackCarriesAuth(t *testing.T) {
+	m := featureModel(t, Options{})
+	found := false
+	for _, info := range m.providerInfos() {
+		if info.Name == "ollama" {
+			found = true
+			if info.Auth != "none" {
+				t.Errorf("ollama Auth = %q, want none", info.Auth)
+			}
+		}
+	}
+	if !found {
+		t.Error("the catalog fallback does not list ollama")
 	}
 }
 

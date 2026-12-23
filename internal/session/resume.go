@@ -76,6 +76,12 @@ func (t *Transcript) Messages() []provider.Message {
 			if ev.Message == nil {
 				continue
 			}
+			if ev.Message.ReasoningContent != "" {
+				group = append(group, provider.Content{
+					Type:             provider.BlockOpaque,
+					ReasoningContent: ev.Message.ReasoningContent,
+				})
+			}
 			group = append(group, textBlocks(ev.Message.Blocks)...)
 
 		case EventToolCall:
@@ -87,10 +93,11 @@ func (t *Transcript) Messages() []provider.Message {
 				input = map[string]any{}
 			}
 			group = append(group, provider.Content{
-				Type:  provider.BlockToolUse,
-				ID:    ev.Tool.ID,
-				Name:  ev.Tool.Name,
-				Input: input,
+				Type:         provider.BlockToolUse,
+				ID:           ev.Tool.ID,
+				Name:         ev.Tool.Name,
+				Input:        input,
+				ExtraContent: ev.Tool.ExtraContent,
 			})
 
 		case EventToolResult:
