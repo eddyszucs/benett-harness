@@ -127,7 +127,7 @@ func TestFactoryRunKeepsTheFactoryOriginInTheLoop(t *testing.T) {
 	// the loop persists factory state while unwinding, and the TempDir
 	// cleanups must not race that write.
 	m.stop()
-	m.tab.runWG.Wait()
+	m.runWG.Wait()
 }
 
 func TestFactoryCommandShowsTheOutput(t *testing.T) {
