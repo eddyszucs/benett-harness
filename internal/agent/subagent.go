@@ -167,6 +167,12 @@ type SubagentRunner struct {
 	// its work to it and is never injected.
 	factories *factories.Engine
 
+	// verify is the verification tracker of the parent loop. A child
+	// reports its successful edits and shell checks to it, so the parent
+	// gate sees the work of its subagents; the child itself never holds
+	// an answer back.
+	verify *verifyTracker
+
 	// subagentMemory is the memory offered to the subagents that opt in.
 	// It may be nil, and then no subagent keeps a memory.
 	subagentMemory *SubagentMemory
@@ -569,6 +575,12 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		Factories: r.factories,
 		Delegated: true,
 	})
+	if r.verify != nil {
+		// The child's successful edits and shell checks count for the
+		// parent's verification gate; the child itself has no gate (no
+		// reminder and no verification command).
+		child.verify = r.verify
+	}
 
 	return child, finish, nil
 }

@@ -578,6 +578,9 @@ func (i *worktreeIsolator) Create(ctx context.Context, label string, parentMode 
 		return policy != nil && policy.SensitiveReadPath(path)
 	}
 
+	// buildTools creates a fresh read registry for this checkout, so the
+	// isolated child's read-before-write state is its own: a read in the
+	// parent checkout does not authorize a write in the worktree.
 	registry, shellTool, _, err := buildTools(i.cfg, resolver, nil, sensitivePath, sensitiveRoot)
 	if err != nil {
 		return fail(err)

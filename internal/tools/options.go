@@ -26,6 +26,18 @@ type toolOptions struct {
 	memoryKey         string
 	memoryAgent       string
 	memoryEnabled     func() bool
+	reads             *ReadRegistry
+}
+
+// WithReads gives the filesystem tools the read registry of the session:
+// read_file and read_files record the raw-byte hash of every file they read,
+// and write_file, edit_file and apply_patch require an existing target to
+// have been read before they change it and refresh the hash after a
+// successful write. A nil registry is off, for direct tests.
+func WithReads(reads *ReadRegistry) Option {
+	return func(opts *toolOptions) {
+		opts.reads = reads
+	}
 }
 
 // WithSnapshotHook gives the file-modifying tools a hook that runs before a
@@ -67,7 +79,9 @@ func WithResolver(resolver *workspace.Resolver) Option {
 
 // WithSensitivePath gives a directory-walking tool the check that says
 // whether an entry of a walk is a sensitive location the model may not read
-// or list.
+// or list. The file-editing tools use the same check to leave the diff of a
+// sensitive target out of their result: the old content of a credential
+// store is not echoed back to the model.
 //
 // The check is called for every entry below the root of a walk: a sensitive
 // subtree is skipped and a sensitive entry is left out of a listing. It is

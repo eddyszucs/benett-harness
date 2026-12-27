@@ -352,6 +352,42 @@ func TestRunAnswersABtwQuestionWithoutATurn(t *testing.T) {
 	}
 }
 
+// A side question on a loop configured with the SystemPrompt string alone
+// still carries that prompt as the first block, because the aside adds its
+// own block and SystemText reads the blocks instead of the string.
+func TestASideQuestionKeepsTheBaseSystemPrompt(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{
+		textResponse("because the loader reads it"),
+	}}
+	loop := New(Options{
+		Provider:     prov,
+		SystemPrompt: "base system rules",
+		Model:        "session-model",
+	})
+
+	answer, err := loop.SideQuestion(context.Background(), "why?")
+	if err != nil {
+		t.Fatalf("SideQuestion: %v", err)
+	}
+	if answer != "because the loader reads it" {
+		t.Errorf("answer = %q, want the side answer", answer)
+	}
+	if len(prov.requests) != 1 {
+		t.Fatalf("the provider was called %d times, want once", len(prov.requests))
+	}
+	req := prov.requests[0]
+	if len(req.SystemBlocks) == 0 {
+		t.Fatal("the aside request carries no system blocks")
+	}
+	if req.SystemBlocks[0].Text != "base system rules" {
+		t.Errorf("the first block = %q, want the base system prompt", req.SystemBlocks[0].Text)
+	}
+	text := req.SystemText()
+	if !strings.Contains(text, "base system rules") || !strings.Contains(strings.ToLower(text), "side question") {
+		t.Errorf("the aside system text does not carry the base prompt and the aside block:\n%s", text)
+	}
+}
+
 // A user skill named btw is shadowed by the builtin command.
 func TestTheBuiltinBtwShadowsASkillNamedBtw(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{

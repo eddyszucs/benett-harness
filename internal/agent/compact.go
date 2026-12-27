@@ -42,13 +42,23 @@ const DefaultCompactionThreshold = 0.7
 // request it is answering and the exchange it is in the middle of.
 const DefaultKeepTail = 10
 
+// The parts of the compaction framing that identify a summary. A message is
+// the summary a compaction put at the head of the conversation only when it
+// carries all of them: a user message that merely starts with the opening
+// tag is an ordinary prompt.
+const (
+	compactionSummaryOpen  = "<conversation_summary>"
+	compactionSummaryClose = "</conversation_summary>"
+	compactionSummaryLead  = "The conversation so far was compacted to make room in the context window."
+)
+
 // compactionFraming is what wraps the summary of a compaction.
 //
 // The summary replaces the head of the conversation, and the model has to
 // know that it is reading a record of what happened rather than a new
 // instruction.
-const compactionFraming = `<conversation_summary>
-The conversation so far was compacted to make room in the context window.
+const compactionFraming = compactionSummaryOpen + `
+` + compactionSummaryLead + `
 What follows is the record of everything that happened before this point.
 
 %s
@@ -56,7 +66,7 @@ What follows is the record of everything that happened before this point.
 Continue the task from here. The summary above is the record of the work
 that was already done: do not start it over, and do not repeat the files
 that were already touched.
-</conversation_summary>`
+` + compactionSummaryClose
 
 // compactIfNeeded summarizes the head of the conversation when the context
 // is full.
@@ -69,29 +79,53 @@ that were already touched.
 // The summary is a call of its own. It cannot use a tool, and it does not
 // enter the conversation as an assistant message: it is a record, not a
 // turn.
-func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) error {
-	if window <= 0 || l.contextTokens <= 0 {
-		return nil
+//
+// It reports whether the conversation was compacted on this call, so the
+// caller skips the pruning of the same iteration: the context measurement
+// is the one from before the compaction.
+func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (bool, error) {
+	l.usageMu.Lock()
+	contextTokens := l.contextTokens
+	lastCompaction := l.lastCompaction
+	l.usageMu.Unlock()
+
+	if window <= 0 || contextTokens <= 0 {
+		return false, nil
+	}
+
+	// A compacted conversation with no baseline yet — restored right after
+	// a compaction, or compacted before any usage was measured — takes its
+	// baseline from the first measurement and does not compact on that
+	// iteration. Without this the first measured call of a resumed session
+	// above the threshold would summarize the summary.
+	if lastCompaction < 0 {
+		l.usageMu.Lock()
+		l.lastCompaction = contextTokens
+		l.usageMu.Unlock()
+		return false, nil
 	}
 
 	threshold := int(float64(window) * l.threshold)
-	if l.contextTokens < threshold {
-		return nil
+	if contextTokens < threshold {
+		return false, nil
 	}
 
 	// A session that was just compacted starts over with a small
 	// context. Compacting again before the context grew would replace
 	// the summary with a summary of the summary.
-	if l.lastCompaction > 0 && l.contextTokens < l.lastCompaction+l.minGrowth {
-		return nil
+	if lastCompaction > 0 && contextTokens < lastCompaction+l.minGrowth {
+		return false, nil
 	}
 
-	_, _, err := l.compactNow(ctx, model, "auto")
+	replaced, _, err := l.compactNow(ctx, model, "auto")
 	if errors.Is(err, errCompactionSkipped) {
 		l.notice(err.Error())
-		return nil
+		return false, nil
 	}
-	return err
+	if err != nil {
+		return false, err
+	}
+	return replaced > 0, nil
 }
 
 // Compact summarizes the head of the conversation now, whether or not the
@@ -182,7 +216,24 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	}}, l.messages[split:]...)
 
 	kept = len(l.messages) - 1
-	l.lastCompaction = l.contextTokens
+	// The summary replaced the head of the conversation, so the
+	// measurement belongs to the conversation that is gone. Clearing it
+	// keeps pruning and the automatic compaction off until the next call
+	// reports the size of the new context, the same way the transcript
+	// reports zero measured tokens after a compaction event. The growth
+	// baseline is the pre-compaction measurement, or -1 when none was
+	// measured yet: compactIfNeeded then establishes it on the first
+	// measurement instead of treating zero as a real baseline.
+	l.usageMu.Lock()
+	baseline := l.contextTokens
+	if baseline == 0 {
+		l.lastCompaction = -1
+	} else {
+		l.lastCompaction = baseline
+	}
+	l.contextTokens = 0
+	l.usageMu.Unlock()
+	l.state.compacted = true
 
 	if err := l.record(session.Event{
 		Type: session.EventCompaction,

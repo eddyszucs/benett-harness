@@ -1616,6 +1616,7 @@ func Build(opts Options) (result *Session, err error) {
 		SystemBlocks:          systemBlocks,
 		MemoryBlock:           sessionMemory.mainBlock,
 		DeferredBlock:         mcpManager.CatalogBlock,
+		Todos:                 taskList,
 		SubagentMemory:        subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Isolator:              isolator,
 		Sandbox:               sandboxEnv,
@@ -1640,6 +1641,7 @@ func Build(opts Options) (result *Session, err error) {
 		SessionID:             sessionID,
 		WorkDir:               paths.WorkDir,
 		Factories:             factoryEngine,
+		Verify:                verifyOptions(cfg),
 		Checkpointer:          checkpointer,
 		AutoReview:            autoReviewOptions(cfg.Permissions.AutoReview),
 		Scheduler:             scheduler,
@@ -1781,6 +1783,15 @@ func Build(opts Options) (result *Session, err error) {
 		sandboxLevel:      sandboxLevel,
 		sandboxCapability: sandboxCapability,
 	}, nil
+}
+
+// verifyOptions builds the verification gate of the session. The gate is on
+// unless the configuration switches it off; a disabled gate is nil.
+func verifyOptions(cfg config.Config) *agent.VerifyOptions {
+	if cfg.Agent.VerifyDisabled {
+		return nil
+	}
+	return &agent.VerifyOptions{Command: cfg.Agent.VerifyCommand}
 }
 
 // loadHooks reads the hooks of the session.
@@ -2092,12 +2103,25 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(p
 	// Every file tool resolves a relative path against the working
 	// directory of the session it was built for, so a session running in
 	// a background tab never touches the tree of the active one.
+	//
+	// One read registry belongs to the tools of this build: read_file and
+	// read_files record what they read, and write_file, edit_file and
+	// apply_patch refuse to change an existing file the model has not read.
+	// A worktree-isolated subagent gets its tools from its own buildTools
+	// call, so its read-before-write state is its own; a non-isolated child
+	// shares these tool instances and therefore this registry.
+	reads := tools.NewReadRegistry()
+	readOptions := []tools.Option{tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithReads(reads)}
+	writeOptions := []tools.Option{
+		tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot), tools.WithReads(reads),
+		tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot),
+	}
 	registry := tools.NewRegistry(
-		tools.NewReadFile(tools.WithWorkDir(workDir)),
-		tools.NewReadFiles(tools.WithWorkDir(workDir)),
-		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
-		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
-		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewReadFile(readOptions...),
+		tools.NewReadFiles(readOptions...),
+		tools.NewWriteFile(writeOptions...),
+		tools.NewEditFile(writeOptions...),
+		tools.NewApplyPatch(writeOptions...),
 		tools.NewLs(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		tools.NewGlob(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		tools.NewGrep(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),

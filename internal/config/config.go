@@ -513,6 +513,22 @@ type AgentConfig struct {
 	// MaxToolResultBytes caps one tool result before it reaches the model
 	// or the transcript. Zero means the built-in default.
 	MaxToolResultBytes int `json:"max_tool_result_bytes,omitempty"`
+
+	// VerifyCommand is the check the verification gate runs when the
+	// model edited source files and offers an answer without a successful
+	// check after the last edit. It runs through the shell tool only when
+	// the permission layer allows it without asking. Empty keeps the gate
+	// to reminders. A trusted project may set it; an untrusted project
+	// cannot.
+	VerifyCommand string `json:"verify_command,omitempty"`
+
+	// VerifyDisabled switches the verification gate off for the session.
+	//
+	// The setting only ever takes power away, so it is merged with OR: a
+	// layer may switch the gate off and no later layer can switch it back
+	// on. A project may therefore switch it off even while the project is
+	// not trusted.
+	VerifyDisabled bool `json:"verify_disabled,omitempty"`
 }
 
 // SessionsConfig holds the settings of the session transcripts.
@@ -755,6 +771,15 @@ func (c Config) merge(other Config, from fileScope) Config {
 	}
 	if other.Agent.MaxToolResultBytes != 0 {
 		out.Agent.MaxToolResultBytes = other.Agent.MaxToolResultBytes
+	}
+	if other.Agent.VerifyCommand != "" {
+		out.Agent.VerifyCommand = other.Agent.VerifyCommand
+	}
+	if other.Agent.VerifyDisabled {
+		// A disabled gate stays disabled whatever a later file says: it
+		// takes power away, and a project that switches it off is honored
+		// without asking.
+		out.Agent.VerifyDisabled = true
 	}
 	if other.Sessions.MaxCount != 0 {
 		out.Sessions.MaxCount = other.Sessions.MaxCount

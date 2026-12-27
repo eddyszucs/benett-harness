@@ -170,8 +170,9 @@ func stringArgument(input map[string]any, key string) string {
 // requestBlocks builds the system prompt of the next call.
 //
 // The static blocks come first, then the memory recollection block, then the
-// catalog of the deferred tools that are not loaded yet, then the body of an
-// invoked skill, and the playbooks of the active factories last.
+// catalog of the deferred tools that are not loaded yet, then the state
+// block of a compacted session, then the body of an invoked skill, and the
+// playbooks of the active factories last.
 //
 // The memory goes after the static instructions and before the skill and
 // factory blocks on purpose. Memory is recollection, not instruction
@@ -191,8 +192,17 @@ func stringArgument(input map[string]any, key string) string {
 // The factory block is rendered for every call and not once per run: the
 // digest window is computed from the calls that were made, and a factory
 // that started in the middle of the turn has to reach the call after it.
+//
+// The state block of a compacted session sits before the skill and factory
+// blocks. It is a recollection of the session state and not an instruction,
+// so it stays behind the instructions of the turn, and it is left out for a
+// subagent, which is not the session that owns the state. The wire layout
+// has no slot after the rolling cache breakpoint of the conversation, so the
+// block lives here among the system blocks; while the state does not change
+// it renders the same bytes on every call, so the static cache breakpoint
+// before it still hits.
 func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
-	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+3)
+	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+4)
 	blocks = append(blocks, l.systemBlocks...)
 
 	if l.memoryBlock != nil {
@@ -205,6 +215,10 @@ func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
 		if block := l.deferredBlock(); block != "" {
 			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
 		}
+	}
+
+	if block := l.stateBlock(); block != "" {
+		blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
 	}
 
 	if skillBlock != "" {

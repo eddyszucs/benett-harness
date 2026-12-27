@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 const (
@@ -28,12 +30,15 @@ const (
 
 // ReadFiles reads several files in one call.
 type ReadFiles struct {
-	workDir string
+	resolver *workspace.Resolver
+	workDir  string
+	reads    *ReadRegistry
 }
 
 // NewReadFiles returns the read_files tool.
 func NewReadFiles(options ...Option) *ReadFiles {
-	return &ReadFiles{workDir: applyOptions(options).workDir}
+	opts := applyOptions(options)
+	return &ReadFiles{resolver: opts.resolver, workDir: opts.workDir, reads: opts.reads}
 }
 
 // Name implements tools.Tool.
@@ -47,8 +52,8 @@ func (t *ReadFiles) Description() string {
 		"section instead of failing the whole call."
 }
 
-// ConcurrencySafe reports that the tool may run in parallel with others: it
-// holds only the immutable working directory and keeps no state between calls.
+// ConcurrencySafe reports that the tool may run in parallel with others: its
+// only shared state is the read registry, which is guarded by a mutex.
 func (t *ReadFiles) ConcurrencySafe(map[string]any) bool { return true }
 
 // Schema implements tools.Tool.
@@ -88,13 +93,23 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 	failed := 0
 	truncated := false
 
+	// Registrations are collected during the loop and applied only when the
+	// call returns success. A call canceled midway (ctx.Err) returns an error
+	// and discards what it collected: a section the model never received
+	// must not authorize a write.
+	type pendingRead struct {
+		key  string
+		hash string
+	}
+	var pending []pendingRead
+
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("read_files: %w", err)
 		}
 		path = resolveIn(t.workDir, path)
 
-		content, size, validUTF8, truncatedFile, err := readNormalizedLimit("read_files", path, maxReadBytes)
+		content, size, validUTF8, truncatedFile, rawHash, err := readNormalizedLimit("read_files", path, maxReadBytes)
 		if err != nil {
 			// A file that cannot be read is reported in its own
 			// section: a survey of ten files must not fail because one
@@ -102,6 +117,16 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 			failed++
 			fmt.Fprintf(&b, "--- %s | error: %s\n", path, messageOf(err))
 			continue
+		}
+		if truncatedFile && t.reads != nil {
+			if hash, hashErr := hashFileStream(path); hashErr == nil {
+				rawHash = hash
+			} else {
+				rawHash = ""
+			}
+		}
+		if t.reads != nil && rawHash != "" {
+			pending = append(pending, pendingRead{key: canonicalToolKey(t.resolver, path), hash: rawHash})
 		}
 
 		read++
@@ -134,6 +159,10 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 			truncated = true
 			break
 		}
+	}
+
+	for _, entry := range pending {
+		t.reads.register(entry.key, entry.hash)
 	}
 
 	fmt.Fprintf(&b, "%d files requested, %d read, %d failed", len(paths), read, failed)

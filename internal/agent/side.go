@@ -69,6 +69,14 @@ func (l *Loop) sideQuestion(ctx context.Context, question string) (string, error
 	systemBlocks = append(systemBlocks, l.systemBlocks...)
 	systemBlocks = append(systemBlocks, provider.SystemBlock{Text: sideQuestionBlock})
 
+	// A loop configured with the SystemPrompt string alone has to carry
+	// that prompt as the first block whenever the request carries blocks:
+	// the aside always adds its own block, and SystemText reads the blocks
+	// instead of the string.
+	if len(systemBlocks) > 0 && len(l.systemBlocks) == 0 && l.systemPrompt != "" {
+		systemBlocks = append([]provider.SystemBlock{{Text: l.systemPrompt}}, systemBlocks...)
+	}
+
 	req := provider.Request{
 		Model:        model,
 		System:       l.systemPrompt,

@@ -87,6 +87,19 @@ func IsConcurrencySafe(t Tool, args map[string]any) bool {
 	return false
 }
 
+// ReadGuarded is an optional interface for a tool that changes files and
+// checks that an existing target has been read before it is changed.
+//
+// CheckReadBeforeWrite inspects the arguments without writing or snapshotting
+// anything. It returns nil when the registry is off, when the target does
+// not exist yet, or when the target was read and has not changed since; a
+// non-nil error is the refusal the model reads. The agent loop asks before
+// the PreToolUse hook and the permission layer see the call, and each tool
+// checks again inside Run as a defense for direct callers.
+type ReadGuarded interface {
+	CheckReadBeforeWrite(args map[string]any) error
+}
+
 // Gated is an optional interface for a tool that only applies sometimes.
 //
 // A gated tool is registered like every other one and is offered to the
