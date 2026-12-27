@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -219,9 +218,11 @@ func TestTheSearchOfTheProviderNeedsTheToolsOfTheModel(t *testing.T) {
 	}
 }
 
-// TestTheLoopFailsWhenTheProviderRunsOutOfTurns checks that a provider that
-// pauses for ever does not keep the loop for ever.
-func TestTheLoopFailsWhenTheProviderRunsOutOfTurns(t *testing.T) {
+// TestTheLoopEndsWhenTheProviderRunsOutOfTurns checks that a provider that
+// pauses for ever does not keep the loop for ever: the final turn of the
+// cap is the wrap-up, and its text is the final answer even when the stop
+// reason still says pause_turn.
+func TestTheLoopEndsWhenTheProviderRunsOutOfTurns(t *testing.T) {
 	responses := make([]*provider.Response, 10)
 	for i := range responses {
 		responses[i] = &provider.Response{
@@ -238,12 +239,18 @@ func TestTheLoopFailsWhenTheProviderRunsOutOfTurns(t *testing.T) {
 		MaxTurns:   3,
 	})
 
-	_, err := loop.Run(context.Background(), "hi")
-	if err == nil {
-		t.Fatal("the loop did not give up")
+	resp, err := loop.Run(context.Background(), "hi")
+	if err != nil {
+		t.Fatalf("Run: %v, want the final turn to end the run with its report", err)
 	}
-	if !errors.Is(err, err) || err.Error() == "" {
-		t.Fatalf("the error is %v, want the error of the loop", err)
+	if resp.Text() != "still looking" {
+		t.Errorf("text = %q, want still looking", resp.Text())
+	}
+	if len(prov.requests) != 3 {
+		t.Errorf("the provider was called %d times, want 3", len(prov.requests))
+	}
+	if len(prov.requests[2].Tools) != 0 {
+		t.Errorf("the final turn offers %d tools, want none", len(prov.requests[2].Tools))
 	}
 }
 

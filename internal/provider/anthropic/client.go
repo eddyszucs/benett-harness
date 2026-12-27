@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,13 +34,10 @@ const (
 	// the value is never left out.
 	defaultMaxTokens = 8192
 
-	// completeTimeout bounds a non-streaming call. A stream gets no such
-	// bound: it may legitimately run for minutes, and the caller's
-	// context is what ends it.
+	// completeTimeout bounds a non-streaming call. A stream has no overall
+	// bound: it may legitimately run for minutes, and the caller's context
+	// or the stream idle timeout ends it.
 	completeTimeout = 120 * time.Second
-
-	// defaultRetryDelay is the pause before the single retry attempt.
-	defaultRetryDelay = 2 * time.Second
 
 	// errorSnippetLimit caps the echoed error body so a gateway that
 	// answers with an HTML page cannot flood the terminal.
@@ -83,10 +81,13 @@ type Client struct {
 	completeClient *http.Client
 	streamClient   *http.Client
 
-	// retryDelay is the pause before the retry attempt. It is a field so
-	// tests need not wait two seconds; production uses
-	// defaultRetryDelay.
-	retryDelay time.Duration
+	// retryPolicy bounds the retries of one call. It is a field so tests
+	// need not wait the production backoff.
+	retryPolicy provider.RetryPolicy
+
+	// streamIdleTimeout aborts a stream attempt that stays silent for too
+	// long, including while waiting for the response headers.
+	streamIdleTimeout time.Duration
 
 	// serverWebSearch says that the provider offers the web search on its
 	// own servers.
@@ -131,7 +132,13 @@ func New(apiKey, baseURL string, opts ...Option) *Client {
 		providerName:   "anthropic",
 		completeClient: &http.Client{Timeout: completeTimeout},
 		streamClient:   &http.Client{},
-		retryDelay:     defaultRetryDelay,
+		retryPolicy: provider.RetryPolicy{
+			MaxAttempts: provider.DefaultMaxAttempts,
+			BaseDelay:   provider.DefaultBaseDelay,
+			MaxDelay:    provider.DefaultMaxDelay,
+			MaxElapsed:  provider.DefaultMaxElapsed,
+		},
+		streamIdleTimeout: provider.DefaultStreamIdleTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -210,13 +217,13 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 	}
 
 	var wire wireResponse
-	err = c.post(ctx, payload, false, func(status int, body io.Reader) error {
+	err = c.post(ctx, payload, false, nil, func(_ context.Context, _ func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
 			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("anthropic: read response: %w", err)
 			}
-			return c.statusError(status, raw)
+			return c.statusError(status, raw, header)
 		}
 		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 		if err != nil {
@@ -239,23 +246,26 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 // Stream performs one model call and reports the events as they arrive.
 //
 // The returned response holds the same content blocks Complete would
-// return, so a caller may use either path.
+// return, so a caller may use either path. A stream is retried only while
+// nothing has reached the sink: once an event was emitted, a failure is
+// returned as is rather than replaying a partial answer.
 func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider.EventSink) (*provider.Response, error) {
 	payload, err := c.buildRequest(req, true)
 	if err != nil {
 		return nil, err
 	}
 
+	tracker := &emitTracker{sink: sink}
 	var streamed *provider.Response
-	err = c.post(ctx, payload, true, func(status int, body io.Reader) error {
+	err = c.post(ctx, payload, true, tracker, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
 			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("anthropic: read response: %w", err)
 			}
-			return c.statusError(status, raw)
+			return c.statusError(status, raw, header)
 		}
-		resp, err := c.readStream(ctx, body, sink)
+		resp, err := c.readStreamWithReset(attemptCtx, body, tracker, resetIdle)
 		if err != nil {
 			return err
 		}
@@ -507,25 +517,27 @@ func buildSystem(req provider.Request) any {
 
 // post performs the request and hands the response body to fn.
 //
-// The body is closed before post returns, so the caller never owns it.
-// A network error or a server error is retried once; every other
-// failure is reported as is.
-func (c *Client) post(ctx context.Context, payload []byte, streaming bool, fn func(status int, body io.Reader) error) error {
+// The body is closed before post returns, so the caller never owns it. The
+// attempt is retried through provider.Do while the policy allows it: a
+// network error and a transient status are retryable, everything fn reports
+// is retried only for a stream that has not emitted anything yet and whose
+// failure is not deterministic. A streaming attempt carries an idle
+// watchdog that cancels its context when the provider stays silent too
+// long; resetIdle pushes the deadline forward after every line.
+func (c *Client) post(ctx context.Context, payload []byte, streaming bool, tracker *emitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error) error {
 	url := messagesURL(c.baseURL)
 
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(c.retryDelay):
-			}
+	return provider.Do(ctx, c.retryPolicy, func(attemptCtx context.Context, cancelIdle func()) (bool, error) {
+		resetIdle := func() {}
+		if streaming && c.streamIdleTimeout > 0 {
+			timer := time.AfterFunc(c.streamIdleTimeout, cancelIdle)
+			defer timer.Stop()
+			resetIdle = func() { timer.Reset(c.streamIdleTimeout) }
 		}
 
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, url, bytes.NewReader(payload))
 		if err != nil {
-			return fmt.Errorf("anthropic: build request: %w", err)
+			return false, fmt.Errorf("anthropic: build request: %w", err)
 		}
 		httpReq.Header.Set("content-type", "application/json")
 		if c.apiKey != "" {
@@ -540,22 +552,131 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming bool, fn fu
 
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			lastErr = fmt.Errorf("anthropic: request failed: %w", err)
-			continue
+			if errors.Is(context.Cause(attemptCtx), provider.ErrStreamIdleTimeout) {
+				return true, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
+			}
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, fmt.Errorf("anthropic: request failed: %w", err)
 		}
 
-		if resp.StatusCode >= 500 {
+		if provider.IsRetryableStatus(resp.StatusCode) {
+			retryAfter, hasRetryAfter := provider.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 			snippet := c.snippet(resp.Body)
 			resp.Body.Close()
-			lastErr = fmt.Errorf("anthropic: request failed (status %d): %s", resp.StatusCode, snippet)
-			continue
+			return true, &provider.HTTPStatusError{
+				Provider:      "anthropic",
+				Status:        resp.StatusCode,
+				RetryAfter:    retryAfter,
+				HasRetryAfter: hasRetryAfter,
+				Body:          snippet,
+			}
 		}
 
-		err = fn(resp.StatusCode, resp.Body)
+		err = fn(attemptCtx, resetIdle, resp.StatusCode, resp.Header, resp.Body)
 		resp.Body.Close()
-		return err
+		if err == nil {
+			return false, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !streaming {
+			return false, err
+		}
+		var statusErr *provider.HTTPStatusError
+		if errors.As(err, &statusErr) {
+			return false, err
+		}
+		if tracker != nil && tracker.emitted {
+			return false, err
+		}
+		return !isStreamDeterministic(err), err
+	})
+}
+
+// emitTracker wraps a sink and records whether anything reached it.
+//
+// A stream is only retried while nothing was emitted: replaying a partial
+// answer would duplicate text or a tool call the user already saw.
+type emitTracker struct {
+	sink    provider.EventSink
+	emitted bool
+}
+
+// TextDelta implements provider.EventSink.
+func (t *emitTracker) TextDelta(text string) {
+	t.emitted = true
+	t.sink.TextDelta(text)
+}
+
+// ToolCallStarted implements provider.EventSink.
+func (t *emitTracker) ToolCallStarted(id, name string) {
+	t.emitted = true
+	t.sink.ToolCallStarted(id, name)
+}
+
+// ToolCallDelta implements provider.EventSink.
+func (t *emitTracker) ToolCallDelta(id, argumentsFragment string) {
+	t.emitted = true
+	t.sink.ToolCallDelta(id, argumentsFragment)
+}
+
+// ToolCallCompleted implements provider.EventSink.
+func (t *emitTracker) ToolCallCompleted(id, name string, arguments map[string]any) {
+	t.emitted = true
+	t.sink.ToolCallCompleted(id, name, arguments)
+}
+
+// ToolResult implements provider.EventSink.
+func (t *emitTracker) ToolResult(id, name, output string, isError bool) {
+	t.emitted = true
+	t.sink.ToolResult(id, name, output, isError)
+}
+
+// TokenUsage implements provider.EventSink.
+func (t *emitTracker) TokenUsage(usage provider.Usage) {
+	t.emitted = true
+	t.sink.TokenUsage(usage)
+}
+
+// errInvalidToolArguments marks the deterministic failure of tool
+// arguments that are not valid JSON.
+var errInvalidToolArguments = errors.New("invalid tool arguments")
+
+// errMalformedStream marks a deterministic protocol-shape error of the SSE
+// stream, such as an argument delta for a content block that never started.
+var errMalformedStream = errors.New("malformed stream")
+
+// invalidToolArgsError keeps the wording of the underlying JSON error while
+// matching errInvalidToolArguments through errors.Is.
+type invalidToolArgsError struct {
+	err error
+}
+
+// Error implements error.
+func (e *invalidToolArgsError) Error() string { return e.err.Error() }
+
+// Unwrap returns the JSON error.
+func (e *invalidToolArgsError) Unwrap() error { return e.err }
+
+// Is reports the sentinel so the stream classification sees a deterministic
+// failure.
+func (e *invalidToolArgsError) Is(target error) bool { return target == errInvalidToolArguments }
+
+// isStreamDeterministic reports whether a stream error is a malformed
+// stream that another attempt would only repeat.
+func isStreamDeterministic(err error) bool {
+	if errors.Is(err, errInvalidToolArguments) || errors.Is(err, errMalformedStream) || errors.Is(err, bufio.ErrTooLong) {
+		return true
 	}
-	return lastErr
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return true
+	}
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &typeErr)
 }
 
 // messagesURL builds the Messages endpoint for a base URL.
@@ -576,9 +697,15 @@ func messagesURL(baseURL string) string {
 }
 
 // statusError builds the error for a non-2xx response.
-func (c *Client) statusError(status int, body []byte) error {
-	return fmt.Errorf("anthropic: request failed (status %d): %s",
-		status, c.redact(truncate(string(body), errorSnippetLimit)))
+func (c *Client) statusError(status int, body []byte, header http.Header) error {
+	retryAfter, hasRetryAfter := provider.ParseRetryAfter(header.Get("Retry-After"), time.Now())
+	return &provider.HTTPStatusError{
+		Provider:      "anthropic",
+		Status:        status,
+		RetryAfter:    retryAfter,
+		HasRetryAfter: hasRetryAfter,
+		Body:          c.redact(truncate(string(body), errorSnippetLimit)),
+	}
 }
 
 // snippet reads the beginning of a body for an error message.
@@ -989,7 +1116,7 @@ func finalizeTool(t *streamTool, sink provider.EventSink) error {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return fmt.Errorf("anthropic: tool %q arguments are not valid JSON (%d bytes): %w",
-			t.name, len(raw), err)
+			t.name, len(raw), &invalidToolArgsError{err: err})
 	}
 	if parsed == nil {
 		parsed = map[string]any{}
@@ -1030,6 +1157,12 @@ func mergeUsage(into, from provider.Usage) provider.Usage {
 
 // readStream consumes the SSE body and reports the events to the sink.
 func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.EventSink) (*provider.Response, error) {
+	return c.readStreamWithReset(ctx, body, sink, nil)
+}
+
+// readStreamWithReset is readStream with the idle-watchdog reset called
+// after every line read. resetIdle may be nil.
+func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink provider.EventSink, resetIdle func()) (*provider.Response, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxEventBytes)
 
@@ -1051,8 +1184,14 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	}
 
 	for scanner.Scan() {
+		if resetIdle != nil {
+			resetIdle()
+		}
 		select {
 		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
+				return nil, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
+			}
 			return nil, ctx.Err()
 		default:
 		}
@@ -1135,7 +1274,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				sink.TextDelta(ev.Delta.Text)
 			case "input_json_delta":
 				if b.tool == nil {
-					return nil, fmt.Errorf("anthropic: input_json_delta for content block %d without a tool_use start", ev.Index)
+					return nil, fmt.Errorf("anthropic: input_json_delta for content block %d without a tool_use start: %w", ev.Index, errMalformedStream)
 				}
 				b.tool.args.WriteString(ev.Delta.PartialJSON)
 				sink.ToolCallDelta(b.tool.id, ev.Delta.PartialJSON)
@@ -1170,6 +1309,9 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
+			return nil, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
+		}
 		return nil, fmt.Errorf("anthropic: read stream: %w", err)
 	}
 	if !messageStop && stopReason == "" {

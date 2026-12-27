@@ -59,10 +59,16 @@ func (s *recordingSink) snapshot() []string {
 }
 
 // testClient returns a client pointed at a test server, with the retry
-// pause shortened so the tests do not wait two seconds.
+// backoff and the stream idle timeout shortened so the tests stay fast.
 func testClient(apiKey, baseURL string) *Client {
 	c := New(apiKey, baseURL)
-	c.retryDelay = time.Millisecond
+	c.retryPolicy = provider.RetryPolicy{
+		MaxAttempts: provider.DefaultMaxAttempts,
+		BaseDelay:   time.Millisecond,
+		MaxDelay:    provider.DefaultMaxDelay,
+		MaxElapsed:  provider.DefaultMaxElapsed,
+	}
+	c.streamIdleTimeout = time.Second
 	return c
 }
 
@@ -545,10 +551,10 @@ func TestCompleteError(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
-			name:      "server error is retried once",
+			name:      "server error is retried to the attempt budget",
 			status:    http.StatusInternalServerError,
 			body:      `overloaded`,
-			wantCalls: 2,
+			wantCalls: provider.DefaultMaxAttempts,
 		},
 	}
 
@@ -583,7 +589,7 @@ func TestCompleteError(t *testing.T) {
 	}
 }
 
-func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
+func TestCompleteRetriesAndSucceeds(t *testing.T) {
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -804,7 +810,9 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 		``,
 	}
 
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("content-type", "text/event-stream")
 		for _, line := range events {
 			fmt.Fprintln(w, line)
@@ -829,10 +837,15 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 			t.Errorf("the tool call was reported as complete: %v", sink.snapshot())
 		}
 	}
+	if calls.Load() != 1 {
+		t.Errorf("server was called %d times, want 1: invalid tool arguments are deterministic", calls.Load())
+	}
 }
 
 func TestStreamError(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"error":"slow down"}`)
 	}))
@@ -849,6 +862,12 @@ func TestStreamError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-key") {
 		t.Errorf("error leaks the api key: %q", err)
+	}
+	if got := int(calls.Load()); got != provider.DefaultMaxAttempts {
+		t.Errorf("server was called %d times, want %d", got, provider.DefaultMaxAttempts)
+	}
+	if len(sink.snapshot()) != 0 {
+		t.Errorf("the sink got %v, want nothing", sink.snapshot())
 	}
 }
 

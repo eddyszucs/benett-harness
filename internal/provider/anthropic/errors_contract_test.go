@@ -38,8 +38,9 @@ func TestCompleteReportsABodyThatIsNotJSON(t *testing.T) {
 // TestCompleteReportsTheStatusOfTheAnswer checks the statuses of a
 // provider that refuses the call.
 //
-// A status of 500 and above is a failure of the provider, and it is tried
-// again. Every other status is the answer of the provider, and it is not.
+// A status of 408, 409, 425, 429 or 500 and above is a transient failure,
+// and it is tried again until the attempt budget is spent. Every other
+// status is the answer of the provider, and it is not retried.
 func TestCompleteReportsTheStatusOfTheAnswer(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -59,21 +60,21 @@ func TestCompleteReportsTheStatusOfTheAnswer(t *testing.T) {
 			name:      "a rate limit",
 			status:    http.StatusTooManyRequests,
 			body:      `{"error":{"type":"rate_limit_error","message":"slow down"}}`,
-			wantCalls: 1,
+			wantCalls: provider.DefaultMaxAttempts,
 			wantIn:    "slow down",
 		},
 		{
 			name:      "a failure of the provider",
 			status:    http.StatusInternalServerError,
 			body:      "overloaded",
-			wantCalls: 2,
+			wantCalls: provider.DefaultMaxAttempts,
 			wantIn:    "overloaded",
 		},
 		{
 			name:      "the provider is not there",
 			status:    http.StatusServiceUnavailable,
 			body:      "the upstream is down",
-			wantCalls: 2,
+			wantCalls: provider.DefaultMaxAttempts,
 			wantIn:    "the upstream is down",
 		},
 	}
@@ -155,7 +156,7 @@ func TestCompleteRetriesAfterAFailureOfTheNetwork(t *testing.T) {
 }
 
 // TestCompleteReportsAFailureOfTheNetwork checks that a provider that
-// cannot be reached is reported.
+// cannot be reached is reported once the attempt budget is spent.
 //
 // The error names the failure and not the status of an answer that never
 // came.
@@ -185,8 +186,8 @@ func TestCompleteReportsAFailureOfTheNetwork(t *testing.T) {
 	if !strings.Contains(err.Error(), "request failed") {
 		t.Errorf("the error = %q, want it to say the request failed", err)
 	}
-	if got := int(calls.Load()); got != 2 {
-		t.Errorf("the provider was called %d times, want 2", got)
+	if got := int(calls.Load()); got != provider.DefaultMaxAttempts {
+		t.Errorf("the provider was called %d times, want %d", got, provider.DefaultMaxAttempts)
 	}
 }
 
@@ -272,7 +273,9 @@ func TestPostStopsRetryingWhenTheSessionIsEnded(t *testing.T) {
 //
 // A stream that is refused is refused like any other call.
 func TestStreamReportsTheStatusOfTheAnswer(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"error":"slow down"}`)
 	}))
@@ -292,5 +295,8 @@ func TestStreamReportsTheStatusOfTheAnswer(t *testing.T) {
 	}
 	if len(sink.snapshot()) != 0 {
 		t.Errorf("the sink got %v, want nothing", sink.snapshot())
+	}
+	if got := int(calls.Load()); got != provider.DefaultMaxAttempts {
+		t.Errorf("the provider was called %d times, want %d", got, provider.DefaultMaxAttempts)
 	}
 }

@@ -437,7 +437,7 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 // runChild runs the loop of the subagent and returns its result.
 func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, error) {
 	child, finish, err := r.newChild(ctx, def, model, window,
-		&childSink{name: def.Name, sink: r.sink()}, r.approver())
+		&childSink{name: def.Name, sink: r.sink(), notice: r.notify}, r.approver())
 	if err != nil {
 		return "", provider.Usage{}, err
 	}
@@ -860,9 +860,16 @@ func (t *refusedTask) Run(_ context.Context, _ map[string]any) (string, error) {
 type childSink struct {
 	name string
 	sink SubagentSink
+
+	// notice forwards a remark of the child (the turn-limit wrap-up
+	// notice, for example) to the session notice sink of the parent.
+	notice func(string)
 }
 
-var _ provider.EventSink = (*childSink)(nil)
+var (
+	_ provider.EventSink = (*childSink)(nil)
+	_ NoticeSink         = (*childSink)(nil)
+)
 
 // TextDelta implements provider.EventSink. The text of the child is
 // dropped: it is the conversation of the child, and the parent does not
@@ -897,6 +904,21 @@ func (s *childSink) TokenUsage(provider.Usage) {}
 func (s *childSink) ThinkingBlock(text string) {
 	if forward, ok := s.sink.(ThinkingSink); ok {
 		forward.ThinkingBlock(text)
+	}
+}
+
+// Notice implements NoticeSink.
+//
+// A remark of the child is a remark of the session, so it reaches the
+// notice sink of the parent. A literal childSink built in a test without
+// the forward still passes it to a sink that implements NoticeSink.
+func (s *childSink) Notice(text string) {
+	if s.notice != nil {
+		s.notice(text)
+		return
+	}
+	if forward, ok := s.sink.(NoticeSink); ok {
+		forward.Notice(text)
 	}
 }
 
@@ -1137,7 +1159,7 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 	}
 
 	sink := &handleSink{
-		childSink: childSink{name: def.Name, sink: r.sink()},
+		childSink: childSink{name: def.Name, sink: r.sink(), notice: r.notify},
 		handle:    h,
 	}
 	approver := &handleApprover{handle: h, inner: r.approver()}

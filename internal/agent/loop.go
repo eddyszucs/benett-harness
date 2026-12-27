@@ -29,7 +29,9 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
-// DefaultMaxTurns caps how many model round-trips one request may take.
+// DefaultMaxTurns is the default cap on the model round-trips of one
+// request. The cap includes the wrap-up turn: the last round-trip carries no
+// tools and asks the model for a final status report.
 const DefaultMaxTurns = 25
 
 // The bounds of a tool result before it reaches the model or the transcript.
@@ -46,6 +48,17 @@ const (
 // The provider used up its budget of searches and the request is sent again
 // with the content of the paused one. The turn is not over.
 const stopReasonPauseTurn = "pause_turn"
+
+// finalTurnReport asks the model to write the status report on the last
+// turn of the cap, when the tools are disabled.
+const finalTurnReport = "This is the final turn of this request: tools are disabled and no tool calls can run. " +
+	"Reply with a concise status report only: what is done, what is not done, and the next step. Do not call any tools."
+
+// turnWarningText is the system block of a turn near the cap. remaining
+// counts the turns left, including the one that carries the warning.
+func turnWarningText(remaining, total int) string {
+	return fmt.Sprintf("Turn budget: %d of %d turns remaining. Start wrapping up: stop opening new work and converge on the final status report (done, not done, next step), which the last turn asks for with the tools disabled.", remaining, total)
+}
 
 // Recorder persists the events of a session.
 //
@@ -161,7 +174,8 @@ type Options struct {
 	Effort string
 
 	// MaxTurns caps the round-trips of one request. Zero means
-	// DefaultMaxTurns.
+	// DefaultMaxTurns. The cap includes the wrap-up turn: the last
+	// round-trip disables the tools and asks for a final status report.
 	MaxTurns int
 
 	// ContextWindow is the context window of the model in tokens. It
@@ -1437,28 +1451,77 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		// the body of an invoked skill and the playbooks of the active
 		// factories go last, and a factory that started in the middle
 		// of the turn has to reach the call that follows it.
+		//
+		// The cap wraps up instead of cutting off: from warnTurn on,
+		// every call carries a budget warning; the last turn disables
+		// the tools and the provider-side search and asks for a final
+		// status report.
+		finalTurn := turn == l.maxTurns-1
+		warnTurn := l.maxTurns * 4 / 5
+
 		systemBlocks := l.requestBlocks(skillBlock)
 		if len(hookBlocks) > 0 {
 			systemBlocks = append(systemBlocks, hookBlocks...)
 		}
 
-		webSearch := l.allowServerSearch(ctx)
+		// requestBlocks seeds from l.systemBlocks only. A loop configured
+		// with the SystemPrompt string alone keeps it as the first block
+		// once the budget warning or the wrap-up block makes the request
+		// carry blocks; the normal turns stay on the System string.
+		if (finalTurn || turn >= warnTurn) && len(l.systemBlocks) == 0 && l.systemPrompt != "" {
+			systemBlocks = append([]provider.SystemBlock{{Text: l.systemPrompt}}, systemBlocks...)
+		}
+
+		var (
+			webSearch bool
+			toolDefs  []provider.ToolDefinition
+		)
+		if finalTurn {
+			systemBlocks = append(systemBlocks, provider.SystemBlock{Text: "\n" + finalTurnReport})
+		} else {
+			if turn >= warnTurn {
+				systemBlocks = append(systemBlocks, provider.SystemBlock{
+					Text: "\n" + turnWarningText(l.maxTurns-turn, l.maxTurns),
+				})
+			}
+			webSearch = l.allowServerSearch(ctx)
+			toolDefs = l.toolDefinitions(webSearch)
+		}
+
 		req := provider.Request{
 			Model:        model,
 			System:       l.systemPrompt,
 			SystemBlocks: systemBlocks,
 			Messages:     l.messages,
-			Tools:        l.toolDefinitions(webSearch),
+			Tools:        toolDefs,
 			WebSearch:    webSearch,
 			Effort:       l.effort,
 		}
 
-		resp, err := l.call(ctx, req)
+		callSink := l.sink
+		if finalTurn && callSink != nil {
+			callSink = &finalTurnSink{EventSink: callSink}
+		}
+		resp, err := l.callWithSink(ctx, req, callSink)
 		if err != nil {
 			return nil, err
 		}
 		if resp == nil {
 			return nil, fmt.Errorf("the provider returned no response")
+		}
+
+		// The last turn of the budget is a wrap-up: a tool call the
+		// model emitted anyway is dropped before the message and the
+		// transcript see it, and no tool of that turn runs.
+		if finalTurn {
+			filtered := make([]provider.Content, 0, len(resp.Content))
+			for _, block := range resp.Content {
+				if block.Type == provider.BlockToolUse {
+					continue
+				}
+				filtered = append(filtered, block)
+			}
+			resp.Content = filtered
 		}
 
 		l.usageMu.Lock()
@@ -1499,6 +1562,21 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			},
 		}); err != nil {
 			return nil, err
+		}
+
+		// The wrap-up turn ends the run: a non-empty text block is the
+		// final status report and completes the turn normally (the Stop
+		// hooks run), while a response without usable text gave up. A
+		// pause or a factory reminder may not extend the run past the
+		// cap.
+		if finalTurn {
+			if !hasNonEmptyText(content) {
+				return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
+			}
+			l.notice(fmt.Sprintf("turn limit reached (%d turns): returning the final status report", l.maxTurns))
+			completed = true
+			l.fire(ctx, hooks.EventStop, provider.Content{}, "")
+			return resp, nil
 		}
 
 		calls := resp.ToolCalls()
@@ -1743,10 +1821,39 @@ func splitModel(model string) (provider, name string, qualified bool) {
 	return "", model, false
 }
 
+// finalTurnSink wraps the session sink for the wrap-up call: the tool calls
+// of that turn are dropped and never run, so the interface must not show
+// them. Text, usage and thinking pass through.
+type finalTurnSink struct {
+	provider.EventSink
+}
+
+// ToolCallStarted implements provider.EventSink.
+func (*finalTurnSink) ToolCallStarted(string, string) {}
+
+// ToolCallDelta implements provider.EventSink.
+func (*finalTurnSink) ToolCallDelta(string, string) {}
+
+// ToolCallCompleted implements provider.EventSink.
+func (*finalTurnSink) ToolCallCompleted(string, string, map[string]any) {}
+
+// ThinkingBlock implements ThinkingSink.
+func (s *finalTurnSink) ThinkingBlock(text string) {
+	if forward, ok := s.EventSink.(ThinkingSink); ok {
+		forward.ThinkingBlock(text)
+	}
+}
+
 // call performs one model call, streaming when the provider supports it.
 func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Response, error) {
-	if streamer, ok := l.provider.(provider.Streamer); ok && l.sink != nil {
-		resp, err := streamer.Stream(ctx, req, l.sink)
+	return l.callWithSink(ctx, req, l.sink)
+}
+
+// callWithSink is call with an explicit sink, so the wrap-up turn can
+// suppress the tool events of a response whose tool calls are dropped.
+func (l *Loop) callWithSink(ctx context.Context, req provider.Request, sink provider.EventSink) (*provider.Response, error) {
+	if streamer, ok := l.provider.(provider.Streamer); ok && sink != nil {
+		resp, err := streamer.Stream(ctx, req, sink)
 		if err != nil {
 			return nil, err
 		}
@@ -1756,7 +1863,7 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 		// the first time their text is whole. In a streamed answer the
 		// text has already been shown, so the thinking lands after it in
 		// v1; streaming the reasoning live is a later refinement.
-		l.emitThinking(resp)
+		l.emitThinking(resp, sink)
 		return resp, nil
 	}
 
@@ -1769,16 +1876,16 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 	// TUI renders both paths the same way. The thinking blocks precede the
 	// text in the content, and nothing has been emitted yet, so they go
 	// first.
-	if l.sink != nil {
-		l.emitThinking(resp)
+	if sink != nil {
+		l.emitThinking(resp, sink)
 		if text := resp.Text(); text != "" {
-			l.sink.TextDelta(text)
+			sink.TextDelta(text)
 		}
 		for _, call := range resp.ToolCalls() {
-			l.sink.ToolCallStarted(call.ID, call.Name)
-			l.sink.ToolCallCompleted(call.ID, call.Name, call.Input)
+			sink.ToolCallStarted(call.ID, call.Name)
+			sink.ToolCallCompleted(call.ID, call.Name, call.Input)
 		}
-		l.sink.TokenUsage(resp.Usage)
+		sink.TokenUsage(resp.Usage)
 	}
 	return resp, nil
 }
@@ -1790,11 +1897,11 @@ func (l *Loop) call(ctx context.Context, req provider.Request) (*provider.Respon
 // type ("thinking" or "redacted_thinking") and, for a thinking block, the
 // text. A block the provider redacted is reported as ThinkingRedacted: the
 // user sees that the model reasoned without seeing what it said.
-func (l *Loop) emitThinking(resp *provider.Response) {
-	if resp == nil || l.sink == nil {
+func (l *Loop) emitThinking(resp *provider.Response, sink provider.EventSink) {
+	if resp == nil || sink == nil {
 		return
 	}
-	sink, ok := l.sink.(ThinkingSink)
+	thinkingSink, ok := sink.(ThinkingSink)
 	if !ok {
 		return
 	}
@@ -1803,7 +1910,7 @@ func (l *Loop) emitThinking(resp *provider.Response) {
 		// (the OpenAI-compatible format) reports it as the data of the
 		// block, at the place the block has in the response.
 		if block.ReasoningContent != "" {
-			sink.ThinkingBlock(block.ReasoningContent)
+			thinkingSink.ThinkingBlock(block.ReasoningContent)
 		}
 		if block.Type != provider.BlockOpaque {
 			continue
@@ -1820,9 +1927,9 @@ func (l *Loop) emitThinking(resp *provider.Response) {
 			if strings.TrimSpace(decoded.Thinking) == "" {
 				continue
 			}
-			sink.ThinkingBlock(decoded.Thinking)
+			thinkingSink.ThinkingBlock(decoded.Thinking)
 		case "redacted_thinking":
-			sink.ThinkingBlock(ThinkingRedacted)
+			thinkingSink.ThinkingBlock(ThinkingRedacted)
 		}
 	}
 }
@@ -2592,6 +2699,16 @@ func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 		})
 	}
 	return defs
+}
+
+// hasNonEmptyText reports whether the content carries a usable text block.
+func hasNonEmptyText(content []provider.Content) bool {
+	for _, c := range content {
+		if c.Type == provider.BlockText && c.Text != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeContent returns the content of an assistant turn in the order
