@@ -435,45 +435,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		fmt.Fprintf(stderr, "benett: removed %d old session transcripts\n", pruned)
 	}
 
-	// The warnings collected by Build include project settings that were
-	// ignored because the project is not trusted. They must be visible:
-	// a project component that is silently absent is a trap.
-	for _, warning := range sess.Warnings {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-
-	// A skill that did not load is a skill the user believes in and
-	// cannot use, so it is reported too.
-	for _, warning := range sess.Skills.Warnings() {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-
-	// The same holds for a subagent: one that did not load is one the
-	// model cannot call.
-	for _, warning := range sess.Subagents.Warnings() {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-
-	// And for an MCP server: one that did not load is one the model
-	// cannot call either.
-	for _, warning := range sess.MCPWarnings {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-
-	// A plugin that did not load is a plugin the user believes in and
-	// cannot use, so it is reported too.
-	for _, warning := range sess.Plugins.Warnings() {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-
-	// The same holds for a hook: one that cannot run is a check that does
-	// not happen, and the user has to know that it is missing.
-	for _, warning := range sess.HookWarnings {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
-	for _, warning := range sess.Hooks.Warnings() {
-		fmt.Fprintf(stderr, "benett: %v\n", warning)
-	}
+	// The startup warnings collected by Build are reported once, where the
+	// user can see them: the conversation in the interactive session and
+	// stderr in the headless modes. Printing them unconditionally would
+	// show every warning twice in the interactive session, because
+	// sessionNotices feeds the same list to the conversation.
+	writeStartupWarnings(stderr, sess, opts.Print != "")
 
 	// Runtime reports of hooks and MCP servers belong in the conversation
 	// in the interactive session; raw stderr would land behind the
@@ -564,7 +531,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		Notifications:      resolveNotificationOptions(sess.Config.UI.Notifications),
 		PlanApprover:       sess.PlanApprover,
 		History:            resumedHistory(sess.Transcript),
-		Notices:            warningTexts(sess.Warnings),
+		Notices:            sessionNotices(sess),
 		RuntimeNotices:     runtimeNotices,
 		OpenSession:        opener.Open,
 		Undo:               sess.Undo,
@@ -572,24 +539,28 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		RewindTo:           sess.RewindTo,
 		Diff:               sess.Diff,
 		CompactNow:         sess.Loop.Compact,
-		ApproveLast:        sess.ApproveLast,
-		Agents:             agentsFn,
-		SteerAgent:         steerAgentFn,
-		CloseAgent:         closeAgentFn,
-		SpawnAgent:         spawnAgentFn,
-		Loops:              loopsFn,
-		CreateLoop:         createLoopFn,
-		DeleteLoop:         deleteLoopFn,
-		ModelList:          sess.ModelList,
-		SetModel:           sess.SetModel,
-		SetMode:            sess.SetMode,
-		SetEffort:          sess.SetEffort,
-		Effort:             sess.Effort,
-		EffortInfo:         sess.EffortInfo,
-		SetContextWindow:   sess.SetContextWindow,
-		ContextOverride:    sess.ContextOverride,
-		Connect:            sess.Connect,
-		Providers:          sess.Providers,
+		FactoryCommand: func(text string) (string, string, error) {
+			result, err := sess.Factories.Command(text)
+			return result.Output, result.Prompt, err
+		},
+		ApproveLast:      sess.ApproveLast,
+		Agents:           agentsFn,
+		SteerAgent:       steerAgentFn,
+		CloseAgent:       closeAgentFn,
+		SpawnAgent:       spawnAgentFn,
+		Loops:            loopsFn,
+		CreateLoop:       createLoopFn,
+		DeleteLoop:       deleteLoopFn,
+		ModelList:        sess.ModelList,
+		SetModel:         sess.SetModel,
+		SetMode:          sess.SetMode,
+		SetEffort:        sess.SetEffort,
+		Effort:           sess.Effort,
+		EffortInfo:       sess.EffortInfo,
+		SetContextWindow: sess.SetContextWindow,
+		ContextOverride:  sess.ContextOverride,
+		Connect:          sess.Connect,
+		Providers:        sess.Providers,
 		Close: func() {
 			if closeErr := closeSession("completed"); closeErr != nil {
 				fmt.Fprintf(stderr, "benett: close the session: %v\n", closeErr)
@@ -807,6 +778,52 @@ func warningTexts(warnings []error) []string {
 		out = append(out, warning.Error())
 	}
 	return out
+}
+
+// sessionWarnings collects the startup warnings of the session.
+//
+// The warnings collected by Build include project settings that were ignored
+// because the project is not trusted, skills, subagents, plugins, hooks and
+// MCP servers that did not load. A component that is silently absent is a
+// trap, so every one of them is reported once.
+func sessionWarnings(sess *Session) []error {
+	if sess == nil {
+		return nil
+	}
+	set := [][]error{
+		sess.Warnings,
+		sess.Skills.Warnings(),
+		sess.Subagents.Warnings(),
+		sess.MCPWarnings,
+		sess.Plugins.Warnings(),
+		sess.HookWarnings,
+		sess.Hooks.Warnings(),
+	}
+	var out []error
+	for _, warnings := range set {
+		out = append(out, warnings...)
+	}
+	return out
+}
+
+// sessionNotices collects the startup warnings of the session for the TUI
+// notice stream: a warning printed to stderr would land behind the alternate
+// screen and the user would never see the missing component.
+func sessionNotices(sess *Session) []string {
+	return warningTexts(sessionWarnings(sess))
+}
+
+// writeStartupWarnings prints the startup warnings of the session to stderr
+// in the headless modes. The interactive session shows the same list once
+// in the conversation through sessionNotices; stderr is behind the alternate
+// screen there.
+func writeStartupWarnings(stderr io.Writer, sess *Session, headless bool) {
+	if !headless {
+		return
+	}
+	for _, warning := range sessionWarnings(sess) {
+		fmt.Fprintf(stderr, "benett: %v\n", warning)
+	}
 }
 
 // projectTrustLabel renders the project trust state for the status bar.

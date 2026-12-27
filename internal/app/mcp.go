@@ -200,7 +200,7 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 		return fmt.Errorf("resolve paths: %w", err)
 	}
 	if len(args) == 0 {
-		return mcpUsage("usage: benett mcp list | add <name> <url> | auth <name> | logout <name>")
+		return mcpUsage("benett mcp list | add <name> <url> | auth <name> | logout <name>")
 	}
 	verb, rest := args[0], args[1:]
 
@@ -263,7 +263,7 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 
 	case "add":
 		if len(rest) != 2 {
-			return mcpUsage("usage: benett mcp add <name> <url>")
+			return mcpUsage("benett mcp add <name> <url>")
 		}
 		name, rawURL := rest[0], rest[1]
 		// The token store encodes any server name safely, so a slash or
@@ -285,7 +285,7 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 
 	case "auth":
 		if len(rest) != 1 {
-			return mcpUsage("usage: benett mcp auth <name>")
+			return mcpUsage("benett mcp auth <name>")
 		}
 		name := rest[0]
 		servers, _, err := loadMCPServers(paths, trusted)
@@ -329,7 +329,7 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 
 	case "logout":
 		if len(rest) != 1 {
-			return mcpUsage("usage: benett mcp logout <name>")
+			return mcpUsage("benett mcp logout <name>")
 		}
 		name := rest[0]
 		if strings.TrimSpace(name) == "" {
