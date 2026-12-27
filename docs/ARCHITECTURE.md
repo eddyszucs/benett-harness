@@ -1244,10 +1244,52 @@ type Manager interface {
   always read.
 - Git write operations are checked by a textual `gitGuard` that returns
   `Prompt`. Direct git calls, quoted executable names, common shell wrappers
-  and command substitution are detected, but an arbitrary shell can still
-  hide a write behind an alias or a script. The guard is a strong safety
-  check, not a sandbox; the documentation does not promise more than it can
-  enforce.
+  and command substitution are detected (the scanner descends into `$(...)`,
+  backticks and process substitutions and walks the outer and inner
+  segments), but an arbitrary shell can still hide a write behind an alias or
+  a script. The guard is a strong safety check, not a sandbox; the
+  documentation does not promise more than it can enforce.
+- Shell commands are parsed by the shared scanner in `shellsplit.go` under the
+  quoting rules of the platform shell: POSIX quotes and backslash escapes on
+  POSIX, and on Windows the cmd.exe rules where single quotes do not protect a
+  separator, backslash does not escape and a caret escapes the next byte
+  outside double quotes. The scanner descends into `$(...)`, backticks and
+  process substitutions (a single-quoted `$(...)` is literal in both modes).
+  On POSIX a `#` at the start of a word begins a comment to the newline; the
+  cmd.exe model has no comments, so `#` is ordinary there and a newline ends
+  the segment and resets an open double quote or single-quoted span (cmd
+  parses `/c` input line by line). On POSIX unquoted, unescaped redirection
+  operators `&>`, `>&`, `>|`, `>>|`, `&>>` and `&>|` (so `2>&1` and `>|`) stay
+  inside the segment they redirect; an escaped `>` does not attach the
+  following `&` or `|`. In the cmd.exe model `&` and `|` are separators
+  (except `&&`/`||`), so bare `&>` and `>|` are not combined operators, while
+  handle duplication (`2>&1`, `>&2`) stays attached. cmd.exe has no
+  `$((...))` arithmetic expansion, so `$((` in the cmd.exe model is
+  unclassified (while the balanced span is still consumed); a leading `@` of
+  a cmd.exe command line is stripped when normalizing the command word. A
+  command the scanner
+  cannot classify — an unterminated
+  substitution, `$(<file)`, a here-document, a non-assignment word that
+  concatenates an expansion with literal bytes, an opaque effective command
+  word (a substitution, an unexpanded variable, `%NAME%` on Windows), an
+  executor (`env`, `sh`, `cmd.exe`, `busybox`, ...) with a substitution or
+  variable trigger in an argument's raw text even inside quotes, or a cmd.exe
+  assignment with `%NAME%` — prompts through the shell substitution guard
+  (`permission.ReasonShellSubstitution`) even in bypass mode; a git token in
+  such a command prompts through the git guard first. An arithmetic expansion
+  carrying a command substitution (including one inside a nested `$((...))`,
+  bounded by a recursion limit) stays unclassified but its inner commands are
+  still extracted and scanned, so the git guard sees them. The git guard also
+  treats a quoted redirection target attached to its operator and an
+  unexpanded `$`/`%` in the subcommand slot as guarded; subcommands are
+  matched case-insensitively and the conditional write flags cover
+  `switch --create/--force-create` and `branch -f/--force/-M`.
+- The textual guard is not a sandbox. Known limits: a shell `case` pattern can
+  close a substitution early and defeat scoped rules for non-git commands;
+  `%VAR%` in ordinary argument position and brace, glob and tilde expansions
+  are not modeled; PowerShell or interpreter text beyond the raw executor
+  triggers is not parsed; and an arithmetic expression nested past the
+  scanner's recursion limit is unclassified and prompts.
 - Plan mode is checked before the git guard: a plan-mode session denies every
   mutating call, including git.
 
@@ -1369,14 +1411,16 @@ process cannot read the same files.
 9. An approval of the session.
 10. The global ordered rules of the configuration, last match wins.
 11. An allow rule of the allowlists.
-12. The mode default.
+12. The shell substitution guard. `Prompt`, even in bypass mode, and
+    nothing a rule says can pre-approve it.
+13. The mode default.
 
 A per-agent rule is appended after the global rules, so it decides when it
 matches and the global rules decide when the agent has no opinion. A
 per-agent deny beats bypass mode, a session approval and an allowlist
 allow; a per-agent ask still asks after a session approval. A session
-refusal, plan mode, the git guard, a sensitive read and a write outside the
-allowed area all stand above every ordered rule.
+refusal, plan mode, the git guard, the shell substitution guard, a sensitive
+read and a write outside the allowed area all stand above every ordered rule.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -1424,9 +1468,23 @@ On top of the allowlists, every session carries an ordered list of
 - A path target outside the allowed area also has an `external:` candidate,
   so `external:**` matches it and `external:` names the boundary.
 - A shell command is evaluated segment by segment after a quote-aware
-  textual split on `&&`, `||`, `;`, `|` and newline. Any deny refuses, any
-  ask asks, every segment must be allowed for the call to be allowed, and
-  the deciding rule is the earliest segment with the winning effect.
+  textual split on `&&`, `||`, `;`, `|`, `&` and newline, descending into
+  command substitutions and flattening the outer and inner segments (outer
+  before inner). Any deny refuses, any ask asks, every segment must be
+  allowed for the call to be allowed (each segment by any matching rule, so
+  `allow shell(a:*)` plus `allow shell(b:*)` approves `a && b`), and the
+  deciding rule is the earliest segment with the winning effect. A shell
+  segment is matched against both its text as written and its canonical word
+  form (quotes, backslash escapes and cmd.exe carets resolved), so
+  obfuscation such as `cu'rl' evil`, `c\url evil` or `c^url evil` still
+  matches `curl:*` / `curl *`; allowlist shell rules use the same candidates,
+  allow rules included. On Windows
+  the split follows the cmd.exe quoting rules (single quotes do not protect a
+  separator, backslash does not escape). When the scanner cannot classify the
+  command, only unscoped rules may deny or ask (allow rules are filtered out
+  before the last-match-wins choice, so a later allow cannot bury an earlier
+  deny or ask), and an unscoped allow does not approve it: the shell
+  substitution guard prompts instead.
 - An ordered allow obeys the same guard as an allowlist allow: it never
   approves a write outside the allowed area or a memory write.
 
@@ -1439,8 +1497,9 @@ agent through the context (`permission.WithAgentRules`) so the `Manager`
 interface is unchanged.
 
 `Policy.DecideWithReason` returns the check that decided a call. Existing
-checks keep their labels ("allowlist deny", "git guard", "plan mode",
-"session approval", "mode default", ...); an ordered rule reports
+checks keep their labels ("allowlist deny", "git guard", "shell substitution
+guard", "plan mode", "session approval", "mode default", ...); an ordered
+rule reports
 `rule "<raw>"` or `agent rule "<raw>"`. The agent loop uses the reason in
 the refusal message (`permission denied: write_file (agent rule "deny
 write_file")`) and in `ToolCall.Rule` so the approval modal shows the
@@ -1453,9 +1512,10 @@ Auto-review is a layer in the agent loop, not a change to the decision
 order of the policy. The loop hands a prompt to the reviewer only when it
 is `Prompt` with reason `permission.ReasonModeDefault`, no plugin ask is
 pending, and the loop has a resolved `agent.AutoReviewConfig` with
-`Enabled`. A git guard prompt, an ordered ask, a session refusal, plan
-mode and bypass mode are never the mode default and never reach it — the
-git write guard always prompts a human (AGENTS.md §9).
+`Enabled`. A git guard prompt, a shell substitution guard prompt, an ordered
+ask, a session refusal, plan mode and bypass mode are never the mode default
+and never reach it — the git write guard always prompts a human (AGENTS.md
+§9), and so does a shell command the scanner cannot classify.
 
 `permission.CategoryOf` maps a call to `shell` (`shell`, `shell_output`,
 `shell_stop`), `write` (edit tools and `memory_write` inside the working

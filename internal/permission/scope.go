@@ -137,6 +137,14 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 			}
 		}
 
+		if spec.kind == scopeCommand {
+			// A shell command spelled as a list of pieces is evaluated as
+			// one command line with a newline between the pieces: every
+			// piece is a command of its own, the same way shellCommandOf
+			// and the scanner read it.
+			values = []string{strings.Join(values, "\n")}
+		}
+
 		targets := make([]scopeTarget, 0, len(values))
 		for _, value := range values {
 			if value == "" {
@@ -317,6 +325,22 @@ func (p *Policy) covers(rule Rule, call ToolCall, scope callScope) bool {
 		return false
 	}
 	if rule.Pattern == "" {
+		if scope.kind == scopeCommand {
+			// An unscoped rule approves every call of the tool, but a
+			// shell command whose substitutions cannot be classified is
+			// never pre-approved: the shell substitution guard prompts
+			// it, even in bypass mode. A shell command whose argument
+			// could not be resolved has no known scope and is not
+			// pre-approved either.
+			if !scope.known {
+				return false
+			}
+			for _, target := range scope.targets {
+				if scanShellCommand(target.raw).Unclassified {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if !scope.known || len(scope.targets) == 0 {
