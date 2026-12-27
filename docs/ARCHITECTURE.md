@@ -1235,7 +1235,11 @@ type Manager interface {
   inside the segment they redirect; an escaped `>` does not attach the
   following `&` or `|`. In the cmd.exe model `&` and `|` are separators
   (except `&&`/`||`), so bare `&>` and `>|` are not combined operators, while
-  handle duplication (`2>&1`, `>&2`) stays attached. A command the scanner
+  handle duplication (`2>&1`, `>&2`) stays attached. cmd.exe has no
+  `$((...))` arithmetic expansion, so `$((` in the cmd.exe model is
+  unclassified (while the balanced span is still consumed); a leading `@` of
+  a cmd.exe command line is stripped when normalizing the command word. A
+  command the scanner
   cannot classify — an unterminated
   substitution, `$(<file)`, a here-document, a non-assignment word that
   concatenates an expansion with literal bytes, an opaque effective command
@@ -1249,7 +1253,9 @@ type Manager interface {
   bounded by a recursion limit) stays unclassified but its inner commands are
   still extracted and scanned, so the git guard sees them. The git guard also
   treats a quoted redirection target attached to its operator and an
-  unexpanded `$`/`%` in the subcommand slot as guarded.
+  unexpanded `$`/`%` in the subcommand slot as guarded; subcommands are
+  matched case-insensitively and the conditional write flags cover
+  `switch --create/--force-create` and `branch -f/--force/-M`.
 - The textual guard is not a sandbox. Known limits: a shell `case` pattern can
   close a substitution early and defeat scoped rules for non-git commands;
   `%VAR%` in ordinary argument position and brace, glob and tilde expansions
@@ -1414,7 +1420,12 @@ On top of the allowlists, every session carries an ordered list of
   before inner). Any deny refuses, any ask asks, every segment must be
   allowed for the call to be allowed (each segment by any matching rule, so
   `allow shell(a:*)` plus `allow shell(b:*)` approves `a && b`), and the
-  deciding rule is the earliest segment with the winning effect. On Windows
+  deciding rule is the earliest segment with the winning effect. A shell
+  segment is matched against both its text as written and its canonical word
+  form (quotes, backslash escapes and cmd.exe carets resolved), so
+  obfuscation such as `cu'rl' evil`, `c\url evil` or `c^url evil` still
+  matches `curl:*` / `curl *`; allowlist shell rules use the same candidates,
+  allow rules included. On Windows
   the split follows the cmd.exe quoting rules (single quotes do not protect a
   separator, backslash does not escape). When the scanner cannot classify the
   command, only unscoped rules may deny or ask (allow rules are filtered out

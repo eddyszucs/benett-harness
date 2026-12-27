@@ -298,6 +298,12 @@ func (s *shellScanner) scanLevel(text string) []string {
 		if !suppressSub {
 			if c == '$' && i+1 < len(text) && text[i+1] == '(' {
 				if i+2 < len(text) && text[i+2] == '(' {
+					if s.cmdStyle {
+						// cmd.exe has no $((...)) arithmetic expansion:
+						// prompt through the substitution gate while still
+						// consuming the balanced span so scanning continues.
+						s.unclass = true
+					}
 					i = s.scanArithmetic(&seg, text, i, &pending)
 					atWordStart = false
 					prevUnescapedRedir = false
@@ -1067,6 +1073,7 @@ func normalizeWord(word string) string {
 		word = word[:i]
 	}
 	word = strings.TrimLeft(word, "({")
+	word = strings.TrimPrefix(word, "@")
 	if i := strings.LastIndexAny(word, `/\`); i >= 0 {
 		word = word[i+1:]
 	}

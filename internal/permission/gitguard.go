@@ -51,8 +51,8 @@ var gitWriteSubcommands = map[string]bool{
 var gitConditionalWrites = map[string][]string{
 	"reset":    {"--hard"},
 	"checkout": {"-b", "-B", "--orphan"},
-	"switch":   {"-c", "-C", "--orphan"},
-	"branch":   {"-d", "-D", "--delete", "--move", "-m"},
+	"switch":   {"-c", "-C", "--orphan", "--create", "--force-create"},
+	"branch":   {"-d", "-D", "--delete", "--move", "-m", "-f", "--force", "-M"},
 	"clean":    {"-f", "-fd", "-df", "--force"},
 }
 
@@ -243,9 +243,9 @@ func commandSeparator(token string) bool {
 	}
 }
 
-// shellTokenPunctuation is the punctuation a quoted, grouped or substituted
-// shell token can carry around its value.
-const shellTokenPunctuation = "\"'`$(){}[]"
+// shellTokenPunctuation is the punctuation a quoted, grouped, prefixed or
+// substituted shell token can carry around its value.
+const shellTokenPunctuation = "\"'`$(){}[]@"
 
 // trimShellToken strips the punctuation around a token and cuts the token at
 // a redirection or separator metacharacter, so "push)", "--hard)", "push>out"
@@ -380,7 +380,10 @@ func gitSubcommand(args []string, quoted ...bool) (string, []string, bool) {
 			for _, f := range args[i+1:] {
 				flags = append(flags, trimShellToken(f))
 			}
-			return arg, flags, false
+			// The subcommand is compared case-insensitively: Windows
+			// dispatches git-PUSH.exe / git-COMMIT.exe case-insensitively.
+			// Flags keep their case for exact matching.
+			return strings.ToLower(arg), flags, false
 		}
 		if gitOptionsWithValue[arg] {
 			i++ // skip the option value

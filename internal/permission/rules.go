@@ -404,7 +404,7 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 			// The command argument could not be resolved, so no allow
 			// rule may approve it: only an unscoped deny or ask can
 			// decide through the unclassified filtering path.
-			if effect, rule := evalOrderedShellSegment(rules, call.Name, "", true); effect != "" {
+			if effect, rule := evalOrderedShellSegment(rules, call.Name, nil, true); effect != "" {
 				return effect, rule
 			}
 			return "", nil
@@ -425,7 +425,7 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 		}
 		results := make([]segmentResult, 0, len(scan.Segments))
 		for _, segment := range scan.Segments {
-			effect, rule := evalOrderedShellSegment(rules, call.Name, segment.Text, scan.Unclassified)
+			effect, rule := evalOrderedShellSegment(rules, call.Name, segmentCandidates(segment), scan.Unclassified)
 			if scan.Unclassified && effect == EffectAllow {
 				// An unscoped allow does not approve a command the
 				// scanner could not classify: the gate prompts it.
@@ -456,11 +456,13 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 }
 
 // evalOrderedShellSegment returns the effect of the last matching rule of
-// one shell segment and that rule. When unclassified is true, rules with a
-// scope pattern and allow-effect rules are filtered out before the
-// last-match-wins selection: only an unscoped ask or deny may decide, and a
-// later unscoped allow cannot bury an earlier unscoped deny or ask.
-func evalOrderedShellSegment(rules []OrderedRule, tool, segment string, unclassified bool) (Effect, *OrderedRule) {
+// one shell segment and that rule. The candidates are the segment text and
+// its canonical word form (see segmentCandidates), so quote obfuscation
+// cannot dodge a rule. When unclassified is true, rules with a scope pattern
+// and allow-effect rules are filtered out before the last-match-wins
+// selection: only an unscoped ask or deny may decide, and a later unscoped
+// allow cannot bury an earlier unscoped deny or ask.
+func evalOrderedShellSegment(rules []OrderedRule, tool string, candidates []string, unclassified bool) (Effect, *OrderedRule) {
 	fold := caseInsensitiveFS()
 	var effect Effect
 	var decided *OrderedRule
@@ -468,7 +470,7 @@ func evalOrderedShellSegment(rules []OrderedRule, tool, segment string, unclassi
 		if unclassified && (rules[i].Scope != "" || rules[i].Effect == EffectAllow) {
 			continue
 		}
-		if !ruleMatchesFold(rules[i], tool, []string{segment}, true, fold) {
+		if !ruleMatchesFold(rules[i], tool, candidates, true, fold) {
 			continue
 		}
 		effect = rules[i].Effect

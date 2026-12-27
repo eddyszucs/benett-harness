@@ -947,7 +947,12 @@ has no comments), `&` and `|` are separators (except `&&`/`||`, so bare `&>`
 and `>|` are not combined operators; handle duplication `2>&1`/`>&2` stays
 attached), and a newline ends the segment and resets an open double quote or
 single-quoted span because cmd parses `/c` input line by line (POSIX quoted
-strings span lines). The scanner descends
+strings span lines). cmd.exe has no `$((...))` arithmetic expansion, so a
+`$((` in the cmd.exe model is unclassified (the substitution guard prompts
+it) while still consuming the balanced span so scanning can continue. A
+leading `@` of a cmd.exe command line is ignored when normalizing the command
+word, and the git subcommand is matched case-insensitively (`git PUSH` is
+`git push`). The scanner descends
 into command substitutions — `$(...)`, backticks and process substitutions
 `<(...)`/`>(...)`: a substitution inside double quotes is active, inside
 single quotes it is literal (in the cmd.exe model single quotes do not
@@ -958,13 +963,20 @@ and the command is allowed only when every segment matched an allow rule —
 the outer command by one rule and an inner command by its own
 (`shell(echo:*)` together with `shell(date:*)` for `echo $(date)`); a compound
 `a && b` therefore needs a rule for each segment (`shell(a:*)` and
-`shell(b:*)`), unless one rule matches both. Otherwise the rules have no
+`shell(b:*)`), unless one rule matches both. Allowlist and ordered shell
+patterns are matched against both the segment as written and its canonical
+word form (quotes, backslash escapes and cmd.exe carets resolved), so
+`cu'rl' evil`, `c\url evil` and `c^url evil` still match `curl:*` or
+`curl *`; an allow rule may match the canonical form too because those are
+the words that execute. Otherwise the rules have no
 opinion and the rest of the policy decides. The git guard walks the outer and
 inner segments too, expands `${IFS}`/`$IFS` between words (not a longer name
 such as `$IFSX`) and splits shell quoting and redirections, so
 `git${IFS}push`, `git p"ush"`, `git >">" push` and `git 2>/dev/null push` all
 still prompt, and an unexpanded `$`/`%` in the git subcommand slot (`git $X
-push`) prompts too. A command the scanner cannot classify — an unterminated
+push`) prompts too. Git subcommands are compared case-insensitively and the
+conditional write flags include `switch --create/--force-create` and
+`branch -f/--force/-M`. A command the scanner cannot classify — an unterminated
 substitution, `$(<file)`, a here-document, a non-assignment word that
 concatenates an expansion with literal text (`$(echo g)it`, `x$(date)`), an
 opaque effective command word (a command substitution, an unexpanded `$var`,

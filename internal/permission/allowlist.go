@@ -260,7 +260,7 @@ func matchCommandAll(pattern, command string) bool {
 		return false
 	}
 	for _, segment := range scan.Segments {
-		if !matchCommandPattern(pattern, segment.Text) {
+		if !matchSegmentPattern(pattern, segment) {
 			return false
 		}
 	}
@@ -274,7 +274,7 @@ func matchCommandAll(pattern, command string) bool {
 // matches, and the substitution guard of Decide prompts the rest.
 func matchCommandAny(pattern, command string) bool {
 	for _, segment := range scanShellCommand(command).Segments {
-		if matchCommandPattern(pattern, segment.Text) {
+		if matchSegmentPattern(pattern, segment) {
 			return true
 		}
 	}
@@ -302,7 +302,7 @@ func matchCommandRules(rules []Rule, tool, command string) bool {
 			if rule.Tool != tool {
 				continue
 			}
-			if rule.Pattern == "" || matchCommandPattern(rule.Pattern, segment.Text) {
+			if rule.Pattern == "" || matchSegmentPattern(rule.Pattern, segment) {
 				matched = true
 				break
 			}
@@ -312,6 +312,34 @@ func matchCommandRules(rules []Rule, tool, command string) bool {
 		}
 	}
 	return true
+}
+
+// segmentCandidates returns the strings a shell segment is matched against:
+// the segment as written and, when the scanner produced words and they
+// differ, its canonical form — the scanner words joined by single spaces
+// with quotes, backslash escapes and cmd.exe carets resolved. The canonical
+// form is what the shell will execute, so quote obfuscation cannot hide a
+// command from a deny or ask rule, and an allow rule may match it too.
+func segmentCandidates(segment shellSegment) []string {
+	candidates := []string{segment.Text}
+	if len(segment.Words) == 0 {
+		return candidates
+	}
+	if canonical := strings.Join(segment.Words, " "); canonical != segment.Text {
+		candidates = append(candidates, canonical)
+	}
+	return candidates
+}
+
+// matchSegmentPattern reports whether the pattern matches the segment text
+// or its canonical word form.
+func matchSegmentPattern(pattern string, segment shellSegment) bool {
+	for _, candidate := range segmentCandidates(segment) {
+		if matchCommandPattern(pattern, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchCommandPattern matches one shell command segment.
