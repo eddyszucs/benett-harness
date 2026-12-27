@@ -223,20 +223,21 @@ func Do(ctx context.Context, policy RetryPolicy, attempt func(attemptCtx context
 
 	var lastErr error
 	for i := 0; i < p.MaxAttempts; i++ {
-		attemptCtx, cancelCause := context.WithCancelCause(ctx)
-		cancelIdle := func() { cancelCause(ErrStreamIdleTimeout) }
-
-		retryable, err := attempt(attemptCtx, cancelIdle)
-		cancelCause(context.Canceled)
+		retryable, err := func() (bool, error) {
+			attemptCtx, cancelCause := context.WithCancelCause(ctx)
+			defer cancelCause(context.Canceled)
+			cancelIdle := func() { cancelCause(ErrStreamIdleTimeout) }
+			return attempt(attemptCtx, cancelIdle)
+		}()
 		if err == nil {
 			return nil
 		}
 		lastErr = err
-		if !retryable {
-			return err
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if !retryable {
+			return err
 		}
 		if i == p.MaxAttempts-1 {
 			return lastErr

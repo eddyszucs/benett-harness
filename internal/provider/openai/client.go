@@ -178,7 +178,7 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 		}
 		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 		if err != nil {
-			return fmt.Errorf("openai: read response: %w", err)
+			return fmt.Errorf("openai: read response: %w", &responseReadError{err: err})
 		}
 		if len(raw) > maxResponseBytes {
 			return fmt.Errorf("openai: the response is larger than the %d-byte limit", maxResponseBytes)
@@ -223,14 +223,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 			}
 			return c.statusError(status, raw, header)
 		}
-		resp, err := c.readStream(attemptCtx, body, tracker, resetIdle)
+		resp, sawUsage, err := c.readStream(attemptCtx, body, tracker, resetIdle)
 		if err != nil {
 			return err
 		}
-		if fellBack {
+		if fellBack && !sawUsage {
 			// The response of the payload without stream_options is
-			// valid, but the usage was not requested: the context
-			// measurement is unavailable and must not look like zero.
+			// valid, but no usage was reported: the context measurement
+			// is unavailable and must not look like zero. A gateway that
+			// still sent a usage chunk stays measured.
 			resp.Usage.Unmeasured = true
 		}
 		streamed = resp
@@ -396,7 +397,7 @@ func (c *Client) post(ctx context.Context, payload, fallbackPayload []byte, stre
 				return false, ctx.Err()
 			}
 			if !streaming {
-				return false, err
+				return errors.Is(err, errResponseRead), err
 			}
 			var statusErr *provider.HTTPStatusError
 			if errors.As(err, &statusErr) {
@@ -469,6 +470,26 @@ func (t *emitTracker) TokenUsage(usage provider.Usage) {
 // errInvalidToolArguments marks the deterministic failure of tool
 // arguments that are not valid JSON.
 var errInvalidToolArguments = errors.New("invalid tool arguments")
+
+// errResponseRead marks a broken 2xx response body: the transport failed
+// while reading it, so another attempt may succeed. A body that decoded to
+// invalid JSON is not marked.
+var errResponseRead = errors.New("response body read failed")
+
+// responseReadError keeps the wording of the underlying read error while
+// matching errResponseRead through errors.Is.
+type responseReadError struct {
+	err error
+}
+
+// Error implements error.
+func (e *responseReadError) Error() string { return e.err.Error() }
+
+// Unwrap returns the underlying read error.
+func (e *responseReadError) Unwrap() error { return e.err }
+
+// Is reports the sentinel so a non-streaming body read failure is retried.
+func (e *responseReadError) Is(target error) bool { return target == errResponseRead }
 
 // invalidToolArgsError keeps the wording of the underlying JSON error while
 // matching errInvalidToolArguments through errors.Is.
@@ -808,8 +829,9 @@ func (t *streamToolCall) finalize(sink provider.EventSink) error {
 
 // readStream consumes the SSE body and reports the events to the sink.
 // resetIdle, when not nil, is called after every line read to push the idle
-// watchdog forward.
-func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.EventSink, resetIdle func()) (*provider.Response, error) {
+// watchdog forward. The second result reports whether any chunk carried a
+// usage object.
+func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.EventSink, resetIdle func()) (*provider.Response, bool, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxEventBytes)
 
@@ -822,6 +844,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	stopReason := ""
 	done := false
 	usage := provider.Usage{}
+	sawUsage := false
 
 	callAt := func(index int) *streamToolCall {
 		call, ok := calls[index]
@@ -861,9 +884,9 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		select {
 		case <-ctx.Done():
 			if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-				return nil, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
+				return nil, false, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
 			}
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		default:
 		}
 
@@ -882,12 +905,13 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 
 		var chunk wireChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return nil, fmt.Errorf("openai: decode stream chunk: %w", err)
+			return nil, false, fmt.Errorf("openai: decode stream chunk: %w", err)
 		}
 		if chunk.Error != nil {
-			return nil, fmt.Errorf("openai: stream failed: %s", chunk.Error.Message)
+			return nil, false, fmt.Errorf("openai: stream failed: %s", chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
+			sawUsage = true
 			usage = provider.Usage{
 				InputTokens:  chunk.Usage.PromptTokens,
 				OutputTokens: chunk.Usage.CompletionTokens,
@@ -957,7 +981,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				// fragment, so the calls are complete now.
 				for _, index := range order {
 					if err := calls[index].finalize(sink); err != nil {
-						return nil, err
+						return nil, false, err
 					}
 				}
 			}
@@ -965,19 +989,19 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	}
 	if err := scanner.Err(); err != nil {
 		if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-			return nil, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
+			return nil, false, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
 		}
-		return nil, fmt.Errorf("openai: read stream: %w", err)
+		return nil, false, fmt.Errorf("openai: read stream: %w", err)
 	}
 	if !done && stopReason == "" {
-		return nil, fmt.Errorf("openai: the stream ended without a completion signal")
+		return nil, false, fmt.Errorf("openai: the stream ended without a completion signal")
 	}
 
 	// A stream that ends without a finish reason still carries complete
 	// calls.
 	for _, index := range order {
 		if err := calls[index].finalize(sink); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -1007,5 +1031,5 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	resp.StopReason = stopReason
 	resp.Usage = usage
 	sink.TokenUsage(usage)
-	return resp, nil
+	return resp, sawUsage, nil
 }

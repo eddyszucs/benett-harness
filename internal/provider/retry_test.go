@@ -450,6 +450,33 @@ func TestDoStopsWhenTheContextIsCancelledInTheBackoff(t *testing.T) {
 	}
 }
 
+// TestDoReturnsTheParentCancellationOverANonRetryableError checks that a
+// canceled parent context ends the loop even when the attempt reported a
+// deterministic error.
+func TestDoReturnsTheParentCancellationOverANonRetryableError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	nonRetryable := errors.New("bad request")
+	var calls atomic.Int64
+	err := Do(ctx, RetryPolicy{
+		MaxAttempts: 3,
+		BaseDelay:   time.Millisecond,
+		MaxDelay:    time.Millisecond,
+		MaxElapsed:  time.Second,
+	}, func(context.Context, func()) (bool, error) {
+		calls.Add(1)
+		cancel()
+		return false, nonRetryable
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Do = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1", got)
+	}
+}
+
 // TestDoCancelIdleCancelsTheAttemptWithTheIdleCause checks the watchdog
 // plumbing: the attempt context is canceled with ErrStreamIdleTimeout and
 // the loop may retry the attempt.

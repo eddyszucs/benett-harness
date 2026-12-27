@@ -307,16 +307,22 @@ cutting it off:
   assistant message enters the conversation or the transcript, no tool from
   that turn runs, and the sink of that one call suppresses the tool-call
   events (`ToolCallStarted`/`Delta`/`Completed`) so the interface never shows
-  a phantom call; text, usage and thinking still pass through. If the
-  filtered content has at least one non-empty text block, the run completes
-  normally: the `Stop` hooks fire, the response is returned, and a single
+  a phantom call; text, usage and thinking still pass through. The usable
+  report check is made on the filtered content before anything is stored: at
+  least one text block must have non-whitespace content. When it does, the
+  assistant message is appended and recorded as usual (opaque blocks beside
+  the text are kept), a stop reason of `tool_use` becomes `end_turn` because
+  the tool calls were dropped, the factory stop check still runs for a
+  non-delegated loop (`TurnEnd`; its reminder is discarded and cannot extend
+  the run), the `Stop` hooks fire, the response is returned, and a single
   notice `turn limit reached (N turns): returning the final status report`
   is emitted. In `--print` mode the report is printed and the process exits
   0; in `--format json` the stream ends with a `notice` event and the normal
   `run_finished` terminator. If there is no usable text (a tool call alone,
-  an empty response, or a bare pause), the run fails with
-  `agent: gave up after N turns without a final answer`, and the JSON stream
-  ends with `error` (exit 1).
+  an opaque block without text, whitespace-only text, an empty response, or
+  a bare pause), no assistant message is appended or recorded, the run fails
+  with `agent: gave up after N turns without a final answer`, and the JSON
+  stream ends with `error` (exit 1).
 - **No extension past the cap**: a `pause_turn` continuation or a factory
   `TurnEnd` reminder does not continue past the final turn. On a non-final
   turn both keep their existing behavior.
@@ -651,9 +657,11 @@ wall-clock elapsed budget per request (`DefaultMaxAttempts`,
 `DefaultBaseDelay`, `DefaultMaxDelay`, `DefaultMaxElapsed`).
 
 - **Retryable failures** are transport errors and the transient HTTP
-  statuses 408, 409, 425, 429 and every status of 500 or above. Bad
-  requests, auth errors, decode failures and argument errors are reported
-  on the first answer and never retried.
+  statuses 408, 409, 425, 429 and every status of 500 or above. A
+  non-streaming 2xx body that breaks while it is being read (for example an
+  unexpected EOF) is a transport failure and is retried. Bad requests, auth
+  errors, decode failures and argument errors are reported on the first
+  answer and never retried.
 - **Delay**: a `Retry-After` header (delta-seconds, clamped when it would
   overflow a duration, or an HTTP-date) wins over the backoff when it is
   present, and a present `Retry-After` of zero (a zero delta or a past
@@ -687,7 +695,8 @@ wall-clock elapsed budget per request (`DefaultMaxAttempts`,
   (`json.SyntaxError`, `json.UnmarshalTypeError`), an over-long event
   (`bufio.ErrTooLong`), invalid tool-call arguments and protocol-shape
   errors (an argument delta without a tool call start) are deterministic
-  and never retried. Before any emission, transport errors, a missing
+  and never retried; in a non-streaming `Complete`, a body that breaks
+  while reading is retryable while a decode error is not. Before any emission, transport errors, a missing
   completion signal, an in-stream `error` event and an idle timeout are
   retryable; once anything was emitted, failures are returned as they are
   rather than replaying a partial answer.
@@ -698,7 +707,8 @@ wall-clock elapsed budget per request (`DefaultMaxAttempts`,
   until it is refused once. The attempt budget counts attempts, not HTTP
   requests: the fallback adds at most one extra HTTP request per Stream call
   (worst case `MaxAttempts+1` HTTP requests). The response is marked
-  `Usage.Unmeasured`.
+  `Usage.Unmeasured` only when the fallback carried no usage chunk; a
+  fallback that reports its own usage stays measured.
 - **Web search double-bill**: a request that fails after the provider
   already ran a server-side search and is then retried may be billed for the
   search again. The retry decision looks at the transport and the stream,

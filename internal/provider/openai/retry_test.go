@@ -29,11 +29,20 @@ func waitForServerCancel(r *http.Request) bool {
 }
 
 // writeOpenAISSE writes a complete minimal chat completions stream carrying
-// text.
+// text and usage.
 func writeOpenAISSE(w http.ResponseWriter, text string) {
 	w.Header().Set("content-type", "text/event-stream")
 	fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", text)
 	fmt.Fprintln(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`)
+	fmt.Fprintln(w, `data: [DONE]`)
+}
+
+// writeOpenAISSEWithoutUsage writes a complete minimal chat completions
+// stream carrying text and no usage chunk.
+func writeOpenAISSEWithoutUsage(w http.ResponseWriter, text string) {
+	w.Header().Set("content-type", "text/event-stream")
+	fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", text)
+	fmt.Fprintln(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
 	fmt.Fprintln(w, `data: [DONE]`)
 }
 
@@ -253,6 +262,49 @@ func TestCompleteRetriesTransportFailuresThenSucceeds(t *testing.T) {
 	}
 	if got := int(calls.Load()); got != 3 {
 		t.Errorf("server was called %d times, want 3", got)
+	}
+}
+
+// TestCompleteRetriesAMidBodyTransportFailure checks that a 200 response
+// whose body breaks while it is read is retried, unlike a body that decodes
+// to invalid JSON.
+func TestCompleteRetriesAMidBodyTransportFailure(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("content-type", "application/json")
+			w.Header().Set("content-length", "200")
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"model":"anthropic/claude-sonnet-4-5","choices":[{"message":{"role":"assistant","content":"re`)
+			w.(http.Flusher).Flush()
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("the server cannot take the connection over")
+				return
+			}
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				t.Errorf("take the connection over: %v", err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"model":"anthropic/claude-sonnet-4-5","choices":[{"message":{"role":"assistant","content":"recovered"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+
+	client := testClient("secret-key", srv.URL)
+	resp, err := client.Complete(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if resp.Text() != "recovered" {
+		t.Errorf("text = %q, want recovered", resp.Text())
+	}
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("server was called %d times, want 2", got)
 	}
 }
 
@@ -589,9 +641,47 @@ func TestStreamIdleTimeout(t *testing.T) {
 	})
 }
 
-// TestStreamRerunsWithoutStreamOptionsOnRefusal checks the existing rerun
-// of a gateway that refuses stream_options.
+// TestStreamRerunsWithoutStreamOptionsOnRefusal checks the rerun of a
+// gateway that refuses stream_options: when the fallback reports no usage
+// the response is marked unmeasured.
 func TestStreamRerunsWithoutStreamOptionsOnRefusal(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "stream_options") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"stream_options is not supported"}}`)
+			return
+		}
+		writeOpenAISSEWithoutUsage(w, "ok")
+	}))
+	defer srv.Close()
+
+	sink := &recordingSink{}
+	client := testClient("secret-key", srv.URL)
+	resp, err := client.Stream(context.Background(), provider.Request{Model: "anthropic/claude-sonnet-4-5"}, sink)
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if resp.Text() != "ok" {
+		t.Errorf("text = %q, want ok", resp.Text())
+	}
+	if !resp.Usage.Unmeasured {
+		t.Error("usage is measured, want it unmeasured after the fallback without usage")
+	}
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("server was called %d times, want 2", got)
+	}
+	got := sink.snapshot()
+	if len(got) != 2 || got[0] != "text:ok" {
+		t.Errorf("sink events = %v, want the text and the usage once", got)
+	}
+}
+
+// TestStreamRerunsWithoutStreamOptionsKeepsReportedUsage checks that the
+// fallback response which carries its own usage stays measured.
+func TestStreamRerunsWithoutStreamOptionsKeepsReportedUsage(t *testing.T) {
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -614,15 +704,14 @@ func TestStreamRerunsWithoutStreamOptionsOnRefusal(t *testing.T) {
 	if resp.Text() != "ok" {
 		t.Errorf("text = %q, want ok", resp.Text())
 	}
-	if !resp.Usage.Unmeasured {
-		t.Error("usage is measured, want it unmeasured after the rerun without stream_options")
+	if resp.Usage.Unmeasured {
+		t.Error("usage is unmeasured, want the usage of the fallback response kept")
+	}
+	if resp.Usage.InputTokens != 10 || resp.Usage.OutputTokens != 2 {
+		t.Errorf("usage = %+v, want 10/2 from the fallback response", resp.Usage)
 	}
 	if got := int(calls.Load()); got != 2 {
 		t.Errorf("server was called %d times, want 2", got)
-	}
-	got := sink.snapshot()
-	if len(got) != 2 || got[0] != "text:ok" {
-		t.Errorf("sink events = %v, want the text and the usage once", got)
 	}
 }
 

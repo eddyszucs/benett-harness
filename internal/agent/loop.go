@@ -1513,10 +1513,12 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		// The last turn of the budget is a wrap-up: a tool call the
 		// model emitted anyway is dropped before the message and the
 		// transcript see it, and no tool of that turn runs.
+		removedToolCalls := false
 		if finalTurn {
 			filtered := make([]provider.Content, 0, len(resp.Content))
 			for _, block := range resp.Content {
 				if block.Type == provider.BlockToolUse {
+					removedToolCalls = true
 					continue
 				}
 				filtered = append(filtered, block)
@@ -1540,6 +1542,17 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 
 		content := normalizeContent(resp.Content)
+
+		// The wrap-up turn ends the run: a non-whitespace text block is
+		// the final status report and completes the turn normally (the
+		// Stop hooks run), while a response without usable text gave up
+		// and leaves the conversation untouched (no assistant message is
+		// stored or recorded for it). A pause or a factory reminder may
+		// not extend the run past the cap.
+		if finalTurn && !hasUsableText(content) {
+			return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
+		}
+
 		if len(content) > 0 {
 			l.messages = append(l.messages, provider.Message{
 				Role:    provider.RoleAssistant,
@@ -1564,14 +1577,15 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			return nil, err
 		}
 
-		// The wrap-up turn ends the run: a non-empty text block is the
-		// final status report and completes the turn normally (the Stop
-		// hooks run), while a response without usable text gave up. A
-		// pause or a factory reminder may not extend the run past the
-		// cap.
 		if finalTurn {
-			if !hasNonEmptyText(content) {
-				return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
+			if removedToolCalls && resp.StopReason == "tool_use" {
+				resp.StopReason = "end_turn"
+			}
+			// The stop check of an engaged factory still runs so the
+			// run closes and is reported; its reminder is discarded
+			// because the cap does not allow another call.
+			if l.factories != nil && !l.delegated {
+				l.factories.TurnEnd()
 			}
 			l.notice(fmt.Sprintf("turn limit reached (%d turns): returning the final status report", l.maxTurns))
 			completed = true
@@ -2701,10 +2715,12 @@ func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 	return defs
 }
 
-// hasNonEmptyText reports whether the content carries a usable text block.
-func hasNonEmptyText(content []provider.Content) bool {
+// hasUsableText reports whether the content carries a text block that is
+// more than whitespace. It is the final-turn report check: an opaque block
+// or whitespace alone is not a status report.
+func hasUsableText(content []provider.Content) bool {
 	for _, c := range content {
-		if c.Type == provider.BlockText && c.Text != "" {
+		if c.Type == provider.BlockText && strings.TrimSpace(c.Text) != "" {
 			return true
 		}
 	}

@@ -921,7 +921,9 @@ func TestBuildRequestSetsTheStreamFlag(t *testing.T) {
 }
 
 func TestCompleteRejectsAnAnswerThatIsNotJSON(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("content-type", "application/json")
 		fmt.Fprint(w, "this is not an answer")
 	}))
@@ -934,6 +936,9 @@ func TestCompleteRejectsAnAnswerThatIsNotJSON(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "decode response") {
 		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the provider was called %d times, want 1: a decode error is deterministic", got)
 	}
 }
 

@@ -259,6 +259,49 @@ func TestCompleteRetriesTransportFailuresThenSucceeds(t *testing.T) {
 	}
 }
 
+// TestCompleteRetriesAMidBodyTransportFailure checks that a 200 response
+// whose body breaks while it is read is retried, unlike a body that decodes
+// to invalid JSON.
+func TestCompleteRetriesAMidBodyTransportFailure(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("content-type", "application/json")
+			w.Header().Set("content-length", "200")
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"re`)
+			w.(http.Flusher).Flush()
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("the server cannot take the connection over")
+				return
+			}
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				t.Errorf("take the connection over: %v", err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"recovered"}],"stop_reason":"end_turn"}`)
+	}))
+	defer srv.Close()
+
+	client := testClient("secret-key", srv.URL)
+	resp, err := client.Complete(context.Background(), provider.Request{Model: "claude-sonnet-4-5"})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if resp.Text() != "recovered" {
+		t.Errorf("text = %q, want recovered", resp.Text())
+	}
+	if got := int(calls.Load()); got != 2 {
+		t.Errorf("server was called %d times, want 2", got)
+	}
+}
+
 // TestCompleteExhaustsTheAttemptBudget checks the error after the last
 // attempt: it names the status and the redacted snippet.
 func TestCompleteExhaustsTheAttemptBudget(t *testing.T) {

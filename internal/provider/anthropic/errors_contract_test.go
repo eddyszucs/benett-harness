@@ -19,7 +19,9 @@ import (
 // The answer of a gateway that is not the provider is not an answer, and a
 // model that gets one does not know what happened.
 func TestCompleteReportsABodyThatIsNotJSON(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("content-type", "application/json")
 		fmt.Fprint(w, "<html>the gateway is in front of the provider</html>")
 	}))
@@ -32,6 +34,9 @@ func TestCompleteReportsABodyThatIsNotJSON(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "decode response") {
 		t.Errorf("the error = %q, want it to say the answer could not be decoded", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the provider was called %d times, want 1: a decode error is deterministic", got)
 	}
 }
 

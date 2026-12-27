@@ -257,6 +257,9 @@ func TestTurnCapFinalTurnDropsToolCalls(t *testing.T) {
 		if resp.Text() != "final status report" {
 			t.Errorf("text = %q, want the final status report", resp.Text())
 		}
+		if resp.StopReason != "end_turn" {
+			t.Errorf("stop reason = %q, want end_turn after the tool call was dropped", resp.StopReason)
+		}
 		if len(resp.ToolCalls()) != 0 {
 			t.Errorf("tool calls = %v, want the call dropped from the response", resp.ToolCalls())
 		}
@@ -300,6 +303,101 @@ func TestTurnCapFinalTurnDropsToolCalls(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "gave up after 2 turns") {
 			t.Errorf("error = %q, want the gave-up message of the cap, not the empty-response error", err)
+		}
+	})
+
+	t.Run("an opaque block with a tool call and no text leaves no assistant message", func(t *testing.T) {
+		prov := &scriptedProvider{responses: []*provider.Response{
+			{
+				Content: []provider.Content{
+					{Type: provider.BlockOpaque, ReasoningContent: "thinking only"},
+					{Type: provider.BlockToolUse, ID: "call-1", Name: "cap_tool", Input: map[string]any{}},
+				},
+				StopReason: "tool_use",
+			},
+		}}
+		tool := &turnCapTool{name: "cap_tool"}
+		loop := New(Options{
+			Provider:   prov,
+			Tools:      tools.NewRegistry(tool),
+			Permission: allowAll{},
+			MaxTurns:   1,
+		})
+
+		_, err := loop.Run(context.Background(), "wrap up")
+		if err == nil || !strings.Contains(err.Error(), "gave up after 1 turns") {
+			t.Fatalf("error = %v, want the gave-up message of the cap", err)
+		}
+		if tool.count != 0 {
+			t.Errorf("the tool ran %d times, want 0", tool.count)
+		}
+		messages := loop.Messages()
+		if len(messages) != 1 || messages[0].Role != provider.RoleUser {
+			t.Fatalf("messages = %+v, want only the user prompt", messages)
+		}
+		if len(prov.requests) != 1 {
+			t.Errorf("provider was called %d times, want 1", len(prov.requests))
+		}
+	})
+
+	t.Run("an opaque block beside text keeps the text as the report", func(t *testing.T) {
+		prov := &scriptedProvider{responses: []*provider.Response{
+			{
+				Content: []provider.Content{
+					{Type: provider.BlockOpaque, ReasoningContent: "thought"},
+					{Type: provider.BlockText, Text: "final report"},
+				},
+				StopReason: "end_turn",
+			},
+		}}
+		loop := New(Options{
+			Provider:   prov,
+			Tools:      tools.NewRegistry(),
+			Permission: allowAll{},
+			MaxTurns:   1,
+		})
+
+		resp, err := loop.Run(context.Background(), "wrap up")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if resp.Text() != "final report" {
+			t.Errorf("text = %q, want final report", resp.Text())
+		}
+		messages := loop.Messages()
+		if len(messages) != 2 {
+			t.Fatalf("messages = %+v, want the user prompt and the assistant report", messages)
+		}
+		last := messages[len(messages)-1]
+		var sawOpaque, sawText bool
+		for _, block := range last.Content {
+			if block.Type == provider.BlockOpaque {
+				sawOpaque = true
+			}
+			if block.Type == provider.BlockText && block.Text == "final report" {
+				sawText = true
+			}
+		}
+		if !sawOpaque || !sawText {
+			t.Errorf("stored content = %+v, want the opaque block beside the text", last.Content)
+		}
+	})
+
+	t.Run("whitespace-only final text gives up", func(t *testing.T) {
+		prov := &scriptedProvider{responses: []*provider.Response{finalResponse("\n  ")}}
+		loop := New(Options{
+			Provider:   prov,
+			Tools:      tools.NewRegistry(),
+			Permission: allowAll{},
+			MaxTurns:   1,
+		})
+
+		_, err := loop.Run(context.Background(), "wrap up")
+		if err == nil || !strings.Contains(err.Error(), "gave up after 1 turns") {
+			t.Fatalf("error = %v, want the gave-up message of the cap", err)
+		}
+		if messages := loop.Messages(); len(messages) != 1 {
+			t.Errorf("messages = %+v, want only the user prompt", messages)
 		}
 	})
 }

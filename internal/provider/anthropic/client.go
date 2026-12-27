@@ -227,7 +227,7 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 		}
 		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 		if err != nil {
-			return fmt.Errorf("anthropic: read response: %w", err)
+			return fmt.Errorf("anthropic: read response: %w", &responseReadError{err: err})
 		}
 		if len(raw) > maxResponseBytes {
 			return fmt.Errorf("anthropic: the response is larger than the %d-byte limit", maxResponseBytes)
@@ -583,7 +583,7 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming bool, track
 			return false, ctx.Err()
 		}
 		if !streaming {
-			return false, err
+			return errors.Is(err, errResponseRead), err
 		}
 		var statusErr *provider.HTTPStatusError
 		if errors.As(err, &statusErr) {
@@ -648,6 +648,26 @@ var errInvalidToolArguments = errors.New("invalid tool arguments")
 // errMalformedStream marks a deterministic protocol-shape error of the SSE
 // stream, such as an argument delta for a content block that never started.
 var errMalformedStream = errors.New("malformed stream")
+
+// errResponseRead marks a broken 2xx response body: the transport failed
+// while reading it, so another attempt may succeed. A body that decoded to
+// invalid JSON is not marked.
+var errResponseRead = errors.New("response body read failed")
+
+// responseReadError keeps the wording of the underlying read error while
+// matching errResponseRead through errors.Is.
+type responseReadError struct {
+	err error
+}
+
+// Error implements error.
+func (e *responseReadError) Error() string { return e.err.Error() }
+
+// Unwrap returns the underlying read error.
+func (e *responseReadError) Unwrap() error { return e.err }
+
+// Is reports the sentinel so a non-streaming body read failure is retried.
+func (e *responseReadError) Is(target error) bool { return target == errResponseRead }
 
 // invalidToolArgsError keeps the wording of the underlying JSON error while
 // matching errInvalidToolArguments through errors.Is.
