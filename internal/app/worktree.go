@@ -567,12 +567,23 @@ func (i *worktreeIsolator) Create(ctx context.Context, label string, parentMode 
 		return fail(err)
 	}
 
-	registry, shellTool, _, err := buildTools(i.cfg, resolver, nil)
+	// The walker tools need the sensitive-path checks of the policy, which is
+	// built from the resolver just below; the closures delegate to the policy
+	// assigned before any tool can run.
+	var policy *permission.Policy
+	sensitivePath := func(path string) bool {
+		return policy != nil && policy.SensitiveWalkPath(path)
+	}
+	sensitiveRoot := func(path string) bool {
+		return policy != nil && policy.SensitiveReadPath(path)
+	}
+
+	registry, shellTool, _, err := buildTools(i.cfg, resolver, nil, sensitivePath, sensitiveRoot)
 	if err != nil {
 		return fail(err)
 	}
 
-	policy, err := buildPolicyAt(i.paths, parentMode, resolver, wt.Dir, i.cfg.Permissions, i.trustedProject, "")
+	policy, err = buildPolicyAt(i.paths, parentMode, resolver, wt.Dir, i.cfg.Permissions, i.trustedProject, "")
 	if err != nil {
 		_ = shellTool.Close()
 		return fail(err)

@@ -136,18 +136,21 @@ var unscopedApprovalTools = map[string]bool{
 //
 //  1. deny rules from the allowlists — a deny always wins
 //  2. an unresolved write target
-//  3. a sensitive read the user has not allowed
-//  4. a write outside the allowed area
-//  5. plan mode — read-only, whatever the rules say
-//  6. the git write guard — always prompts, and nothing can pre-approve it
-//  7. a refusal of the session
-//  8. the ordered rules of the active agent
-//  9. an approval of the session
+//  3. a write under a protected version-control directory (.git, .hg, .svn)
+//     — denied in every mode, and nothing can pre-approve it
+//  4. a sensitive read the user has not allowed
+//  5. a write outside the allowed area
+//  6. plan mode — read-only, whatever the rules say
+//  7. the git write guard — always prompts, and nothing can pre-approve it
+//  8. a refusal of the session
+//  9. the ordered rules of the active agent
 //
-// 10. the global ordered rules of the configuration
-// 11. allow rules from the allowlists
-// 12. the shell substitution guard — always prompts, even in bypass mode
-// 13. the mode default
+// 10. an approval of the session
+//
+// 11. the global ordered rules of the configuration
+// 12. allow rules from the allowlists
+// 13. the shell substitution guard — always prompts, even in bypass mode
+// 14. the mode default
 //
 // The ordered rules of a list are last-match-wins. The per-agent rules and
 // the global rules are two lists: the per-agent list is appended after the
@@ -181,8 +184,22 @@ type Policy struct {
 	extraDirs []string
 	workspace *workspace.Resolver
 
+	// fallbackWorkspace is a resolver built from workDir when the caller
+	// supplied no workspace. It is used only to canonicalize paths for the
+	// sensitive-path predicates and their precomputed entry lists; scope
+	// targets, write confinement and outside-target checks stay keyed on
+	// workspace and keep the historical nil-workspace behavior.
+	fallbackWorkspace *workspace.Resolver
+
 	sensitive      []string
 	sensitiveAllow []string
+
+	// sensitiveCanon and sensitiveAllowCanon hold the entries of
+	// sensitive and sensitiveAllow canonicalized once when the policy is
+	// built. A walk asks the predicate once per entry, and resolving the
+	// configured entries again on every call is the expensive part.
+	sensitiveCanon      []string
+	sensitiveAllowCanon []string
 
 	lists []Allowlist
 
@@ -206,7 +223,12 @@ type PolicyOptions struct {
 	// ExtraDirs are additional directories writes are allowed in.
 	ExtraDirs []string
 	// Workspace resolves paths and enforces write confinement. When it is
-	// nil, the policy falls back to the historical lexical resolution.
+	// nil, the policy builds an internal resolver from WorkDir when that
+	// directory resolves to an existing directory; it canonicalizes the
+	// sensitive-path predicates and their entries only, and scope
+	// resolution, write confinement and outside-target checks keep the
+	// historical nil-workspace behavior. Without a usable resolver the
+	// sensitive predicates fall back to lexical resolution.
 	Workspace *workspace.Resolver
 	// SensitivePaths are paths model read tools may not read by default.
 	SensitivePaths []string
@@ -225,7 +247,7 @@ type PolicyOptions struct {
 
 // NewPolicy returns a Policy.
 func NewPolicy(opts PolicyOptions) *Policy {
-	return &Policy{
+	p := &Policy{
 		mode:           opts.Mode,
 		workDir:        opts.WorkDir,
 		extraDirs:      opts.ExtraDirs,
@@ -238,6 +260,29 @@ func NewPolicy(opts PolicyOptions) *Policy {
 		sessionDeny:    map[string]bool{},
 		localPath:      opts.LocalPath,
 	}
+	if p.workspace == nil && opts.WorkDir != "" && len(p.sensitive) > 0 {
+		if resolver, err := workspace.New(opts.WorkDir, nil); err == nil {
+			p.fallbackWorkspace = resolver
+		}
+	}
+	p.sensitiveCanon = p.canonicalEntries(p.sensitive)
+	p.sensitiveAllowCanon = p.canonicalEntries(p.sensitiveAllow)
+	return p
+}
+
+// canonicalEntries returns the non-empty entries of a list resolved once
+// with the canonicalization of the policy.
+func (p *Policy) canonicalEntries(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry == "" {
+			continue
+		}
+		if resolved := p.canonicalPath(entry); resolved != "" {
+			out = append(out, resolved)
+		}
+	}
+	return out
 }
 
 // Mode returns the permission mode of the policy.
@@ -320,6 +365,14 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// can turn it into a call.
 	if editTools[call.Name] && scope.known && p.hasUnresolvedTarget(scope) {
 		return Deny, "write target is unresolved"
+	}
+
+	// A write under a version-control directory is refused in every mode:
+	// a hook or a config written there runs outside this decision the next
+	// time the user runs git. No rule, approval or mode may turn it into a
+	// write.
+	if editTools[call.Name] && p.writesProtectedTarget(scope) {
+		return Deny, "protected path"
 	}
 
 	// Read tools must not hand the model a credential store merely because
@@ -684,6 +737,85 @@ func (p *Policy) hasUnresolvedTarget(scope callScope) bool {
 	return false
 }
 
+// writesProtectedTarget reports whether any target of a write call lies under
+// a protected version-control directory (.git, .hg or .svn).
+//
+// A path is matched in both spellings: the canonical target and the lexical
+// absolute form of what the model wrote. A symlink or junction named ".git"
+// that points at a directory without that name has no ".git" in its canonical
+// form, and the lexical spelling is what catches it.
+func (p *Policy) writesProtectedTarget(scope callScope) bool {
+	if scope.kind != scopePath || len(scope.targets) == 0 {
+		return false
+	}
+	canonicalRoots, lexicalRoots := p.protectedRoots()
+	if len(canonicalRoots) == 0 && len(lexicalRoots) == 0 {
+		return false
+	}
+	for _, target := range scope.targets {
+		if target.resolved != "" && workspace.IsProtectedPath(canonicalRoots, target.resolved) {
+			return true
+		}
+		if lexical := p.lexicalAbsolute(target.raw); lexical != "" {
+			if workspace.IsProtectedPath(lexicalRoots, lexical) ||
+				workspace.IsProtectedPath(canonicalRoots, lexical) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// protectedRoots returns the canonical and lexical roots a protected-path
+// check is relative to.
+//
+// With a workspace resolver the two sets are the resolver's canonical roots
+// and the lexical absolute spellings of the directories it was built from.
+// Without a resolver the target paths are lexically resolved already, so the
+// check has lexical roots only: the absolute working directory and the extra
+// directories.
+func (p *Policy) protectedRoots() (canonical, lexical []string) {
+	if p.workspace != nil {
+		return p.workspace.Roots(), p.workspace.LexicalRoots()
+	}
+	roots := make([]string, 0, 1+len(p.extraDirs))
+	add := func(dir string) {
+		if strings.TrimSpace(dir) == "" {
+			return
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return
+		}
+		roots = append(roots, filepath.Clean(abs))
+	}
+	add(p.workDir)
+	for _, dir := range p.extraDirs {
+		add(dir)
+	}
+	return nil, roots
+}
+
+// lexicalAbsolute returns the absolute lexical form of a path as the model
+// wrote it, relative to the working directory. It does not resolve links.
+func (p *Policy) lexicalAbsolute(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	path := raw
+	if !filepath.IsAbs(path) {
+		if p.workDir == "" {
+			return ""
+		}
+		path = filepath.Join(p.workDir, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(abs)
+}
+
 // readPathTools are the tools whose path argument can expose a file's
 // contents or a directory's entries.
 var readPathTools = map[string]bool{
@@ -704,13 +836,16 @@ func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
 		if target.resolved == "" {
 			continue
 		}
-		if !withinAny(p.sensitive, target.resolved) {
-			continue
+		canon := target.resolved
+		if p.workspace == nil {
+			canon = p.canonicalPath(canon)
+			if canon == "" {
+				continue
+			}
 		}
-		if withinAny(p.sensitiveAllow, target.resolved) {
-			continue
+		if p.sensitiveCanonical(canon) {
+			return true
 		}
-		return true
 	}
 	return false
 }
@@ -719,9 +854,11 @@ func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
 // path: the path lies in one of the sensitive directories or is one of the
 // sensitive files, and no explicit user exception covers it.
 //
-// The path is canonicalized before it is compared, so a relative spelling,
-// a ".." and a symbolic link cannot smuggle a sensitive file past the check.
-// A nil receiver has no policy and considers nothing sensitive.
+// The path is canonicalized through the workspace resolver before it is
+// compared, so a relative spelling, a ".." and a symbolic link are resolved
+// in filesystem order and cannot smuggle a sensitive file past the check. A
+// policy built without a usable resolver falls back to lexical resolution. A
+// nil receiver has no policy and considers nothing sensitive.
 func (p *Policy) SensitiveReadPath(path string) bool {
 	if p == nil || len(p.sensitive) == 0 || strings.TrimSpace(path) == "" {
 		return false
@@ -730,44 +867,85 @@ func (p *Policy) SensitiveReadPath(path string) bool {
 	if canon == "" {
 		return false
 	}
-	sensitive := withinAny(p.sensitive, canon) || p.withinAnyCanonical(p.sensitive, canon)
-	if !sensitive {
+	return p.sensitiveCanonical(canon)
+}
+
+// SensitiveWalkPath reports whether a directory walker must skip path: the
+// path lies in a sensitive location with no explicit user exception, and is
+// not itself a directory that contains one.
+//
+// The walker tools call this for every entry below the root of a walk. A
+// sensitive file is skipped, a sensitive subtree inside a broader root is
+// skipped, and a directory that is an ancestor of a sensitive_paths_allow
+// entry is not skipped as a whole: the walk descends into it and judges each
+// child on its own, so the allowed file passes and the other sensitive files
+// are still refused. A file that happens to be an ancestor of an allow entry
+// in spelling is not exempt: a file is not a directory to descend into. The
+// root of a walk is checked with SensitiveReadPath by the tools, so naming a
+// sensitive directory directly is refused even when it holds an allowed
+// descendant.
+//
+// Like SensitiveReadPath the path is canonicalized through the workspace
+// resolver before the comparison, so a relative spelling, a ".." and a
+// symbolic link are resolved in filesystem order and cannot smuggle a
+// sensitive file past the check. A policy built without a usable resolver
+// falls back to lexical resolution. A nil receiver has no policy and
+// considers nothing sensitive.
+func (p *Policy) SensitiveWalkPath(path string) bool {
+	if p == nil || len(p.sensitive) == 0 || strings.TrimSpace(path) == "" {
 		return false
 	}
-	if withinAny(p.sensitiveAllow, canon) || p.withinAnyCanonical(p.sensitiveAllow, canon) {
+	canon := p.canonicalPath(path)
+	if canon == "" {
+		return false
+	}
+	if !p.sensitiveCanonical(canon) {
+		return false
+	}
+	// A file is not a directory a walk can descend into, so an allow
+	// entry spelled below it does not exempt the file itself.
+	if info, err := os.Lstat(canon); err == nil && !info.IsDir() {
+		return true
+	}
+	return !p.ancestorOfSensitiveAllow(canon)
+}
+
+// sensitiveCanonical reports whether a canonical path lies in the sensitive
+// locations and no explicit exception covers it.
+func (p *Policy) sensitiveCanonical(canon string) bool {
+	if !withinAnyAbsolute(p.sensitive, canon) && !withinAny(p.sensitiveCanon, canon) {
+		return false
+	}
+	if withinAny(p.sensitiveAllowCanon, canon) {
 		return false
 	}
 	return true
 }
 
-// withinAnyCanonical reports whether canon is inside a configured directory
-// after canonicalizing the entries too.
-//
-// A configured directory may itself be reached through a link (the temp
-// directory of macOS lives under /var, a link to /private/var), so the raw
-// spelling of the entry does not always match the canonical path.
-func (p *Policy) withinAnyCanonical(dirs []string, canon string) bool {
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
-		}
-		resolved := p.canonicalPath(dir)
-		if resolved == "" {
-			continue
-		}
-		if canon == resolved || workspace.Within(resolved, canon) {
+// ancestorOfSensitiveAllow reports whether canon is a directory that
+// contains an explicit exception to the sensitive paths.
+func (p *Policy) ancestorOfSensitiveAllow(canon string) bool {
+	for _, allowed := range p.sensitiveAllowCanon {
+		if allowed != "" && workspace.Within(canon, allowed) {
 			return true
 		}
 	}
 	return false
 }
 
-// canonicalPath returns the absolute, cleaned form of path with the
-// symlinks of its deepest existing ancestor resolved and the missing tail
-// re-joined lexically.
+// canonicalPath returns the canonical form of path. With a workspace
+// resolver (or the internal fallback resolver built from workDir) it
+// resolves every component in filesystem order, so a ".." after a symlink
+// resolves against the target of the link. Without one it falls back to an
+// absolute lexical form with the links of the deepest existing ancestor
+// resolved.
 func (p *Policy) canonicalPath(path string) string {
-	if p.workspace != nil {
-		if resolved, err := p.workspace.Resolve(path); err == nil {
+	resolver := p.workspace
+	if resolver == nil {
+		resolver = p.fallbackWorkspace
+	}
+	if resolver != nil {
+		if resolved, err := resolver.Resolve(path); err == nil {
 			return resolved
 		}
 	}
@@ -813,6 +991,22 @@ func resolveExistingPrefix(abs string) string {
 func withinAny(dirs []string, path string) bool {
 	for _, dir := range dirs {
 		if dir == "" {
+			continue
+		}
+		if path == dir || workspace.Within(dir, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// withinAnyAbsolute is withinAny over the entries that are already absolute.
+// A relative raw entry is resolved against the resolver root or the working
+// directory in the policy's precomputed canonical list; comparing it here
+// would resolve it against the current directory of the process instead.
+func withinAnyAbsolute(dirs []string, path string) bool {
+	for _, dir := range dirs {
+		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
 		if path == dir || workspace.Within(dir, path) {

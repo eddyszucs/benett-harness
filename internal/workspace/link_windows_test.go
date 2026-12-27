@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,9 +45,183 @@ func TestResolveForWriteRejectsJunctions(t *testing.T) {
 	}
 }
 
+// TestResolveFollowsAJunctionBeforeDotDot checks that a ".." after a
+// junction is resolved against the target of the junction and not against
+// the directory that contains the junction.
+func TestResolveFollowsAJunctionBeforeDotDot(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	home := filepath.Join(base, "home")
+	user := filepath.Join(home, "user")
+	vault := filepath.Join(home, "vault")
+	for _, dir := range []string{work, user, vault} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(vault, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(work, "link")
+	if err := junction(link, user); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+
+	r, err := New(work, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	// Built without filepath.Join: Join cleans "link/.." lexically before
+	// the resolver sees it.
+	raw := link + string(filepath.Separator) + ".." + string(filepath.Separator) +
+		filepath.Join("vault", "secret.txt")
+	got, err := r.Resolve(raw)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(secret)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got != want {
+		t.Errorf("Resolve = %q, want %q", got, want)
+	}
+}
+
+// TestResolveFollowsAJunctionAfterAMissingPrefix checks that a missing
+// component followed by ".." does not stop the walk in front of a junction.
+func TestResolveFollowsAJunctionAfterAMissingPrefix(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{root, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := junction(link, outside); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+
+	r, err := New(root, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sep := string(filepath.Separator)
+	prefix := filepath.Join(root, "nope") + sep + ".." + sep
+	raw := prefix + filepath.Join("link", "secret.txt")
+	got, err := r.Resolve(raw)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(secret)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got != want {
+		t.Errorf("Resolve(%q) = %q, want %q", raw, got, want)
+	}
+	if _, err := r.ResolveForWrite(raw); err == nil {
+		t.Errorf("ResolveForWrite(%q) accepted a path through an escaping junction", raw)
+	}
+
+	rawRoot := filepath.Join(root, "nope") + sep + ".." + sep + "link"
+	r2, err := New(rawRoot, nil)
+	if err != nil {
+		t.Fatalf("New(%q): %v", rawRoot, err)
+	}
+	wantDir, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if r2.Root() != wantDir {
+		t.Errorf("New(%q).Root() = %q, want %q", rawRoot, r2.Root(), wantDir)
+	}
+}
+
+// TestResolveWriteTargetRefusesAFinalJunctionAfterAMissingPrefix checks the
+// final-component junction refusal through a missing prefix.
+func TestResolveWriteTargetRefusesAFinalJunctionAfterAMissingPrefix(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := junction(link, target); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+	r, err := New(root, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sep := string(filepath.Separator)
+	for _, path := range []string{"link", "nope" + sep + ".." + sep + "link"} {
+		_, _, err := r.ResolveWriteTarget(path)
+		if err == nil {
+			t.Errorf("ResolveWriteTarget(%q) accepted a final junction", path)
+			continue
+		}
+		if !strings.Contains(err.Error(), "symbolic link or a reparse point") {
+			t.Errorf("ResolveWriteTarget(%q) error = %q, want a reparse point refusal", path, err)
+		}
+	}
+}
+
+// TestResolveWriteTargetRefusesAFinalJunctionBehindAJunctionBeforeDotDot
+// checks that a junction followed by ".." is resolved against the target of
+// the junction before the final component is inspected, instead of letting
+// the host path API collapse "name/.." lexically. The raw path's lexical
+// parent names a different directory (with no junction), while the real final
+// component reached through the prefix junction is a junction.
+func TestResolveWriteTargetRefusesAFinalJunctionBehindAJunctionBeforeDotDot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	outside := filepath.Join(base, "outside")
+	sub := filepath.Join(outside, "sub")
+	target := filepath.Join(root, "target")
+	for _, dir := range []string{root, sub, target} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := junction(filepath.Join(root, "a"), sub); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+	if err := junction(filepath.Join(outside, "link"), target); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+	r, err := New(root, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sep := string(filepath.Separator)
+	path := "a" + sep + ".." + sep + "link"
+	_, _, err = r.ResolveWriteTarget(path)
+	if err == nil {
+		t.Errorf("ResolveWriteTarget(%q) accepted a path through a final junction behind a junction and ..", path)
+		return
+	}
+	if !strings.Contains(err.Error(), "symbolic link or a reparse point") {
+		t.Errorf("ResolveWriteTarget(%q) error = %q, want a reparse point refusal", path, err)
+	}
+}
+
 // junction creates a Windows directory junction without requiring the
 // symbolic-link privilege.
 func junction(link, target string) error {
 	cmd := exec.Command("cmd", "/c", "mklink", "/J", link, target)
 	return cmd.Run()
+}
+
+// createDirectoryLink creates a directory link for the tests, using a
+// junction on Windows where no symbolic-link privilege is needed.
+func createDirectoryLink(link, target string) error {
+	return junction(link, target)
 }

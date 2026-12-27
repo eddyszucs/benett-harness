@@ -148,6 +148,82 @@ func TestWebFetchRefusesTheAddressTheNameAnswersWithAtTheMomentOfTheConnection(t
 	}
 }
 
+// TestWebFetchRefusesAReservedAddressWithoutResolvingOrDialing checks the
+// reserved ranges end to end: the guard refuses the URL before a name is
+// resolved or a connection is opened.
+func TestWebFetchRefusesAReservedAddressWithoutResolvingOrDialing(t *testing.T) {
+	cases := []struct {
+		name         string
+		url          string
+		wantHost     string
+		answers      []net.IPAddr
+		wantResolves int64
+	}{
+		{
+			name:         "a literal address of the this-network range",
+			url:          "http://0.1.2.3/",
+			wantHost:     "0.1.2.3",
+			wantResolves: 0,
+		},
+		{
+			name:         "a literal address of the documentation range",
+			url:          "http://203.0.113.5/",
+			wantHost:     "203.0.113.5",
+			wantResolves: 0,
+		},
+		{
+			name:         "a literal IPv6 address of the documentation range",
+			url:          "http://[2001:db8::1]/",
+			wantHost:     "2001:db8::1",
+			wantResolves: 0,
+		},
+		{
+			name:         "a name that answers with a reserved address",
+			url:          "http://reserved.example/",
+			wantHost:     "reserved.example",
+			answers:      []net.IPAddr{{IP: net.ParseIP("0.1.2.3")}},
+			wantResolves: 1,
+		},
+		{
+			name:         "a name that answers with an IPv4-mapped reserved address",
+			url:          "http://mapped.example/",
+			wantHost:     "mapped.example",
+			answers:      []net.IPAddr{{IP: net.ParseIP("::ffff:10.0.0.1")}},
+			wantResolves: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var resolves, dials atomic.Int64
+
+			fetch := NewWebFetch(time.Second, 1<<20, 1<<20)
+			fetch.resolve = func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				resolves.Add(1)
+				return tc.answers, nil
+			}
+			fetch.dial = func(_ context.Context, _, _ string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, fmt.Errorf("the connection must not be opened")
+			}
+
+			_, err := fetch.Run(context.Background(), map[string]any{"url": tc.url})
+			if err == nil {
+				t.Fatal("the fetch was allowed")
+			}
+			if !strings.Contains(err.Error(), `the host "`+tc.wantHost+`" may not be reached by a fetch`) {
+				t.Errorf("the error %q does not carry the refusal of the guard", err)
+			}
+			if got := dials.Load(); got != 0 {
+				t.Errorf("the connection was opened %d times, want 0", got)
+			}
+			if got := resolves.Load(); got != tc.wantResolves {
+				t.Errorf("the host was resolved %d times, want %d", got, tc.wantResolves)
+			}
+		})
+	}
+}
+
 // TestWebFetchRefusesARedirectToANameThatResolvesToTheMachine checks that
 // the guard runs on every hop of a redirect, for a name as well as for an
 // address.
@@ -174,7 +250,7 @@ func TestWebFetchRefusesARedirectToANameThatResolvesToTheMachine(t *testing.T) {
 		if host == "machine.example" {
 			return []net.IPAddr{{IP: net.ParseIP("192.168.0.1")}}, nil
 		}
-		return []net.IPAddr{{IP: net.ParseIP("203.0.113.1")}}, nil
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.1")}}, nil
 	}
 
 	_, err := fetch.Run(context.Background(), map[string]any{"url": "http://public.example/"})
@@ -721,8 +797,49 @@ func TestRefusedAddress(t *testing.T) {
 		{name: "the third private range", ip: net.ParseIP("192.168.0.1"), want: true},
 		{name: "the carrier-grade NAT", ip: net.ParseIP("100.64.0.1"), want: true},
 		{name: "the unique local address", ip: net.ParseIP("fd00::1"), want: true},
+		{name: "the this-network boundary", ip: net.ParseIP("0.255.255.255"), want: true},
+		{name: "an address just outside the this-network range", ip: net.ParseIP("1.0.0.1"), want: false},
+		{name: "the lower boundary of the IETF protocol assignments", ip: net.ParseIP("192.0.0.0"), want: true},
+		{name: "the IETF protocol assignments boundary", ip: net.ParseIP("192.0.0.255"), want: true},
+		{name: "a public address above the IETF protocol assignments", ip: net.ParseIP("192.0.1.1"), want: false},
+		{name: "the lower boundary of the benchmarking range", ip: net.ParseIP("198.18.0.0"), want: true},
+		{name: "the benchmarking range boundary", ip: net.ParseIP("198.19.255.254"), want: true},
+		{name: "a public address above the benchmarking range", ip: net.ParseIP("198.20.0.1"), want: false},
+		{name: "the lower boundary of the reserved top of the IPv4 space", ip: net.ParseIP("240.0.0.0"), want: true},
+		{name: "the reserved top of the IPv4 space", ip: net.ParseIP("240.0.0.1"), want: true},
+		{name: "the limited broadcast", ip: net.ParseIP("255.255.255.255"), want: true},
+		{name: "a public address below the multicast range", ip: net.ParseIP("223.255.255.255"), want: false},
+		{name: "the lower boundary of the first documentation range", ip: net.ParseIP("192.0.2.0"), want: true},
+		{name: "the first documentation range", ip: net.ParseIP("192.0.2.1"), want: true},
+		{name: "a public address above the first documentation range", ip: net.ParseIP("192.0.3.1"), want: false},
+		{name: "the lower boundary of the second documentation range", ip: net.ParseIP("198.51.100.0"), want: true},
+		{name: "the second documentation range", ip: net.ParseIP("198.51.100.1"), want: true},
+		{name: "a public address below the second documentation range", ip: net.ParseIP("198.51.99.255"), want: false},
+		{name: "a public address above the second documentation range", ip: net.ParseIP("198.51.101.1"), want: false},
+		{name: "the lower boundary of the third documentation range", ip: net.ParseIP("203.0.113.0"), want: true},
+		{name: "the third documentation range", ip: net.ParseIP("203.0.113.5"), want: true},
+		{name: "a public address below the third documentation range", ip: net.ParseIP("203.0.112.255"), want: false},
+		{name: "a public address above the third documentation range", ip: net.ParseIP("203.0.114.1"), want: false},
+		{name: "the IPv6 documentation range lower boundary", ip: net.ParseIP("2001:db8::"), want: true},
+		{name: "the IPv6 documentation range", ip: net.ParseIP("2001:db8::1"), want: true},
+		{name: "an IPv6 address just outside the documentation range", ip: net.ParseIP("2001:db9::1"), want: false},
+		{name: "the IPv6 discard range lower boundary", ip: net.ParseIP("100::"), want: true},
+		{name: "the IPv6 discard range", ip: net.ParseIP("100::1"), want: true},
+		{name: "an IPv6 address just outside the discard range", ip: net.ParseIP("100:0:0:1::1"), want: false},
+		{name: "the well-known NAT64 prefix lower boundary", ip: net.ParseIP("64:ff9b::"), want: true},
+		{name: "the well-known NAT64 prefix", ip: net.ParseIP("64:ff9b::a00:1"), want: true},
+		{name: "an IPv6 address just outside the well-known NAT64 prefix", ip: net.ParseIP("64:ff9b:2::1"), want: false},
+		{name: "the local-use NAT64 prefix", ip: net.ParseIP("64:ff9b:1::1"), want: true},
+		{name: "the 6to4 range lower boundary", ip: net.ParseIP("2002::"), want: true},
+		{name: "the 6to4 range", ip: net.ParseIP("2002:a00:1::1"), want: true},
+		{name: "an IPv6 address just outside the 6to4 range", ip: net.ParseIP("2003::1"), want: false},
+		{name: "the IPv4-compatible IPv6 range", ip: net.ParseIP("::127.0.0.1"), want: true},
+		{name: "an IPv6 address just outside the IPv4-compatible range", ip: net.ParseIP("::1:0:0:1"), want: false},
+		{name: "an IPv4-mapped reserved address", ip: net.ParseIP("::ffff:0.1.2.3"), want: true},
+		{name: "an IPv4-mapped private address", ip: net.ParseIP("::ffff:10.0.0.1"), want: true},
+		{name: "an IPv4-mapped public address", ip: net.ParseIP("::ffff:93.184.216.34"), want: false},
 		{name: "a public address", ip: net.ParseIP("93.184.216.34"), want: false},
-		{name: "a public address of the documentation range", ip: net.ParseIP("203.0.113.5"), want: false},
+		{name: "a public address of the IPv6", ip: net.ParseIP("2606:4700:4700::1111"), want: false},
 	}
 
 	for _, tc := range cases {

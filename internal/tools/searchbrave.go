@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/httpguard"
 )
 
 const (
@@ -64,7 +66,7 @@ func NewBraveSearch(baseURL, key string, timeout time.Duration) (*BraveSearch, e
 	return &BraveSearch{
 		baseURL: baseURL,
 		key:     key,
-		client:  &http.Client{Timeout: timeout},
+		client:  &http.Client{Timeout: timeout, CheckRedirect: httpguard.CheckRedirect},
 	}, nil
 }
 

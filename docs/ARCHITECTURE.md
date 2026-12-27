@@ -736,6 +736,26 @@ wall-clock elapsed budget per request (`DefaultMaxAttempts`,
   search again. The retry decision looks at the transport and the stream,
   never at the content of the request, and does not special-case
   `web_search`.
+- **Redirects on credential-bearing HTTP clients**: the provider clients
+  (both the complete and the streaming client of each wire format), the MCP
+  HTTP transport, the credential-carrying OAuth calls (dynamic client
+  registration, the code exchange and the refresh token POST) and the Brave
+  search client install `internal/httpguard.CheckRedirect`. A redirect is
+  followed only when the target has the same origin as the first request —
+  scheme, hostname and effective port (explicit port, or 80/443 by scheme) —
+  and a chain longer than ten hops is refused; a non-http(s) target is
+  refused. Every refusal
+  returns `http.ErrUseLastResponse`, so `http.Client.Do` returns the 3xx
+  response with a nil error, which each callsite already turns into a
+  non-retryable status error and closes the body. The provider clients
+  classify the refusal by the response status, so a truncated 3xx body is
+  non-retryable too. That sentinel is
+  deliberate: a custom error would surface as a transport failure, which the
+  provider retry classifies as retryable, and the refused redirect would be
+  requested again up to the attempt budget. With the sentinel the refusal is
+  exactly one request. The OAuth discovery GET (it carries no credential)
+  and the `doctor` probe keep the default client; `web_fetch` has its own
+  redirect guard (five hops, host guard on every hop).
 
 ### Image blocks
 
@@ -1091,7 +1111,18 @@ fetch therefore refuses the addresses of the machine itself: the loopback, the
 unspecified address, the link-local addresses — the address of the metadata
 service of the cloud lives there — the multicast, and the private ranges:
 10/8, 172.16/12 and 192.168/16 of the IPv4, the carrier-grade NAT 100.64/10
-and the unique local addresses fc00::/7 of the IPv6.
+and the unique local addresses fc00::/7 of the IPv6. It also refuses the
+reserved ranges that are not a host either: the "this network" range 0/8
+(an address such as 0.1.2.3 reaches the loopback of the local machine on
+Linux), the IETF protocol assignments 192.0.0.0/24, the benchmarking range
+198.18.0.0/15, the reserved top of the IPv4 space 240.0.0.0/4 (including the
+limited broadcast 255.255.255.255), the three TEST-NET documentation ranges
+192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, the IPv6 documentation
+range 2001:db8::/32, the discard range 100::/64, the NAT64 prefixes
+64:ff9b::/96 and 64:ff9b:1::/48, the 6to4 range 2002::/16 and the
+IPv4-compatible IPv6 range ::/96. An IPv4-mapped IPv6 address is matched by
+the IPv4 range it embeds, and a host name is refused when any address it
+answers with is refused.
 
 A name is resolved and every address it answers with is checked, so a name
 that points at a private address is refused as well, and the name `localhost`
@@ -1468,6 +1499,18 @@ MCP servers, plugins, skills or agents. The project's `AGENTS.md` files may
 remain in the prompt as labeled repository context; they do not override the
 critical rules.
 
+`--trust-project` applies only to the directory the command line was invoked
+in. A `--resume` of a session recorded in another directory, or a named
+`--fork` of one, moves the session's working directory there; the flag then
+neither grants trust nor persists an entry for that other project (the user
+trust store still decides whether it is already trusted, and the explicit
+decision belongs to the invoked project only). The comparison uses the same
+canonicalization as the trust store, and any failure to canonicalize one of
+the directories is treated as a mismatch, so the explicit decision never
+falls through to another directory. A `--worktree` in the invoked project is
+checked before the worktree substitution, so the flag still grants and
+persists trust for the invoked project.
+
 Trust does not extend to credential routing. Even after `--trust-project`, a
 project configuration never supplies a provider's `base_url`, `api_key_env`
 or `auth`, nor `web.search.base_url` or `web.search.api_key_env`. Those five
@@ -1502,14 +1545,56 @@ reparse point as the final component, and checks containment after
 resolution. A write through a junction or symlink cannot escape the area.
 `permissions.additional_dirs` is a user setting; a project cannot widen it.
 
+A model write target under a version-control directory (`.git`, `.hg` or
+`.svn`) is refused in every mode, including `bypass`, and no allowlist rule,
+session approval or "allow always" can pre-approve it. The check compares
+path components relative to the containing root as whole names, case-folded
+and with trailing dots and spaces trimmed (so `.git`, `.GIT` and `.git.`
+match on every platform), while `.gitignore` and `.github` are ordinary
+paths. Both the canonical target and the lexical absolute spelling of what
+the model wrote are checked, so a symlink or junction named `.git` cannot
+hide behind its target's name. The tools share the same predicate in
+`workspace.ResolveForWrite`, so a direct call cannot bypass the policy.
+
+This covers the file tools (`write_file`, `edit_file`, `apply_patch`) and
+nothing else: the shell is not a file tool and a shell redirection such as
+`echo x > .git/config` is not covered by the protected-path check. The shell
+is its own prompt and sandbox decision, and the documentation does not claim
+the protected-path rule is a sandbox.
+
 ### Sensitive reads
 
 Model read tools are unrestricted inside the project but refuse a short list
 of credential stores by default: `~/.benett`, SSH and cloud configuration,
-keyrings, netrc and package-manager credentials. The list can be extended
-with an explicit user-only `permissions.sensitive_paths_allow`. This is a
+keyrings, netrc and package-manager credentials, and on Linux the `/proc`
+filesystem, which exposes process environments and memory (the resolver
+follows `/proc/self` to `/proc/<pid>`). An explicit user-only
+`permissions.sensitive_paths_allow` names exceptions to the list. This is a
 defence against a prompt-injected read, not a claim that the shell or a child
 process cannot read the same files.
+
+The directory walkers enforce the same policy entry by entry, not only on
+the scope root: `grep`, recursive `ls` and `glob` skip a sensitive subtree
+or file inside a broader root, and a non-recursive `ls` leaves a sensitive
+entry out of the listing, while naming a sensitive root explicitly is
+always refused with an error rather than an empty result, even when the
+directory holds an allowed descendant. In a broader walk a directory that
+is an ancestor of a `sensitive_paths_allow` entry is not skipped as a
+whole: the walk descends into it, the allowed file passes, and the other
+sensitive files stay refused; a regular file is never exempted just because
+an allow entry is spelled below it. Each entry is canonicalized through the
+shared `internal/workspace` resolver before the comparison, which resolves
+`..`, symlinks and junctions in filesystem order, so a link followed by
+`..` or a junction spelling cannot bypass the check; the per-entry
+resolution has a cost on large walks, and a policy built without a resolver
+falls back to lexical resolution. `workspace.within` folds case on macOS as
+well as Windows, matching the case-insensitive filesystems, and on macOS
+that fold must happen before the relative-path comparison so a
+differently-cased parent component (`~/.SSH/id_rsa` for `~/.ssh`) still
+matches. A policy whose working directory is inside `~/.benett/worktrees`
+(an isolated worktree) allows that directory so its own checkout stays
+readable; a policy rooted elsewhere gets no carve-out and treats the
+worktree files as part of `~/.benett`.
 
 ### Decision order
 
@@ -1518,27 +1603,36 @@ process cannot read the same files.
    too eager.
 2. A write through a symbolic link or reparse point, or an unresolved write
    target. `Deny`.
-3. A sensitive read that the user has not allowed. `Deny`.
-4. A write outside the allowed area. `Deny`.
-5. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
+3. A write under a protected version-control directory (`.git`, `.hg` or
+   `.svn`). `Deny` in every mode, including `bypass`; no rule, session
+   approval or allowlist entry can pre-approve it. The path is checked in
+   its canonical form and in the lexical absolute spelling the model wrote,
+   so a symlink or junction named `.git` that points at a directory without
+   that name is refused too. `apply_patch` resolves every operation before
+   writing, so a patch that touches a protected path and an ordinary file
+   is refused as a whole.
+4. A sensitive read that the user has not allowed. `Deny`.
+5. A write outside the allowed area. `Deny`.
+6. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
    including git.
-6. The git write guard. `Prompt`, and no rule can pre-approve it.
-7. A refusal of the session (a live human answer). `Deny`.
-8. The ordered rules of the active agent, last match wins. A matching rule
+7. The git write guard. `Prompt`, and no rule can pre-approve it.
+8. A refusal of the session (a live human answer). `Deny`.
+9. The ordered rules of the active agent, last match wins. A matching rule
    decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`.
-9. An approval of the session.
-10. The global ordered rules of the configuration, last match wins.
-11. An allow rule of the allowlists.
-12. The shell substitution guard. `Prompt`, even in bypass mode, and
+10. An approval of the session.
+11. The global ordered rules of the configuration, last match wins.
+12. An allow rule of the allowlists.
+13. The shell substitution guard. `Prompt`, even in bypass mode, and
     nothing a rule says can pre-approve it.
-13. The mode default.
+14. The mode default.
 
 A per-agent rule is appended after the global rules, so it decides when it
 matches and the global rules decide when the agent has no opinion. A
 per-agent deny beats bypass mode, a session approval and an allowlist
 allow; a per-agent ask still asks after a session approval. A session
 refusal, plan mode, the git guard, the shell substitution guard, a sensitive
-read and a write outside the allowed area all stand above every ordered rule.
+read, a protected path and a write outside the allowed area all stand above
+every ordered rule.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -2559,6 +2653,11 @@ project's `profile` field with a warning.
   channel and shown in the TUI, not parsed.
 - A server that fails to start is reported and skipped; it never blocks
   startup.
+- The HTTP transport follows only same-origin redirects, keeps custom headers
+  on that hop, and refuses a cross-origin or over-long chain (see the
+  redirect policy in the retry section of §4). The credential-carrying OAuth
+  calls of the server use the same policy; the discovery GET does not carry
+  a credential and keeps the default client.
 - Connection errors surface as tool errors naming the server.
 
 ### The decisions of the MCP layer

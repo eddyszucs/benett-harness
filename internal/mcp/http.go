@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/httpguard"
 )
 
 // The limits of the HTTP transport.
@@ -62,7 +64,7 @@ func newHTTPTransport(server Server) *httpTransport {
 	return &httpTransport{
 		url:    server.URL,
 		header: server.Headers,
-		client: &http.Client{Timeout: httpTimeout},
+		client: &http.Client{Timeout: httpTimeout, CheckRedirect: httpguard.CheckRedirect},
 	}
 }
 

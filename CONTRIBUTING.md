@@ -126,6 +126,9 @@ its configuration (including its allowlist), hooks, MCP servers, plugins,
 skills, agents and factories are disabled. The project may only tighten the
 permission mode to `plan`. Trust is stored in the user's `~/.benett`
 directory, keyed by the canonical project path, never in the repository.
+The explicit flag applies to the invoked directory only; a resumed session
+or named fork recorded in another directory takes its trust from the user
+store and the flag neither grants nor persists trust for that other project.
 Even a trusted project never supplies the credential-routing fields
 (`providers.<name>.base_url`, `api_key_env`, `auth`, and `web.search.base_url`,
 `api_key_env`); they are ignored with a warning and belong in the user
@@ -495,11 +498,27 @@ File writes are confined to the working directory plus the user's
 a write through one is refused. The write tools also share this resolver, so
 approving a path and writing it cannot disagree.
 
+A model write target under `.git`, `.hg` or `.svn` is refused in every mode,
+including `bypass`, and no allowlist rule, session approval or "allow always"
+can pre-approve it. The path is checked relative to the containing root in
+both its canonical and lexical spellings (so a symlink named `.git` cannot
+hide behind its target), while `.gitignore` and `.github` are ordinary
+paths. The check covers the file tools only: a shell redirection such as
+`echo x > .git/config` is not covered and is a shell permission decision.
+
 The default read tools refuse credential stores such as `~/.benett`,
-`~/.ssh` and cloud configuration. A user can add an explicit exception in
-`permissions.sensitive_paths_allow`; a project cannot. The shell is not
-covered by this read filter: it runs with a curated environment and prompts
-for its command, but it can still read files the user can read.
+`~/.ssh`, cloud configuration and, on Linux, `/proc`. The walkers `grep`,
+`ls` and `glob` apply the same policy to every entry: a sensitive subtree
+inside a broader root is skipped, and a sensitive root named directly is an
+error even when it holds an allowed descendant. A
+`permissions.sensitive_paths_allow` exception works inside a sensitive
+directory in a broader walk (the ancestor of the exception is descended
+into and the other files stay refused). Paths are resolved through the
+shared workspace resolver, including `..`, symlinks and junctions, and
+compared case-insensitively on Windows and macOS. A user can add an
+exception in `permissions.sensitive_paths_allow`; a project cannot. The
+shell is not covered by this read filter: it runs with a curated environment
+and prompts for its command, but it can still read files the user can read.
 
 The web tools are not reads of the filesystem: they ask in the default mode
 and they are refused in the plan mode, like the tools of an MCP server.

@@ -24,6 +24,13 @@ import (
 // leave the roots.
 type Resolver struct {
 	roots []string
+
+	// lexicalRoots are the cleaned absolute spellings of the constructor
+	// arguments, one for each distinct spelling. They keep each root as the
+	// caller named it (for example through a symlinked directory), so a
+	// lexical protected-path spelling can be judged against every root
+	// spelling the caller used and not only against the canonical form.
+	lexicalRoots []string
 }
 
 // New returns a resolver for a working directory and optional extra roots.
@@ -41,8 +48,13 @@ func New(workDir string, extraDirs []string) (*Resolver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workspace: %w", err)
 	}
+	lex, err := lexicalRoot(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: %w", err)
+	}
 
 	roots := []string{root}
+	lexicalRoots := []string{lex}
 	for _, dir := range extraDirs {
 		if strings.TrimSpace(dir) == "" {
 			continue
@@ -51,17 +63,34 @@ func New(workDir string, extraDirs []string) (*Resolver, error) {
 		if err != nil {
 			return nil, fmt.Errorf("workspace: extra directory %s: %w", dir, err)
 		}
+		lexical, err := lexicalRoot(dir)
+		if err != nil {
+			return nil, fmt.Errorf("workspace: extra directory %s: %w", dir, err)
+		}
 		if !containsString(roots, extra) {
 			roots = append(roots, extra)
 		}
+		if !containsString(lexicalRoots, lexical) {
+			lexicalRoots = append(lexicalRoots, lexical)
+		}
 	}
 
-	return &Resolver{roots: roots}, nil
+	return &Resolver{roots: roots, lexicalRoots: lexicalRoots}, nil
+}
+
+// lexicalRoot returns the cleaned absolute spelling of an existing directory
+// without resolving the links in it.
+func lexicalRoot(dir string) (string, error) {
+	abs, err := rawAbs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	return filepath.Clean(abs), nil
 }
 
 // canonicalRoot returns the canonical form of an existing directory.
 func canonicalRoot(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
+	abs, err := rawAbs(dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s: %w", dir, err)
 	}
@@ -94,6 +123,23 @@ func (r *Resolver) Roots() []string {
 	}
 	out := make([]string, len(r.roots))
 	copy(out, r.roots)
+	return out
+}
+
+// LexicalRoots returns a copy of the distinct lexical absolute spellings of
+// the allowed roots.
+//
+// The first entry is the spelling of the working directory, followed by each
+// distinct extra-directory spelling. An alias of a root that canonicalizes to
+// an already known root is kept here (its canonical duplicate is not added to
+// Roots), so lexical protected-path checks see every spelling the caller
+// used.
+func (r *Resolver) LexicalRoots() []string {
+	if r == nil {
+		return nil
+	}
+	out := make([]string, len(r.lexicalRoots))
+	copy(out, r.lexicalRoots)
 	return out
 }
 
@@ -136,7 +182,123 @@ func (r *Resolver) ResolveForWrite(path string) (string, error) {
 	if !r.Contains(resolved) {
 		return "", fmt.Errorf("%s is outside the working directory", abs)
 	}
+	if r.protectedWriteTarget(path, resolved, abs) {
+		return "", fmt.Errorf("%s is in a protected version-control directory (.git, .hg, .svn)", abs)
+	}
 	return resolved, nil
+}
+
+// protectedWriteTarget reports whether a write target names a protected
+// version-control directory, canonically or lexically.
+//
+// The canonical target is checked against the canonical roots, and the
+// lexical absolute spelling of the requested path is checked against both
+// root sets: the canonical roots catch a canonical spelling below a canonical
+// root, and the lexical roots catch a root that was reached through a symlink
+// or junction and a ".git" alias below it.
+func (r *Resolver) protectedWriteTarget(path, resolved, abs string) bool {
+	if IsProtectedPath(r.roots, resolved) || IsProtectedPath(r.roots, abs) {
+		return true
+	}
+	if len(r.lexicalRoots) == 0 {
+		return false
+	}
+	lexical := r.lexicalWritePath(path, abs)
+	return IsProtectedPath(r.roots, lexical) || IsProtectedPath(r.lexicalRoots, lexical)
+}
+
+// lexicalWritePath returns the cleaned absolute spelling of a write path
+// without resolving links, relative to the lexical working root.
+func (r *Resolver) lexicalWritePath(path, fallback string) string {
+	normalized := normalizeSeparators(path)
+	if filepath.IsAbs(normalized) {
+		return filepath.Clean(normalized)
+	}
+	if filepath.VolumeName(normalized) != "" || strings.HasPrefix(normalized, string(filepath.Separator)) {
+		if abs, err := filepath.Abs(normalized); err == nil {
+			return filepath.Clean(abs)
+		}
+		return fallback
+	}
+	if len(r.lexicalRoots) == 0 {
+		return fallback
+	}
+	return filepath.Clean(joinRawPath(r.lexicalRoots[0], normalized))
+}
+
+// IsProtectedPath reports whether path lies under a version-control directory
+// (.git, .hg or .svn) of one of the roots.
+//
+// The path is examined relative to the root that contains it; a path outside
+// every root is not protected here, because the confinement check answers for
+// it. Every component of the relative path is compared as a whole, after
+// trimming trailing dots and spaces (a Windows name such as ".git." aliases
+// ".git"), and without regard to case. A sibling such as ".gitignore" or
+// ".github" is not protected.
+func IsProtectedPath(roots []string, path string) bool {
+	if len(roots) == 0 || strings.TrimSpace(path) == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	abs = filepath.Clean(abs)
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		rootAbs := root
+		if !filepath.IsAbs(rootAbs) {
+			rootAbs, err = filepath.Abs(rootAbs)
+			if err != nil {
+				continue
+			}
+		}
+		rootAbs = filepath.Clean(rootAbs)
+		if !within(rootAbs, abs) {
+			continue
+		}
+		for _, part := range relativeParts(rootAbs, abs) {
+			if isProtectedComponent(part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// relativeParts returns the components of path below dir. Both paths must be
+// cleaned; the comparison folds case on the filesystems that do, the same way
+// within does.
+func relativeParts(dir, path string) []string {
+	fold := caseFolds(runtime.GOOS)
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		dir = stripExtendedPrefix(dir)
+		path = stripExtendedPrefix(path)
+	}
+	var parts []string
+	for !sameWord(fold, path, dir) {
+		parent := filepath.Dir(path)
+		if parent == path {
+			return nil
+		}
+		parts = append(parts, filepath.Base(path))
+		path = parent
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return parts
+}
+
+// isProtectedComponent reports whether one path component names a protected
+// version-control directory.
+func isProtectedComponent(part string) bool {
+	name := strings.TrimRight(part, ". ")
+	return strings.EqualFold(name, ".git") || strings.EqualFold(name, ".hg") || strings.EqualFold(name, ".svn")
 }
 
 // ResolveWriteTarget canonicalizes a write target without requiring it to be
@@ -162,20 +324,67 @@ func (r *Resolver) ResolveWriteTarget(path string) (resolved, abs string, err er
 		return "", "", err
 	}
 
-	info, statErr := os.Lstat(abs)
-	if statErr == nil {
-		reparse, err := isReparsePoint(abs)
-		if err != nil {
-			return "", "", fmt.Errorf("inspect %s: %w", abs, err)
+	finalPath, hasFinal, err := finalWritePath(abs)
+	if err != nil {
+		return "", "", err
+	}
+	if hasFinal {
+		info, statErr := os.Lstat(finalPath)
+		if statErr == nil {
+			reparse, err := isReparsePoint(finalPath)
+			if err != nil {
+				return "", "", fmt.Errorf("inspect %s: %w", finalPath, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 || reparse {
+				return "", "", fmt.Errorf("%s is a symbolic link or a reparse point", finalPath)
+			}
+		} else if !os.IsNotExist(statErr) {
+			return "", "", fmt.Errorf("stat %s: %w", finalPath, statErr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || reparse {
-			return "", "", fmt.Errorf("%s is a symbolic link or a reparse point", abs)
-		}
-	} else if !os.IsNotExist(statErr) {
-		return "", "", fmt.Errorf("stat %s: %w", abs, statErr)
 	}
 
 	return resolved, abs, nil
+}
+
+// finalWritePath returns the existing path of a write target's final
+// meaningful component, with the parent prefix canonicalized. Trailing
+// separators and "." components are ignored. It reports false when the path
+// has no final component (a root) or when the final component is "..": the
+// target is then an ancestor directory, not a link.
+func finalWritePath(abs string) (string, bool, error) {
+	volume := filepath.VolumeName(abs)
+	rest := strings.TrimPrefix(abs, volume)
+	rest = strings.TrimLeft(rest, string(filepath.Separator))
+	root := volume + string(filepath.Separator)
+	if volume == "" {
+		root = string(filepath.Separator)
+	}
+	if rest == "" {
+		return "", false, nil
+	}
+	parts := strings.Split(rest, string(filepath.Separator))
+	for len(parts) > 0 {
+		last := parts[len(parts)-1]
+		if last == "" || last == "." {
+			parts = parts[:len(parts)-1]
+			continue
+		}
+		break
+	}
+	if len(parts) == 0 || parts[len(parts)-1] == ".." {
+		return "", false, nil
+	}
+
+	base := parts[len(parts)-1]
+	parentRaw := root
+	if len(parts) > 1 {
+		parentRaw = joinRawPath(root, strings.Join(parts[:len(parts)-1], string(filepath.Separator)))
+	}
+	parent, err := resolvePath(parentRaw, 0)
+	if err != nil {
+		return "", false, err
+	}
+	return filepath.Join(parent, base), true, nil
 }
 
 // Contains reports whether a canonical path is inside one of the roots.
@@ -201,51 +410,179 @@ func (r *Resolver) Contains(path string) bool {
 
 // Within reports whether path is inside dir.
 //
-// It is lexical: both paths must already be canonical. The Windows
-// filesystem is case-insensitive, so the comparison there is too.
+// It is lexical: both paths must already be canonical. The Windows and
+// macOS filesystems are case-insensitive by default, so the comparison
+// there is too.
 func Within(dir, path string) bool {
 	return within(dir, path)
 }
 
 // within reports whether path is inside dir.
 func within(dir, path string) bool {
+	return withinOn(runtime.GOOS, dir, path)
+}
+
+// withinOn reports whether path is inside dir on the named operating system.
+//
+// The comparison walks up the cleaned path and compares each prefix as a
+// whole, with EqualFold when the named filesystem folds case. It does not
+// use filepath.Rel: that function follows the host system, so a macOS host
+// would be case-sensitive and a Windows host case-insensitive whatever the
+// named system says, and folding the relative result afterwards would not
+// match when only a parent directory differs in case ("~/.ssh" against
+// "~/.SSH/id_rsa" yields "../.SSH/id_rsa" on macOS).
+func withinOn(goos, dir, path string) bool {
 	if dir == "" || path == "" {
 		return false
 	}
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return false
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(path) {
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			return false
+		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return false
+		}
+		dir, path = absDir, absPath
 	}
-	if runtime.GOOS == "windows" {
-		rel = strings.ToLower(rel)
+	fold := caseFolds(goos)
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
+	if goos == "windows" {
+		dir = stripExtendedPrefix(dir)
+		path = stripExtendedPrefix(path)
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	for {
+		if sameWord(fold, path, dir) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
-// absolute returns the absolute, cleaned form of a path relative to the root.
-func (r *Resolver) absolute(path string) (string, error) {
-	abs := path
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(r.Root(), abs)
+// stripExtendedPrefix removes a Windows extended-length path prefix, so
+// an extended spelling of a path compares equal to the plain one.
+func stripExtendedPrefix(path string) string {
+	const unc = `\\?\UNC\`
+	if strings.HasPrefix(path, unc) {
+		return `\\` + path[len(unc):]
 	}
-	abs, err := filepath.Abs(abs)
+	const extended = `\\?\`
+	if strings.HasPrefix(path, extended) {
+		return path[len(extended):]
+	}
+	return path
+}
+
+// sameWord reports whether two cleaned paths are equal, folding case when
+// fold is set.
+func sameWord(fold bool, a, b string) bool {
+	if fold {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// caseFolds reports whether the named operating system compares paths
+// without regard to the case.
+func caseFolds(goos string) bool {
+	return goos == "windows" || goos == "darwin"
+}
+
+// rawAbs returns the absolute form of path without cleaning "." or ".."
+// away. The components have to survive until resolvePath can walk them one
+// by one: a symlink followed by ".." resolves against the target of the
+// link, not against the parent of the link's name.
+func rawAbs(path string) (string, error) {
+	path = normalizeSeparators(path)
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if filepath.VolumeName(path) != "" || strings.HasPrefix(path, string(filepath.Separator)) {
+		// A Windows drive-relative ("C:foo") or root-relative (`\foo`)
+		// form is not relative to the working directory. filepath.Abs
+		// gives it its proper directory on the drive (`\foo` from the
+		// volume root, `C:foo` from the current directory of that drive)
+		// and cleans it lexically, which is accepted for these rare forms.
+		return filepath.Abs(path)
+	}
+	cwd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", path, err)
+		return "", err
 	}
-	return filepath.Clean(abs), nil
+	return normalizeSeparators(joinRawPath(cwd, path)), nil
+}
+
+// normalizeSeparators converts forward slashes to the native separator on
+// Windows without cleaning the path.
+func normalizeSeparators(path string) string {
+	if filepath.Separator == '\\' {
+		return strings.ReplaceAll(path, "/", `\`)
+	}
+	return path
+}
+
+// joinRawPath appends rest to base with one separator, without cleaning
+// either part.
+func joinRawPath(base, rest string) string {
+	if rest == "" {
+		return base
+	}
+	if base == "" {
+		return rest
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(base, sep) {
+		return base + rest
+	}
+	return base + sep + rest
+}
+
+// absolute returns the absolute form of a path relative to the root without
+// cleaning "." or ".." away: the components are resolved one by one so a
+// symlink followed by ".." resolves against the target of the link.
+func (r *Resolver) absolute(path string) (string, error) {
+	path = normalizeSeparators(path)
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if filepath.VolumeName(path) != "" || strings.HasPrefix(path, string(filepath.Separator)) {
+		// A Windows drive-relative ("C:foo") or root-relative (`\foo`)
+		// form is not relative to the resolver root. filepath.Abs gives it
+		// its proper directory on the drive (`\foo` from the volume root,
+		// `C:foo` from the current directory of that drive) and cleans it
+		// lexically, which is accepted for these rare forms.
+		return filepath.Abs(path)
+	}
+	root := r.Root()
+	if root == "" {
+		return "", errors.New("workspace: no resolver")
+	}
+	return normalizeSeparators(joinRawPath(root, path)), nil
 }
 
 // resolvePath resolves every existing component of an absolute path,
-// including Windows junctions and Unix symbolic links, and appends a missing
-// tail lexically. A depth limit turns a link cycle into an error.
+// including Windows junctions and Unix symbolic links. The path is walked
+// component by component without a lexical Clean first: "." is skipped, ".."
+// moves to the parent of the already-resolved current path, and a link is
+// followed in place. A component that does not exist yet stays on the
+// lexical current path while the walk continues, so a later ".." can return
+// to an existing directory and still follow the links after it. A depth
+// limit turns a link cycle into an error.
 func resolvePath(abs string, depth int) (string, error) {
 	if depth > 64 {
 		return "", fmt.Errorf("too many links while resolving %s", abs)
 	}
 
+	abs = normalizeSeparators(abs)
 	volume := filepath.VolumeName(abs)
 	rest := strings.TrimPrefix(abs, volume)
-	rest = strings.TrimLeft(rest, `/\`)
+	rest = strings.TrimLeft(rest, string(filepath.Separator))
 	current := volume + string(filepath.Separator)
 	if volume == "" {
 		current = string(filepath.Separator)
@@ -256,15 +593,23 @@ func resolvePath(abs string, depth int) (string, error) {
 
 	parts := strings.Split(rest, string(filepath.Separator))
 	for i, part := range parts {
-		if part == "" {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
 			continue
 		}
+
 		candidate := filepath.Join(current, part)
 		info, err := os.Lstat(candidate)
 		if err != nil {
 			if os.IsNotExist(err) {
-				remaining := append([]string{current}, parts[i:]...)
-				return filepath.Clean(filepath.Join(remaining...)), nil
+				// A missing component does not end the walk: a later
+				// ".." can return to an existing directory, and the
+				// components that follow must still be resolved.
+				current = candidate
+				continue
 			}
 			return "", fmt.Errorf("stat %s: %w", candidate, err)
 		}
@@ -278,13 +623,16 @@ func resolvePath(abs string, depth int) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("read the link %s: %w", candidate, err)
 			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(candidate), target)
+			next := target
+			if !filepath.IsAbs(next) {
+				next = joinRawPath(current, next)
 			}
-			remaining := append([]string{target}, parts[i+1:]...)
-			return resolvePath(filepath.Clean(filepath.Join(remaining...)), depth+1)
+			if tail := strings.Join(parts[i+1:], string(filepath.Separator)); tail != "" {
+				next = joinRawPath(next, tail)
+			}
+			return resolvePath(next, depth+1)
 		}
-		if i < len(parts)-1 && !info.IsDir() {
+		if !info.IsDir() && hasMeaningfulPart(parts[i+1:]) {
 			return "", fmt.Errorf("%s is not a directory", candidate)
 		}
 		current = candidate
@@ -292,12 +640,28 @@ func resolvePath(abs string, depth int) (string, error) {
 	return filepath.Clean(current), nil
 }
 
+// hasMeaningfulPart reports whether the remaining components name something
+// that has to be entered. An empty component and "." do not.
+func hasMeaningfulPart(parts []string) bool {
+	for _, part := range parts {
+		if part != "" && part != "." {
+			return true
+		}
+	}
+	return false
+}
+
 // samePath reports whether two existing paths name the same location. The
-// comparison is case-insensitive on Windows, where the filesystem is.
+// comparison is case-insensitive on Windows and macOS, where the filesystem
+// is by default.
 func samePath(a, b string) bool {
 	a = filepath.Clean(a)
 	b = filepath.Clean(b)
 	if runtime.GOOS == "windows" {
+		a = stripExtendedPrefix(a)
+		b = stripExtendedPrefix(b)
+	}
+	if caseFolds(runtime.GOOS) {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
