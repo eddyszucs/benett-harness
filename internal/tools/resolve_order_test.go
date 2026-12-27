@@ -328,8 +328,8 @@ func TestNeedsResolverResolution(t *testing.T) {
 	sep := string(filepath.Separator)
 	rootedDrive := volume + sep + "foo"
 	extendedDrive := `\\?\` + rootedDrive
-	driveRelative := volume + "foo"
-	driveDotDot := volume + ".."
+	driveRelative := "C:foo"
+	driveDotDot := "C:.."
 	cases := []struct {
 		name        string
 		path        string
