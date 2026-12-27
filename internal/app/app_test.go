@@ -176,7 +176,7 @@ func TestBuildAcceptsABareModelName(t *testing.T) {
 }
 
 func TestBuildRejectsAnUnusableConfiguration(t *testing.T) {
-	appTestEnv(t)
+	home, _ := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 
 	t.Run("an unknown provider", func(t *testing.T) {
@@ -193,14 +193,8 @@ func TestBuildRejectsAnUnusableConfiguration(t *testing.T) {
 
 	t.Run("an unknown api type", func(t *testing.T) {
 		work := t.TempDir()
-		projectDir := filepath.Join(work, config.DirName)
-		if err := os.MkdirAll(projectDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		body := `{"providers":{"broken":{"api_type":"nonsense","base_url":"http://127.0.0.1","api_key_env":"MINIMAX_API_KEY"}}}`
-		if err := os.WriteFile(filepath.Join(projectDir, "config.json"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"),
+			`{"providers":{"broken":{"api_type":"nonsense","base_url":"http://127.0.0.1","api_key_env":"MINIMAX_API_KEY"}}}`)
 
 		_, err := Build(Options{Model: "broken/model", WorkDir: work, TrustedProject: true})
 		if err == nil {

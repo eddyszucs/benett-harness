@@ -8,9 +8,11 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -654,7 +656,7 @@ func TestRunRefusesAnInvalidFormat(t *testing.T) {
 // TestRunWritesTheJSONStreamToStdout checks the JSON mode from the top: the
 // configuration, the provider, the session and the event stream.
 func TestRunWritesTheJSONStreamToStdout(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -672,9 +674,10 @@ func TestRunWritesTheJSONStreamToStdout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	writeProjectConfig(t, work, fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
 		server.URL))
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	var out, errOut bytes.Buffer
 	if err := Run(&out, &errOut, Options{

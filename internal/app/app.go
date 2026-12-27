@@ -1850,7 +1850,9 @@ func buildProviders(cfg config.Config) (provider.Provider, *provider.Registry, s
 }
 
 // buildProviderClient creates the client of one provider from its
-// configuration. A required key that is missing is an error.
+// configuration. A required key that is missing is an error, and so is an
+// empty effective base URL: a provider without an endpoint cannot serve a
+// request, and the failure belongs at build time.
 func buildProviderClient(cfg config.Config, providerName string, pc config.ProviderConfig) (provider.Provider, error) {
 	apiKey := cfg.APIKey(providerName)
 	if apiKey == "" && pc.RequiresAPIKey() {
@@ -1862,6 +1864,15 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 	baseURL := pc.BaseURL
 	if override := cfg.OverrideBaseURL(providerName); override != "" {
 		baseURL = override
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		// A project-only provider may carry api_type and models while its
+		// endpoint was stripped (base_url is a user setting). Refuse it
+		// here with a clear message instead of failing at the first
+		// request with a relative-URL error.
+		return nil, fmt.Errorf(
+			"provider %q: no base_url configured: base_url is a user setting, not a project setting; set it in the user configuration or a profile, or set %s",
+			providerName, config.BaseURLEnvName(providerName))
 	}
 
 	// The capability overrides declared in the configuration for this

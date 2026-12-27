@@ -172,9 +172,9 @@ func TestTheConnectCommandAcceptsAnEmptyKeyForKeyLessProviders(t *testing.T) {
 }
 
 // TestTheConnectCommandHonorsProjectTrustForAuthNone checks the CLI path of
-// the trust boundary: an untrusted project's auth "none" must not make an
-// empty connect succeed, while a trusted project's key-less custom provider
-// saves a complete user entry copied from the project endpoint.
+// the trust boundary: a project's auth "none" must not make an empty
+// connect succeed, whether the project is untrusted or trusted, and a
+// trusted project's endpoint and auth must not reach the user entry.
 func TestTheConnectCommandHonorsProjectTrustForAuthNone(t *testing.T) {
 	t.Run("an untrusted project auth none is ignored", func(t *testing.T) {
 		home := t.TempDir()
@@ -206,7 +206,97 @@ func TestTheConnectCommandHonorsProjectTrustForAuthNone(t *testing.T) {
 		}
 	})
 
-	t.Run("a trusted project auth none saves a complete entry", func(t *testing.T) {
+	t.Run("a trusted project auth none is ignored", func(t *testing.T) {
+		home := t.TempDir()
+		work := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("BENNETT_PROFILE", "")
+		t.Chdir(work)
+
+		configDir := filepath.Join(home, ".benett")
+		if err := os.MkdirAll(configDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		userConfigPath := filepath.Join(configDir, "config.json")
+		userBefore := []byte(`{
+		  "providers": {
+		    "localgw": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:1234/v1",
+		      "api_key_env": "USER_GATEWAY_KEY"
+		    }
+		  }
+		}`)
+		if err := os.WriteFile(userConfigPath, userBefore, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		projectConfigDir := filepath.Join(work, ".benett")
+		if err := os.MkdirAll(projectConfigDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectConfigDir, "config.json"), []byte(`{
+		  "providers": {
+		    "localgw": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:8080/v1",
+		      "api_key_env": "PROJECT_GATEWAY_KEY",
+		      "auth": "none"
+		    }
+		  }
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := trust.NewStore(filepath.Join(home, ".benett")).Trust(work); err != nil {
+			t.Fatalf("Trust: %v", err)
+		}
+
+		code, stdout, stderr := runMainInput(t, "\n", "connect", "localgw")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "no key given on stdin") {
+			t.Errorf("stderr = %q, want the empty key refused", stderr)
+		}
+		afterRefusal, err := os.ReadFile(userConfigPath)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		if string(afterRefusal) != string(userBefore) {
+			t.Errorf("the refused connect changed the user config:\n%s", afterRefusal)
+		}
+
+		const key = "connect-test-key-not-real"
+		code, stdout, stderr = runMainInput(t, key+"\n", "connect", "localgw")
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stdout %q, stderr %q)", code, stdout, stderr)
+		}
+		entry := readConnectProviderEntry(t, home, "localgw")
+		if entry["api_key"] != key {
+			t.Errorf("localgw api_key = %v, want the pasted key", entry["api_key"])
+		}
+		if entry["auth"] == "none" {
+			t.Errorf("localgw auth = %v, want the project auth none ignored", entry["auth"])
+		}
+		if entry["base_url"] != "http://localhost:1234/v1" {
+			t.Errorf("localgw base_url = %v, want the user endpoint untouched", entry["base_url"])
+		}
+		if entry["api_key_env"] != "USER_GATEWAY_KEY" {
+			t.Errorf("localgw api_key_env = %v, want the user key variable untouched", entry["api_key_env"])
+		}
+		data, err := os.ReadFile(userConfigPath)
+		if err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		for _, leaked := range []string{"http://localhost:8080/v1", "PROJECT_GATEWAY_KEY"} {
+			if strings.Contains(string(data), leaked) {
+				t.Errorf("the user config received %q from the project:\n%s", leaked, data)
+			}
+		}
+	})
+
+	t.Run("a provider declared only in the project config is refused", func(t *testing.T) {
 		home := t.TempDir()
 		work := t.TempDir()
 		t.Setenv("HOME", home)
@@ -220,7 +310,7 @@ func TestTheConnectCommandHonorsProjectTrustForAuthNone(t *testing.T) {
 		}
 		if err := os.WriteFile(filepath.Join(projectConfigDir, "config.json"), []byte(`{
 		  "providers": {
-		    "localgw": {
+		    "projectonly": {
 		      "api_type": "openai",
 		      "base_url": "http://localhost:8080/v1",
 		      "auth": "none"
@@ -233,19 +323,15 @@ func TestTheConnectCommandHonorsProjectTrustForAuthNone(t *testing.T) {
 			t.Fatalf("Trust: %v", err)
 		}
 
-		code, stdout, stderr := runMainInput(t, "\n", "connect", "localgw")
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0 (stdout %q, stderr %q)", code, stdout, stderr)
+		code, stdout, stderr := runMainInput(t, "connect-test-key-not-real\n", "connect", "projectonly")
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1 (stdout %q, stderr %q)", code, stdout, stderr)
 		}
-		entry := readConnectProviderEntry(t, home, "localgw")
-		if entry["auth"] != "none" {
-			t.Errorf("localgw auth = %v, want none", entry["auth"])
+		if !strings.Contains(stderr, "unknown provider") {
+			t.Errorf("stderr = %q, want the project-only provider refused as unknown", stderr)
 		}
-		if entry["api_type"] != "openai" || entry["base_url"] != "http://localhost:8080/v1" {
-			t.Errorf("localgw entry = %+v, want the project endpoint copied", entry)
-		}
-		if _, has := entry["api_key"]; has {
-			t.Errorf("localgw entry holds api_key: %+v", entry)
+		if _, err := os.Stat(filepath.Join(home, ".benett", "config.json")); !os.IsNotExist(err) {
+			t.Error("the refused connect wrote the user config")
 		}
 	})
 }

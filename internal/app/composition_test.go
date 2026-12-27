@@ -144,7 +144,7 @@ func TestBuildResolvesThePathsOfTheConfiguration(t *testing.T) {
 // A session that cannot be built is a session that does not start: the user
 // has to read what is missing, and the message has to name it.
 func TestBuildFailsWhenTheSessionCannotBeBuilt(t *testing.T) {
-	appTestEnv(t)
+	home, _ := appTestEnv(t)
 
 	cases := []struct {
 		name string
@@ -157,7 +157,9 @@ func TestBuildFailsWhenTheSessionCannotBeBuilt(t *testing.T) {
 		permissionMode string
 		// config is the configuration of the project.
 		config string
-		want   string
+		// userConfig is the configuration of the user.
+		userConfig string
+		want       string
 	}{
 		{
 			name:  "a missing key",
@@ -174,7 +176,7 @@ func TestBuildFailsWhenTheSessionCannotBeBuilt(t *testing.T) {
 			name:  "an unknown api type",
 			model: "broken/model",
 			key:   "test-key",
-			config: `{"providers":{"broken":{"api_type":"nonsense","base_url":"http://127.0.0.1",` +
+			userConfig: `{"providers":{"broken":{"api_type":"nonsense","base_url":"http://127.0.0.1",` +
 				`"api_key_env":"MINIMAX_API_KEY"}}}`,
 			want: "nonsense",
 		},
@@ -201,6 +203,9 @@ func TestBuildFailsWhenTheSessionCannotBeBuilt(t *testing.T) {
 			work := t.TempDir()
 			if tc.config != "" {
 				writeProjectConfig(t, work, tc.config)
+			}
+			if tc.userConfig != "" {
+				writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), tc.userConfig)
 			}
 
 			_, err := Build(Options{
