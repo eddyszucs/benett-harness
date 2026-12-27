@@ -20,12 +20,14 @@
 // context of the model and in the transcript. The guard refuses the
 // addresses of the machine: the loopback, the unspecified address, the
 // link-local — the address of the metadata service lives there — the
-// multicast and the private ranges. A name is resolved and every address
-// it answers with is checked. The check runs on every redirect and again
-// when the connection is opened, because the check that counts is the one
-// at the moment of the connection: a name that answers with another
-// address the second time — a rebinding — slips past a check that was
-// done earlier.
+// multicast, the private ranges and the reserved ranges that are not a
+// host either (the "this network" range 0/8, the documentation ranges, the
+// benchmarking range, the NAT64 and 6to4 prefixes). A name is resolved and
+// every address it answers with is checked. The check runs on every redirect
+// and again when the connection is opened, because the check that counts is
+// the one at the moment of the connection: a name that answers with another
+// address the second time — a rebinding — slips past a check that was done
+// earlier.
 //
 // The limits: the request may take thirty seconds, the response is read up
 // to two megabytes, and the text that reaches the model is cut at a
@@ -91,12 +93,41 @@ const (
 // machine, and fc00::/7 is the same in IPv6. The loopback, the
 // unspecified address, the link-local and the multicast are not in a
 // list: the methods of net.IP know them.
+// The rest are the reserved ranges that are not a host either: the "this
+// network" range 0/8 (an address such as 0.1.2.3 reaches the loopback of the
+// local machine on Linux), the IETF protocol assignments 192.0.0.0/24 and
+// 2001::/23 (which covers Teredo, benchmarking and other protocol
+// assignments), the benchmarking range 198.18.0.0/15, the 6to4 relay
+// anycast 192.88.99.0/24, the reserved top of the IPv4 space 240.0.0.0/4
+// (which covers the limited broadcast 255.255.255.255), the three TEST-NET
+// documentation ranges, the IPv6 documentation ranges 2001:db8::/32 and
+// 3fff::/20, the deprecated IPv6 site-local range fec0::/10, the discard
+// range 100::/64, the NAT64 ranges 64:ff9b::/96 and 64:ff9b:1::/48, the 6to4
+// range 2002::/16 that embeds an IPv4 address, and the IPv4-compatible IPv6
+// range ::/96.
 var refusedNetworks = mustNetworks(
-	"10.0.0.0/8",     // the private range of the IPv4
-	"172.16.0.0/12",  // the private range of the IPv4
-	"192.168.0.0/16", // the private range of the IPv4
-	"100.64.0.0/10",  // the carrier-grade NAT
-	"fc00::/7",       // the unique local address of the IPv6
+	"10.0.0.0/8",      // the private range of the IPv4
+	"172.16.0.0/12",   // the private range of the IPv4
+	"192.168.0.0/16",  // the private range of the IPv4
+	"100.64.0.0/10",   // the carrier-grade NAT
+	"0.0.0.0/8",       // "this network": routes to the local host on Linux
+	"192.0.0.0/24",    // the IETF protocol assignments
+	"192.88.99.0/24",  // the 6to4 relay anycast
+	"198.18.0.0/15",   // the benchmarking range
+	"240.0.0.0/4",     // the reserved range, including the broadcast address
+	"192.0.2.0/24",    // the TEST-NET-1 documentation range
+	"198.51.100.0/24", // the TEST-NET-2 documentation range
+	"203.0.113.0/24",  // the TEST-NET-3 documentation range
+	"fc00::/7",        // the unique local address of the IPv6
+	"fec0::/10",       // the deprecated IPv6 site-local range
+	"2001:db8::/32",   // the IPv6 documentation range
+	"3fff::/20",       // the newer IPv6 documentation range
+	"2001::/23",       // the IETF protocol assignments of the IPv6
+	"100::/64",        // the IPv6 discard-only range
+	"64:ff9b::/96",    // the well-known NAT64 prefix
+	"64:ff9b:1::/48",  // the local-use NAT64 prefix
+	"2002::/16",       // the 6to4 range, which embeds an IPv4 address
+	"::/96",           // the IPv4-compatible IPv6 range
 )
 
 // WebFetch fetches a page and returns the readable text of it.

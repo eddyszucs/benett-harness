@@ -212,6 +212,7 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("resolve paths: %w", err)
 	}
+	invokedWorkDir := paths.WorkDir
 	trustStore := trust.NewStore(paths.UserDir)
 
 	// The session runs in the directory it declares. The process moves
@@ -257,12 +258,21 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		}
 		opts.TrustedProject = trustStore.IsTrusted(dirs.WorkDir)
 		if applyUserDecision {
-			opts.TrustedProject = opts.TrustedProject || explicitTrust
-			if opts.TrustProject {
-				if err := trustStore.Trust(dirs.WorkDir); err != nil {
-					return fmt.Errorf("trust the project: %w", err)
+			// The explicit decision belongs to the directory the user
+			// invoked benett in. A resumed session recorded in another
+			// directory (or a fork of one) moves dirs.WorkDir there, and
+			// the flag must neither grant trust nor persist an entry for
+			// that other project. The gate sits before the worktree
+			// substitution so --worktree in the invoked project still
+			// grants and persists for the invoked project.
+			if sameCanonicalWorkDir(dirs.WorkDir, invokedWorkDir) {
+				opts.TrustedProject = opts.TrustedProject || explicitTrust
+				if opts.TrustProject {
+					if err := trustStore.Trust(dirs.WorkDir); err != nil {
+						return fmt.Errorf("trust the project: %w", err)
+					}
+					opts.TrustedProject = true
 				}
-				opts.TrustedProject = true
 			}
 		}
 
@@ -633,6 +643,32 @@ func enterWorkDir(opts Options) error {
 		return fmt.Errorf("enter the working directory %s: %w", paths.WorkDir, err)
 	}
 	return nil
+}
+
+// sameCanonicalWorkDir reports whether two directories name the same location
+// under the canonicalization the trust store uses.
+//
+// Any failure — an empty path, a directory that no longer exists — reports
+// false, so an explicit trust decision never falls through to another
+// directory.
+func sameCanonicalWorkDir(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	resolverA, err := workspace.New(a, nil)
+	if err != nil {
+		return false
+	}
+	resolverB, err := workspace.New(b, nil)
+	if err != nil {
+		return false
+	}
+	rootA := workspace.ExpandShortPath(resolverA.Root())
+	rootB := workspace.ExpandShortPath(resolverB.Root())
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(rootA, rootB)
+	}
+	return rootA == rootB
 }
 
 // restoreResumeWorkDir gives an explicitly resumed session its recorded
@@ -1180,11 +1216,24 @@ func Build(opts Options) (result *Session, err error) {
 		return snapshotHook(paths)
 	}
 
-	registry, shellTool, sandboxEnv, err := buildTools(cfg, resolver, snapshot)
+	// The permission policy owns the sensitive-path checks, and the
+	// directory walkers read them from here when they run. The policy is
+	// built after the tools, so the closures delegate to the policy assigned
+	// right after, before any tool can run. The root check is the read-path
+	// check; the walk check exempts a directory that holds an allowed entry.
+	var policy *permission.Policy
+	sensitivePath := func(path string) bool {
+		return policy != nil && policy.SensitiveWalkPath(path)
+	}
+	sensitiveRoot := func(path string) bool {
+		return policy != nil && policy.SensitiveReadPath(path)
+	}
+
+	registry, shellTool, sandboxEnv, err := buildTools(cfg, resolver, snapshot, sensitivePath, sensitiveRoot)
 	if err != nil {
 		return nil, err
 	}
-	policy, err := buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
+	policy, err = buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -2014,7 +2063,7 @@ func providerNameOf(model string) string {
 // The web tools are registered here as well: the fetch is always there, and
 // the search of the harness is there when a key is configured and the
 // provider of the session does not search on its own servers.
-func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error) (*tools.Registry, *tools.Shell, *sandbox.Sandbox, error) {
+func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(paths []string) error, sensitivePath func(string) bool, sensitiveRoot func(string) bool) (*tools.Registry, *tools.Shell, *sandbox.Sandbox, error) {
 	timeout := DefaultShellTimeout
 	if cfg.Agent.ShellTimeoutMS > 0 {
 		timeout = time.Duration(cfg.Agent.ShellTimeoutMS) * time.Millisecond
@@ -2049,9 +2098,9 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(p
 		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
 		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
 		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
-		tools.NewLs(tools.WithWorkDir(workDir)),
-		tools.NewGlob(tools.WithWorkDir(workDir)),
-		tools.NewGrep(tools.WithWorkDir(workDir)),
+		tools.NewLs(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
+		tools.NewGlob(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
+		tools.NewGrep(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		shell,
 		tools.NewShellOutput(shell),
 		tools.NewShellStop(shell),
@@ -2163,7 +2212,10 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 // of the project. The policy of an isolated subagent uses the directory of
 // its worktree and an empty localPath, so "allow always" degrades to a
 // session approval instead of writing a project allowlist from a subagent's
-// prompt; the allowlists it reads are the same.
+// prompt; the allowlists it reads are the same. A policy rooted inside the
+// worktrees directory allows that directory, because the worktrees live
+// under the sensitive user directory, and a policy rooted elsewhere gets no
+// carve-out.
 func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
 	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
 	if err != nil {
@@ -2188,12 +2240,25 @@ func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace
 		return nil, fmt.Errorf("parse permission rules: %w", err)
 	}
 
+	sensitiveAllow := canonicalPaths(permissions.SensitivePathsAllow)
+	// An isolated worktree lives under ~/.benett/worktrees, inside the user
+	// directory that is sensitive by default. The child's own checkout has
+	// to stay readable to its tools, so a policy whose working directory is
+	// inside the worktrees directory allows that directory and nothing else
+	// of the user directory. A normal session gets no carve-out.
+	if resolver != nil {
+		if wtCanon, err := resolver.Resolve(paths.WorktreesDir()); err == nil &&
+			workspace.Within(wtCanon, resolver.Root()) {
+			sensitiveAllow = append(sensitiveAllow, wtCanon)
+		}
+	}
+
 	return permission.NewPolicy(permission.PolicyOptions{
 		Mode:           mode,
 		WorkDir:        workDir,
 		Workspace:      resolver,
 		SensitivePaths: defaultSensitivePaths(paths),
-		SensitiveAllow: canonicalPaths(permissions.SensitivePathsAllow),
+		SensitiveAllow: sensitiveAllow,
 		Lists:          []permission.Allowlist{local, project, global},
 		Rules:          rules,
 		LocalPath:      localPath,
@@ -2210,6 +2275,13 @@ func defaultSensitivePaths(paths config.Paths) []string {
 		".netrc", ".git-credentials", ".npmrc", ".pypirc",
 	}
 	out := []string{paths.UserDir}
+	if runtime.GOOS == "linux" {
+		// procfs exposes the environment and the memory of the processes.
+		// The environment of the harness carries its API key, so read_file
+		// must not hand /proc/self/environ to the model. The root is listed;
+		// the resolver follows /proc/self to /proc/<pid>.
+		out = append(out, "/proc")
+	}
 	for _, name := range relative {
 		out = append(out, filepath.Join(home, name))
 	}

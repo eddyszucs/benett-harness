@@ -924,24 +924,35 @@ The order in which a call is decided:
 
 1. allowlist deny rules;
 2. an unresolved write target;
-3. a sensitive read the user has not allowed;
-4. a write outside the allowed area;
-5. plan mode — read-only, whatever the rules say;
-6. the git write guard — always prompts, and no rule can pre-approve it;
-7. a refusal of the session;
-8. the ordered rules of the active agent (last match wins);
-9. an approval of the session;
-10. the global ordered rules of the configuration (last match wins);
-11. allowlist allow rules;
-12. the shell substitution guard — always prompts, even in bypass mode;
-13. the mode default.
+3. a write under a protected version-control directory (`.git`, `.hg` or
+   `.svn`) - denied in every mode, including `bypass`, and no rule, session
+   approval or allowlist entry can pre-approve it;
+4. a sensitive read the user has not allowed;
+5. a write outside the allowed area;
+6. plan mode - read-only, whatever the rules say;
+7. the git write guard - always prompts, and no rule can pre-approve it;
+8. a refusal of the session;
+9. the ordered rules of the active agent (last match wins);
+10. an approval of the session;
+11. the global ordered rules of the configuration (last match wins);
+12. allowlist allow rules;
+13. the shell substitution guard - always prompts, even in bypass mode;
+14. the mode default.
 
 A per-agent deny therefore beats bypass mode, a session approval and an
 allowlist allow; an ask still asks when the session already approved the
 same call; plan mode, the git guard, the shell substitution guard, a session
-refusal, a sensitive read and a write outside the allowed area all stand
-above any rule. An ordered allow, like an allowlist allow, never approves a
-write outside the allowed area or a memory write.
+refusal, a sensitive read, a protected path and a write outside the allowed
+area all stand above any rule. An ordered allow, like an allowlist allow,
+never approves a write outside the allowed area or a memory write.
+
+A model write target under `.git`, `.hg` or `.svn` is refused in every mode
+and cannot be pre-approved; the path is checked relative to the project root
+in its canonical and lexical spellings, so a symlink or junction named
+`.git` is refused too, while `.gitignore` and `.github` are ordinary paths.
+A mixed `apply_patch` that touches a protected path is refused as a whole.
+The check covers the file tools only: a shell redirection such as
+`echo x > .git/config` is not covered and is a shell permission decision.
 
 A shell command is checked segment by segment on `&&`, `||`, `;`, `|`, `&`
 and newline outside quotes. On a POSIX shell unquoted, unescaped redirection
@@ -1305,7 +1316,8 @@ against it, so a background tab never reads or writes the project of the
 active tab. A session opened from the picker uses the trust decision the
 user store holds for that session's own project; `--trust-project` applies
 only to the directory named on the command line and never to a picked
-session, and the user is not asked again.
+session, a resumed session recorded in another directory or a fork of one,
+and the user is not asked again.
 
 Tabs are runtime-only: they are not restored when benett starts again.
 Sessions persist as transcripts as before, and opening one restores its
@@ -1453,7 +1465,11 @@ additional write roots, session retention, hooks, MCP servers, plugins,
 skills and agents are disabled until the user runs `benett --trust-project`
 once. The project may still tighten the permission mode to `plan`. The
 trust decision is stored in the user's `~/.benett` directory, keyed by the
-canonical project path. Trust never covers credential routing: even a
+canonical project path. The flag applies only to the directory benett was
+invoked in: when `--resume` or a named `--fork` moves the session to a
+directory recorded in the transcript, the flag neither grants trust nor
+persists an entry for that other project (the user store still decides
+whether it was trusted before). Trust never covers credential routing: even a
 trusted project cannot set `providers.<name>.base_url`,
 `providers.<name>.api_key_env`, `providers.<name>.auth`,
 `web.search.base_url` or `web.search.api_key_env`; those are ignored with a
@@ -1820,6 +1836,20 @@ A few user-only settings worth knowing:
 `auth: "none"` is for a local endpoint that does not require a key. The
 additional directories and sensitive-path exceptions are user decisions; a
 project cannot add them to an untrusted session.
+
+The read tools refuse the default credential stores (`~/.benett`, `~/.ssh`,
+cloud configuration and, on Linux, `/proc`), and the walkers `grep`, `ls`
+and `glob` apply the same rule to every entry: sensitive subtrees inside a
+broader root are skipped, and naming a sensitive path as the root is an
+error even when a sensitive directory holds an allowed file. A path in
+`permissions.sensitive_paths_allow` is the exception, also when it lies
+inside a sensitive directory; paths are resolved through the workspace
+resolver (including `..`, symlinks and junctions) and case differences are
+ignored on Windows and macOS. The shell is not covered: it can still read
+what the user can read. The file write tools also refuse `.git`, `.hg` and
+`.svn` paths from the model in every permission mode, including `bypass`,
+without any allowlist or approval path around it; shell redirection to a
+`.git` file is not covered by that check.
 
 The five credential-routing fields are user-only too, trusted project or
 not: `providers.<name>.base_url`, `providers.<name>.api_key_env`,

@@ -14,16 +14,18 @@ type Option func(*toolOptions)
 // toolOptions holds the dependencies a tool may receive from the
 // composition root.
 type toolOptions struct {
-	resolver      *workspace.Resolver
-	workDir       string
-	shellEnvAllow []string
-	shellEnv      map[string]string
-	sandbox       *sandbox.Sandbox
-	snapshot      func(paths []string) error
-	memory        *memory.Store
-	memoryKey     string
-	memoryAgent   string
-	memoryEnabled func() bool
+	resolver          *workspace.Resolver
+	workDir           string
+	shellEnvAllow     []string
+	shellEnv          map[string]string
+	sandbox           *sandbox.Sandbox
+	snapshot          func(paths []string) error
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
+	memory            *memory.Store
+	memoryKey         string
+	memoryAgent       string
+	memoryEnabled     func() bool
 }
 
 // WithSnapshotHook gives the file-modifying tools a hook that runs before a
@@ -60,6 +62,33 @@ func WithWorkDir(workDir string) Option {
 func WithResolver(resolver *workspace.Resolver) Option {
 	return func(opts *toolOptions) {
 		opts.resolver = resolver
+	}
+}
+
+// WithSensitivePath gives a directory-walking tool the check that says
+// whether an entry of a walk is a sensitive location the model may not read
+// or list.
+//
+// The check is called for every entry below the root of a walk: a sensitive
+// subtree is skipped and a sensitive entry is left out of a listing. It is
+// also used for the root of a walk only when no WithSensitiveRootPath check
+// was supplied. The check is shared with the permission policy, so a
+// symlink or junction spelling is judged by the same resolver. A nil check
+// refuses nothing, for tests and sessions without a policy.
+func WithSensitivePath(fn func(string) bool) Option {
+	return func(opts *toolOptions) {
+		opts.sensitivePath = fn
+	}
+}
+
+// WithSensitiveRootPath gives a directory-walking tool the check for the
+// root of a walk. It differs from the entry check when a sensitive directory
+// holds an explicitly allowed descendant: naming that directory as the root
+// is refused, while a broader walk descends through it to judge its children
+// one by one. When unset, the entry check is used for the root as well.
+func WithSensitiveRootPath(fn func(string) bool) Option {
+	return func(opts *toolOptions) {
+		opts.sensitiveRootPath = fn
 	}
 }
 

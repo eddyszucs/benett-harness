@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
@@ -79,7 +81,8 @@ func (s *Store) Trust(workDir string) error {
 		return err
 	}
 	for i := range entries {
-		if entries[i].Path == canonical {
+		if sameProjectPath(entries[i].Path, canonical) {
+			entries[i].Path = canonical
 			entries[i].TrustedAt = time.Now().UTC()
 			return s.save(entries)
 		}
@@ -104,7 +107,7 @@ func (s *Store) Untrust(workDir string) error {
 	}
 	out := entries[:0]
 	for _, entry := range entries {
-		if entry.Path != canonical {
+		if !sameProjectPath(entry.Path, canonical) {
 			out = append(out, entry)
 		}
 	}
@@ -122,7 +125,7 @@ func (s *Store) trusted(workDir string) (bool, error) {
 		return false, err
 	}
 	for _, entry := range entries {
-		if entry.Path == canonical {
+		if sameProjectPath(entry.Path, canonical) {
 			return true, nil
 		}
 	}
@@ -168,6 +171,10 @@ func (s *Store) save(entries []Entry) error {
 }
 
 // canonical returns the canonical identity of a project directory.
+//
+// The Windows 8.3 short-name spelling is expanded so a short alias and the
+// long spelling of the same project are one identity. The comparison of a
+// stored entry goes through the same expansion in sameProjectPath.
 func canonical(workDir string) (string, error) {
 	if workDir == "" {
 		return "", fmt.Errorf("the working directory is empty")
@@ -176,5 +183,21 @@ func canonical(workDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return resolver.Root(), nil
+	return workspace.ExpandShortPath(resolver.Root()), nil
+}
+
+// sameProjectPath reports whether two canonical project paths name the same
+// directory. A stored path is expanded through its existing prefix, so a
+// path recorded under an 8.3 short alias still matches its long spelling. On
+// the filesystems that fold case the comparison does too.
+func sameProjectPath(stored, canonical string) bool {
+	if stored == "" || canonical == "" {
+		return false
+	}
+	stored = workspace.ExpandShortPath(stored)
+	canonical = workspace.ExpandShortPath(canonical)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(stored, canonical)
+	}
+	return stored == canonical
 }

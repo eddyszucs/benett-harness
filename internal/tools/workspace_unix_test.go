@@ -11,6 +11,11 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
+// createDirectoryLink creates a directory symbolic link.
+func createDirectoryLink(link, target string) error {
+	return os.Symlink(target, link)
+}
+
 func TestWriteFileRefusesASymlinkTarget(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

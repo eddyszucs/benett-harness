@@ -79,3 +79,33 @@ func TestMalformedTrustStoreDoesNotGrantTrust(t *testing.T) {
 		t.Fatal("Trust overwrote a malformed store")
 	}
 }
+
+// TestTrustMatchesACaseVariantOnCaseInsensitivePlatforms checks that a
+// stored project is found through a differently-cased spelling on the
+// filesystems that fold case.
+func TestTrustMatchesACaseVariantOnCaseInsensitivePlatforms(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("the filesystem folds case only on Windows and macOS")
+	}
+	userDir := t.TempDir()
+	base := t.TempDir()
+	project := filepath.Join(base, "ProjectCase")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	variant := filepath.Join(base, "projectcase")
+
+	store := NewStore(userDir)
+	if err := store.Trust(project); err != nil {
+		t.Fatalf("Trust: %v", err)
+	}
+	if !store.IsTrusted(variant) {
+		t.Error("a trusted project is not trusted through a case variant")
+	}
+	if err := store.Untrust(variant); err != nil {
+		t.Fatalf("Untrust: %v", err)
+	}
+	if store.IsTrusted(project) {
+		t.Error("the case variant did not remove the trust entry")
+	}
+}

@@ -64,17 +64,129 @@ const (
 	ellipsis = "…"
 )
 
-// resolveIn resolves a relative path against the working directory of a
-// tool.
+// resolveIn resolves a path a tool works on against the working directory
+// of the tool.
 //
-// A tool built without a working directory keeps the path as written, so a
-// tool used on its own does not acquire a hidden dependency on the process
-// directory either.
+// A relative path is joined without a lexical Clean, so a ".." after a
+// symbolic link or junction keeps the filesystem-order meaning the permission
+// resolver reads. When the path needs resolver resolution and a resolver can
+// be built, the path is pre-resolved through the shared workspace resolver
+// instead: Win32 collapses ".." lexically before it follows a reparse point,
+// and a walker root containing ".." would otherwise have its children
+// re-cleaned lexically by filepath.Join. The resolver walks components
+// literally (exact "." skipped, exact ".." popped); paths carrying Windows
+// alias spellings (".. ", "...", trailing dots) are pre-resolved through it
+// so the tool opens the same spelling the permission layer analyzed. A path
+// without such
+// components keeps its spelling, and resolution errors fall back to the raw
+// joined spelling. An absolute path with no working directory builds the
+// resolver from its volume root.
 func resolveIn(workDir, path string) string {
-	if workDir == "" || path == "" || filepath.IsAbs(path) {
+	if path == "" {
 		return path
 	}
-	return filepath.Join(workDir, path)
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	if needsResolverResolution(path) {
+		base := workDir
+		if base == "" && filepath.IsAbs(path) {
+			base = volumeRootForPath(path)
+		}
+		if base != "" {
+			if resolver, err := workspace.New(base, nil); err == nil {
+				if resolved, err := resolver.Resolve(path); err == nil {
+					return resolved
+				}
+			}
+		}
+	}
+	if workDir == "" || filepath.IsAbs(path) {
+		return path
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(workDir, sep) {
+		return workDir + path
+	}
+	return workDir + sep + path
+}
+
+// needsResolverResolution reports whether path carries a component that the
+// tools must resolve through the workspace resolver before the operating
+// system or a walker sees it: a ".." (also when written with trailing
+// spaces), and on Windows an all-dot/space component, a trailing dot or
+// space on any component, an alternate data stream colon on the final
+// component, or a drive-relative first component of a non-rooted path.
+func needsResolverResolution(path string) bool {
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	rooted := strings.HasPrefix(path, string(filepath.Separator))
+	parts := strings.Split(path, string(filepath.Separator))
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if strings.TrimRight(part, " ") == ".." {
+			return true
+		}
+		if runtime.GOOS != "windows" {
+			continue
+		}
+		if part != "." && strings.TrimRight(part, ". ") != part {
+			return true
+		}
+		driveRelative := i == 0 && !rooted && len(part) > 2 && part[1] == ':'
+		if driveRelative {
+			c := part[0]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				return true
+			}
+		}
+		if i == len(parts)-1 && strings.Contains(part, ":") {
+			if i == 0 && !rooted && isDriveRelativePrefix(part) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// isDriveRelativePrefix reports whether part begins with a drive letter and
+// a colon, such as "C:foo".
+func isDriveRelativePrefix(part string) bool {
+	if len(part) < 2 || part[1] != ':' {
+		return false
+	}
+	c := part[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// volumeRootForPath returns the existing root a resolver can be built from
+// for an absolute path with no working directory: the volume root on
+// Windows, or "/" elsewhere.
+func volumeRootForPath(path string) string {
+	volume := filepath.VolumeName(path)
+	if volume == "" {
+		return string(filepath.Separator)
+	}
+	return volume + string(filepath.Separator)
+}
+
+// isSensitivePath reports whether a sensitive-path check refuses path. A nil
+// check refuses nothing, so a tool built without one behaves as before.
+func isSensitivePath(check func(string) bool, path string) bool {
+	return check != nil && check(path)
+}
+
+// isSensitiveRoot reports whether a sensitive-path root check refuses path.
+// The entry check is the fallback when no separate root check was given.
+func isSensitiveRoot(root, walk func(string) bool, path string) bool {
+	if root != nil {
+		return root(path)
+	}
+	return isSensitivePath(walk, path)
 }
 
 // ReadFile returns the contents of a text file, numbered line by line.
@@ -390,12 +502,15 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 
 // Ls lists the entries of a directory.
 type Ls struct {
-	workDir string
+	workDir           string
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewLs returns an ls tool.
 func NewLs(options ...Option) *Ls {
-	return &Ls{workDir: applyOptions(options).workDir}
+	opts := applyOptions(options)
+	return &Ls{workDir: opts.workDir, sensitivePath: opts.sensitivePath, sensitiveRootPath: opts.sensitiveRootPath}
 }
 
 // Name returns the tool name the model calls.
@@ -444,11 +559,14 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, dir) {
+		return "", fmt.Errorf("ls: %s: sensitive path", dir)
+	}
 
 	var b strings.Builder
 	if recursive {
 		budget := maxListEntries
-		if err := writeTree(&b, ctx, dir, "", &budget); err != nil {
+		if err := writeTree(&b, ctx, dir, "", &budget, t.sensitivePath); err != nil {
 			return "", err
 		}
 		if budget == 0 {
@@ -456,7 +574,7 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 		}
 		return b.String(), nil
 	}
-	entries, err := listEntries(dir)
+	entries, err := listEntries(dir, t.sensitivePath)
 	if err != nil {
 		return "", err
 	}
@@ -476,12 +594,15 @@ func (t *Ls) Run(ctx context.Context, args map[string]any) (string, error) {
 
 // Glob finds files by name pattern.
 type Glob struct {
-	workDir string
+	workDir           string
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewGlob returns a glob tool.
 func NewGlob(options ...Option) *Glob {
-	return &Glob{workDir: applyOptions(options).workDir}
+	opts := applyOptions(options)
+	return &Glob{workDir: opts.workDir, sensitivePath: opts.sensitivePath, sensitiveRootPath: opts.sensitiveRootPath}
 }
 
 // Name returns the tool name the model calls.
@@ -535,6 +656,12 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 	if len(segments) == 0 {
 		return "", fmt.Errorf("glob: %q is not a usable pattern", pattern)
 	}
+	if isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, root) {
+		return "", fmt.Errorf("glob: %s: sensitive path", root)
+	}
+	if target, ok := staticGlobTarget(root, segments); ok && isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, target) {
+		return "", fmt.Errorf("glob: %s: sensitive path", target)
+	}
 
 	var (
 		matches   []globMatch
@@ -546,6 +673,12 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if isSensitivePath(t.sensitivePath, p) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if len(matches) >= maxGlobMatches {
 			truncated = true
@@ -592,12 +725,15 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 
 // Grep searches file contents with a regular expression.
 type Grep struct {
-	workDir string
+	workDir           string
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewGrep returns a grep tool.
 func NewGrep(options ...Option) *Grep {
-	return &Grep{workDir: applyOptions(options).workDir}
+	opts := applyOptions(options)
+	return &Grep{workDir: opts.workDir, sensitivePath: opts.sensitivePath, sensitiveRootPath: opts.sensitiveRootPath}
 }
 
 // Name returns the tool name the model calls.
@@ -729,6 +865,9 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, root) {
+		return "", fmt.Errorf("grep: %s: sensitive path", root)
+	}
 
 	var (
 		b         strings.Builder
@@ -746,6 +885,12 @@ func (t *Grep) Run(ctx context.Context, args map[string]any) (string, error) {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if isSensitivePath(t.sensitivePath, p) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if d.IsDir() {
 			if d.Name() == gitDirName {
@@ -931,8 +1076,9 @@ type globMatch struct {
 }
 
 // listEntries reads one directory, directories first and then files, each
-// group sorted by name.
-func listEntries(dir string) ([]lsEntry, error) {
+// group sorted by name. A sensitive entry is left out: it is neither listed
+// nor descended into by a recursive walk.
+func listEntries(dir string, sensitive func(string) bool) ([]lsEntry, error) {
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -942,9 +1088,13 @@ func listEntries(dir string) ([]lsEntry, error) {
 	}
 	var dirs, files []lsEntry
 	for _, de := range dirEntries {
+		full := filepath.Join(dir, de.Name())
+		if isSensitivePath(sensitive, full) {
+			continue
+		}
 		info, infoErr := de.Info()
 		if infoErr != nil {
-			return nil, fmt.Errorf("ls: %s: %w", filepath.Join(dir, de.Name()), infoErr)
+			return nil, fmt.Errorf("ls: %s: %w", full, infoErr)
 		}
 		if info.IsDir() {
 			dirs = append(dirs, lsEntry{mode: "d", size: 0, mod: info.ModTime(), name: de.Name()})
@@ -956,11 +1106,11 @@ func listEntries(dir string) ([]lsEntry, error) {
 }
 
 // writeTree lists a directory and, recursively, everything under it.
-func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string, budget *int) error {
+func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string, budget *int, sensitive func(string) bool) error {
 	if budget == nil || *budget <= 0 {
 		return nil
 	}
-	entries, err := listEntries(dir)
+	entries, err := listEntries(dir, sensitive)
 	if err != nil {
 		return err
 	}
@@ -979,7 +1129,7 @@ func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string, budg
 			*budget--
 			b.WriteString(e.format(name))
 			b.WriteByte('\n')
-			if err := writeTree(b, ctx, filepath.Join(dir, e.name), name+string(filepath.Separator), budget); err != nil {
+			if err := writeTree(b, ctx, filepath.Join(dir, e.name), name+string(filepath.Separator), budget, sensitive); err != nil {
 				return err
 			}
 			continue
@@ -989,6 +1139,21 @@ func writeTree(b *strings.Builder, ctx context.Context, dir, prefix string, budg
 		b.WriteByte('\n')
 	}
 	return nil
+}
+
+// staticGlobTarget returns the one path a pattern names when it contains no
+// wildcard segment. A pattern with a wildcard names many paths and has no
+// static target.
+func staticGlobTarget(root string, segments []string) (string, bool) {
+	if len(segments) == 0 {
+		return "", false
+	}
+	for _, segment := range segments {
+		if strings.ContainsAny(segment, "*?[") {
+			return "", false
+		}
+	}
+	return filepath.Join(append([]string{root}, segments...)...), true
 }
 
 // globRoot splits a pattern into the directory to walk and the pattern

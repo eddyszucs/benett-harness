@@ -29,8 +29,9 @@ type testNetwork struct {
 
 // newTestNetwork returns the network of the servers of a test.
 //
-// The names are given the addresses of the documentation range
-// (203.0.113.0/24), in the order they are written.
+// The names are given public addresses of the test (93.184.216.0/24), in
+// the order they are written. The documentation range is refused by the
+// guard itself, so a test fixture must not live there.
 func newTestNetwork(servers map[string]string) testNetwork {
 	names := make([]string, 0, len(servers))
 	for name := range servers {
@@ -43,7 +44,7 @@ func newTestNetwork(servers map[string]string) testNetwork {
 		addresses: make(map[string]string, len(servers)),
 	}
 	for i, name := range names {
-		network.addresses[name] = fmt.Sprintf("203.0.113.%d", i+1)
+		network.addresses[name] = fmt.Sprintf("93.184.216.%d", i+1)
 	}
 
 	return network

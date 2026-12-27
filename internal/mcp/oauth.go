@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/httpguard"
 )
 
 // The limits of the OAuth flow.
@@ -384,7 +386,7 @@ func Authorize(ctx context.Context, store *TokenStore, server Server, opts Autho
 		return TokenSet{}, fmt.Errorf("sign in to the MCP server %q: no token store is configured", server.Name)
 	}
 
-	client := &http.Client{Timeout: discoveryTimeout}
+	client := &http.Client{Timeout: discoveryTimeout, CheckRedirect: httpguard.CheckRedirect}
 
 	_, disc, err := Discover(ctx, server)
 	if err != nil {
@@ -677,7 +679,7 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 		form.Set("client_secret", ts.ClientSecret)
 	}
 
-	client := &http.Client{Timeout: discoveryTimeout}
+	client := &http.Client{Timeout: discoveryTimeout, CheckRedirect: httpguard.CheckRedirect}
 	answer, err := postToken(ctx, client, endpoint, form)
 	if err != nil {
 		return TokenSet{}, err

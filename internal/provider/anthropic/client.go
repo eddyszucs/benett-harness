@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/httpguard"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -177,8 +178,8 @@ func New(apiKey, baseURL string, opts ...Option) *Client {
 		apiKey:         apiKey,
 		baseURL:        baseURL,
 		providerName:   "anthropic",
-		completeClient: &http.Client{Timeout: completeTimeout},
-		streamClient:   &http.Client{},
+		completeClient: &http.Client{Timeout: completeTimeout, CheckRedirect: httpguard.CheckRedirect},
+		streamClient:   &http.Client{CheckRedirect: httpguard.CheckRedirect},
 		retryPolicy: provider.RetryPolicy{
 			MaxAttempts: provider.DefaultMaxAttempts,
 			BaseDelay:   provider.DefaultBaseDelay,
@@ -684,6 +685,13 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming, extendedCa
 		}
 		if !streaming {
 			return errors.Is(err, errResponseRead), err
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			// A refused redirect is a status error, or a body-read error
+			// when its body was truncated. Neither is retried: the
+			// redirect guard refused the hop and a retry would request
+			// the origin again.
+			return false, err
 		}
 		var statusErr *provider.HTTPStatusError
 		if errors.As(err, &statusErr) {
