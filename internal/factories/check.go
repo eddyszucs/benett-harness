@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
 // /factory check lints a library and replays the fixtures of every factory.
@@ -104,7 +106,7 @@ func CheckLibrary(root string, layer Layer, projectRoot string) CheckResult {
 		}
 
 		result.Factories++
-		factory := ParseFactory(id, layer, path, directory, string(trimBOM(data)), ctx)
+		factory := ParseFactory(id, layer, path, directory, string(frontmatter.TrimByteOrderMark(data)), ctx)
 		for _, finding := range factory.Lint {
 			result.Findings = append(result.Findings, CheckFinding{LintFinding: finding, Factory: id, File: path})
 		}

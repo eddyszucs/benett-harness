@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 )
 
 // Rule is one allowlist entry.
@@ -95,8 +97,8 @@ func LoadAllowlist(path string) (Allowlist, error) {
 //
 // The file holds the decisions of the user about what the model may do, so
 // it is written for the owner alone: a file that everybody may read is a
-// file that everybody may change. An existing file keeps its mode, because
-// the mode of a file the user made is the user's business.
+// file that everybody may change. The write is atomic, through a
+// temporary file and a rename, like every other store of the harness.
 func SaveAllowlist(path string, list Allowlist) error {
 	raw := fileAllowlist{}
 	for _, r := range list.Allow {
@@ -106,16 +108,10 @@ func SaveAllowlist(path string, list Allowlist) error {
 		raw.Deny = append(raw.Deny, r.String())
 	}
 
-	data, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode allowlist: %w", err)
-	}
-	data = append(data, '\n')
-
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create allowlist directory %s: %w", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := atomicfile.WriteJSON(path, raw, 0o600); err != nil {
 		return fmt.Errorf("write allowlist %s: %w", path, err)
 	}
 	return nil

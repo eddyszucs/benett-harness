@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The trust store of project hooks lives under the user's benett directory,
@@ -68,7 +70,7 @@ func (s *TrustStore) IsApproved(projectDir, hash string) bool {
 	if err != nil {
 		return false
 	}
-	return slices.Contains(projects[canonicalProjectKey(projectDir)], hash)
+	return slices.Contains(projects[workspace.DirectoryKey(projectDir)], hash)
 }
 
 // HasApprovals reports whether the project has any approved hook hash.
@@ -80,7 +82,7 @@ func (s *TrustStore) HasApprovals(projectDir string) bool {
 	if err != nil {
 		return false
 	}
-	return len(projects[canonicalProjectKey(projectDir)]) > 0
+	return len(projects[workspace.DirectoryKey(projectDir)]) > 0
 }
 
 // Approve records that the user approved the hook with the hash for the
@@ -96,7 +98,7 @@ func (s *TrustStore) Approve(projectDir, hash string) error {
 	if hash == "" {
 		return fmt.Errorf("hooks: the hook has no hash")
 	}
-	key := canonicalProjectKey(projectDir)
+	key := workspace.DirectoryKey(projectDir)
 	if key == "" {
 		return fmt.Errorf("hooks: the project directory is empty")
 	}
@@ -143,7 +145,7 @@ func (s *TrustStore) loadLocked() (map[string][]string, error) {
 		return nil, fmt.Errorf("parse the hook approvals %s: %w", s.path, err)
 	}
 	for project, hashes := range document.Projects {
-		key := canonicalProjectKey(project)
+		key := workspace.DirectoryKey(project)
 		if key == "" {
 			continue
 		}
@@ -160,54 +162,8 @@ func (s *TrustStore) saveLocked(projects map[string][]string) error {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 
-	data, err := json.MarshalIndent(trustDocument{Version: trustVersion, Projects: projects}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the hook approvals: %w", err)
-	}
-	data = append(data, '\n')
-
-	temp, err := os.CreateTemp(dir, ".trust-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create a temporary file in %s: %w", dir, err)
-	}
-	tempName := temp.Name()
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return fmt.Errorf("write %s: %w", tempName, err)
-	}
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return fmt.Errorf("protect %s: %w", tempName, err)
-	}
-	if err := temp.Close(); err != nil {
-		_ = os.Remove(tempName)
-		return fmt.Errorf("close %s: %w", tempName, err)
-	}
-	if err := os.Rename(tempName, s.path); err != nil {
-		_ = os.Remove(tempName)
-		return fmt.Errorf("write %s: %w", s.path, err)
+	if err := atomicfile.WriteJSON(s.path, trustDocument{Version: trustVersion, Projects: projects}, 0o600); err != nil {
+		return fmt.Errorf("write the hook approvals: %w", err)
 	}
 	return nil
-}
-
-// canonicalProjectKey is the identity of a project directory in the store.
-//
-// The same rule as the canonical key of the factories: absolute, clean, and
-// case-folded on Windows, where the same directory in another case is the
-// same directory.
-func canonicalProjectKey(path string) string {
-	if strings.TrimSpace(path) == "" {
-		return ""
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		absolute = path
-	}
-	absolute = filepath.Clean(absolute)
-	if runtime.GOOS == "windows" {
-		absolute = strings.ToLower(absolute)
-	}
-	return absolute
 }

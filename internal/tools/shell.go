@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/limit"
@@ -234,21 +233,6 @@ func shellResult(output string, dropped int, err error) string {
 	}
 	fmt.Fprintf(&b, "exit status %d", status)
 	return b.String()
-}
-
-// capOutput drops the tail of an oversized output and says how much was
-// dropped, so the model never reads a truncated result as the whole one.
-func capOutput(output string) string {
-	if len(output) <= maxShellOutput {
-		return output
-	}
-	dropped := len(output) - maxShellOutput
-	kept := output[:maxShellOutput]
-	// The cut may have split a multi-byte rune; drop the incomplete tail.
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
-	return kept + fmt.Sprintf("\n%s [truncated %d bytes]\n", ellipsis, dropped)
 }
 
 // waitForKill waits for the killed process to be reaped, but not forever: a

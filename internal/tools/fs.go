@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -452,7 +453,7 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := atomicWriteFile(path, data, mode); err != nil {
+	if err := atomicfile.WriteFile(path, data, mode); err != nil {
 		return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
 	}
 	if t.reads != nil {
@@ -604,7 +605,7 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := atomicWriteFile(path, []byte(updated), mode); err != nil {
+	if err := atomicfile.WriteFile(path, []byte(updated), mode); err != nil {
 		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
 	if t.reads != nil {
@@ -1521,38 +1522,6 @@ func replaceInFile(content, oldString, newString string, replaceAll bool) (strin
 		return strings.ReplaceAll(content, match, replacement), replacements, nil
 	}
 	return strings.Replace(content, match, replacement, 1), replacements, nil
-}
-
-// atomicWriteFile writes a file through a temporary file in the same
-// directory, then renames it into place. The existing mode is preserved.
-func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
-	dir := filepath.Dir(path)
-	file, err := os.CreateTemp(dir, ".benett-write-*")
-	if err != nil {
-		return fmt.Errorf("create a temporary file: %w", err)
-	}
-	temp := file.Name()
-	defer func() { _ = os.Remove(temp) }()
-
-	if err := file.Chmod(mode); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("set the mode of the temporary file: %w", err)
-	}
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("write the temporary file: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("flush the temporary file: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close the temporary file: %w", err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		return fmt.Errorf("replace %s: %w", path, err)
-	}
-	return nil
 }
 
 // checkContext reports a canceled context before a tool does any work.

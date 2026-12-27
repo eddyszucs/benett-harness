@@ -1057,27 +1057,15 @@ func (p *Policy) insideAllowedArea(path string) bool {
 	if p.workspace != nil {
 		return p.workspace.Contains(path)
 	}
-	if within(p.workDir, path) {
+	if workspace.Within(p.workDir, path) {
 		return true
 	}
 	for _, dir := range p.extraDirs {
-		if within(dir, path) {
+		if workspace.Within(dir, path) {
 			return true
 		}
 	}
 	return false
-}
-
-// within reports whether path is inside dir.
-func within(dir, path string) bool {
-	if dir == "" {
-		return false
-	}
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // callKey identifies a call for the session approval map.

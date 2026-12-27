@@ -12,10 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -159,12 +158,7 @@ func (s *Store) save(entries []Entry) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("create the trust directory: %w", err)
 	}
-	data, err := json.MarshalIndent(file{Projects: entries}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the trust store: %w", err)
-	}
-	data = append(data, '\n')
-	if err := os.WriteFile(s.path, data, 0o600); err != nil {
+	if err := atomicfile.WriteJSON(s.path, file{Projects: entries}, 0o600); err != nil {
 		return fmt.Errorf("write the trust store %s: %w", s.path, err)
 	}
 	return nil
@@ -196,8 +190,5 @@ func sameProjectPath(stored, canonical string) bool {
 	}
 	stored = workspace.ExpandShortPath(stored)
 	canonical = workspace.ExpandShortPath(canonical)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(stored, canonical)
-	}
-	return stored == canonical
+	return workspace.SamePath(stored, canonical)
 }

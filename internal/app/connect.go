@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -183,12 +185,10 @@ func updateUserConfig(path string, mutate func(doc map[string]any) error) error 
 	if err := mutate(doc); err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the user config: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create the config directory: %w", err)
 	}
-	encoded = append(encoded, '\n')
-	if err := writeFileAtomic(path, encoded, 0o600); err != nil {
+	if err := atomicfile.WriteJSON(path, doc, 0o600); err != nil {
 		return fmt.Errorf("write the user config: %w", err)
 	}
 	return nil
@@ -229,7 +229,7 @@ func readConfigDoc(path string) (map[string]any, error) {
 		}
 		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = frontmatter.TrimByteOrderMark(data)
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{}, nil
 	}
@@ -261,44 +261,4 @@ func apiKeyInUserConfig(paths config.Paths, name string) bool {
 	}
 	key, _ := entry["api_key"].(string)
 	return strings.TrimSpace(key) != ""
-}
-
-// writeFileAtomic writes a file through a temporary file next to it and
-// renames it into place, so a partial write never replaces the config.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

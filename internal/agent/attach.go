@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -579,7 +579,7 @@ func directoryListing(dir string) (string, string) {
 // capAttachmentLines keeps whole lines within limit bytes. When the first
 // line alone is larger than the limit it is cut at a rune boundary, so an
 // attachment always makes progress.
-func capAttachmentLines(lines []string, limit int) ([]string, bool) {
+func capAttachmentLines(lines []string, maxBytes int) ([]string, bool) {
 	var (
 		kept      []string
 		used      int
@@ -590,13 +590,9 @@ func capAttachmentLines(lines []string, limit int) ([]string, bool) {
 		if i > 0 {
 			cost++
 		}
-		if used+cost > limit {
+		if used+cost > maxBytes {
 			if i == 0 {
-				cut := line[:limit]
-				for len(cut) > 0 && !utf8.ValidString(cut) {
-					cut = cut[:len(cut)-1]
-				}
-				kept = append(kept, cut)
+				kept = append(kept, limit.Prefix(line, maxBytes))
 			}
 			truncated = true
 			break

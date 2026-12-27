@@ -19,11 +19,14 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/trust"
 	"github.com/eddyszucs/benett-harness/internal/tui"
@@ -371,12 +374,10 @@ func addMCPServer(path, name, rawURL string) error {
 	}
 	servers[name] = map[string]any{"type": "http", "url": rawURL}
 
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the MCP servers: %w", err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create the MCP servers directory: %w", err)
 	}
-	encoded = append(encoded, '\n')
-	if err := writeFileAtomic(path, encoded, 0o600); err != nil {
+	if err := atomicfile.WriteJSON(path, doc, 0o600); err != nil {
 		return fmt.Errorf("write the MCP servers %s: %w", path, err)
 	}
 	return nil
@@ -392,7 +393,7 @@ func readMCPServersDoc(path string) (map[string]any, error) {
 		}
 		return nil, fmt.Errorf("read the MCP servers %s: %w", path, err)
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = frontmatter.TrimByteOrderMark(data)
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{}, nil
 	}

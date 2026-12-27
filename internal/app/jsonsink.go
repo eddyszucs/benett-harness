@@ -179,7 +179,7 @@ func (s *jsonSink) ToolCallCompleted(id, name string, arguments map[string]any) 
 	event := map[string]any{"type": "tool_completed", "id": id, "name": name}
 	if arguments == nil {
 		event["args"] = map[string]any{}
-	} else if raw, err := json.Marshal(redactArguments(arguments)); err != nil {
+	} else if raw, err := json.Marshal(session.RedactValue(arguments)); err != nil {
 		event["args_error"] = err.Error()
 	} else {
 		event["args"] = json.RawMessage(raw)
@@ -188,52 +188,6 @@ func (s *jsonSink) ToolCallCompleted(id, name string, arguments map[string]any) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emitLocked(event)
-}
-
-// redactArguments returns a copy of the arguments with every string redacted.
-//
-// The copy matters: the model gets its real arguments, only the emitted
-// event is scrubbed. The shape mirrors redactValue of the session package:
-// strings, objects, arrays and string slices recurse, everything else is
-// kept as it is.
-func redactArguments(arguments map[string]any) map[string]any {
-	out := make(map[string]any, len(arguments))
-	for key, value := range arguments {
-		out[key] = redactJSONValue(value)
-	}
-	return out
-}
-
-// redactJSONValue returns a copy of a JSON value with every string redacted.
-func redactJSONValue(value any) any {
-	switch v := value.(type) {
-	case string:
-		return session.Redact(v)
-
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[key] = redactJSONValue(item)
-		}
-		return out
-
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = redactJSONValue(item)
-		}
-		return out
-
-	case []string:
-		out := make([]string, len(v))
-		for i, item := range v {
-			out[i] = session.Redact(item)
-		}
-		return out
-
-	default:
-		return value
-	}
 }
 
 // ToolResult implements provider.EventSink.

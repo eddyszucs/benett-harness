@@ -20,6 +20,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
@@ -2992,14 +2993,14 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 // omitting the middle, and announces the cut. Each segment is sanitized in
 // one pass so a provider does not receive a broken rune; an invalid byte
 // drops only itself, without taking the valid text around it along.
-func boundToolResult(output string, limit int) string {
-	if limit <= 0 || len(output) <= limit {
+func boundToolResult(output string, maxBytes int) string {
+	if maxBytes <= 0 || len(output) <= maxBytes {
 		return output
 	}
-	headLimit := limit * 2 / 3
-	tailLimit := limit - headLimit
-	head := strings.ToValidUTF8(output[:headLimit], "")
-	tail := strings.ToValidUTF8(output[len(output)-tailLimit:], "")
+	headLimit := maxBytes * 2 / 3
+	tailLimit := maxBytes - headLimit
+	head := limit.Prefix(output, headLimit)
+	tail := limit.Suffix(output, tailLimit)
 	dropped := len(output) - len(head) - len(tail)
 	return head + fmt.Sprintf("\n… [truncated %d bytes, middle omitted]\n", dropped) + tail
 }

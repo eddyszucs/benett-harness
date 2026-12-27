@@ -22,6 +22,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
@@ -150,7 +151,7 @@ func (k *keymap) loadFile() string {
 		}
 		return k.setProblem(fmt.Sprintf("keybindings %s: %v", k.path, err))
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = frontmatter.TrimByteOrderMark(data)
 	if len(bytes.TrimSpace(data)) == 0 {
 		return k.apply(nil)
 	}

@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The registry reads the three libraries and decides which factories a
@@ -200,7 +203,7 @@ func readProjectConfig(projectDir string) (RepoConfig, map[string]any, []error) 
 		}
 		return RepoConfig{}, empty, warnings
 	}
-	data = trimBOM(data)
+	data = frontmatter.TrimByteOrderMark(data)
 	if strings.TrimSpace(string(data)) == "" {
 		return RepoConfig{}, empty, nil
 	}
@@ -354,19 +357,10 @@ func factoryFileIsSafe(root, path string) error {
 	if err != nil {
 		return err
 	}
-	if !withinPath(root, resolved) {
+	if !workspace.Within(root, resolved) {
 		return fmt.Errorf("%s resolves outside the library", path)
 	}
 	return nil
-}
-
-// withinPath reports whether a resolved path is inside a resolved root.
-func withinPath(root, path string) bool {
-	relative, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 // readCapped reads a file and refuses one that is larger than the limit.
@@ -434,7 +428,7 @@ func readFactoryFile(id string, layer Layer, path, directory string, ctx parseCo
 		return nil, err
 	}
 
-	factory := ParseFactory(id, layer, path, directory, string(trimBOM(data)), ctx)
+	factory := ParseFactory(id, layer, path, directory, string(frontmatter.TrimByteOrderMark(data)), ctx)
 	if !factory.Valid && log != nil {
 		log("warn", "the factory "+id+" has lint errors and is not usable")
 	}
@@ -578,9 +572,4 @@ func stringSlice(value any) ([]string, bool) {
 		out = append(out, text)
 	}
 	return out, true
-}
-
-// trimBOM removes the byte order mark a Windows editor writes.
-func trimBOM(data []byte) []byte {
-	return []byte(strings.TrimPrefix(string(data), "\ufeff"))
 }

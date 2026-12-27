@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -168,7 +169,7 @@ func pruneToolResults(messages []provider.Message, keepPaths map[string]bool, wo
 // the marker is the size of the original result, before redaction.
 func prunePlaceholderText(name string, input map[string]any, text string) string {
 	var b strings.Builder
-	tool := truncatePruneText(session.Redact(name), toolNameMaxBytes)
+	tool := limit.Ellipsis(session.Redact(name), toolNameMaxBytes)
 	fmt.Fprintf(&b, "[tool result from %s pruned (%d bytes", tool, len(text))
 	if args := pruneArgSummary(name, input); args != "" {
 		fmt.Fprintf(&b, "; %s", args)
@@ -202,7 +203,7 @@ func pruneArgSummary(name string, input map[string]any) string {
 			for i, path := range paths {
 				redacted[i] = session.Redact(path)
 			}
-			return truncatePruneText("paths: "+strings.Join(redacted, ", "), pruneArgBytes)
+			return limit.Ellipsis("paths: "+strings.Join(redacted, ", "), pruneArgBytes)
 		}
 	}
 
@@ -230,7 +231,7 @@ func pruneArgSummary(name string, input map[string]any) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return truncatePruneText(strings.Join(parts, "; "), pruneArgBytes)
+	return limit.Ellipsis(strings.Join(parts, "; "), pruneArgBytes)
 }
 
 // pruneArgKeys returns the sorted identifying keys present in input. Only
@@ -258,14 +259,14 @@ func resultEdges(text string) (string, string) {
 	first := ""
 	for _, line := range lines {
 		if single := oneLine(line); single != "" {
-			first = truncatePruneText(single, pruneLineBytes)
+			first = limit.Ellipsis(single, pruneLineBytes)
 			break
 		}
 	}
 	last := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		if single := oneLine(lines[i]); single != "" {
-			last = truncatePruneText(single, pruneLineBytes)
+			last = limit.Ellipsis(single, pruneLineBytes)
 			break
 		}
 	}
@@ -278,24 +279,6 @@ func resultEdges(text string) (string, string) {
 // oneLine collapses a text to a single trimmed line.
 func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
-}
-
-// truncatePruneText cuts text to at most limit bytes without splitting a
-// rune and marks the cut with an ellipsis counted in the limit.
-func truncatePruneText(text string, limit int) string {
-	if limit <= 0 || len(text) <= limit {
-		return text
-	}
-	const ellipsis = "…"
-	if limit <= len(ellipsis) {
-		return strings.ToValidUTF8(text[:limit], "")
-	}
-	kept := strings.ToValidUTF8(text[:limit-len(ellipsis)], "")
-	kept = strings.TrimRight(kept, " ")
-	if kept == "" {
-		return ""
-	}
-	return kept + ellipsis
 }
 
 // normalizePrunePath normalizes a path for comparison between the path of a

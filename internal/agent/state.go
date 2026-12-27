@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -123,7 +124,7 @@ func (s *loopState) recordFile(path string) {
 // last stateMaxChecks distinct commands. The command is redacted before it
 // is truncated, so a credential is never split by the cap.
 func (s *loopState) recordCheck(command string) {
-	command = truncatePruneText(oneLine(session.Redact(command)), stateMaxEntry)
+	command = limit.Ellipsis(oneLine(session.Redact(command)), stateMaxEntry)
 	if command == "" {
 		return
 	}
@@ -179,7 +180,7 @@ func (s *loopState) clearFailure(tool string) {
 func failureSummary(output string) string {
 	for _, line := range strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(output), "\n") {
 		if single := oneLine(line); single != "" {
-			return truncatePruneText(session.Redact(single), stateMaxEntry)
+			return limit.Ellipsis(session.Redact(single), stateMaxEntry)
 		}
 	}
 	return "failed"
@@ -298,7 +299,7 @@ func (l *Loop) stateBlock() string {
 					fmt.Fprintf(&b, "- … [%d more items]\n", len(items)-stateMaxTodos)
 					break
 				}
-				content := truncatePruneText(oneLine(session.Redact(item.Content)), stateMaxEntry)
+				content := limit.Ellipsis(oneLine(session.Redact(item.Content)), stateMaxEntry)
 				fmt.Fprintf(&b, "- [%s] %s\n", item.Status, content)
 			}
 		}
@@ -311,7 +312,7 @@ func (l *Loop) stateBlock() string {
 				fmt.Fprintf(&b, "- … and %d more\n", len(l.state.filesChanged)-stateMaxFiles)
 				break
 			}
-			entry := truncatePruneText(oneLine(session.Redact(path)), stateMaxEntry)
+			entry := limit.Ellipsis(oneLine(session.Redact(path)), stateMaxEntry)
 			fmt.Fprintf(&b, "- %s\n", entry)
 		}
 	}
@@ -326,7 +327,7 @@ func (l *Loop) stateBlock() string {
 	if len(l.state.openFailures) > 0 {
 		b.WriteString("Unresolved failures:\n")
 		for _, failure := range l.state.openFailures {
-			tool := truncatePruneText(session.Redact(failure.tool), toolNameMaxBytes)
+			tool := limit.Ellipsis(session.Redact(failure.tool), toolNameMaxBytes)
 			fmt.Fprintf(&b, "- %s: %s\n", tool, session.Redact(failure.summary))
 		}
 	}
@@ -356,14 +357,14 @@ func fitStateBlock(block string) string {
 	suffix := stateClose
 	if !strings.HasPrefix(block, prefix) || !strings.HasSuffix(block, suffix) {
 		// Not our shape: bound it like any other text.
-		return truncatePruneText(block, stateMaxBytes-1)
+		return limit.Ellipsis(block, stateMaxBytes-1)
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(block, prefix), suffix)
 	budget := stateMaxBytes - 1 - len(prefix) - len(suffix)
 	if budget < 2 {
 		return prefix + suffix
 	}
-	body = truncatePruneText(body, budget-1)
+	body = limit.Ellipsis(body, budget-1)
 	if body != "" && !strings.HasSuffix(body, "\n") {
 		body += "\n"
 	}
@@ -423,7 +424,7 @@ func formatGitStatus(branch, status string, truncated bool) string {
 			// The leading columns of a porcelain status line carry the
 			// index/worktree state, so the line is capped without
 			// collapsing its spaces.
-			lines = append(lines, truncatePruneText(session.Redact(line), stateMaxEntry))
+			lines = append(lines, limit.Ellipsis(session.Redact(line), stateMaxEntry))
 		}
 	}
 
@@ -446,7 +447,7 @@ func formatGitStatus(branch, status string, truncated bool) string {
 
 	var b strings.Builder
 	b.WriteString("branch: ")
-	b.WriteString(truncatePruneText(oneLine(session.Redact(branch)), stateMaxEntry))
+	b.WriteString(limit.Ellipsis(oneLine(session.Redact(branch)), stateMaxEntry))
 	if len(lines) > 0 {
 		b.WriteString("\n")
 		b.WriteString(strings.Join(lines, "\n"))

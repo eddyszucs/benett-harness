@@ -1,13 +1,13 @@
 package plugins
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/skills"
@@ -182,7 +182,7 @@ func readManifest(path string) (Manifest, error) {
 	}
 
 	var manifest Manifest
-	if err := json.Unmarshal(trimByteOrderMark(data), &manifest); err != nil {
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("parse the manifest %s: %w", path, err)
 	}
 
@@ -233,13 +233,4 @@ func contains(list []string, name string) bool {
 // warn records a problem found while the plugins were read.
 func (s *Set) warn(err error) {
 	s.warnings = append(s.warnings, err)
-}
-
-// trimByteOrderMark removes the byte order mark of a file.
-//
-// An editor on Windows writes one without asking, and the JSON parser
-// refuses a file that starts with it. The mark says how the file is
-// encoded, not what it holds, so it is skipped.
-func trimByteOrderMark(data []byte) []byte {
-	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }

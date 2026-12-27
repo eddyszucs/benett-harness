@@ -11,6 +11,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -255,7 +256,7 @@ func (r *SubagentRunner) fireSubagentStop(ctx context.Context, def subagent.Agen
 		Event:     hooks.EventSubagentStop,
 		AgentName: def.Name,
 		Brief:     brief,
-		Result:    capUTF8(text, hookContextMaxBytes),
+		Result:    limit.Truncated(text, hookContextMaxBytes, "\n[truncated]"),
 	})
 }
 
@@ -825,7 +826,7 @@ func truncateResult(result string) string {
 		return result
 	}
 	dropped := len(result) - maxSubagentResultBytes
-	return result[:maxSubagentResultBytes] +
+	return limit.Prefix(result, maxSubagentResultBytes) +
 		fmt.Sprintf("\n… [truncated %d bytes]", dropped)
 }
 

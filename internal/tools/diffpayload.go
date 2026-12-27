@@ -10,7 +10,8 @@ package tools
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 const (
@@ -77,7 +78,7 @@ func renderDiffPayload(parts []diffPart, budget int) string {
 			truncated = true
 			room := budget - b.Len() - reserve
 			if room > 1 {
-				if prefix := cutRunes(line, room-1); prefix != "" {
+				if prefix := limit.Prefix(line, room-1); prefix != "" {
 					b.WriteString(prefix)
 					b.WriteByte('\n')
 				}
@@ -93,7 +94,7 @@ func renderDiffPayload(parts []diffPart, budget int) string {
 		return b.String()
 	}
 	if len(markerLine) > budget {
-		markerLine = cutRunes(markerLine, budget)
+		markerLine = limit.Prefix(markerLine, budget)
 	}
 	b.WriteString(markerLine)
 	return b.String()
@@ -132,20 +133,4 @@ func unifiedDiffLines(path, oldText, newText string) []string {
 		lines = append(lines, " "+line)
 	}
 	return lines
-}
-
-// cutRunes returns the longest prefix of s that fits in max bytes without
-// splitting a UTF-8 rune.
-func cutRunes(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	if max <= 0 {
-		return ""
-	}
-	cut := max
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }

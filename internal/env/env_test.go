@@ -50,12 +50,12 @@ func TestIsCredentialName(t *testing.T) {
 // gets the same answer. The copies in the hooks and MCP packages made
 // their callers upper-case first; this is the behavior they unify on.
 func TestIsCredentialNameIgnoresCase(t *testing.T) {
-	for _, name := range []string{"minimax_api_key", "Gh_Token", "db_password", "api_key", "token", "my_secret", "app_credentials"} {
+	for _, name := range []string{"minimax_api_key", "Gh_Token", "db_password", "api_key", "token", "my_secret", "app_credentials", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "DB_PASSWD", "APP_CREDENTIAL", "AWS_SESSION_TOKEN", "GITHUB_TOKEN"} {
 		if !IsCredentialName(name) {
 			t.Errorf("IsCredentialName(%q) = false, want true", name)
 		}
 	}
-	for _, name := range []string{"monkey", "tokenizer", "secretary", "passwordless"} {
+	for _, name := range []string{"monkey", "tokenizer", "secretary", "passwordless", "API_KEYSTORE", "BENNETT_SESSION_ID", "CLAUDE_PROJECT_DIR"} {
 		if IsCredentialName(name) {
 			t.Errorf("IsCredentialName(%q) = true, want false", name)
 		}

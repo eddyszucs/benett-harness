@@ -177,9 +177,9 @@ func TestRedactValueWalksTheWholeInput(t *testing.T) {
 		"number": 42,
 	}
 
-	got, ok := redactValue(input).(map[string]any)
+	got, ok := RedactValue(input).(map[string]any)
 	if !ok {
-		t.Fatal("redactValue did not return a map")
+		t.Fatal("RedactValue did not return a map")
 	}
 
 	if got["plain"] != "harmless" {

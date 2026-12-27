@@ -636,10 +636,7 @@ func sameCanonicalWorkDir(a, b string) bool {
 	}
 	rootA := workspace.ExpandShortPath(resolverA.Root())
 	rootB := workspace.ExpandShortPath(resolverB.Root())
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(rootA, rootB)
-	}
-	return rootA == rootB
+	return workspace.SamePath(rootA, rootB)
 }
 
 // restoreResumeWorkDir gives an explicitly resumed session its recorded
@@ -742,25 +739,7 @@ func applyForkWorkDir(store *session.Store, source string, opts *Options) error 
 
 // sameWorkDir compares two directories after resolving their links.
 func sameWorkDir(a, b string) bool {
-	canonical := func(path string) string {
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return filepath.Clean(path)
-		}
-		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-			return filepath.Clean(resolved)
-		}
-		return filepath.Clean(abs)
-	}
-	return samePath(canonical(a), canonical(b))
-}
-
-// samePath compares two paths, case-insensitively on Windows.
-func samePath(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+	return workspace.SamePath(workspace.CanonicalAbs(a), workspace.CanonicalAbs(b))
 }
 
 // resumedHistory returns the conversation to draw in a resumed session.
@@ -2344,14 +2323,10 @@ func canonicalPaths(paths []string) []string {
 		if strings.TrimSpace(path) == "" {
 			continue
 		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
+		if _, err := filepath.Abs(path); err != nil {
 			continue
 		}
-		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = resolved
-		}
-		out = append(out, filepath.Clean(abs))
+		out = append(out, workspace.CanonicalAbs(path))
 	}
 	return out
 }

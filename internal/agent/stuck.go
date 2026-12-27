@@ -11,7 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // stuckDetailLimit bounds the first line of a failure quoted in the recovery
@@ -172,22 +173,13 @@ func (s *stuckState) takeRecovery() string {
 
 // firstLineBounded returns the first line of text, trimmed, capped at limit
 // bytes on a rune boundary, and sanitized so the result is valid UTF-8.
-func firstLineBounded(text string, limit int) string {
+func firstLineBounded(text string, maxBytes int) string {
 	line := strings.TrimSpace(text)
 	if index := strings.IndexByte(line, '\n'); index >= 0 {
 		line = strings.TrimSpace(line[:index])
 	}
-	if limit > 0 && len(line) > limit {
-		line = line[:limit]
-		// If the cut split a valid rune, walk back at most three bytes to
-		// drop the incomplete trailing sequence.
-		for i := 0; i < 3 && len(line) > 0; i++ {
-			r, size := utf8.DecodeLastRuneInString(line)
-			if r != utf8.RuneError || size != 1 {
-				break
-			}
-			line = line[:len(line)-1]
-		}
+	if maxBytes > 0 && len(line) > maxBytes {
+		line = limit.Prefix(line, maxBytes)
 	}
 	// Bytes invalid inside the line (not only at the cut) are dropped, so
 	// the quoted detail is always valid UTF-8 without losing the rest of

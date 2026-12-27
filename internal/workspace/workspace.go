@@ -448,6 +448,75 @@ func Within(dir, path string) bool {
 	return within(dir, path)
 }
 
+// SamePath reports whether two paths name the same location.
+//
+// Both paths are cleaned first, the Windows extended-length prefix is
+// stripped where that prefix exists, and the comparison folds case on
+// the operating systems whose filesystems are case-insensitive by
+// default (Windows and macOS) — the one rule every caller shares.
+func SamePath(a, b string) bool {
+	return samePathOn(runtime.GOOS, a, b)
+}
+
+// samePathOn is SamePath for the named operating system, so the rule is
+// testable on any host.
+func samePathOn(goos, a, b string) bool {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if goos == "windows" {
+		a = stripExtendedPrefix(a)
+		b = stripExtendedPrefix(b)
+	}
+	if caseFolds(goos) {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// DirectoryKey is the lexical identity of a directory: absolute, clean,
+// and lower-cased where the filesystem folds case.
+//
+// It is the key the trust stores of the hooks and the factories agree
+// on. It resolves no links and expands no short names — CanonicalAbs
+// and a Resolver's Root are the link-aware identities. An empty or
+// all-whitespace path has no key.
+func DirectoryKey(path string) string {
+	return directoryKeyOn(runtime.GOOS, path)
+}
+
+// directoryKeyOn is DirectoryKey for the named operating system.
+func directoryKeyOn(goos, path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		absolute = path
+	}
+	absolute = filepath.Clean(absolute)
+	if goos == "windows" {
+		absolute = stripExtendedPrefix(absolute)
+	}
+	if caseFolds(goos) {
+		absolute = strings.ToLower(absolute)
+	}
+	return absolute
+}
+
+// CanonicalAbs returns the absolute, cleaned form of path. When the
+// path exists it is resolved through its links; a missing path is still
+// compared lexically by its absolute cleaned spelling.
+func CanonicalAbs(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
 // within reports whether path is inside dir.
 func within(dir, path string) bool {
 	return withinOn(runtime.GOOS, dir, path)
@@ -765,16 +834,7 @@ func hasMeaningfulPart(parts []string) bool {
 // comparison is case-insensitive on Windows and macOS, where the filesystem
 // is by default.
 func samePath(a, b string) bool {
-	a = filepath.Clean(a)
-	b = filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		a = stripExtendedPrefix(a)
-		b = stripExtendedPrefix(b)
-	}
-	if caseFolds(runtime.GOOS) {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+	return samePathOn(runtime.GOOS, a, b)
 }
 
 // containsString reports whether list contains value.

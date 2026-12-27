@@ -21,8 +21,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/memory"
 )
 
@@ -257,9 +257,6 @@ func boundMemoryRead(text string) string {
 	if len(text) <= memory.MaxReadBytes {
 		return text
 	}
-	kept := text[:memory.MaxReadBytes]
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
+	kept := limit.Prefix(text, memory.MaxReadBytes)
 	return kept + fmt.Sprintf("\n… [memory truncated: %d bytes not shown]", len(text)-len(kept))
 }

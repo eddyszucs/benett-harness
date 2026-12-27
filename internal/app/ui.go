@@ -9,7 +9,6 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
@@ -140,7 +140,7 @@ func readThemeFile(path string) (tui.ThemeSpec, error) {
 	if err != nil {
 		return tui.ThemeSpec{}, fmt.Errorf("read theme %s: %w", path, err)
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = frontmatter.TrimByteOrderMark(data)
 	var spec tui.ThemeSpec
 	if err := json.Unmarshal(data, &spec); err != nil {
 		return tui.ThemeSpec{}, fmt.Errorf("parse theme %s: %w", path, err)

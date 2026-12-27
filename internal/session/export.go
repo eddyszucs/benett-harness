@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
 // ExportFormat is the format tag of a session export.
@@ -377,7 +378,7 @@ func (s *Store) Import(data []byte, workDir string) (string, error) {
 	}
 
 	var exported Export
-	if err := json.Unmarshal(trimByteOrderMark(data), &exported); err != nil {
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &exported); err != nil {
 		return "", fmt.Errorf("session: the import is not valid JSON: %w", err)
 	}
 	if exported.Format != ExportFormat {
@@ -442,13 +443,4 @@ func (s *Store) Import(data []byte, workDir string) (string, error) {
 		return newID, nil
 	}
 	return "", fmt.Errorf("session: no free identifier for the import after %d attempts: %w", createAttempts, lastErr)
-}
-
-// trimByteOrderMark removes the byte order mark of a file.
-//
-// An editor on Windows writes one without asking, and the JSON parser
-// refuses a file that starts with it. The mark says how the file is
-// encoded, not what it holds, so it is skipped.
-func trimByteOrderMark(data []byte) []byte {
-	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }

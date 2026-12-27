@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/commands"
 	"github.com/eddyszucs/benett-harness/internal/env"
@@ -108,7 +107,7 @@ func expandWith(ctx context.Context, workDir string, cmd commands.Command, args 
 		}
 		// The output is tool output: a credential it carries is redacted
 		// before it reaches the prompt, like the output of the shell tool.
-		b.WriteString(strings.TrimRight(session.Redact(capShellOutput(output)), "\r\n"))
+		b.WriteString(strings.TrimRight(session.Redact(limit.Truncated(output, shellBlockMaxOutput, shellBlockTruncated)), "\r\n"))
 
 		rest = after[end+1:]
 	}
@@ -241,19 +240,6 @@ func identByte(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
-// capShellOutput cuts an oversized output of a shell block and announces
-// the cut. The cut is on a rune boundary.
-func capShellOutput(text string) string {
-	if len(text) <= shellBlockMaxOutput {
-		return text
-	}
-	cut := shellBlockMaxOutput
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + shellBlockTruncated
-}
-
 // runShellBlock runs one shell block of a command in the platform shell.
 //
 // The block runs in the working directory of the session. Its environment
@@ -313,7 +299,7 @@ func runShellBlockSandbox(ctx context.Context, workDir, command string, sb *sand
 				reason = fmt.Sprintf("exit status %d", exitErr.ExitCode())
 			}
 			if trimmed := strings.TrimSpace(text); trimmed != "" {
-				reason += ": " + abbreviate(trimmed, shellErrorOutputBytes)
+				reason += ": " + limit.Truncated(trimmed, shellErrorOutputBytes, "…")
 			}
 			return "", errors.New(reason)
 		}
@@ -339,16 +325,4 @@ func waitForShellKill(done <-chan error) {
 		_ = err
 	case <-time.After(2 * time.Second):
 	}
-}
-
-// abbreviate cuts a text to a number of bytes, on a rune boundary.
-func abbreviate(text string, max int) string {
-	if len(text) <= max {
-		return text
-	}
-	cut := max
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "…"
 }

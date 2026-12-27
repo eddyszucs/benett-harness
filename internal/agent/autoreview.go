@@ -317,7 +317,7 @@ func autoReviewArgs(args map[string]any) string {
 	if len(args) == 0 {
 		return "{}"
 	}
-	redacted, ok := redactReviewValue(args).(map[string]any)
+	redacted, ok := session.RedactValue(args).(map[string]any)
 	if !ok {
 		return "{}"
 	}
@@ -326,34 +326,6 @@ func autoReviewArgs(args map[string]any) string {
 		return boundToolResult(fmt.Sprintf("%v", redacted), autoReviewMaxArgsBytes)
 	}
 	return boundToolResult(string(data), autoReviewMaxArgsBytes)
-}
-
-// redactReviewValue returns a copy of a value with every string redacted.
-func redactReviewValue(value any) any {
-	switch v := value.(type) {
-	case string:
-		return session.Redact(v)
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[key] = redactReviewValue(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = redactReviewValue(item)
-		}
-		return out
-	case []string:
-		out := make([]string, len(v))
-		for i, item := range v {
-			out[i] = session.Redact(item)
-		}
-		return out
-	default:
-		return value
-	}
 }
 
 // parseReviewDecision parses the JSON verdict of the reviewer.

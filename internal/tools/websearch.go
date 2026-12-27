@@ -28,6 +28,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // DefaultSearchResults is how many hits a search returns.
@@ -211,5 +213,5 @@ func cutSnippet(snippet string) string {
 		return snippet
 	}
 
-	return snippet[:maxSnippet] + "… [cut]"
+	return limit.Prefix(snippet, maxSnippet) + "… [cut]"
 }

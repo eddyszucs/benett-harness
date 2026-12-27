@@ -80,11 +80,14 @@ func Redact(text string) string {
 	return text
 }
 
-// redactValue returns a copy of a value with every string in it redacted.
+// RedactValue returns a copy of a value with every string in it redacted.
 //
 // The copy matters: the transcript may not change the value the model gets
-// to see, and the live conversation keeps the real text.
-func redactValue(value any) any {
+// to see, and the live conversation keeps the real text. Hooks payloads for
+// third-party plugins, the headless JSON events and the auto-reviewer walk
+// their values through this one walker, so what counts as a credential is
+// decided in exactly one place.
+func RedactValue(value any) any {
 	switch v := value.(type) {
 	case string:
 		return Redact(v)
@@ -92,14 +95,14 @@ func redactValue(value any) any {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for key, item := range v {
-			out[key] = redactValue(item)
+			out[key] = RedactValue(item)
 		}
 		return out
 
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
-			out[i] = redactValue(item)
+			out[i] = RedactValue(item)
 		}
 		return out
 
@@ -151,7 +154,7 @@ func redactEvent(ev *Event) {
 		tool.Name = Redact(tool.Name)
 		tool.Output = Redact(tool.Output)
 		if tool.Input != nil {
-			tool.Input, _ = redactValue(tool.Input).(map[string]any)
+			tool.Input, _ = RedactValue(tool.Input).(map[string]any)
 		}
 		// ExtraContent is an opaque provider object, so walk it structurally
 		// rather than as text. Re-marshaling sorts its keys, which is
@@ -173,7 +176,7 @@ func redactEvent(ev *Event) {
 				// Trailing content after the first JSON value: refuse it
 				// rather than silently discarding the extra tokens.
 				tool.ExtraContent = nil
-			} else if encoded, err := json.Marshal(redactValue(v)); err != nil {
+			} else if encoded, err := json.Marshal(RedactValue(v)); err != nil {
 				tool.ExtraContent = nil
 			} else {
 				tool.ExtraContent = encoded

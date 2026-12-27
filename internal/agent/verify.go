@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -450,7 +451,7 @@ func verifyFailureText(command, output string, err error) string {
 			body = body + "\n" + err.Error()
 		}
 	}
-	body = capUTF8(strings.TrimSpace(session.Redact(body)), verifyOutputMaxBytes)
+	body = limit.Truncated(strings.TrimSpace(session.Redact(body)), verifyOutputMaxBytes, "\n[truncated]")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "The verification command failed: %s\n", command)

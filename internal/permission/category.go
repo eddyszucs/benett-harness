@@ -3,6 +3,8 @@ package permission
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The categories of the "approve for me" auto-review policy.
@@ -117,9 +119,9 @@ func EffectiveAutoReviewCategories(configured map[string]string) map[string]stri
 // CategoryOf returns the auto-review category of a call.
 //
 // workDir is the session's working directory, used for the lexical
-// external-write check: the permission package must not depend on the
-// workspace resolver here, so a target is resolved with filepath.Abs against
-// workDir and compared lexically.
+// external-write check: a target is resolved with filepath.Abs against
+// workDir and compared with the one lexical containment of the workspace
+// package, the same rule the manager decides with.
 func CategoryOf(call ToolCall, workDir string) string {
 	name := call.Name
 	switch {
@@ -184,7 +186,7 @@ func isExternalWrite(call ToolCall, workDir string) bool {
 			abs = filepath.Join(base, abs)
 		}
 		abs, err := filepath.Abs(abs)
-		if err != nil || !within(base, abs) {
+		if err != nil || !workspace.Within(base, abs) {
 			return true
 		}
 	}

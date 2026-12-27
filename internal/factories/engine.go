@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The engine is the seam between the harness and the factories.
@@ -84,7 +86,7 @@ func New(opts Options) (*Engine, error) {
 		store:      NewStore(opts.StateDir),
 		trace:      NewTraceStore(opts.MaxTraceEvents, opts.Redact),
 		forceFull:  map[string]bool{},
-		projectKey: CanonicalKey(opts.WorkDir),
+		projectKey: workspace.DirectoryKey(opts.WorkDir),
 		trust:      map[string]map[string]string{},
 	}
 	engine.store.SetRedact(opts.Redact)

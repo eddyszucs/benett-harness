@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -311,7 +312,7 @@ func commitMutation(mutation patchMutation) error {
 	if err := os.MkdirAll(filepath.Dir(mutation.path), 0o755); err != nil {
 		return fmt.Errorf("apply_patch: create directory for %s: %w", mutation.display, err)
 	}
-	if err := atomicWriteFile(mutation.path, mutation.data, mutation.mode); err != nil {
+	if err := atomicfile.WriteFile(mutation.path, mutation.data, mutation.mode); err != nil {
 		return fmt.Errorf("apply_patch: write %s: %w", mutation.display, err)
 	}
 	return nil
@@ -328,7 +329,7 @@ func rollbackMutations(committed []patchMutation) error {
 			}
 			continue
 		}
-		if err := atomicWriteFile(mutation.path, mutation.original, mutation.mode); err != nil && first == nil {
+		if err := atomicfile.WriteFile(mutation.path, mutation.original, mutation.mode); err != nil && first == nil {
 			first = err
 		}
 	}

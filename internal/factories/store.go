@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The store keeps what outlives a session: the approvals of project
@@ -87,7 +90,7 @@ func (s *Store) LoadTrust() (map[string]map[string]string, error) {
 	}
 
 	var document trustDocument
-	if err := json.Unmarshal(trimBOM(data), &document); err != nil {
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &document); err != nil {
 		return nil, fmt.Errorf("parse the factory approvals %s: %w", path, err)
 	}
 	if document.Projects == nil {
@@ -99,7 +102,7 @@ func (s *Store) LoadTrust() (map[string]map[string]string, error) {
 	// written by another platform is normalized on the way in.
 	clean := make(map[string]map[string]string, len(document.Projects))
 	for project, entries := range document.Projects {
-		clean[CanonicalKey(project)] = entries
+		clean[workspace.DirectoryKey(project)] = entries
 	}
 	return clean, nil
 }
@@ -223,12 +226,7 @@ func (s *Store) writeFile(relative string, data []byte) error {
 
 	// Write beside the target and rename: a session that dies while the
 	// ledger is written keeps the ledger it had, and never a half one.
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
+	if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
@@ -280,23 +278,4 @@ func redactedLedger(ledger *Ledger, redact func(string) string) *Ledger {
 	}
 
 	return &copied
-}
-
-// CanonicalKey is the identity of a directory.
-//
-// A project is the same project however its path is spelled, and on Windows
-// the same directory in another case is the same directory.
-func CanonicalKey(path string) string {
-	if path == "" {
-		return ""
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		absolute = path
-	}
-	absolute = filepath.Clean(absolute)
-	if runtime.GOOS == "windows" {
-		absolute = strings.ToLower(absolute)
-	}
-	return absolute
 }
