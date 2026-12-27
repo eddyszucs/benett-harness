@@ -339,6 +339,14 @@ type ProviderConfig struct {
 	// provider when the provider has one, the search of the harness
 	// otherwise.
 	WebSearch string `json:"web_search"`
+
+	// CacheControl switches the prompt-cache breakpoints of the provider
+	// on or off. Nil means unset and on; false opts out of every
+	// cache_control block of the provider (system and conversation
+	// breakpoints alike, with no extended-TTL beta header), for a
+	// gateway that rejects the field. A layer that sets the flag wins
+	// over a lower one.
+	CacheControl *bool `json:"cache_control,omitempty"`
 }
 
 // Auth values for ProviderConfig.
@@ -367,6 +375,20 @@ type ModelConfig struct {
 	// price of the model is unknown.
 	PriceInputPerMTok  float64 `json:"price_input_per_mtok,omitempty"`
 	PriceOutputPerMTok float64 `json:"price_output_per_mtok,omitempty"`
+
+	// PriceCacheReadPerMTok and PriceCacheWritePerMTok are the optional
+	// prices in US dollars per million tokens served from the cache and
+	// written to it. Zero or negative means unset, and the input rate is
+	// the fallback. The write price is a single rate and does not
+	// distinguish the five-minute and one-hour TTLs.
+	PriceCacheReadPerMTok  float64 `json:"price_cache_read_per_mtok,omitempty"`
+	PriceCacheWritePerMTok float64 `json:"price_cache_write_per_mtok,omitempty"`
+
+	// CacheTTL is the prompt-cache lifetime of the model: "" or "5m" is
+	// the default five-minute cache, "1h" requests the extended lifetime.
+	// Any other value fails the configuration load. It survives a merge
+	// across layers when the higher layer omits it.
+	CacheTTL string `json:"cache_ttl,omitempty"`
 
 	// EffortLevels overrides the effort levels the embedded snapshot
 	// reports for the model. Each entry is an effort vocabulary word;
@@ -919,6 +941,12 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 	if other.WebSearch != "" {
 		out.WebSearch = other.WebSearch
 	}
+	if other.CacheControl != nil {
+		// The pointer lets a layer switch cache control off as well as on;
+		// a nil value leaves the lower layer's choice.
+		enabled := *other.CacheControl
+		out.CacheControl = &enabled
+	}
 	if len(other.Models) > 0 {
 		if out.Models == nil {
 			out.Models = map[string]ModelConfig{}
@@ -934,6 +962,15 @@ func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
 				}
 				if mc.PriceOutputPerMTok <= 0 {
 					mc.PriceOutputPerMTok = existing.PriceOutputPerMTok
+				}
+				if mc.PriceCacheReadPerMTok <= 0 {
+					mc.PriceCacheReadPerMTok = existing.PriceCacheReadPerMTok
+				}
+				if mc.PriceCacheWritePerMTok <= 0 {
+					mc.PriceCacheWritePerMTok = existing.PriceCacheWritePerMTok
+				}
+				if mc.CacheTTL == "" {
+					mc.CacheTTL = existing.CacheTTL
 				}
 				if len(mc.EffortLevels) == 0 {
 					mc.EffortLevels = existing.EffortLevels

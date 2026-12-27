@@ -908,7 +908,7 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 	case toolSucceeded:
 		status = c.theme.dim.Render(fmt.Sprintf("%s %s in / %s out",
 			symPending,
-			formatContextWindow(s.usage.InputTokens),
+			formatContextWindow(s.usage.TotalInputTokens()),
 			formatContextWindow(s.usage.OutputTokens)))
 	case toolFailed:
 		status = c.theme.failure.Render("failed: " + firstLine(stripControlSequences(s.err)))

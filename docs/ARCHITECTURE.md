@@ -481,6 +481,16 @@ calls.
 
 - Every request carries the full message list; providers that support prompt
   caching reuse the cached prefix.
+- Prompt caching on the Anthropic format places one rolling `cache_control`
+  breakpoint on the last markable content block of the last message (text,
+  image, tool_use or tool_result); the system prompt keeps its own static
+  block and the request stays within the API limit of four breakpoints. An
+  explicit `Content.Cacheable` on a message block suppresses the rolling
+  mark. The cache covers the prefix up to the breakpoint, so anything that
+  rewrites the head of the request — micro-pruning an old tool result,
+  compaction, or a dynamic system block that changes between calls — cools
+  the cached prefix and the next call writes it again; editing the tail after
+  the breakpoint does not. The OpenAI format ignores the flag.
 - Per-model context window from config, with a conservative default.
 - The size of the context is measured, not guessed: the provider reports the
   size of the input of every call, and the counters of the cache are part of
@@ -534,8 +544,19 @@ Everything before the marker is the same from session to session and is
 sent as a cacheable block; everything after it is rendered again for every
 session. The Anthropic client turns that block into a `cache_control`
 breakpoint, so the rules and the project instructions are read once and
-then served from the cache. The OpenAI format has no cache control, so the
-blocks are sent as one system message there.
+then served from the cache. The conversation carries a rolling breakpoint
+of its own (see Context management). The OpenAI format has no cache control,
+so the blocks are sent as one system message there.
+
+The cache lifetime defaults to five minutes: the request carries no `ttl`
+field, byte-identical to the requests sent before TTL selection existed. A
+model declared with `cache_ttl: "1h"` sends `ttl: "1h"` on every breakpoint
+of the request and the `anthropic-beta: extended-cache-ttl-2025-04-11`
+header. The beta header follows the resolved policy of the request and is
+passed to the HTTP call as a parameter rather than kept on the client,
+because one client serves concurrent calls. A provider with
+`cache_control: false` receives no `cache_control` block at all (system and
+conversation) and no beta header, for a gateway that rejects the field.
 
 ---
 
@@ -2043,6 +2064,39 @@ provider that serves it:
 }
 ```
 
+Prompt caching and the optional cache prices are declared per provider and
+model:
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "cache_control": true,
+      "models": {
+        "claude-sonnet-4-6": {
+          "cache_ttl": "1h",
+          "price_input_per_mtok": 3,
+          "price_output_per_mtok": 15,
+          "price_cache_read_per_mtok": 0.3,
+          "price_cache_write_per_mtok": 3.75
+        }
+      }
+    }
+  }
+}
+```
+
+- `cache_control` is a provider switch: unset means on, `false` opts out of
+  every prompt-cache breakpoint of that provider (for a gateway that rejects
+  `cache_control`), and a higher layer that sets it wins over a lower one.
+- `cache_ttl` is a model setting: `""` or `"5m"` is the default five-minute
+  cache, `"1h"` the extended lifetime; any other value fails the load. A
+  higher layer that omits it inherits the lower one.
+- `price_cache_read_per_mtok` and `price_cache_write_per_mtok` are optional
+  cache prices in dollars per million tokens; zero or negative means unset
+  and falls back to the input rate. The write price is a single rate and
+  does not distinguish the five-minute and one-hour TTLs.
+
 The web tools have their own section:
 
 ```json
@@ -2232,8 +2286,11 @@ tab has a script; each `statusTickMsg` checks whether the active tab is due
 (`now >= statusNext`), advances `statusNext`, and runs the script in a
 `tea.Cmd` goroutine (2 s timeout) returning `statusLineResultMsg{tab, text,
 err}`. `statusPayload` marshals the JSON document handed on stdin (model,
-branch, workdir, mode, profile, effort, context_percent or -1, tokens_in,
-tokens_out, cost_usd or null, session_id, tabs, timestamp). `script.go` runs
+branch, workdir, mode, profile, effort, context_percent or -1, tokens_in
+(total input, cached shares included), tokens_out, cache_read_tokens,
+cache_creation_tokens, cache_hit_percent (0-100, or -1 while the input is
+unknown), cost_usd or null, session_id,
+tabs, timestamp). `script.go` runs
 user commands via `shell.Command` and `env.Safe`, bounded by `limit.Writer`;
 `defaultStatusRunner` sets `cmd.Dir` to the tab's working directory.
 Success keeps the first line with control sequences stripped; failure keeps
@@ -3622,7 +3679,8 @@ Views:
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, context usage (`42% ctx`), branch, total tokens
-  (`12.4k tok`), cost, bare mode name, working directory, session id and the
+  (`12.4k tok`), cache hit share (`cache 40%`, only when the session spent
+  cache tokens), cost, bare mode name, working directory, session id and the
   right-aligned key hints (`Ctrl+O tools · Ctrl+P plan · /factory · /help`).
 
 Key bindings are defined in one place (`internal/tui/keymap.go`) and rendered
@@ -3663,15 +3721,35 @@ catalog providers — Anthropic, OpenAI, Gemini, DeepSeek, xAI, Z.ai, Moonshot,
 Qwen, MiniMax and the OpenRouter mirrors — and leaves at 0 only models whose
 source publishes no USD price or that are free). `config.ModelConfig`
 carries `price_input_per_mtok` / `price_output_per_mtok`, merged per field
-when positive. `app.PriceFor` resolves a model's price: a positive
+when positive, plus the optional `price_cache_read_per_mtok` /
+`price_cache_write_per_mtok` (the catalogue carries no cache rates; zero or
+negative means unset, and a higher layer that omits them inherits the lower
+one). `app.PriceFor` resolves a model's base price: a positive
 config-declared input price (the pair) wins, then the catalogue, then
-unpriced. Cost is `totalInputTokens × inPrice + outputTokens × outPrice`,
-which bills cache reads and writes at the input rate (`TotalInputTokens()`
-for runtime usage; the stored total for transcripts). `Session.Cost` reports a
-complete dollar figure only when every model with tokens has a price;
-`Session.SessionUsage` returns the `tui.ModelUsageView` rows for the modal and
-`Session.Doctor` runs the checks. The status bar and the `/usage` (aliases
-`/cost`, `/stats`) modal read those per-tab functions.
+unpriced. `app.CachePriceFor` resolves the optional cache rates from the
+config declarations, trying the qualified then the bare model key per field.
+Cost is split: uncached input × input price + output × output price +
+cache-read tokens × cache-read price + cache-write tokens × cache-write
+price. An unset cache rate falls back to the input rate, so a model without
+cache prices keeps the historical
+`totalInputTokens × inPrice + outputTokens × outPrice` estimate. Runtime
+`provider.Usage` keeps `InputTokens` uncached and the cache counters apart;
+a stored transcript `Usage.Input` is the total, so its uncached share is
+`max(0, input - cacheRead - cacheCreation)`. The same split convention holds
+for the aggregates: `Loop.Usage` (seeded from `Transcript.Usage`) and the
+per-model map sum the uncached input and the cache counters separately, so
+`TotalInputTokens()` is the whole input and no consumer double-counts it.
+A subagent's per-model split is merged into the parent map and its aggregate
+into the session totals. The cache-write rate is a
+single TTL-agnostic approximation: the five-minute and one-hour writes are
+not priced apart. `Session.Cost` reports a complete dollar figure only when
+every model with tokens has a price; `Session.SessionUsage` returns the
+`tui.ModelUsageView` rows for the modal and `Session.Doctor` runs the checks.
+The status bar and the `/usage` (aliases `/cost`, `/stats`) modal read those
+per-tab functions; the modal row shows the cache read/write counts and the
+hit ratio (`hit 40%`), and the status bar shows `cache 40%` once cache
+tokens were spent. `RunStats` applies the same split pricing over
+`ModelTotals`, where the stored input is likewise the total.
 
 **Stats aggregation.** `session.Store.UsageTotals(since, workDir)` aggregates
 the store without pricing: `[]ModelTotals` (model, input, output, cache
@@ -3739,7 +3817,7 @@ it.
 | `tool_started` | `id`, `name` |
 | `tool_completed` | `id`, `name`, `args` (object; `args_error` string replaces it if marshalling fails) |
 | `tool_result` | `id`, `name`, `output`, `error` (bool) |
-| `step_finish` | `usage` |
+| `step_finish` | `usage`, `cost_usd` |
 | `notice` | `text` |
 | `subagent_started` | `name` |
 | `subagent_activity` | `name`, `activity` |
@@ -3751,7 +3829,13 @@ it.
 `usage` is `{input_tokens, output_tokens, cache_read_tokens,
 cache_creation_tokens, unmeasured}`: raw provider counts, with the total
 input equal to `input_tokens + cache_read_tokens + cache_creation_tokens`.
-`unmeasured: true` says the provider gave no accounting.
+`unmeasured: true` says the provider gave no accounting. `step_finish` also
+carries a top-level `cost_usd`: the estimated cost of that step in US dollars
+under the model that served it (a skill or command model override included)
+and the configured prices, or `null` when the model is unpriced or the usage
+is unmeasured. It is additive in v1 and never
+inside `usage`, which keeps exactly its five keys; `subagent_finished` has
+no `cost_usd`.
 
 `step_start` is emitted lazily before the first `text` or `tool_started` of
 a step and before a `step_finish` of a step that had neither; `step_finish`
@@ -4177,7 +4261,10 @@ at all, and the context of such a session stays at zero.
 The status bar shows the whole input of every call, the tokens that were
 served from the cache included. It is the volume of tokens the session
 moved, not the bill: a cached prefix is counted again on every call that
-reads it, although it costs much less than a fresh one.
+reads it, although it costs much less than a fresh one. The estimated cost
+separates the shares — cache reads and writes are billed at their declared
+cache rates, falling back to the input rate when unset — while the token
+count stays the volume.
 
 ### The transcripts are pruned by age of the session, not by age of the file
 

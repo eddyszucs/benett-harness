@@ -1882,11 +1882,25 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 		return cfg.CapabilityOverrideFor(providerName, model)
 	}
 
+	// The prompt-cache policy is resolved per model from the provider and
+	// model declarations: cache_control switches every breakpoint off,
+	// cache_ttl selects the one-hour lifetime. The resolver is a pure
+	// function of the model because one client serves concurrent calls.
+	cachePolicy := func(model string) anthropic.CachePolicy {
+		policy := anthropic.CachePolicy{Enabled: true}
+		if pc.CacheControl != nil {
+			policy.Enabled = *pc.CacheControl
+		}
+		policy.TTL = cfg.CacheTTLFor(providerName, model)
+		return policy
+	}
+
 	switch pc.APIType {
 	case config.APITypeAnthropic:
 		client := anthropic.New(apiKey, baseURL,
 			anthropic.WithProviderName(providerName),
-			anthropic.WithCapabilityOverride(capabilityOverride))
+			anthropic.WithCapabilityOverride(capabilityOverride),
+			anthropic.WithCachePolicy(cachePolicy))
 		// The Anthropic API and MiniMax search the web on their own
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
@@ -2271,6 +2285,12 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 // its result.
 func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet bool) error {
 	sink := newJSONSink(stdout, sess.SessionID, quiet)
+	// cost_usd prices each step with the model in effect at the moment the
+	// step closes, from the session configuration; an unpriced model or an
+	// unmeasured usage emits null.
+	sink.costFn = func(usage provider.Usage) (float64, bool) {
+		return costForCallUsage(sess.Config, sess.Loop.RequestModel(), usage)
+	}
 	sess.Loop.SetSink(sink)
 	sink.Session()
 
@@ -2428,7 +2448,7 @@ func (s *printSink) SubagentFinished(name string, usage provider.Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "[subagent %s] finished: %d tokens in, %d tokens out\n",
-		name, usage.InputTokens, usage.OutputTokens)
+		name, usage.TotalInputTokens(), usage.OutputTokens)
 }
 
 // SubagentFailed implements agent.SubagentSink.

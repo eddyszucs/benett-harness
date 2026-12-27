@@ -1335,8 +1335,13 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 			t.contextUnmeasured = false
 			t.contextTokens = msg.usage.TotalInputTokens()
 		}
-		t.usage.InputTokens += msg.usage.TotalInputTokens()
+		// The accumulated usage follows the provider.Usage convention:
+		// InputTokens is the uncached share and the cache counters are
+		// kept apart, so TotalInputTokens() is the whole input.
+		t.usage.InputTokens += msg.usage.InputTokens
 		t.usage.OutputTokens += msg.usage.OutputTokens
+		t.usage.CacheReadTokens += msg.usage.CacheReadTokens
+		t.usage.CacheCreationTokens += msg.usage.CacheCreationTokens
 
 	case errorMsg:
 		t.running = false
@@ -2664,12 +2669,13 @@ const (
 	dropEffort     = 10
 	dropHint       = 11
 	dropCost       = 12
-	dropTokens     = 13
-	dropBranch     = 14
-	dropCtx        = 15
-	dropMode       = 16
-	dropRunning    = 17
-	dropModel      = 18
+	dropCache      = 13
+	dropTokens     = 14
+	dropBranch     = 15
+	dropCtx        = 16
+	dropMode       = 17
+	dropRunning    = 18
+	dropModel      = 19
 )
 
 // statusSegmentsWidth is the width of segments joined by " · ".
@@ -2745,9 +2751,12 @@ func (m *model) statusLine(width int) string {
 	if m.branch != "" {
 		add(stripControlSequences(m.branch), m.theme.code, dropBranch)
 	}
-	if m.usage.InputTokens > 0 || m.usage.OutputTokens > 0 {
-		total := m.usage.InputTokens + m.usage.OutputTokens
+	if m.usage.TotalInputTokens() > 0 || m.usage.OutputTokens > 0 {
+		total := m.usage.TotalInputTokens() + m.usage.OutputTokens
 		add(formatCompactTokens(total)+" tok", m.theme.accent, dropTokens)
+		if cache := m.cacheSegment(); cache != "" {
+			add(cache, m.theme.dim, dropCache)
+		}
 		if cost, priced := m.sessionCost(); priced {
 			add(formatUSD(cost), m.theme.dim, dropCost)
 		}
@@ -2863,6 +2872,22 @@ func (m *model) statusLine(width int) string {
 		fillText = m.theme.screen.Render(strings.Repeat(" ", fill))
 	}
 	return left + fillText + m.theme.dim.Render(hint)
+}
+
+// cacheSegment returns the status-bar segment of the cache hit ratio, or ""
+// when the session spent no cache tokens at all. InputTokens is the total
+// input of the session (cached and uncached), so the ratio counts the cached
+// share of it; a session that has only written the cache (a cold first call)
+// shows cache 0% rather than hiding the segment.
+func (m *model) cacheSegment() string {
+	if m.usage.CacheReadTokens <= 0 && m.usage.CacheCreationTokens <= 0 {
+		return ""
+	}
+	totalInput := m.usage.TotalInputTokens()
+	if totalInput > 0 && m.usage.CacheReadTokens > 0 {
+		return fmt.Sprintf("cache %d%%", m.usage.CacheReadTokens*100/totalInput)
+	}
+	return "cache 0%"
 }
 
 // formatCompactTokens renders a token count for the status bar: 12.4k,

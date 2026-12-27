@@ -16,8 +16,11 @@ func TestStatusLinePayloadAndFirstLine(t *testing.T) {
 	m.profile = "work"
 	m.modeFn = func() string { return "default" }
 	m.effortFn = func() string { return "high" }
-	m.usage.InputTokens = 120
+	// InputTokens is the uncached share; the total input is 30 + 80 + 10.
+	m.usage.InputTokens = 30
 	m.usage.OutputTokens = 30
+	m.usage.CacheReadTokens = 80
+	m.usage.CacheCreationTokens = 10
 	m.contextWindow = 1000
 	m.contextTokens = 250
 	m.sessionCostFn = func() (float64, bool) { return 0.25, true }
@@ -53,8 +56,9 @@ func TestStatusLinePayloadAndFirstLine(t *testing.T) {
 	}
 	for _, key := range []string{
 		"model", "branch", "workdir", "mode", "profile", "effort",
-		"context_percent", "tokens_in", "tokens_out", "cost_usd",
-		"session_id", "tabs", "timestamp",
+		"context_percent", "tokens_in", "tokens_out",
+		"cache_read_tokens", "cache_creation_tokens", "cache_hit_percent",
+		"cost_usd", "session_id", "tabs", "timestamp",
 	} {
 		if _, ok := payload[key]; !ok {
 			t.Errorf("payload has no %q key: %s", key, gotPayload)
@@ -71,6 +75,12 @@ func TestStatusLinePayloadAndFirstLine(t *testing.T) {
 	}
 	if payload["tokens_in"] != float64(120) || payload["tokens_out"] != float64(30) {
 		t.Errorf("tokens = %v/%v, want 120/30", payload["tokens_in"], payload["tokens_out"])
+	}
+	if payload["cache_read_tokens"] != float64(80) || payload["cache_creation_tokens"] != float64(10) {
+		t.Errorf("cache tokens = %v/%v, want 80/10", payload["cache_read_tokens"], payload["cache_creation_tokens"])
+	}
+	if payload["cache_hit_percent"] != float64(66) {
+		t.Errorf("cache_hit_percent = %v, want 66", payload["cache_hit_percent"])
 	}
 	if payload["cost_usd"] != 0.25 {
 		t.Errorf("cost_usd = %v, want 0.25", payload["cost_usd"])
@@ -126,6 +136,9 @@ func TestStatusLineUnknownValues(t *testing.T) {
 	}
 	if payload["profile"] != "" || payload["mode"] != "" || payload["effort"] != "" {
 		t.Errorf("unset fields = %v/%v/%v, want empty", payload["profile"], payload["mode"], payload["effort"])
+	}
+	if payload["cache_hit_percent"] != float64(-1) {
+		t.Errorf("cache_hit_percent = %v, want -1 without input", payload["cache_hit_percent"])
 	}
 }
 

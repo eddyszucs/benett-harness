@@ -43,6 +43,12 @@ func normalizeModelCapabilities(cfg *Config) error {
 			}
 			mc.DefaultEffort = defaultEffort
 
+			cacheTTL, err := normalizeCacheTTL(mc.CacheTTL)
+			if err != nil {
+				return fmt.Errorf("provider %q model %q cache_ttl: %w", name, model, err)
+			}
+			mc.CacheTTL = cacheTTL
+
 			if len(mc.EffortLevels) > 0 {
 				levels := make([]string, 0, len(mc.EffortLevels))
 				seen := make(map[string]bool, len(mc.EffortLevels))
@@ -67,6 +73,50 @@ func normalizeModelCapabilities(cfg *Config) error {
 		cfg.Providers[name] = pc
 	}
 	return nil
+}
+
+// normalizeCacheTTL canonicalizes the prompt-cache lifetime of a model.
+//
+// An empty value and "5m" both mean the default five-minute cache; "1h"
+// asks for the extended lifetime (which sends the extended-cache-ttl beta
+// header). Any other value fails the load loudly instead of silently running
+// with a lifetime the user did not ask for.
+func normalizeCacheTTL(raw string) (string, error) {
+	switch ttl := strings.ToLower(strings.TrimSpace(raw)); ttl {
+	case "":
+		return "", nil
+	case "5m", "1h":
+		return ttl, nil
+	default:
+		return "", fmt.Errorf("unknown cache TTL %q (want 5m or 1h)", raw)
+	}
+}
+
+// CacheTTLFor returns the canonical prompt-cache TTL declared for a model of
+// a provider, or "" when none is declared.
+//
+// The lookup walks the same candidate keys as the capability override:
+// providerModelCandidates(providerName, model) — the provider-qualified key
+// first, then the model string, then its bare part — and returns the first
+// non-empty cache_ttl found, so a slash-bearing model id such as
+// "vendor/model" resolves a declaration stored under "provider/vendor/model".
+func (c Config) CacheTTLFor(providerName, model string) string {
+	pc, ok := c.Providers[providerName]
+	if !ok {
+		return ""
+	}
+	for _, candidate := range providerModelCandidates(providerName, model) {
+		mc, ok := pc.Models[candidate]
+		if !ok || mc.CacheTTL == "" {
+			continue
+		}
+		ttl, err := normalizeCacheTTL(mc.CacheTTL)
+		if err != nil {
+			return ""
+		}
+		return ttl
+	}
+	return ""
 }
 
 // CapabilityOverrideFor returns the capability override declared in the
