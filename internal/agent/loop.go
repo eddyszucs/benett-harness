@@ -520,6 +520,10 @@ type Loop struct {
 	steerMu    sync.Mutex
 	steerQueue []string
 
+	// stuck is the failure streak of the run in flight. It is reset at the
+	// start of every run and when a steer arrives between turns.
+	stuck stuckState
+
 	// serverSearchAllowed is the answer of the user about the web search
 	// of the provider, and serverSearchDecided says that the question was
 	// already asked. The question is asked once per session.
@@ -1284,8 +1288,9 @@ func (l *Loop) EnqueueSteer(text string) {
 }
 
 // drainSteer moves the queued steers into the conversation as user
-// messages and records them when the loop has a recorder.
-func (l *Loop) drainSteer() error {
+// messages and records them when the loop has a recorder. It returns how
+// many steers were delivered.
+func (l *Loop) drainSteer() (int, error) {
 	l.steerMu.Lock()
 	queue := l.steerQueue
 	l.steerQueue = nil
@@ -1300,10 +1305,10 @@ func (l *Loop) drainSteer() error {
 			Type:    session.EventUserMessage,
 			Message: &session.MessageInfo{Blocks: []string{text}},
 		}); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(queue), nil
 }
 
 // Run executes one user request, including every tool call it triggers, and
@@ -1345,6 +1350,7 @@ func (l *Loop) Busy() bool {
 // run executes one request. Only runAs calls it, and runAs holds the busy
 // flag for the whole turn.
 func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Response, error) {
+	l.stuck.reset()
 	if l.provider == nil {
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
@@ -1586,8 +1592,12 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		// not preceded by a steer: a message that arrives before the
 		// child started is part of the brief.
 		if turn > 0 {
-			if err := l.drainSteer(); err != nil {
+			steered, err := l.drainSteer()
+			if err != nil {
 				return nil, err
+			}
+			if steered > 0 {
+				l.stuck.reset()
 			}
 		}
 
@@ -1845,6 +1855,28 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			return nil, err
 		}
 		l.messages = append(l.messages, results...)
+
+		// The stuck-loop recovery reaches the model as a user message on
+		// the next call. The final turn returned above before any tool ran,
+		// so this point is unreachable on the final turn.
+		if recovery := l.stuck.takeRecovery(); recovery != "" {
+			l.messages = append(l.messages, provider.Message{
+				Role:    provider.RoleUser,
+				Content: []provider.Content{{Type: provider.BlockText, Text: recovery}},
+			})
+			if !l.delegated {
+				l.userTurns++
+				if l.checkpointer != nil {
+					l.checkpointer.BeginTurn(l.userTurns)
+				}
+			}
+			if err := l.record(session.Event{
+				Type:    session.EventUserMessage,
+				Message: &session.MessageInfo{Blocks: []string{recovery}},
+			}); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	return nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
@@ -2181,6 +2213,11 @@ type pendingCall struct {
 	// an unknown tool, a deferred tool not loaded and a validation failure
 	// do, a PreToolUse refusal and a permission deny do not.
 	immediateFailure bool
+
+	// duplicateRefusal marks a call refused because the identical call has
+	// already failed twice. The report phase leaves the stuck streak alone
+	// for it, so a refusal never feeds the streak that caused it.
+	duplicateRefusal bool
 }
 
 // runTools executes the tool calls of one response and returns the tool
@@ -2330,6 +2367,43 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				continue
 			}
 
+			// Read-before-write: a file-modifying tool that implements
+			// ReadGuarded refuses an existing file the session has not read
+			// (or that changed since) before any hook, permission prompt,
+			// snapshot or write. The plan mode is read-only, so its own
+			// denial message is left to the permission layer.
+			if l.mode() != permission.ModePlan {
+				if guarded, ok := slot.tool.(tools.ReadGuarded); ok {
+					if guardErr := guarded.CheckReadBeforeWrite(call.Input); guardErr != nil {
+						pending = append(pending, pendingCall{
+							idx:              slot.idx,
+							call:             call,
+							hookCall:         hookCall,
+							immediate:        guardErr.Error(),
+							immediateFailure: false,
+						})
+						continue
+					}
+				}
+			}
+
+			// Stuck-loop gate: an identical call that already failed twice
+			// with the same arguments is refused before any hook or
+			// permission check sees it. Exempt polling tools never count.
+			if !stuckExempt(hookCall.Name) {
+				if refusal, duplicate := l.stuck.duplicateRefusal(hookCall.Name, call.Input); duplicate {
+					pending = append(pending, pendingCall{
+						idx:              slot.idx,
+						call:             call,
+						hookCall:         hookCall,
+						immediate:        refusal,
+						immediateFailure: false,
+						duplicateRefusal: true,
+					})
+					continue
+				}
+			}
+
 			// The PreToolUse hooks run before the permission check: a hook
 			// that refuses the call must not make the user answer a
 			// question about a call that is not going to happen.
@@ -2434,6 +2508,10 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				}
 				l.trackToolOutcome(call, p.immediate, true)
 				result := l.result(call, p.immediate, true)
+				if !p.duplicateRefusal && len(result.Content) > 0 {
+					l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
+						stuckShellExit(hookCall.Name, p.immediate))
+				}
 				if err := l.recordToolResult(call, result); err != nil {
 					return nil, err
 				}
@@ -2448,6 +2526,10 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				l.trackToolOutcome(call, errText, true)
 				l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, errText)
 				result := l.result(call, errText, true)
+				if len(result.Content) > 0 {
+					l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
+						stuckShellExit(hookCall.Name, errText))
+				}
 				if err := l.recordToolResult(call, result); err != nil {
 					return nil, err
 				}
@@ -2478,6 +2560,10 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			}
 
 			result := l.result(call, output, false)
+			if len(result.Content) > 0 {
+				l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
+					stuckShellExit(hookCall.Name, output))
+			}
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
 			}

@@ -191,12 +191,15 @@ func isSensitiveRoot(root, walk func(string) bool, path string) bool {
 
 // ReadFile returns the contents of a text file, numbered line by line.
 type ReadFile struct {
-	workDir string
+	resolver *workspace.Resolver
+	workDir  string
+	reads    *ReadRegistry
 }
 
 // NewReadFile returns a read_file tool.
 func NewReadFile(options ...Option) *ReadFile {
-	return &ReadFile{workDir: applyOptions(options).workDir}
+	opts := applyOptions(options)
+	return &ReadFile{resolver: opts.resolver, workDir: opts.workDir, reads: opts.reads}
 }
 
 // Name returns the tool name the model calls.
@@ -209,8 +212,8 @@ func (t *ReadFile) Description() string {
 		"A file longer than 2000 lines is truncated with a marker unless a limit is given."
 }
 
-// ConcurrencySafe reports that the tool may run in parallel with others: it
-// holds only the immutable working directory and keeps no state between calls.
+// ConcurrencySafe reports that the tool may run in parallel with others: its
+// only shared state is the read registry, which is guarded by a mutex.
 func (t *ReadFile) ConcurrencySafe(map[string]any) bool { return true }
 
 // Schema returns the JSON Schema of the arguments.
@@ -261,9 +264,16 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 		return "", fmt.Errorf("read_file: %s: limit must not be negative, got %d", displayPath, limit)
 	}
 
-	content, size, valid, truncatedFile, err := readNormalizedLimit("read_file", path, maxReadBytes)
+	content, size, valid, truncatedFile, rawHash, err := readNormalizedLimit("read_file", path, maxReadBytes)
 	if err != nil {
 		return "", err
+	}
+	if truncatedFile && t.reads != nil {
+		if hash, hashErr := hashFileStream(path); hashErr == nil {
+			rawHash = hash
+		} else {
+			rawHash = ""
+		}
 	}
 	lines := splitLines(content)
 	total := len(lines)
@@ -304,6 +314,9 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if !valid {
 		fmt.Fprintf(&b, "%s [not valid UTF-8, %d bytes]\n", ellipsis, size)
 	}
+	if t.reads != nil && rawHash != "" {
+		t.reads.register(canonicalToolKey(t.resolver, path), rawHash)
+	}
 	return b.String(), nil
 }
 
@@ -326,6 +339,7 @@ type WriteFile struct {
 	snapshot          func(paths []string) error
 	sensitivePath     func(string) bool
 	sensitiveRootPath func(string) bool
+	reads             *ReadRegistry
 }
 
 // NewWriteFile returns a write_file tool.
@@ -337,6 +351,7 @@ func NewWriteFile(options ...Option) *WriteFile {
 		snapshot:          opts.snapshot,
 		sensitivePath:     opts.sensitivePath,
 		sensitiveRootPath: opts.sensitiveRootPath,
+		reads:             opts.reads,
 	}
 }
 
@@ -367,6 +382,23 @@ func (t *WriteFile) Schema() map[string]any {
 	}
 }
 
+// CheckReadBeforeWrite reports whether an existing target was read in this
+// session and has not changed since. It never writes or snapshots.
+func (t *WriteFile) CheckReadBeforeWrite(args map[string]any) error {
+	if t.reads == nil {
+		return nil
+	}
+	path, ok := checkPathArg("write_file", args, "path")
+	if !ok {
+		return nil
+	}
+	resolved, ok := resolveForCheck(t.resolver, t.workDir, path)
+	if !ok {
+		return nil
+	}
+	return checkReadTarget(t.reads, t.resolver, "write_file", path, resolved)
+}
+
 // Run writes the content to the path.
 func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err := checkContext(ctx, "write_file"); err != nil {
@@ -388,6 +420,11 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 		}
 	} else {
 		path = resolveIn(t.workDir, path)
+	}
+	// The read-before-write precondition is checked again here as a defense
+	// for direct callers; the loop gates normally refuse earlier.
+	if err := checkReadTarget(t.reads, t.resolver, "write_file", displayPath, path); err != nil {
+		return "", err
 	}
 	// Read the old content for the diff the result carries back to the
 	// model. It is best effort: the diff is left out when it cannot be
@@ -418,6 +455,9 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	if err := atomicWriteFile(path, data, mode); err != nil {
 		return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
 	}
+	if t.reads != nil {
+		t.reads.register(canonicalToolKey(t.resolver, path), sha256Hex(data))
+	}
 	summary := fmt.Sprintf("wrote %s (%d bytes)", displayPath, len(data))
 	if !oldReadable {
 		return summary, nil
@@ -432,6 +472,7 @@ type EditFile struct {
 	snapshot          func(paths []string) error
 	sensitivePath     func(string) bool
 	sensitiveRootPath func(string) bool
+	reads             *ReadRegistry
 }
 
 // NewEditFile returns an edit_file tool.
@@ -443,6 +484,7 @@ func NewEditFile(options ...Option) *EditFile {
 		snapshot:          opts.snapshot,
 		sensitivePath:     opts.sensitivePath,
 		sensitiveRootPath: opts.sensitiveRootPath,
+		reads:             opts.reads,
 	}
 }
 
@@ -481,6 +523,23 @@ func (t *EditFile) Schema() map[string]any {
 	}
 }
 
+// CheckReadBeforeWrite reports whether an existing target was read in this
+// session and has not changed since. It never writes or snapshots.
+func (t *EditFile) CheckReadBeforeWrite(args map[string]any) error {
+	if t.reads == nil {
+		return nil
+	}
+	path, ok := checkPathArg("edit_file", args, "path")
+	if !ok {
+		return nil
+	}
+	resolved, ok := resolveForCheck(t.resolver, t.workDir, path)
+	if !ok {
+		return nil
+	}
+	return checkReadTarget(t.reads, t.resolver, "edit_file", path, resolved)
+}
+
 // Run applies the replacement to the file.
 func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error) {
 	if err := checkContext(ctx, "edit_file"); err != nil {
@@ -514,6 +573,13 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if oldString == "" {
 		return "", fmt.Errorf("edit_file: %s: old_string must not be empty", path)
 	}
+	// The read-before-write precondition is checked again here as a defense
+	// for direct callers; the loop gates normally refuse earlier. It runs
+	// before the raw read so an unread, changed, unreadable or non-regular
+	// target is refused by the guard with its own error.
+	if err := checkReadTarget(t.reads, t.resolver, "edit_file", displayPath, path); err != nil {
+		return "", err
+	}
 
 	raw, truncatedFile, err := readRawFile(path, maxReadBytes)
 	if err != nil {
@@ -540,6 +606,9 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	}
 	if err := atomicWriteFile(path, []byte(updated), mode); err != nil {
 		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
+	}
+	if t.reads != nil {
+		t.reads.register(canonicalToolKey(t.resolver, path), sha256Hex([]byte(updated)))
 	}
 	summary := fmt.Sprintf("edited %s (%d replacement%s)", displayPath, replacements, pluralSuffix(replacements))
 	if isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, path) {
@@ -1323,38 +1392,42 @@ func readRawFile(path string, maxBytes int) ([]byte, bool, error) {
 }
 
 // readNormalizedLimit reads at most max bytes of a regular file and
-// normalizes its line endings to LF. It reports whether the file was cut.
+// normalizes its line endings to LF. It reports whether the file was cut,
+// and returns the sha256 of the raw disk bytes when the whole file was read
+// (empty when it was truncated and the full content must be stream-hashed).
 //
 // A special file is refused: a named pipe or a device can block forever or
 // produce an endless stream, and a coding agent has no reason to read one.
-func readNormalizedLimit(tool, path string, maxBytes int) (content string, size int, validUTF8, truncated bool, err error) {
+func readNormalizedLimit(tool, path string, maxBytes int) (content string, size int, validUTF8, truncated bool, rawHash string, err error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", 0, false, false, fmt.Errorf("%s: %s: no such file or directory", tool, path)
+			return "", 0, false, false, "", fmt.Errorf("%s: %s: no such file or directory", tool, path)
 		}
-		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+		return "", 0, false, false, "", fmt.Errorf("%s: %s: %w", tool, path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", 0, false, false, fmt.Errorf("%s: %s: is not a regular file", tool, path)
+		return "", 0, false, false, "", fmt.Errorf("%s: %s: is not a regular file", tool, path)
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+		return "", 0, false, false, "", fmt.Errorf("%s: %s: %w", tool, path, err)
 	}
 	defer func() { _ = file.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
 	if err != nil {
-		return "", 0, false, false, fmt.Errorf("%s: %s: %w", tool, path, err)
+		return "", 0, false, false, "", fmt.Errorf("%s: %s: %w", tool, path, err)
 	}
 	if len(data) > maxBytes {
 		data = data[:maxBytes]
 		truncated = true
+	} else {
+		rawHash = sha256Hex(data)
 	}
 	content = normalizeNewlines(string(data))
-	return content, len(content), utf8.ValidString(content), truncated, nil
+	return content, len(content), utf8.ValidString(content), truncated, rawHash, nil
 }
 
 // normalizeNewlines converts CRLF line endings to LF.

@@ -145,6 +145,16 @@ func TestBuiltEditorsOmitDiffsOfSensitiveTargets(t *testing.T) {
 	t.Cleanup(func() { _ = sess.Close("test") })
 
 	ctx := context.Background()
+	// The read-before-write guard requires the existing target to be read in
+	// the session before an editor changes it.
+	readTool, ok := sess.Tools.Get("read_file")
+	if !ok {
+		t.Fatal("the session has no read_file tool")
+	}
+	if _, err := readTool.Run(ctx, map[string]any{"path": secret}); err != nil {
+		t.Fatalf("read_file: %v", err)
+	}
+
 	writeTool, ok := sess.Tools.Get("write_file")
 	if !ok {
 		t.Fatal("the session has no write_file tool")

@@ -26,6 +26,18 @@ type toolOptions struct {
 	memoryKey         string
 	memoryAgent       string
 	memoryEnabled     func() bool
+	reads             *ReadRegistry
+}
+
+// WithReads gives the filesystem tools the read registry of the session:
+// read_file and read_files record the raw-byte hash of every file they read,
+// and write_file, edit_file and apply_patch require an existing target to
+// have been read before they change it and refresh the hash after a
+// successful write. A nil registry is off, for direct tests.
+func WithReads(reads *ReadRegistry) Option {
+	return func(opts *toolOptions) {
+		opts.reads = reads
+	}
 }
 
 // WithSnapshotHook gives the file-modifying tools a hook that runs before a

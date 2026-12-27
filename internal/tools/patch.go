@@ -33,6 +33,7 @@ type ApplyPatch struct {
 	snapshot          func(paths []string) error
 	sensitivePath     func(string) bool
 	sensitiveRootPath func(string) bool
+	reads             *ReadRegistry
 }
 
 // NewApplyPatch returns the apply_patch tool.
@@ -44,6 +45,7 @@ func NewApplyPatch(options ...Option) *ApplyPatch {
 		snapshot:          opts.snapshot,
 		sensitivePath:     opts.sensitivePath,
 		sensitiveRootPath: opts.sensitiveRootPath,
+		reads:             opts.reads,
 	}
 }
 
@@ -92,6 +94,51 @@ type patchMutation struct {
 	sensitive bool
 }
 
+// CheckReadBeforeWrite reports whether every Update and Delete target of the
+// patch was read in this session and has not changed since. An Add target is
+// a new file and is skipped. The first unread or changed target refuses the
+// whole patch. It never writes or snapshots.
+func (a *ApplyPatch) CheckReadBeforeWrite(args map[string]any) error {
+	if a.reads == nil {
+		return nil
+	}
+	patch, ok := args["patch"].(string)
+	if !ok {
+		return nil
+	}
+	ops, ok := parsePatchForCheck(patch)
+	if !ok {
+		return nil
+	}
+	for i := range ops {
+		op := &ops[i]
+		if op.kind == opAdd {
+			continue
+		}
+		resolved, ok := resolveForCheck(a.resolver, a.workDir, op.path)
+		if !ok {
+			// An unresolvable target is rejected by Run; keep checking
+			// the remaining targets so an unread file still refuses the
+			// whole patch before any hook or prompt.
+			continue
+		}
+		if err := checkReadTarget(a.reads, a.resolver, "apply_patch", op.path, resolved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// parsePatchForCheck parses a patch for the precondition check. A malformed
+// patch reports false and is left for Run to report with its own error.
+func parsePatchForCheck(patch string) ([]patchOp, bool) {
+	ops, err := parsePatch(patch)
+	if err != nil {
+		return nil, false
+	}
+	return ops, true
+}
+
 // Run implements tools.Tool.
 func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error) {
 	patch, ok := args["patch"].(string)
@@ -124,6 +171,15 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 			return "", fmt.Errorf("apply_patch: %s appears more than once", displayPath)
 		}
 		seen[op.path] = true
+
+		// The read-before-write precondition is checked again here as a
+		// defense for direct callers; the loop gates normally refuse
+		// earlier. Add is a new file and needs no prior read.
+		if op.kind != opAdd {
+			if err := checkReadTarget(a.reads, a.resolver, "apply_patch", displayPath, op.path); err != nil {
+				return "", err
+			}
+		}
 
 		mutation := patchMutation{
 			path:      op.path,
@@ -203,11 +259,31 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 		if err := commitMutation(mutation); err != nil {
 			rollbackErr := rollbackMutations(committed)
 			if rollbackErr != nil {
+				// The disk is in an unknown state: forget every target so
+				// the next attempt reads the file again before changing it.
+				if a.reads != nil {
+					for _, target := range mutations {
+						a.reads.forget(canonicalToolKey(a.resolver, target.path))
+					}
+				}
 				return "", fmt.Errorf("%w; rollback failed: %w", err, rollbackErr)
 			}
 			return "", err
 		}
 		committed = append(committed, mutation)
+	}
+
+	// Every mutation succeeded: refresh what the registry knows about the
+	// patch targets so a follow-up call sees the new raw bytes.
+	if a.reads != nil {
+		for _, mutation := range mutations {
+			key := canonicalToolKey(a.resolver, mutation.path)
+			if mutation.remove {
+				a.reads.forget(key)
+				continue
+			}
+			a.reads.register(key, sha256Hex(mutation.data))
+		}
 	}
 
 	parts := make([]diffPart, 0, len(mutations))

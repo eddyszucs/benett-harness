@@ -107,6 +107,16 @@ func TestBuiltEditorsEachOmitAFreshSensitiveCanary(t *testing.T) {
 				t.Fatalf("the canary is not in the file before the call: %q", before)
 			}
 
+			// The read-before-write guard requires an existing target to be
+			// read in the session before an editor changes it.
+			readTool, ok := sess.Tools.Get("read_file")
+			if !ok {
+				t.Fatal("the session has no read_file tool")
+			}
+			if _, err := readTool.Run(ctx, map[string]any{"path": secret}); err != nil {
+				t.Fatalf("read_file: %v", err)
+			}
+
 			tool, ok := sess.Tools.Get(tc.tool)
 			if !ok {
 				t.Fatalf("the session has no %s tool", tc.tool)

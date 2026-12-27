@@ -168,6 +168,29 @@ func (r *Resolver) Resolve(path string) (string, error) {
 	return resolved, nil
 }
 
+// CanonicalKey returns the comparison key of a resolved path.
+//
+// The path is cleaned, then the key folds the aliases the
+// filesystem accepts on a case-insensitive platform: short-name expansion and
+// the Windows alias trim run next, the result is cleaned again, and it is
+// lowercased where the platform compares paths without regard to case. Two
+// resolved spellings of the same file produce the same key. The result is a
+// key for maps and comparisons, never a path to open. A trailing space is
+// part of a Unix filename and is kept: only an all-whitespace input has no
+// key.
+func (r *Resolver) CanonicalKey(resolved string) string {
+	if strings.TrimSpace(resolved) == "" {
+		return ""
+	}
+	resolved = filepath.Clean(resolved)
+	key := ExpandShortPath(StripWindowsAliases(resolved))
+	key = filepath.Clean(key)
+	if caseFolds(runtime.GOOS) {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
 // ResolveForWrite returns the canonical target of a write inside one of the
 // resolver roots.
 //

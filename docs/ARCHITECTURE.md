@@ -81,6 +81,7 @@ benett-harness/
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
 │   │   ├── verify.go           # the verification gate: edits, checks, reminders
+│   │   ├── stuck.go            # stuck-loop detection: failure fingerprint, duplicate gate, recovery
 │   │   ├── commands.go         # custom slash commands: expansion, shell blocks, argument grammar
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
@@ -93,6 +94,7 @@ benett-harness/
 │   │   ├── tool.go             # Tool interface, schema helpers
 │   │   ├── registry.go         # registry, name resolution
 │   │   ├── fs.go               # read, write, edit, glob, grep, ls
+│   │   ├── read_registry.go    # read-before-write registry and raw-byte hashes
 │   │   ├── read_files.go       # several files in one call
 │   │   ├── patch.go            # apply_patch (context-matching)
 │   │   ├── shell.go            # cross-platform shell execution
@@ -273,6 +275,8 @@ user input
          │            │     ├─ record the call in the transcript
          │            │     ├─ unloaded deferred tool → error, point at search_tools
          │            │     ├─ validate the args → error, PostToolUseFailure
+         │            │     ├─ read-before-write gate → refused (no hook, no prompt)
+         │            │     ├─ duplicate-failure gate → refused (no hook, no prompt)
          │            │     ├─ PreToolUse hook (may block)
          │            │     └─ permission.Decide(name, args)
          │            │           ├─ allow ─► run
@@ -334,6 +338,60 @@ cutting it off:
   warning and wrap-up turns, and a notice of the child (including its
   turn-limit notice) is forwarded to the session's notice sink through the
   runner's notice path.
+
+### Stuck-loop detection and recovery
+
+A model that repeats a failing call unchanged burns its turn budget without
+learning anything. The loop keeps a failure streak per run
+(`internal/agent/stuck.go`) and refuses the duplicate once the same failure
+has happened twice.
+
+- **Fingerprint**: `sha256` hex of the tool name, the canonical arguments and
+  the normalized result text, separated by NUL bytes. The canonical arguments
+  are `encoding/json` of the call input map (map keys sorted; numbers as
+  decoded, so the same call is consistent within a session); an argument that
+  cannot be marshaled falls back to its Go representation. The result text is
+  the built tool result (already redacted and bounded), with CRLF folded to LF
+  and trailing whitespace trimmed.
+- **Failure**: a result with `IsError` set, or a `shell` result whose trailing
+  exit status line is a positive status. A non-zero shell exit is output, not
+  a Go error, so it is read from the text; a missing status line (`-1`, e.g. a
+  background command) is not a failure by exit.
+- **Exempt tools**: `shell_output` and `agent_wait` (resolved through
+  `tools.PermissionName` like the other policy checks) are polling tools whose
+  repeated calls are expected: they neither count toward nor reset the streak.
+- **Streak**: a success of a non-exempt tool resets the count and signature to
+  zero. A failure with the same fingerprint increments the count; a different
+  fingerprint starts a new count at one. The state resets at the start of every
+  `run()` and when `drainSteer` delivered a steer between turns.
+- **Duplicate gate**: in the gate phase, after the read-before-write gate and
+  before `PreToolUse`, a call that matches the tool and canonical arguments of
+  a streak of at least two is refused with
+  `<tool>: duplicate call refused: the identical call has already failed twice
+  (<first line of the last error>); change the arguments or the approach
+  instead of repeating it`. It is an immediate refusal: no hook, permission
+  question, snapshot or tool run. The report phase skips the streak update for
+  that refusal, so a refusal never feeds the streak; read-before-write refusals
+  are ordinary failures and do count.
+- **Recovery**: when the streak reaches two in the report phase, the loop
+  queues a recovery text — `Recovery: the call <tool> with the same arguments
+  has now failed twice with: <first line>. Do not repeat the identical call.
+  Diagnose the error, change the arguments or your approach, or use a different
+  tool.` The first line is capped at 200 bytes of the redacted result and is
+  sanitized to valid UTF-8 (a partial trailing rune is dropped, and invalid
+  bytes inside the line are removed without losing the rest of the prefix).
+  Queued recoveries are joined with a blank line, so a second trigger in the
+  same report phase is never overwritten; a success resets the streak but does
+  not clear a recovery already queued. After the results of the response are
+  appended, the recovery is appended as a `RoleUser` message; a non-delegated
+  loop increments `userTurns` and calls `BeginTurn`, and the message is
+  recorded as a user_message event (no new event type). It is never injected
+  on the final wrap-up turn, which runs no tools and returns before this
+  point.
+- **Parallel batch overrun**: the streak updates in the report phase, after a
+  batch ran, so identical concurrency-safe calls in one response may all
+  execute; the duplicate gate refuses starting with the next response. This is
+  accepted and documented.
 
 ### The factories in the loop
 
@@ -1214,8 +1272,85 @@ within a response: `read_file`, `read_files`, `ls`, `glob`, `grep`,
 `shell_output`, `memory_read`, `web_fetch` and `web_search`. `shell` stays
 sequential in v1 (a known limitation), and a tool of an MCP server is
 schedulable beside others only when the server marks it `annotations.readOnlyHint`
-— a scheduling hint only, never a permission bypass. The batching is in §3,
-"Parallel batches".
+— a scheduling hint only, never a permission bypass. The read tools still
+qualify with a shared read registry: the registry is guarded by a mutex and
+holds no per-call state. The batching is in §3, "Parallel batches".
+
+### Read before write
+
+An existing file must be read in the session before `write_file`,
+`edit_file` or `apply_patch` changes it. This is real state, not a prompt
+rule (`internal/tools/read_registry.go`):
+
+- **Registry**: `tools.ReadRegistry` is a mutex-guarded map from canonical
+  path key to the sha256 of the raw disk bytes. The composition root builds
+  one per `buildTools` call and passes it with `tools.WithReads` to
+  `read_file`, `read_files`, `write_file`, `edit_file` and `apply_patch`,
+  along with the workspace resolver; the read tools take the resolver too. A
+  nil registry (tools built without options in the tools' unit tests) turns
+  the check off.
+- **Canonical key**: `workspace.Resolver.CanonicalKey(resolved)` trims and
+  cleans the path, applies `StripWindowsAliases` and `ExpandShortPath`,
+  cleans again, and lowercases on Windows and macOS. The tools resolve an
+  existing read path through `Resolver.Resolve` before keying it (following
+  symlinked directories and folding `.` / `..` / duplicate separators), and
+  the write side already resolved through `Resolver.ResolveForWrite`, so
+  `./a.txt`, `sub/./a.txt`, `a//b.txt`, a read through a symlinked directory
+  vs an edit of the real path, and relative vs absolute, short vs long and
+  case-variant spellings of the same file produce one key; without a resolver
+  the tools fall back to the cleaned absolute path. The key is for comparison
+  only, never a path to open.
+- **Raw hash**: the hash domain is the raw bytes on disk, not the
+  CRLF-normalized text the model reads. A read registers the hash only on
+  success: `read_file` after a successful read (any offset/limit window),
+  `read_files` for each section actually read (not failed sections, and not
+  files never reached after the byte cap). `read_files` collects its
+  registrations during the loop and applies them only when the call returns
+  success; a call canceled by its context returns an error and registers
+  nothing. A file larger than the read cap is stream-hashed over its full
+  content. A failed read registers nothing.
+- **Precondition**: `tools.ReadGuarded` is the optional interface
+  (`CheckReadBeforeWrite(args) error`) implemented by the three modifying
+  tools. It resolves targets exactly as `Run` does and inspects them without
+  writing or snapshotting. A target that does not exist yet is a new file and
+  is allowed; an existing regular file must have a registry entry and the
+  current raw hash must equal it. The errors are `<tool>: <path>: read this
+  file first (read the file with read_file first)` and the changed variant
+  with `; it changed since your last read`; an existing non-regular target
+  (FIFO, socket, device) is refused with `(existing target is not a regular
+  file)` instead of being renamed over, and a registered file whose hash
+  cannot be computed is refused with `the file could not be verified (it
+  changed since your last read)` rather than trusted. For `apply_patch` every
+  `Update` and `Delete` target is checked and the first failure refuses the
+  whole patch; `Add` targets are skipped. An unresolvable target is left for
+  `Run` to reject, and the remaining targets are still checked.
+- **Gate**: the loop calls the precondition after argument validation and
+  before `PreToolUse`, so a refusal fires no hook, asks no permission question
+  and takes no snapshot. In plan mode the read gate is skipped so the plan's
+  own permission denial is preserved. `Run` repeats the same check just before
+  the snapshot as a defense for direct callers.
+- **Refresh after write**: a successful `write_file` registers the sha256 of
+  the bytes written; a successful `edit_file` registers the sha256 of the
+  updated bytes; a successful `apply_patch` registers each `Add`/`Update`
+  target's new bytes and forgets each `Delete` target. When a patch commit
+  fails and its rollback fails, every patch target is forgotten so the next
+  attempt must read again. A failed write or edit neither refreshes nor
+  forgets: the disk did not change, so an earlier read stays valid.
+- **Limitations**: the guard is a precondition, not a lock: it does not close
+  the time-of-check-to-time-of-use window between the check, the snapshot and
+  the write, and a concurrent background child (or another process) can
+  overwrite the file inside that window after the hash was verified. The
+  `shell` tool can also change files behind the registry's back; the next
+  guarded write sees a hash mismatch and asks for a re-read.
+  The registry is in memory per session build, so a resumed session must read
+  a file again before editing it. A non-isolated subagent shares the tool
+  instances of the parent and therefore the registry (a child read authorizes
+  a parent edit and vice versa); a worktree-isolated child gets its own
+  `buildTools` registry, so a parent read does not authorize a write in the
+  worktree. A subagent whose allowlist has write tools but no read tool
+  cannot satisfy the precondition for existing files: its edits are refused
+  with the read-first error, and it can only create new files (or its
+  definition must include `read_file` / `read_files`).
 
 ### The web tools
 
