@@ -304,6 +304,13 @@ type Options struct {
 	// factories is a session that never had one.
 	Factories *factories.Engine
 
+	// Verify configures the verification gate: when a run edits source
+	// files and offers an answer without a successful check after the
+	// last edit, the loop holds the answer back with a reminder or the
+	// configured verification command. A nil value switches the gate off;
+	// a delegated (subagent) loop never runs it.
+	Verify *VerifyOptions
+
 	// Delegated marks the loop of a subagent.
 	//
 	// A child is never injected and never triggers: the playbook is the
@@ -419,6 +426,15 @@ type Loop struct {
 	factories  *factories.Engine
 	delegated  bool
 	agentRules []permission.OrderedRule
+
+	// verifyOpts is the normalized verification gate configuration; nil
+	// means the gate is off. verify is the tracker of the current run:
+	// the loop owns it when verifyOwned is true, and a delegated child
+	// shares the tracker of its parent (with verifyOwned false) so its
+	// edits and checks count for the parent's gate.
+	verifyOpts  *VerifyOptions
+	verify      *verifyTracker
+	verifyOwned bool
 
 	// autoReview is the "approve for me" configuration; reviewTimeout caps
 	// one reviewer call. deniedMu guards lastAutoDenied, the last call
@@ -543,6 +559,21 @@ func New(opts Options) *Loop {
 		loadedTools = newLoadedSet()
 	}
 
+	var verifyOpts *VerifyOptions
+	if opts.Verify != nil {
+		copied := *opts.Verify
+		if copied.MaxReminders <= 0 {
+			copied.MaxReminders = DefaultVerifyMaxReminders
+		}
+		verifyOpts = &copied
+	}
+	var verify *verifyTracker
+	verifyOwned := false
+	if verifyOpts != nil && !opts.Delegated {
+		verify = newVerifyTracker()
+		verifyOwned = true
+	}
+
 	l := &Loop{
 		provider:          opts.Provider,
 		tools:             opts.Tools,
@@ -559,6 +590,9 @@ func New(opts Options) *Loop {
 		factories:         opts.Factories,
 		delegated:         opts.Delegated,
 		agentRules:        append([]permission.OrderedRule(nil), opts.AgentRules...),
+		verifyOpts:        verifyOpts,
+		verify:            verify,
+		verifyOwned:       verifyOwned,
 		autoReview:        opts.AutoReview,
 		reviewTimeout:     autoReviewTimeout,
 		checkpointer:      opts.Checkpointer,
@@ -647,6 +681,7 @@ func New(opts Options) *Loop {
 		sessionID:        opts.SessionID,
 		workDir:          opts.WorkDir,
 		factories:        opts.Factories,
+		verify:           verify,
 		subagentMemory:   opts.SubagentMemory,
 		isolator:         opts.Isolator,
 	}
@@ -1262,6 +1297,13 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		return nil, fmt.Errorf("agent: no provider configured")
 	}
 
+	// The verification gate tracks one run: the edits and the checks of
+	// the previous request are not this request's. A delegated child
+	// shares the tracker of its parent and never resets it.
+	if l.verify != nil && l.verifyOwned {
+		l.verify.reset()
+	}
+
 	// A message that starts with /factory is a command of the session and
 	// not a request for the model. The command either answers (the ledger
 	// is the record of it) or turns into the prompt of a run, which is how
@@ -1670,34 +1712,49 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 				continue
 			}
 
-			// The stop check runs before the turn is closed. A
-			// factory whose closing steps are open sends one
-			// reminder, and the turn goes on with it: the model has
-			// not finished the job it was given.
+			// The verification gate runs first: a non-delegated loop
+			// that changed source files and has not seen a successful
+			// check after the last edit asks the model to verify before
+			// the answer is accepted.
+			reminder, gatePending := l.verificationGate(ctx)
+
+			// The stop check runs before the turn is closed. A factory
+			// whose closing steps are open sends one reminder, and the
+			// turn goes on with it: the model has not finished the job
+			// it was given. When the gate holds the answer back as well,
+			// both texts travel in one user message and one continue: a
+			// factory reminder is not burned unseen.
 			if l.factories != nil && !l.delegated {
-				if reminder, pending := l.factories.TurnEnd(); pending {
-					l.messages = append(l.messages, provider.Message{
-						Role:    provider.RoleUser,
-						Content: []provider.Content{{Type: provider.BlockText, Text: reminder}},
-					})
-					// The reminder is recorded as a user_message event, so
-					// it is a user prompt of the transcript too: the turn
-					// count and the checkpoint turn move with it, keeping
-					// the numbers of the loop and of the transcript equal.
-					if !l.delegated {
-						l.userTurns++
-						if l.checkpointer != nil {
-							l.checkpointer.BeginTurn(l.userTurns)
-						}
+				if factoryReminder, pending := l.factories.TurnEnd(); pending {
+					if gatePending {
+						reminder = reminder + "\n\n" + factoryReminder
+					} else {
+						reminder = factoryReminder
+						gatePending = true
 					}
-					if err := l.record(session.Event{
-						Type:    session.EventUserMessage,
-						Message: &session.MessageInfo{Blocks: []string{reminder}},
-					}); err != nil {
-						return nil, err
-					}
-					continue
 				}
+			}
+
+			if gatePending {
+				l.messages = append(l.messages, provider.Message{
+					Role:    provider.RoleUser,
+					Content: []provider.Content{{Type: provider.BlockText, Text: reminder}},
+				})
+				// The reminder is recorded as a user_message event, so
+				// it is a user prompt of the transcript too: the turn
+				// count and the checkpoint turn move with it, keeping
+				// the numbers of the loop and of the transcript equal.
+				l.userTurns++
+				if l.checkpointer != nil {
+					l.checkpointer.BeginTurn(l.userTurns)
+				}
+				if err := l.record(session.Event{
+					Type:    session.EventUserMessage,
+					Message: &session.MessageInfo{Blocks: []string{reminder}},
+				}); err != nil {
+					return nil, err
+				}
+				continue
 			}
 
 			// The agent has answered and waits. The Stop hooks run
@@ -2322,6 +2379,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			output := outputs[i]
 			l.observeTool(call, "after", output, false)
 			l.observeToolResult(call, output, false)
+			l.observeVerification(call, output)
 			l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
 			// A call of the todo tool that changed the list is a task created

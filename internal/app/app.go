@@ -1640,6 +1640,7 @@ func Build(opts Options) (result *Session, err error) {
 		SessionID:             sessionID,
 		WorkDir:               paths.WorkDir,
 		Factories:             factoryEngine,
+		Verify:                verifyOptions(cfg),
 		Checkpointer:          checkpointer,
 		AutoReview:            autoReviewOptions(cfg.Permissions.AutoReview),
 		Scheduler:             scheduler,
@@ -1781,6 +1782,15 @@ func Build(opts Options) (result *Session, err error) {
 		sandboxLevel:      sandboxLevel,
 		sandboxCapability: sandboxCapability,
 	}, nil
+}
+
+// verifyOptions builds the verification gate of the session. The gate is on
+// unless the configuration switches it off; a disabled gate is nil.
+func verifyOptions(cfg config.Config) *agent.VerifyOptions {
+	if cfg.Agent.VerifyDisabled {
+		return nil
+	}
+	return &agent.VerifyOptions{Command: cfg.Agent.VerifyCommand}
 }
 
 // loadHooks reads the hooks of the session.
@@ -2095,9 +2105,12 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(p
 	registry := tools.NewRegistry(
 		tools.NewReadFile(tools.WithWorkDir(workDir)),
 		tools.NewReadFiles(tools.WithWorkDir(workDir)),
-		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
-		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
-		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot)),
+		tools.NewWriteFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot),
+			tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
+		tools.NewEditFile(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot),
+			tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
+		tools.NewApplyPatch(tools.WithResolver(resolver), tools.WithWorkDir(workDir), tools.WithSnapshotHook(snapshot),
+			tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		tools.NewLs(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		tools.NewGlob(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),
 		tools.NewGrep(tools.WithWorkDir(workDir), tools.WithSensitivePath(sensitivePath), tools.WithSensitiveRootPath(sensitiveRoot)),

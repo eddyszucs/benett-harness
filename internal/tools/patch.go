@@ -28,15 +28,23 @@ import (
 //	*** Delete File: old.md
 //	*** End Patch
 type ApplyPatch struct {
-	resolver *workspace.Resolver
-	workDir  string
-	snapshot func(paths []string) error
+	resolver          *workspace.Resolver
+	workDir           string
+	snapshot          func(paths []string) error
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewApplyPatch returns the apply_patch tool.
 func NewApplyPatch(options ...Option) *ApplyPatch {
 	opts := applyOptions(options)
-	return &ApplyPatch{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
+	return &ApplyPatch{
+		resolver:          opts.resolver,
+		workDir:           opts.workDir,
+		snapshot:          opts.snapshot,
+		sensitivePath:     opts.sensitivePath,
+		sensitiveRootPath: opts.sensitiveRootPath,
+	}
 }
 
 // Name implements tools.Tool.
@@ -77,6 +85,11 @@ type patchMutation struct {
 	existed  bool
 	changed  int
 	kind     string
+
+	// sensitive marks a target whose diff is left out of the result: the
+	// summary line names the file, but its content is never shown in a
+	// diff.
+	sensitive bool
 }
 
 // Run implements tools.Tool.
@@ -112,7 +125,13 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 		}
 		seen[op.path] = true
 
-		mutation := patchMutation{path: op.path, display: displayPath, kind: op.kind, mode: 0o644}
+		mutation := patchMutation{
+			path:      op.path,
+			display:   displayPath,
+			kind:      op.kind,
+			mode:      0o644,
+			sensitive: isSensitiveRoot(a.sensitiveRootPath, a.sensitivePath, op.path),
+		}
 		if info, statErr := os.Stat(op.path); statErr == nil {
 			mutation.existed = true
 			mutation.mode = info.Mode().Perm()
@@ -191,7 +210,18 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 		committed = append(committed, mutation)
 	}
 
-	return strings.Join(summary, "\n"), nil
+	parts := make([]diffPart, 0, len(mutations))
+	for _, mutation := range mutations {
+		if mutation.sensitive {
+			continue
+		}
+		parts = append(parts, diffPart{
+			path:    mutation.display,
+			oldText: string(mutation.original),
+			newText: string(mutation.data),
+		})
+	}
+	return appendDiff(strings.Join(summary, "\n"), parts...), nil
 }
 
 // commitMutation applies one staged change.

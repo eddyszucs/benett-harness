@@ -80,6 +80,7 @@ benett-harness/
 │   │       └── wire.go
 │   ├── agent/
 │   │   ├── loop.go             # the agent loop
+│   │   ├── verify.go           # the verification gate: edits, checks, reminders
 │   │   ├── commands.go         # custom slash commands: expansion, shell blocks, argument grammar
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
@@ -96,6 +97,7 @@ benett-harness/
 │   │   ├── shell.go            # cross-platform shell execution
 │   │   ├── shell_background.go # background jobs, shell_output, shell_stop
 │   │   ├── preview.go          # diff preview of a call, for the approval modal
+│   │   ├── diffpayload.go      # the capped diff appended to a file change result
 │   │   ├── webfetch.go         # web_fetch: a page and its readable text
 │   │   ├── htmltext.go         # the readable part of an HTML page
 │   │   ├── websearch.go        # web_search: the search of the harness
@@ -359,6 +361,78 @@ A subagent reports the same tool and shell events to the engine of the
 parent, and is never injected and never triggers: the playbook is the
 parent's. Its work still counts as evidence for the parent's closing check,
 which is why `factory_brief` exists.
+
+### The verification gate
+
+A model that edits source files and answers without running anything has not
+shown that the change works. At the candidate-final branch of a non-delegated
+run — the model answered with no tool call, on a turn that is not the
+wrap-up — the loop checks that the edit was followed by a check:
+
+- **What counts as an edit.** A successful call of `write_file`, `edit_file`
+  or `apply_patch`, recorded in the report phase in call order, only when the
+  call returned no error. Paths are classified by their lowercased
+  extension: `.md`, `.markdown`, `.mdx`, `.txt`, `.rst`, `.adoc` and `.org`
+  are documentation and do not start the gate; every other path, including a
+  file with no extension, is source. One non-documentation path of an
+  `apply_patch` is enough to mark the run as edited.
+- **What counts as a check.** A successful foreground `shell` call whose
+  output ends with `exit status 0` after the last recorded edit. Any command
+  counts; the command line is never parsed. A background `shell` call and
+  `shell_output` are not a check, and an edit after the successful shell
+  resets the state. Nothing else verifies an edit.
+- **What the gate does.** When the run has edited source files and has not
+  verified them, it holds the candidate answer back:
+  1. If `agent.verify_command` is set, the gate runs it through the
+     registered `shell` tool with a bounded `timeout_ms` (60 s). It runs only
+     when a permission layer is configured and, asked directly (`Decide`
+     with the agent rules in context), returns `allow` without asking, the
+     mode is not `plan`, and the shell tool is registered: no approver, no
+     hook, no auto-review and no permission prompt ever sees this command.
+     With no permission layer configured the command is skipped like a
+     denial. A canceled run skips it too, instead of reporting a failed check.
+     Exit status 0 marks the run verified, a notice says so, and the
+     candidate answer proceeds. A failure injects a redacted user message
+     with the command and its output (the output body is capped at 4 KiB;
+     the header, command and footer add a few lines on top) and counts as
+     one reminder. A skip (plan mode, prompt, deny, no permission layer, no
+     shell tool or a canceled context) emits a notice saying why and falls
+     through to the reminder. The result of the command, pass or fail, is
+     also reported to the factory engine as shell evidence
+     (`shell.result`), without hooks or an approver: a closing step with a
+     shell result predicate can be proven by the configured check.
+  2. Otherwise the gate appends one short user message naming the changed
+     files (up to five, then `and N more`) and saying that no successful
+     check was observed after the last edit.
+  3. The gate holds an answer back at most twice (`MaxReminders`,
+     `DefaultVerifyMaxReminders = 2`). When the cap is reached the answer
+     proceeds.
+- **Merging with the factory stop check.** The gate runs before the factory
+  `TurnEnd` of the same candidate answer. When both hold the turn back, their
+  texts are joined into one user message and one loop continuation, so a
+  factory reminder is never consumed unseen. The message is recorded as a
+  `user_message` event and advances the user-turn count and the checkpoint
+  turn exactly like the factory reminder.
+- **Subagents.** A delegated (subagent) loop has no gate of its own: no
+  reminder and no verification command. Its successful edits and shell
+  checks are reported to the tracker of the parent loop, which the child
+  shares (guarded by a mutex, because background agents run concurrently
+  with the parent), so the parent's gate sees the work a subagent did: a
+  model cannot skip verification by delegating the edit. The text of an
+  `apply_patch` is scanned for operation markers only between the
+  `*** Begin Patch` and `*** End Patch` lines, anchored like the patch
+  parser.
+- **Bounds.** The gate never extends the run past the turn cap: the wrap-up
+  turn returns before the candidate-final branch, so it runs no verification
+  command and injects no reminder. The gate is off for a loop whose
+  `Options.Verify` is nil; the composition root enables it unless
+  `agent.verify_disabled` is set.
+- **Trust.** `agent.verify_command` is a shell command, so it is a trusted
+  project setting: an untrusted project's value is stripped with the agent
+  warning, while a trusted project may set it (the same posture as hooks).
+  `agent.verify_disabled` only takes power away, so it is OR-merged and an
+  untrusted project may set it; the load reports a warning that the project
+  switched the gate off, and no later layer can switch the gate back on.
 
 ### The working directory of the session
 
@@ -1356,6 +1430,29 @@ the change and not only on the arguments of the call. The preview is capped
 at 40 lines and says when it was cut: a diff that stops in the middle
 without saying so reads as the whole change.
 
+### Diffs in the tool results
+
+A successful `write_file`, `edit_file` or `apply_patch` result starts with
+the same summary line it always had (`wrote <path> (<n> bytes)`, `edited
+<path> (<n> replacement[s])`, or the per-file `M`/`A`/`D` lines) and then,
+after a blank line, carries a compact unified diff of what changed: the old
+content against the new, per file for `apply_patch`. `write_file` reads the
+old content best effort; an unreadable or unchanged file adds no diff. Line
+endings are normalized to LF for display. The whole diff payload is capped at
+6 KiB (`diffPayloadBudget`), including a `… [diff truncated]` marker when it
+is cut, and the cut is made on a UTF-8 rune boundary. The diff is produced
+only on success.
+
+The diff is omitted entirely for a sensitive target, so the result cannot
+hand back old contents the read tools are forbidden to return: the three
+tools receive the same sensitive-path predicate and root options as `ls`,
+`glob` and `grep`. `write_file` does not even read the old content of a
+sensitive file, `edit_file` returns the summary only, and `apply_patch`
+leaves out the sensitive file's diff block while keeping the blocks of the
+other files; the summary line is unchanged in every case. `Preview` (the
+approval modal) is unchanged: its own 40-line cap and shape stay as they
+are.
+
 ### Tool results
 
 Every result is a string plus optional structured metadata. A large result is
@@ -2343,7 +2440,9 @@ the unlocked helper directly.
 {
   "agent": {
     "compaction_threshold": 0.7,
-    "compaction_keep_tail": 10
+    "compaction_keep_tail": 10,
+    "verify_command": "go test ./...",
+    "verify_disabled": false
   }
 }
 ```
@@ -2352,6 +2451,14 @@ the unlocked helper directly.
   a compaction. Zero means the built-in default.
 - `compaction_keep_tail` is the number of messages that are kept verbatim
   after a compaction. Zero means the built-in default.
+- `verify_command` is the check the verification gate (§3) runs when source
+  files were edited and no successful check followed the last edit. Empty
+  keeps the gate to reminders. A trusted project may set it; an untrusted
+  project's value is stripped with the agent warning.
+- `verify_disabled` switches the verification gate off. It is OR-merged, so
+  an untrusted project may switch it off too (the load reports a warning that
+  the project switched the gate off) and no later layer can switch it back
+  on.
 
 The window of the model comes from the configuration as well, under the
 provider that serves it:

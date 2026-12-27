@@ -1927,6 +1927,39 @@ changes. A project may switch the feature off with `"factories":
 {"disabled": true}` in its configuration; the limits of the block live in
 `~/.benett/config.json`.
 
+### Verification gate
+
+When a turn edits source files (`write_file`, `edit_file` or `apply_patch`)
+and the model tries to answer without a successful check after the last
+edit, benett holds the answer back. A successful foreground `shell` call
+that exits 0 after the last edit verifies the work; any command counts.
+Edits to documentation files (`.md`, `.markdown`, `.mdx`, `.txt`, `.rst`,
+`.adoc`, `.org`) do not trigger the gate, and files without an extension
+count as source.
+
+If `agent.verify_command` is configured, the gate runs it through the shell
+tool when a permission layer allows it without asking (not in plan mode;
+never through an approver or a hook; skipped when there is no permission
+layer or the run is canceled) and with a 60-second timeout. A pass lets the
+answer through; a failure feeds the redacted output back to the model, its
+body capped at 4 KiB. Otherwise the gate sends a short reminder naming the
+changed files, at most twice. The gate never extends the run past the turn
+cap. A subagent never holds its own answer back, but its successful edits
+and shell checks count for the parent's gate. A trusted project may set
+`verify_command`; an untrusted project's value is ignored with a warning.
+Either layer may switch the gate off; an untrusted project that does so is
+reported with a warning:
+
+```json
+{ "agent": { "verify_disabled": true, "verify_command": "go test ./..." } }
+```
+
+Every successful `write_file`, `edit_file` and `apply_patch` result also
+carries a compact diff of the change after the existing summary line (at
+most 6 KiB, with a truncation marker), except when the change is unchanged or
+unreadable, or the target is a sensitive path (the summary line is still
+returned).
+
 ### Custom commands with live shell output
 
 A custom command is a Markdown prompt template in an ordinary file, invoked

@@ -67,7 +67,9 @@ func WithResolver(resolver *workspace.Resolver) Option {
 
 // WithSensitivePath gives a directory-walking tool the check that says
 // whether an entry of a walk is a sensitive location the model may not read
-// or list.
+// or list. The file-editing tools use the same check to leave the diff of a
+// sensitive target out of their result: the old content of a credential
+// store is not echoed back to the model.
 //
 // The check is called for every entry below the root of a walk: a sensitive
 // subtree is skipped and a sensitive entry is left out of a listing. It is

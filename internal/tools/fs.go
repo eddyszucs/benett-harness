@@ -307,17 +307,37 @@ func (t *ReadFile) Run(ctx context.Context, args map[string]any) (string, error)
 	return b.String(), nil
 }
 
+// readOldForDiff reads the old content of a write_file target for the diff
+// the result carries back to the model. It is best effort: a missing file is
+// the empty file the write produces, and a file that cannot be read reports
+// false so the diff is left out.
+func readOldForDiff(path string) (string, bool) {
+	old, err := readForPreview(path)
+	if err != nil {
+		return "", false
+	}
+	return old, true
+}
+
 // WriteFile creates or overwrites a file with the given content.
 type WriteFile struct {
-	resolver *workspace.Resolver
-	workDir  string
-	snapshot func(paths []string) error
+	resolver          *workspace.Resolver
+	workDir           string
+	snapshot          func(paths []string) error
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewWriteFile returns a write_file tool.
 func NewWriteFile(options ...Option) *WriteFile {
 	opts := applyOptions(options)
-	return &WriteFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
+	return &WriteFile{
+		resolver:          opts.resolver,
+		workDir:           opts.workDir,
+		snapshot:          opts.snapshot,
+		sensitivePath:     opts.sensitivePath,
+		sensitiveRootPath: opts.sensitiveRootPath,
+	}
 }
 
 // Name returns the tool name the model calls.
@@ -369,6 +389,18 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	} else {
 		path = resolveIn(t.workDir, path)
 	}
+	// Read the old content for the diff the result carries back to the
+	// model. It is best effort: the diff is left out when it cannot be
+	// read. A sensitive target is never read for the diff at all: the
+	// summary alone is the result, so a write cannot hand back the old
+	// contents the read tools are forbidden to return.
+	var (
+		oldContent  string
+		oldReadable bool
+	)
+	if !isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, path) {
+		oldContent, oldReadable = readOldForDiff(path)
+	}
 	// The snapshot is taken at the point of no return: the arguments were
 	// validated, and the file is about to change. A hook that fails stops
 	// the write.
@@ -386,20 +418,32 @@ func (t *WriteFile) Run(ctx context.Context, args map[string]any) (string, error
 	if err := atomicWriteFile(path, data, mode); err != nil {
 		return "", fmt.Errorf("write_file: %s: %w", displayPath, err)
 	}
-	return fmt.Sprintf("wrote %s (%d bytes)", displayPath, len(data)), nil
+	summary := fmt.Sprintf("wrote %s (%d bytes)", displayPath, len(data))
+	if !oldReadable {
+		return summary, nil
+	}
+	return appendDiff(summary, diffPart{path: displayPath, oldText: oldContent, newText: string(data)}), nil
 }
 
 // EditFile replaces an exact string in a file.
 type EditFile struct {
-	resolver *workspace.Resolver
-	workDir  string
-	snapshot func(paths []string) error
+	resolver          *workspace.Resolver
+	workDir           string
+	snapshot          func(paths []string) error
+	sensitivePath     func(string) bool
+	sensitiveRootPath func(string) bool
 }
 
 // NewEditFile returns an edit_file tool.
 func NewEditFile(options ...Option) *EditFile {
 	opts := applyOptions(options)
-	return &EditFile{resolver: opts.resolver, workDir: opts.workDir, snapshot: opts.snapshot}
+	return &EditFile{
+		resolver:          opts.resolver,
+		workDir:           opts.workDir,
+		snapshot:          opts.snapshot,
+		sensitivePath:     opts.sensitivePath,
+		sensitiveRootPath: opts.sensitiveRootPath,
+	}
 }
 
 // Name returns the tool name the model calls.
@@ -497,7 +541,13 @@ func (t *EditFile) Run(ctx context.Context, args map[string]any) (string, error)
 	if err := atomicWriteFile(path, []byte(updated), mode); err != nil {
 		return "", fmt.Errorf("edit_file: %s: %w", displayPath, err)
 	}
-	return fmt.Sprintf("edited %s (%d replacement%s)", displayPath, replacements, pluralSuffix(replacements)), nil
+	summary := fmt.Sprintf("edited %s (%d replacement%s)", displayPath, replacements, pluralSuffix(replacements))
+	if isSensitiveRoot(t.sensitiveRootPath, t.sensitivePath, path) {
+		// A sensitive target is never shown in a diff: the summary alone
+		// is the result.
+		return summary, nil
+	}
+	return appendDiff(summary, diffPart{path: displayPath, oldText: string(raw), newText: updated}), nil
 }
 
 // Ls lists the entries of a directory.

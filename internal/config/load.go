@@ -405,6 +405,14 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 	if len(project.Providers) > 0 {
 		warnings = append(warnings, "the project provider settings are ignored until the project is trusted")
 	}
+	if project.Agent.VerifyDisabled {
+		// Switching the verification gate off only takes power away: a
+		// project may do it before it is trusted, and the merge only ORs
+		// the flag, so a project can switch the gate off but never back
+		// on. The user still reads that the gate is off and why.
+		out.Agent.VerifyDisabled = true
+		warnings = append(warnings, "the project switches the verification gate off (verify_disabled only takes power away, so it applies without trust)")
+	}
 	if agentConfigured(project.Agent) {
 		warnings = append(warnings, "the project agent settings are ignored until the project is trusted")
 	}
@@ -507,7 +515,8 @@ func agentConfigured(agent AgentConfig) bool {
 		len(agent.ShellEnv) != 0 ||
 		agent.CompactionThreshold != 0 ||
 		agent.CompactionKeepTail != 0 ||
-		agent.MaxToolResultBytes != 0
+		agent.MaxToolResultBytes != 0 ||
+		agent.VerifyCommand != ""
 }
 
 // stripKeys removes the credentials from a configuration that lives inside
