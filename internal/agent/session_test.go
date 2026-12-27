@@ -534,8 +534,9 @@ func TestTheContextIsMeasuredWithTheCachedTokens(t *testing.T) {
 	if got := loop.ContextTokens(); got != 6199 {
 		t.Errorf("the context = %d tokens, want 6199", got)
 	}
-	if got := loop.Usage().InputTokens; got != 6199 {
-		t.Errorf("the input tokens = %d, want 6199", got)
+	if got := loop.Usage(); got.InputTokens != 55 || got.CacheReadTokens != 6144 || got.TotalInputTokens() != 6199 {
+		t.Errorf("the usage = %+v (total input %d), want uncached 55 cache read 6144 total input 6199",
+			got, got.TotalInputTokens())
 	}
 }
 

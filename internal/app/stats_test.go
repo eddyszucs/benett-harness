@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,4 +156,77 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 			t.Errorf("total = %+v, want 1150/115", report.Total)
 		}
 	})
+}
+
+// TestRunStatsPricesCacheSplit checks that the stored total input is split
+// into uncached input, cache reads and cache writes and that each share is
+// billed at its declared rate.
+func TestRunStatsPricesCacheSplit(t *testing.T) {
+	home, work := appTestEnv(t)
+	writeFileIn(t, filepath.Join(home, ".benett", "config.json"), `{
+	  "providers": {
+	    "anthropic": {
+	      "models": {
+	        "claude-sonnet-4-6": {
+	          "price_input_per_mtok": 3,
+	          "price_output_per_mtok": 15,
+	          "price_cache_read_per_mtok": 0.3,
+	          "price_cache_write_per_mtok": 3.75
+	        }
+	      }
+	    }
+	  }
+	}`)
+
+	store := session.NewStore(filepath.Join(home, ".benett", "sessions"))
+	writer, err := store.Create("20261220-120000-c003",
+		session.SessionInfo{Model: "anthropic/claude-sonnet-4-6", WorkDir: work})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// Stored input is the total (1100 = 600 uncached + 400 read + 100 write).
+	if err := writer.Record(session.Event{
+		Type: session.EventAssistantMessage,
+		Time: time.Now(),
+		Message: &session.MessageInfo{
+			Usage: &session.Usage{
+				Input:         1100,
+				Output:        110,
+				CacheRead:     400,
+				CacheCreation: 100,
+				Model:         "anthropic/claude-sonnet-4-6",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if err := writer.Close("completed"); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := RunStats(&out, work, 0, true, false); err != nil {
+		t.Fatalf("RunStats: %v", err)
+	}
+	var report struct {
+		Models []struct {
+			CostUSD *float64 `json:"cost_usd"`
+		} `json:"models"`
+		Total struct {
+			CostUSD *float64 `json:"cost_usd"`
+		} `json:"total"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("stats JSON does not parse: %v\n%s", err, out.String())
+	}
+	if len(report.Models) != 1 || report.Models[0].CostUSD == nil {
+		t.Fatalf("models = %+v, want one priced row", report.Models)
+	}
+	want := (600*3 + 400*0.3 + 100*3.75 + 110*15) / 1_000_000.0
+	if got := *report.Models[0].CostUSD; math.Abs(got-want) > 1e-12 {
+		t.Errorf("model cost = %v, want %v", got, want)
+	}
+	if report.Total.CostUSD == nil || math.Abs(*report.Total.CostUSD-want) > 1e-12 {
+		t.Errorf("total cost = %v, want %v", report.Total.CostUSD, want)
+	}
 }

@@ -56,8 +56,13 @@ type wireSystemBlock struct {
 }
 
 // wireCacheControl marks a cache breakpoint.
+//
+// TTL is the lifetime of the cache entry: empty (omitted) is the default
+// five-minute cache, "1h" asks for the extended lifetime and requires the
+// extended-cache-ttl beta header.
 type wireCacheControl struct {
 	Type string `json:"type"`
+	TTL  string `json:"ttl,omitempty"`
 }
 
 // wireMessage carries its content as an array of blocks.
@@ -68,14 +73,16 @@ type wireMessage struct {
 
 // wireTextBlock is plain text.
 type wireTextBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type         string            `json:"type"`
+	Text         string            `json:"text"`
+	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
 }
 
 // wireImageBlock is an image attached to a user message.
 type wireImageBlock struct {
-	Type   string          `json:"type"`
-	Source wireImageSource `json:"source"`
+	Type         string            `json:"type"`
+	Source       wireImageSource   `json:"source"`
+	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
 }
 
 // wireImageSource carries the bytes of an image as base64.
@@ -90,19 +97,21 @@ type wireImageSource struct {
 // Input is the raw JSON object rather than a string: the API validates it
 // against the tool's input_schema.
 type wireToolUseBlock struct {
-	Type  string         `json:"type"`
-	ID    string         `json:"id"`
-	Name  string         `json:"name"`
-	Input map[string]any `json:"input"`
+	Type         string            `json:"type"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Input        map[string]any    `json:"input"`
+	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
 }
 
 // wireToolResultBlock is the outcome of a tool call, fed back to the
 // model.
 type wireToolResultBlock struct {
-	Type      string `json:"type"`
-	ToolUseID string `json:"tool_use_id"`
-	Content   string `json:"content"`
-	IsError   bool   `json:"is_error"`
+	Type         string            `json:"type"`
+	ToolUseID    string            `json:"tool_use_id"`
+	Content      string            `json:"content"`
+	IsError      bool              `json:"is_error"`
+	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
 }
 
 // wireTool is a tool offered to the model.

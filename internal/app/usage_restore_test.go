@@ -79,6 +79,14 @@ func TestResumedSessionSeedsUsageByModel(t *testing.T) {
 		t.Errorf("m3 = %+v (total input %d), want total input 50 output 5", m3, m3.TotalInputTokens())
 	}
 
+	// The aggregate follows the provider.Usage convention: uncached input
+	// and the cache counters kept apart (the transcript stored totals).
+	total := sess.Loop.Usage()
+	if total.InputTokens != 140 || total.CacheReadTokens != 20 || total.OutputTokens != 16 || total.TotalInputTokens() != 160 {
+		t.Errorf("Loop.Usage = %+v (total input %d), want uncached 140 cache read 20 output 16 total input 160",
+			total, total.TotalInputTokens())
+	}
+
 	wantCost := (110*1+11*5)/1_000_000.0 + (50*2+5*10)/1_000_000.0
 	cost, priced := sess.Cost()
 	if !priced {

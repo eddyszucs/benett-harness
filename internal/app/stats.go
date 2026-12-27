@@ -105,7 +105,16 @@ func RunStats(out io.Writer, workDir string, days int, jsonOut, thisProject bool
 			CacheCreationTokens: model.CacheCreation,
 		}
 		if inPrice, outPrice, ok := PriceFor(cfg, model.Model); ok {
-			cost := costForUsage(model.Input, model.Output, inPrice, outPrice)
+			// The stored input is the total input including the cached
+			// shares; the uncached share is what is billed at the input
+			// rate.
+			uncached := model.Input - model.CacheRead - model.CacheCreation
+			if uncached < 0 {
+				uncached = 0
+			}
+			readPrice, writePrice := CachePriceFor(cfg, model.Model)
+			cost := costForUsageSplit(uncached, model.CacheRead, model.CacheCreation,
+				model.Output, inPrice, outPrice, readPrice, writePrice)
 			row.CostUSD = &cost
 			pricedTotal += cost
 			pricedCount++

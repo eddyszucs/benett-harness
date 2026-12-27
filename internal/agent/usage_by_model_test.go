@@ -23,7 +23,7 @@ func newModelUsageFake() *modelUsageFake {
 	return &modelUsageFake{usage: map[string]provider.Usage{
 		"m1":          {InputTokens: 100, OutputTokens: 10, CacheReadTokens: 20},
 		"m2":          {InputTokens: 50, OutputTokens: 5, CacheCreationTokens: 10},
-		"child-model": {InputTokens: 40, OutputTokens: 4},
+		"child-model": {InputTokens: 40, OutputTokens: 4, CacheReadTokens: 10, CacheCreationTokens: 5},
 	}}
 }
 
@@ -195,11 +195,20 @@ func TestUsageByModelAttributesASubagentToTheChildModel(t *testing.T) {
 		t.Fatalf("UsageByModel = %+v, want only the child model", byModel)
 	}
 	child := byModel["fake/child-model"]
-	if child.TotalInputTokens() != 40 || child.OutputTokens != 4 {
-		t.Errorf("fake/child-model = %+v, want total input 40 output 4", child)
+	if child.InputTokens != 40 || child.CacheReadTokens != 10 || child.CacheCreationTokens != 5 ||
+		child.OutputTokens != 4 || child.TotalInputTokens() != 55 {
+		t.Errorf("fake/child-model = %+v (total input %d), want uncached 40 cache read 10 creation 5 output 4 total input 55",
+			child, child.TotalInputTokens())
 	}
 	if _, ok := byModel["fake/parent-model"]; ok {
 		t.Error("the child spend was attributed to the parent model")
+	}
+
+	total := loop.Usage()
+	if total.InputTokens != 40 || total.CacheReadTokens != 10 || total.CacheCreationTokens != 5 ||
+		total.OutputTokens != 4 || total.TotalInputTokens() != 55 {
+		t.Errorf("the aggregate usage = %+v (total input %d), want the child split kept in the aggregate",
+			total, total.TotalInputTokens())
 	}
 }
 
@@ -219,6 +228,41 @@ func TestUsageByModelAttributesSideAndReviewerCalls(t *testing.T) {
 	m1 := loop.UsageByModel()["fake/m1"]
 	if m1.TotalInputTokens() != 120 || m1.OutputTokens != 10 {
 		t.Errorf("fake/m1 = %+v, want total input 120 output 10", m1)
+	}
+}
+
+// TestRequestModelTracksASkillModelOverride checks that RequestModel reports
+// the model that served the last request (the skill override, for its turn)
+// and falls back to the configured model before a request and after a model
+// switch.
+func TestRequestModelTracksASkillModelOverride(t *testing.T) {
+	fake := newModelUsageFake()
+	loop := New(Options{
+		Provider:     fake,
+		Model:        "m1",
+		ProviderName: "fake",
+		Skills: skillRegistry(t, "other",
+			"---\nname: other\ndescription: use the other model\nmodel: m2\n---\n\nUse the other model.\n"),
+	})
+
+	if got := loop.RequestModel(); got != "fake/m1" {
+		t.Errorf("RequestModel before a request = %q, want the configured model fake/m1", got)
+	}
+	if _, err := loop.Run(context.Background(), "/other"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := loop.RequestModel(); got != "fake/m2" {
+		t.Errorf("RequestModel after the override turn = %q, want the override model fake/m2", got)
+	}
+	if got := loop.Model(); got != "fake/m1" {
+		t.Errorf("Model after the override turn = %q, want the configured model unchanged", got)
+	}
+
+	if _, _, err := loop.SetModel("fake/m1"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	if got := loop.RequestModel(); got != "fake/m1" {
+		t.Errorf("RequestModel after SetModel = %q, want the configured model fake/m1", got)
 	}
 }
 

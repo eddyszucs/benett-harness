@@ -450,11 +450,21 @@ type Loop struct {
 	// usageMu guards the token accounting of the session. A background
 	// agent finishes on its own goroutine and adds its spend while the
 	// main loop may be adding its own, so the counters are shared.
+	//
+	// usage follows the provider.Usage convention: InputTokens is the
+	// uncached input, the cache counters are kept apart and
+	// TotalInputTokens is the whole input of the session.
 	usageMu        sync.Mutex
 	usage          provider.Usage
 	usageByModel   map[string]provider.Usage
 	contextTokens  int
 	lastCompaction int
+
+	// requestModel is the qualified model of the request in flight or of
+	// the last request the loop sent. A skill or command model override
+	// shows here for its turn even though the configured model did not
+	// change. Guarded by usageMu.
+	requestModel string
 
 	// steerMu guards the steer queue of the loop. A steer arrives from
 	// the parent or the user while the loop runs its turn, and the loop
@@ -596,9 +606,15 @@ func New(opts Options) *Loop {
 		approver:   func() permission.Approver { return l.approver },
 		sink:       func() SubagentSink { return l.subagentSink() },
 		notice:     l.notice,
-		usage: func(model string, u provider.Usage) {
+		usage: func(model string, u provider.Usage, byModel map[string]provider.Usage) {
 			l.addUsage(u)
-			l.addModelUsage(model, u)
+			if len(byModel) == 0 {
+				// A child without a per-model record still spends its
+				// tokens on the model it was given.
+				l.addModelUsage(model, u)
+				return
+			}
+			l.addModelUsageMap(byModel)
 		},
 		model:            func() string { return l.model },
 		providerName:     func() string { return l.providerName },
@@ -721,9 +737,19 @@ func (l *Loop) prepare(ctx context.Context) error {
 // the machine, even though the conversation of the child stays in the child.
 func (l *Loop) addUsage(u provider.Usage) {
 	l.usageMu.Lock()
+	l.addUsageLocked(u)
+	l.usageMu.Unlock()
+}
+
+// addUsageLocked accumulates one call into the aggregate accounting. The
+// caller holds usageMu. The aggregate follows provider.Usage semantics: the
+// input is uncached and the cache counters stay apart, so the total input is
+// TotalInputTokens().
+func (l *Loop) addUsageLocked(u provider.Usage) {
 	l.usage.InputTokens += u.InputTokens
 	l.usage.OutputTokens += u.OutputTokens
-	l.usageMu.Unlock()
+	l.usage.CacheReadTokens += u.CacheReadTokens
+	l.usage.CacheCreationTokens += u.CacheCreationTokens
 }
 
 // addModelUsage adds one call's accounting to the accounting of its model.
@@ -731,6 +757,16 @@ func (l *Loop) addModelUsage(model string, u provider.Usage) {
 	l.usageMu.Lock()
 	l.addModelUsageLocked(model, u)
 	l.usageMu.Unlock()
+}
+
+// addModelUsageMap merges a per-model accounting map into the session's,
+// used for a subagent whose calls may have switched model mid-run.
+func (l *Loop) addModelUsageMap(byModel map[string]provider.Usage) {
+	l.usageMu.Lock()
+	defer l.usageMu.Unlock()
+	for model, u := range byModel {
+		l.addModelUsageLocked(model, u)
+	}
 }
 
 // addModelUsageLocked accumulates one call into the per-model accounting.
@@ -795,8 +831,10 @@ func (l *Loop) Messages() []provider.Message {
 
 // Usage returns the token accounting of the session so far.
 //
-// It is the sum of the accounting of every call the session made, and it
-// is what the status bar shows as the spend of the session.
+// It is the sum of the accounting of every call the session made, in the
+// provider.Usage convention: InputTokens is the uncached input, the cache
+// counters are kept apart, and TotalInputTokens() is the whole input. It is
+// what the status bar shows as the spend of the session.
 func (l *Loop) Usage() provider.Usage {
 	l.usageMu.Lock()
 	defer l.usageMu.Unlock()
@@ -841,6 +879,7 @@ func (l *Loop) Restore(history History) {
 		l.usageByModel[model] = usage
 	}
 	l.contextTokens = history.ContextTokens
+	l.requestModel = ""
 	l.usageMu.Unlock()
 }
 
@@ -887,6 +926,28 @@ func (l *Loop) Model() string {
 		return l.model
 	}
 	return l.providerName + "/" + l.model
+}
+
+// RequestModel returns the qualified model of the request in flight or of
+// the last request the loop sent. A skill or command model override shows
+// here for its turn; before any request and after a model switch it falls
+// back to the configured model.
+func (l *Loop) RequestModel() string {
+	l.usageMu.Lock()
+	model := l.requestModel
+	l.usageMu.Unlock()
+	if model != "" {
+		return model
+	}
+	return l.Model()
+}
+
+// setRequestModel records the model of the request that is about to be
+// sent, so the sink can price a step by the model that actually served it.
+func (l *Loop) setRequestModel(model string) {
+	l.usageMu.Lock()
+	l.requestModel = model
+	l.usageMu.Unlock()
 }
 
 // ContextWindow returns the context window of the current model in tokens.
@@ -1037,6 +1098,7 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	l.model = nextModel
 	l.provider = nextClient
 	l.providerName = nextProvider
+	l.setRequestModel("")
 	if switched {
 		// The search of a provider is a capability of that provider: the
 		// answer the user gave for the previous one does not carry over.
@@ -1452,6 +1514,9 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 			WebSearch:    webSearch,
 			Effort:       l.effort,
 		}
+		// Record the model actually serving this request (a skill or
+		// command override included) before the call can emit usage.
+		l.setRequestModel(l.qualifiedModel(model))
 
 		resp, err := l.call(ctx, req)
 		if err != nil {
@@ -1462,8 +1527,7 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 
 		l.usageMu.Lock()
-		l.usage.InputTokens += resp.Usage.TotalInputTokens()
-		l.usage.OutputTokens += resp.Usage.OutputTokens
+		l.addUsageLocked(resp.Usage)
 		l.addModelUsageLocked(l.qualifiedModel(model), resp.Usage)
 		if !resp.Usage.Unmeasured {
 			l.contextTokens = resp.Usage.TotalInputTokens()
