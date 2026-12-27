@@ -731,7 +731,7 @@ func TestPrunePlaceholderCapsAndCollapses(t *testing.T) {
 	})
 
 	t.Run("command is collapsed to one line", func(t *testing.T) {
-		got := prunePlaceholderText("shell", map[string]any{"command": "go test \\\n\t  ./...\n echo done"}, "ok")
+		got := prunePlaceholderText("shell", map[string]any{"command": "go test " + "\\" + "\n\t  ./...\n echo done"}, "ok")
 		first := strings.SplitN(got, "\n", 2)[0]
 		if !strings.Contains(first, "command: go test \\ ./... echo done") {
 			t.Errorf("the command summary is not collapsed: %q", first)
