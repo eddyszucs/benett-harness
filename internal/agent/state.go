@@ -95,6 +95,13 @@ type loopState struct {
 	// compaction succeeds and when a restored conversation begins with a
 	// compaction summary.
 	compacted bool
+
+	// gitReady and gitText cache the git state of the state block for
+	// one Run, so rendering the system blocks per iteration never
+	// spawns git per call. The cache is cleared at the start of every
+	// Run.
+	gitReady bool
+	gitText  string
 }
 
 // reset clears the state of the conversation.
@@ -376,20 +383,20 @@ func fitStateBlock(block string) string {
 // calls it at the start of every turn, so a tree that changed between turns
 // is read again, and no git process is spawned per request iteration.
 func (l *Loop) resetGitCache() {
-	l.gitStatusReady = false
-	l.gitStatus = ""
+	l.state.gitReady = false
+	l.state.gitText = ""
 }
 
 // gitStatusBlock returns the git state of the working directory, computed
 // at most once per Run. A directory that is not a repository, a missing git
 // or a timeout is skipped silently.
 func (l *Loop) gitStatusBlock() string {
-	if l.gitStatusReady {
-		return l.gitStatus
+	if l.state.gitReady {
+		return l.state.gitText
 	}
-	l.gitStatusReady = true
-	l.gitStatus = l.computeGitStatus()
-	return l.gitStatus
+	l.state.gitReady = true
+	l.state.gitText = l.computeGitStatus()
+	return l.state.gitText
 }
 
 // computeGitStatus runs the two git commands that describe the working

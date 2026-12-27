@@ -46,7 +46,7 @@ func pressureLoop(prov provider.Provider, contextWindow int, threshold float64, 
 		CompactionThreshold: threshold,
 		KeepTail:            keepTail,
 	})
-	loop.contextTokens = contextTokens
+	loop.usage.contextTokens = contextTokens
 	return loop
 }
 

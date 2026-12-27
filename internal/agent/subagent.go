@@ -582,7 +582,7 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		// The child's successful edits and shell checks count for the
 		// parent's verification gate; the child itself has no gate (no
 		// reminder and no verification command).
-		child.verify = r.verify
+		child.verify.tracker = r.verify
 	}
 
 	return child, finish, nil

@@ -186,7 +186,7 @@ func isVerifyDocPath(path string) bool {
 
 // verificationEnabled reports whether the gate is active for this loop.
 func (l *Loop) verificationEnabled() bool {
-	return l.verifyOpts != nil && !l.delegated && l.verify != nil
+	return l.verify.opts != nil && !l.delegated && l.verify.tracker != nil
 }
 
 // observeVerification records the outcome of one successful tool call: the
@@ -198,7 +198,7 @@ func (l *Loop) verificationEnabled() bool {
 // tracker for a subagent: a child has no gate of its own, but its work is
 // evidence for the gate of the parent that delegated it.
 func (l *Loop) observeVerification(call provider.Content, output string) {
-	tracker := l.verify
+	tracker := l.verify.tracker
 	if tracker == nil {
 		return
 	}
@@ -275,19 +275,19 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 	if !l.verificationEnabled() {
 		return "", false
 	}
-	edited, verified, reminders, version := l.verify.snapshot()
+	edited, verified, reminders, version := l.verify.tracker.snapshot()
 	if len(edited) == 0 || verified {
 		return "", false
 	}
-	if reminders >= l.verifyOpts.MaxReminders {
+	if reminders >= l.verify.opts.MaxReminders {
 		return "", false
 	}
 
-	if command := strings.TrimSpace(l.verifyOpts.Command); command != "" {
+	if command := strings.TrimSpace(l.verify.opts.Command); command != "" {
 		attempt := l.tryVerifyCommand(ctx, command)
 		if attempt.ran {
 			if attempt.passed {
-				if l.verify.markVerified(version) {
+				if l.verify.tracker.markVerified(version) {
 					l.notice(fmt.Sprintf("verification command passed: %s", command))
 					return "", false
 				}
@@ -296,7 +296,7 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 				// reminder.
 				l.notice("verification command passed, but an edit was recorded while it ran; asking for a check again")
 			} else {
-				l.verify.countReminder()
+				l.verify.tracker.countReminder()
 				return verifyFailureText(command, attempt.output, attempt.err), true
 			}
 		}
@@ -304,11 +304,11 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 		// through to the reminder.
 	}
 
-	l.verify.countReminder()
+	l.verify.tracker.countReminder()
 	// Re-snapshot: an edit recorded while a verification command ran is
 	// not in the snapshot the gate started from, and the reminder must
 	// name it.
-	edited, _, _, _ = l.verify.snapshot()
+	edited, _, _, _ = l.verify.tracker.snapshot()
 	return verifyReminderText(edited), true
 }
 
