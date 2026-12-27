@@ -8,8 +8,8 @@ func isReparsePoint(string) (bool, error) {
 	return false, nil
 }
 
-// expandShortName is a Windows concept: the other platforms have no 8.3
-// short names.
-func expandShortName(path string) string {
+// ExpandShortPath is a Windows concept: the other platforms have no 8.3
+// short names, so the path is returned unchanged.
+func ExpandShortPath(path string) string {
 	return path
 }

@@ -663,8 +663,8 @@ func sameCanonicalWorkDir(a, b string) bool {
 	if err != nil {
 		return false
 	}
-	rootA := resolverA.Root()
-	rootB := resolverB.Root()
+	rootA := workspace.ExpandShortPath(resolverA.Root())
+	rootB := workspace.ExpandShortPath(resolverB.Root())
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return strings.EqualFold(rootA, rootB)
 	}

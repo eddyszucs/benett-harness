@@ -87,7 +87,7 @@ func TestResolveFollowsAJunctionBeforeDotDot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if got != want {
+	if ExpandShortPath(got) != ExpandShortPath(want) {
 		t.Errorf("Resolve = %q, want %q", got, want)
 	}
 }
@@ -127,7 +127,7 @@ func TestResolveFollowsAJunctionAfterAMissingPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if got != want {
+	if ExpandShortPath(got) != ExpandShortPath(want) {
 		t.Errorf("Resolve(%q) = %q, want %q", raw, got, want)
 	}
 	if _, err := r.ResolveForWrite(raw); err == nil {
@@ -143,7 +143,7 @@ func TestResolveFollowsAJunctionAfterAMissingPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if r2.Root() != wantDir {
+	if ExpandShortPath(r2.Root()) != ExpandShortPath(wantDir) {
 		t.Errorf("New(%q).Root() = %q, want %q", rawRoot, r2.Root(), wantDir)
 	}
 }
@@ -255,9 +255,10 @@ func shortPathName(path string) (string, error) {
 	return "", fmt.Errorf("short path for %s is too long", path)
 }
 
-// TestResolveExpandsAShortNameComponent checks that a path spelled with an
-// 8.3 short-name component resolves to the same long form as the long path.
-func TestResolveExpandsAShortNameComponent(t *testing.T) {
+// TestExpandShortPath checks that ExpandShortPath expands a Windows 8.3
+// short-name component to the long spelling, rejoins a missing tail lexically
+// and leaves a path without "~" unchanged.
+func TestExpandShortPath(t *testing.T) {
 	base := t.TempDir()
 	longDir := filepath.Join(base, "long-directory-name-for-short-alias")
 	if err := os.Mkdir(longDir, 0o755); err != nil {
@@ -276,19 +277,24 @@ func TestResolveExpandsAShortNameComponent(t *testing.T) {
 		t.Skipf("the volume has no 8.3 alias for %s", longDir)
 	}
 
-	r, err := New(base, nil)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	got, err := r.Resolve(filepath.Join(shortDir, "file.txt"))
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
+	shortFile := filepath.Join(shortDir, "file.txt")
 	want, err := filepath.EvalSymlinks(longFile)
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if got != filepath.Clean(want) {
-		t.Errorf("Resolve(%q) = %q, want the long form %q", filepath.Join(shortDir, "file.txt"), got, filepath.Clean(want))
+	if got := ExpandShortPath(shortFile); got != filepath.Clean(want) {
+		t.Errorf("ExpandShortPath(%q) = %q, want the long form %q", shortFile, got, filepath.Clean(want))
+	}
+
+	longShortDir := ExpandShortPath(shortDir)
+	missing := filepath.Join(shortDir, "missing-sub", "new.txt")
+	wantMissing := filepath.Join(longShortDir, "missing-sub", "new.txt")
+	if got := ExpandShortPath(missing); got != wantMissing {
+		t.Errorf("ExpandShortPath(%q) = %q, want %q", missing, got, wantMissing)
+	}
+
+	plain := filepath.Join(filepath.VolumeName(base)+string(filepath.Separator), "benett-plain-path")
+	if got := ExpandShortPath(plain); got != plain {
+		t.Errorf("ExpandShortPath(%q) = %q, want it unchanged", plain, got)
 	}
 }

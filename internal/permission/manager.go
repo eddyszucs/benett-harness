@@ -836,12 +836,9 @@ func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
 		if target.resolved == "" {
 			continue
 		}
-		canon := target.resolved
-		if p.workspace == nil {
-			canon = p.canonicalPath(canon)
-			if canon == "" {
-				continue
-			}
+		canon := p.canonicalPath(target.resolved)
+		if canon == "" {
+			continue
 		}
 		if p.sensitiveCanonical(canon) {
 			return true
@@ -946,7 +943,10 @@ func (p *Policy) canonicalPath(path string) string {
 	}
 	if resolver != nil {
 		if resolved, err := resolver.Resolve(path); err == nil {
-			return resolved
+			if resolved == "" {
+				return ""
+			}
+			return workspace.ExpandShortPath(resolved)
 		}
 	}
 
@@ -959,7 +959,11 @@ func (p *Policy) canonicalPath(path string) string {
 		return ""
 	}
 	abs = filepath.Clean(abs)
-	return resolveExistingPrefix(abs)
+	canon := resolveExistingPrefix(abs)
+	if canon == "" {
+		return ""
+	}
+	return workspace.ExpandShortPath(canon)
 }
 
 // resolveExistingPrefix resolves the symlinks of the deepest existing

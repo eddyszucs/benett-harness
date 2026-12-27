@@ -243,7 +243,7 @@ func IsProtectedPath(roots []string, path string) bool {
 	if err != nil {
 		return false
 	}
-	abs = filepath.Clean(abs)
+	abs = ExpandShortPath(filepath.Clean(abs))
 	for _, root := range roots {
 		if root == "" {
 			continue
@@ -255,7 +255,7 @@ func IsProtectedPath(roots []string, path string) bool {
 				continue
 			}
 		}
-		rootAbs = filepath.Clean(rootAbs)
+		rootAbs = ExpandShortPath(filepath.Clean(rootAbs))
 		if !within(rootAbs, abs) {
 			continue
 		}
@@ -634,9 +634,6 @@ func resolvePath(abs string, depth int) (string, error) {
 		}
 		if !info.IsDir() && hasMeaningfulPart(parts[i+1:]) {
 			return "", fmt.Errorf("%s is not a directory", candidate)
-		}
-		if strings.Contains(part, "~") {
-			candidate = expandShortName(candidate)
 		}
 		current = candidate
 	}

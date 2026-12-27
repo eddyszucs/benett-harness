@@ -180,7 +180,7 @@ func TestResolveFollowsASymlinkAfterAMissingPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if got != want {
+	if ExpandShortPath(got) != ExpandShortPath(want) {
 		t.Errorf("Resolve(%q) = %q, want %q", raw, got, want)
 	}
 	if _, err := r.ResolveForWrite(raw); err == nil {
@@ -196,7 +196,7 @@ func TestResolveFollowsASymlinkAfterAMissingPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	if r2.Root() != wantDir {
+	if ExpandShortPath(r2.Root()) != ExpandShortPath(wantDir) {
 		t.Errorf("New(%q).Root() = %q, want %q", rawRoot, r2.Root(), wantDir)
 	}
 }
@@ -469,7 +469,7 @@ func TestResolveFollowsASymlinkBeforeDotDot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EvalSymlinks: %v", err)
 			}
-			if got != want {
+			if ExpandShortPath(got) != ExpandShortPath(want) {
 				t.Errorf("Resolve = %q, want %q", got, want)
 			}
 		})
