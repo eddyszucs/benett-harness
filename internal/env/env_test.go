@@ -43,3 +43,21 @@ func TestIsCredentialName(t *testing.T) {
 		}
 	}
 }
+
+// TestIsCredentialNameIgnoresCase pins the normalization contract of the
+// one credential filter: the name is upper-cased inside the function, so
+// a caller that passes the machine spelling or a lower-case spelling
+// gets the same answer. The copies in the hooks and MCP packages made
+// their callers upper-case first; this is the behavior they unify on.
+func TestIsCredentialNameIgnoresCase(t *testing.T) {
+	for _, name := range []string{"minimax_api_key", "Gh_Token", "db_password", "api_key", "token", "my_secret", "app_credentials"} {
+		if !IsCredentialName(name) {
+			t.Errorf("IsCredentialName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"monkey", "tokenizer", "secretary", "passwordless"} {
+		if IsCredentialName(name) {
+			t.Errorf("IsCredentialName(%q) = true, want false", name)
+		}
+	}
+}

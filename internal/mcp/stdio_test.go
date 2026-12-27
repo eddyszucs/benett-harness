@@ -330,11 +330,16 @@ func TestStdioTransportKeepsTheLogOfTheServer(t *testing.T) {
 
 	// The server writes a line that is not a message and stops. The line
 	// is the log of the server, and the connection is closed.
+	//
+	// The two lines arrive on different streams, read by different
+	// goroutines, so the first line to land is not necessarily both
+	// lines: poll until both are kept, not until any line is.
 	deadline := time.Now().Add(5 * time.Second)
 	var logs []string
 	for time.Now().Before(deadline) {
 		logs = transport.logs()
-		if len(logs) > 0 {
+		joined := strings.Join(logs, "\n")
+		if strings.Contains(joined, "this is not a message") && strings.Contains(joined, "the server is broken") {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

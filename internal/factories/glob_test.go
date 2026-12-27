@@ -40,6 +40,24 @@ func TestMatchGlobNormalizesTheSpellingOfAPath(t *testing.T) {
 	}
 }
 
+// TestMatchGlobCachesAndRefusesBrokenPatterns characterizes the compiled
+// pattern cache Phase 6 moves off the package global: a pattern answered
+// twice gives the same answer, an uncompilable pattern matches nothing
+// on every call, and a valid pattern still works after a broken one.
+func TestMatchGlobCachesAndRefusesBrokenPatterns(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		if !MatchGlob("src/main.go", "src/**") {
+			t.Errorf("call %d: a cached pattern stopped matching", i)
+		}
+		if MatchGlob("src/main.go", "src/[z-a]") {
+			t.Errorf("call %d: an uncompilable pattern matched", i)
+		}
+	}
+	if !MatchGlob("src/main.go", "src/**") {
+		t.Error("a valid pattern stopped matching after a broken one")
+	}
+}
+
 func TestPathMatchesLetsTheExcludesWin(t *testing.T) {
 	defaults := &PathSpec{Include: []string{"src/**"}, Exclude: []string{"**/*.md"}}
 
