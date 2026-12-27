@@ -484,7 +484,8 @@ type AutoReviewConfig struct {
 // AgentConfig holds the agent loop settings.
 type AgentConfig struct {
 	// MaxTurns caps how many model round-trips a single user request
-	// may take. Zero means the built-in default.
+	// may take, including the wrap-up turn that disables the tools and
+	// asks for a final status report. Zero means the built-in default.
 	MaxTurns int `json:"max_turns"`
 
 	// ShellTimeoutMS is the default timeout of the shell tool, in

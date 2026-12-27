@@ -925,7 +925,8 @@ type Session struct {
 	// including a session-only override.
 	ContextWindow int
 
-	// MaxTurns caps the round-trips of one request.
+	// MaxTurns caps the round-trips of one request, including the
+	// wrap-up turn.
 	MaxTurns int
 
 	// Model is the model in use.

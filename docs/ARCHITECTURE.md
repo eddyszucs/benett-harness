@@ -281,6 +281,57 @@ user input
          └─► append tool results as tool-role messages
 ```
 
+### The turn cap (wrap-up)
+
+`MaxTurns` (default 25, `DefaultMaxTurns`; `agent.max_turns` or
+`BENNETT_MAX_TURNS` in the configuration) counts the model round-trips of
+one request, including the wrap-up turn. The cap wraps a run up instead of
+cutting it off:
+
+- **Warning turns**: `warnTurn = MaxTurns*4/5` (integer, turns 0-based). From
+  turn `warnTurn` through the turn before the last, every request carries a
+  non-cacheable system block (prefixed with a newline separator like the
+  other turn blocks) that tells the model how many turns remain
+  (`MaxTurns-turn` of `MaxTurns`) and asks it to converge on the final status
+  report. It is added to every such turn, not once. When `warnTurn` falls on
+  the final turn (small caps such as 1, 2, 3 or 5), there is no warning turn.
+  A loop configured with the `SystemPrompt` string alone keeps it as the
+  first block of the requests that carry these blocks, while its other turns
+  stay on the `System` string.
+- **The final turn** (index `MaxTurns-1`) is the wrap-up: the request carries
+  no tools and `WebSearch` is off (neither `toolDefinitions` nor
+  `allowServerSearch` runs), and a non-cacheable system block (prefixed with
+  a newline separator) states that it is the final turn, the tools are
+  disabled, and asks for a concise status report (done / not done / next
+  step) with no tool calls.
+- **Tool calls on the final turn** are dropped from `resp.Content` before the
+  assistant message enters the conversation or the transcript, no tool from
+  that turn runs, and the sink of that one call suppresses the tool-call
+  events (`ToolCallStarted`/`Delta`/`Completed`) so the interface never shows
+  a phantom call; text, usage and thinking still pass through. The usable
+  report check is made on the filtered content before anything is stored: at
+  least one text block must have non-whitespace content. When it does, the
+  assistant message is appended and recorded as usual (opaque blocks beside
+  the text are kept), a stop reason of `tool_use` becomes `end_turn` because
+  the tool calls were dropped, the factory stop check still runs for a
+  non-delegated loop (`TurnEnd`; its reminder is discarded and cannot extend
+  the run), the `Stop` hooks fire, the response is returned, and a single
+  notice `turn limit reached (N turns): returning the final status report`
+  is emitted. In `--print` mode the report is printed and the process exits
+  0; in `--format json` the stream ends with a `notice` event and the normal
+  `run_finished` terminator. If there is no usable text (a tool call alone,
+  an opaque block without text, whitespace-only text, an empty response, or
+  a bare pause), no assistant message is appended or recorded, the run fails
+  with `agent: gave up after N turns without a final answer`, and the JSON
+  stream ends with `error` (exit 1).
+- **No extension past the cap**: a `pause_turn` continuation or a factory
+  `TurnEnd` reminder does not continue past the final turn. On a non-final
+  turn both keep their existing behavior.
+- **Subagents** inherit the parent's `MaxTurns`, so a child runs the same
+  warning and wrap-up turns, and a notice of the child (including its
+  turn-limit notice) is forwarded to the session's notice sink through the
+  runner's notice path.
+
 ### The factories in the loop
 
 The loop carries a playbook and reports what it does; it does not decide
@@ -618,6 +669,73 @@ Wire quirks of the compatible endpoints:
 transcript (redacted like every other field) and replayed on resume.
 Anthropic-format thinking blocks are forwarded unmodified within a live
 session but are not persisted across resume — the behavior benett already had.
+
+### Retries and stream timeouts
+
+Both clients share the retry machinery of `internal/provider/retry.go`
+(`RetryPolicy`, `Do`, `HTTPStatusError`, `ParseRetryAfter`). The defaults
+are five attempts, a 500 ms base delay, a 30 s cap on one delay and a 180 s
+wall-clock elapsed budget per request (`DefaultMaxAttempts`,
+`DefaultBaseDelay`, `DefaultMaxDelay`, `DefaultMaxElapsed`).
+
+- **Retryable failures** are transport errors and the transient HTTP
+  statuses 408, 409, 425, 429 and every status of 500 or above. A
+  non-streaming 2xx body that breaks while it is being read (for example an
+  unexpected EOF) is a transport failure and is retried. Bad requests, auth
+  errors, decode failures and argument errors are reported on the first
+  answer and never retried.
+- **Delay**: a `Retry-After` header (delta-seconds, clamped when it would
+  overflow a duration, or an HTTP-date) wins over the backoff when it is
+  present, and a present `Retry-After` of zero (a zero delta or a past
+  HTTP-date, carried by `HTTPStatusError.HasRetryAfter`) asks for an
+  immediate retry instead of the backoff. Otherwise the delay is
+  `BaseDelay<<attempt` capped at `MaxDelay` with equal jitter: half fixed,
+  half scaled by the random source (a NaN random value counts as zero). The
+  elapsed budget is measured from the first attempt and includes the
+  duration of the attempts themselves; it is checked before sleeping, so a
+  single in-flight attempt may exceed it. If the next delay would push the
+  request past the budget, the last error is returned immediately without
+  sleeping, and the last attempt never sleeps a backoff at all. Context
+  cancellation stops the pause at once and the run returns
+  `context.Canceled`.
+- **Error text** keeps the legacy shape `<provider>: request failed (status
+  N): <snippet>`; the snippet is capped at 512 bytes, redacted of the API
+  key, and carried as an `HTTPStatusError` so callers can inspect the status
+  and the `Retry-After` hint.
+- **Stream idle timeout**: a streaming attempt is bounded by
+  `DefaultStreamIdleTimeout` (120 s) of silence, covering both the wait for
+  the response headers and the gap between two SSE lines. Every scanned line
+  resets the watchdog, so a slow but flowing stream runs for as long as it
+  needs. A stall aborts only the attempt, with `context.Cause` set to
+  `provider.ErrStreamIdleTimeout`; the client returns
+  `anthropic: stream idle timeout` or `openai: stream idle timeout` wrapping
+  that sentinel.
+- **Pre-emission retry rule**: the sink is wrapped in a tracker that records
+  every call (`TextDelta`, the tool-call events, `TokenUsage`). A stream is
+  retried only while nothing has reached the sink, the parent context is
+  live, and the failure is not deterministic. Malformed stream events
+  (`json.SyntaxError`, `json.UnmarshalTypeError`), an over-long event
+  (`bufio.ErrTooLong`), invalid tool-call arguments and protocol-shape
+  errors (an argument delta without a tool call start) are deterministic
+  and never retried; in a non-streaming `Complete`, a body that breaks
+  while reading is retryable while a decode error is not. Before any emission, transport errors, a missing
+  completion signal, an in-stream `error` event and an idle timeout are
+  retryable; once anything was emitted, failures are returned as they are
+  rather than replaying a partial answer.
+- **`stream_options` refusal** (OpenAI format): a gateway that rejects
+  `stream_options` is retried without the option inside the same attempt,
+  only while nothing was emitted; the refusal is remembered for the
+  remaining attempts of that Stream call, so the optional field is sent only
+  until it is refused once. The attempt budget counts attempts, not HTTP
+  requests: the fallback adds at most one extra HTTP request per Stream call
+  (worst case `MaxAttempts+1` HTTP requests). The response is marked
+  `Usage.Unmeasured` only when the fallback carried no usage chunk; a
+  fallback that reports its own usage stays measured.
+- **Web search double-bill**: a request that fails after the provider
+  already ran a server-side search and is then retried may be billed for the
+  search again. The retry decision looks at the transport and the stream,
+  never at the content of the request, and does not special-case
+  `web_search`.
 
 ### Image blocks
 

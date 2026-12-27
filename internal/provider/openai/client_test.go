@@ -60,10 +60,16 @@ func (s *recordingSink) snapshot() []string {
 }
 
 // testClient returns a client pointed at a test server, with the retry
-// pause shortened so the tests do not wait two seconds.
+// backoff and the stream idle timeout shortened so the tests stay fast.
 func testClient(apiKey, baseURL string) *Client {
 	c := New(apiKey, baseURL)
-	c.retryDelay = time.Millisecond
+	c.retryPolicy = provider.RetryPolicy{
+		MaxAttempts: provider.DefaultMaxAttempts,
+		BaseDelay:   time.Millisecond,
+		MaxDelay:    provider.DefaultMaxDelay,
+		MaxElapsed:  provider.DefaultMaxElapsed,
+	}
+	c.streamIdleTimeout = time.Second
 	return c
 }
 
@@ -505,10 +511,16 @@ func TestCompleteError(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
-			name:      "server error is retried once",
+			name:      "rate limit is retried to the attempt budget",
+			status:    http.StatusTooManyRequests,
+			body:      `{"error":{"message":"slow down"}}`,
+			wantCalls: provider.DefaultMaxAttempts,
+		},
+		{
+			name:      "server error is retried to the attempt budget",
 			status:    http.StatusInternalServerError,
 			body:      "overloaded",
-			wantCalls: 2,
+			wantCalls: provider.DefaultMaxAttempts,
 		},
 	}
 
@@ -543,7 +555,7 @@ func TestCompleteError(t *testing.T) {
 	}
 }
 
-func TestCompleteRetriesOnceAndSucceeds(t *testing.T) {
+func TestCompleteRetriesAndSucceeds(t *testing.T) {
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -657,7 +669,9 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 		``,
 	}
 
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("content-type", "text/event-stream")
 		for _, line := range events {
 			fmt.Fprintln(w, line)
@@ -682,10 +696,15 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 			t.Errorf("the tool call was reported as complete: %v", sink.snapshot())
 		}
 	}
+	if calls.Load() != 1 {
+		t.Errorf("server was called %d times, want 1: invalid tool arguments are deterministic", calls.Load())
+	}
 }
 
 func TestStreamError(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"error":"slow down"}`)
 	}))
@@ -702,6 +721,12 @@ func TestStreamError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-key") {
 		t.Errorf("error leaks the api key: %q", err)
+	}
+	if got := int(calls.Load()); got != provider.DefaultMaxAttempts {
+		t.Errorf("server was called %d times, want %d", got, provider.DefaultMaxAttempts)
+	}
+	if len(sink.snapshot()) != 0 {
+		t.Errorf("the sink got %v, want nothing", sink.snapshot())
 	}
 }
 
@@ -896,7 +921,9 @@ func TestBuildRequestSetsTheStreamFlag(t *testing.T) {
 }
 
 func TestCompleteRejectsAnAnswerThatIsNotJSON(t *testing.T) {
+	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("content-type", "application/json")
 		fmt.Fprint(w, "this is not an answer")
 	}))
@@ -909,6 +936,9 @@ func TestCompleteRejectsAnAnswerThatIsNotJSON(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "decode response") {
 		t.Errorf("the error = %q, want it to name the decoding", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the provider was called %d times, want 1: a decode error is deterministic", got)
 	}
 }
 
@@ -1140,7 +1170,12 @@ func TestCompleteStopsTheRetryWhenTheContextIsCancelled(t *testing.T) {
 
 	client := New("secret-key", srv.URL)
 	// The pause before the retry is long, so the cancellation lands in it.
-	client.retryDelay = 5 * time.Second
+	client.retryPolicy = provider.RetryPolicy{
+		MaxAttempts: provider.DefaultMaxAttempts,
+		BaseDelay:   5 * time.Second,
+		MaxDelay:    5 * time.Second,
+		MaxElapsed:  provider.DefaultMaxElapsed,
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -1148,12 +1183,16 @@ func TestCompleteStopsTheRetryWhenTheContextIsCancelled(t *testing.T) {
 		cancel()
 	}()
 
+	start := time.Now()
 	_, err := client.Complete(ctx, provider.Request{Model: "anthropic/claude-sonnet-4-5"})
 	if err == nil {
 		t.Fatal("Complete returned no error, want the cancellation")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("the error = %v, want it to be the cancellation of the context", err)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Errorf("the cancellation took %v, want it to stop the backoff at once", elapsed)
 	}
 }
 

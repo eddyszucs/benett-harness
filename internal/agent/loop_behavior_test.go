@@ -195,20 +195,23 @@ func TestARunThatIsCanceledStops(t *testing.T) {
 }
 
 // TestTheMaxTurnsLimitIsReported checks what the model is told when the run
-// runs out of turns.
+// runs out of turns and has no final report.
 //
 // The limit is a fact of the session, and the error names it, so the user
-// can raise it.
+// can raise it. The last turn carries the wrap-up block with the tools
+// disabled; a tool call the model emits anyway is dropped and the run gives
+// up because no text was produced.
 func TestTheMaxTurnsLimitIsReported(t *testing.T) {
 	responses := make([]*provider.Response, 5)
 	for i := range responses {
 		responses[i] = toolUseResponse("call-"+string(rune('a'+i)), "behavior_tool", nil)
 	}
 	prov := &scriptedProvider{responses: responses}
+	tool := &behaviorTool{name: "behavior_tool"}
 
 	loop := New(Options{
 		Provider:   prov,
-		Tools:      tools.NewRegistry(&behaviorTool{name: "behavior_tool"}),
+		Tools:      tools.NewRegistry(tool),
 		Permission: allowAll{},
 		MaxTurns:   3,
 	})
@@ -219,6 +222,15 @@ func TestTheMaxTurnsLimitIsReported(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "gave up after 3 turns") {
 		t.Fatalf("the error %q does not name the limit", err)
+	}
+	if len(prov.requests) != 3 {
+		t.Fatalf("the provider was called %d times, want 3", len(prov.requests))
+	}
+	if len(prov.requests[2].Tools) != 0 {
+		t.Errorf("the final turn offers %d tools, want none", len(prov.requests[2].Tools))
+	}
+	if !tool.ran {
+		t.Error("the tool did not run on the turns before the cap")
 	}
 }
 

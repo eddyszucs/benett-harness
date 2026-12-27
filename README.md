@@ -271,6 +271,12 @@ stream) emits `step_start` and `text` before the terminator, with no
 `run_finished`. The output of a tool is emitted verbatim — the same exposure
 as text mode; redaction of secrets is a separate concern.
 
+A run that reaches its turn cap wraps up with a final report: the last turn
+runs without tools, the response is a normal successful run, and the stream
+carries a `notice` event (`turn limit reached (<N> turns): returning the
+final status report`) followed by `run_finished` (exit 0). A run that reaches
+the cap without any usable report ends with `error` (exit 1).
+
 A session is a JSONL transcript under `~/.benett/sessions/`. The identifier
 of a session is in the status bar of the interactive session, and the
 non-interactive mode prints it on the standard error output.

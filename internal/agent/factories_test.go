@@ -225,6 +225,54 @@ func TestAStateTriggerReachesTheCallAfterTheTool(t *testing.T) {
 	}
 }
 
+// TestTurnCapClosesAnEngagedFactoryAtTurnEnd checks that the wrap-up turn
+// still runs the factory stop check: a run whose closing step is observed
+// closes as complete, and no reminder extends the run past the cap.
+func TestTurnCapClosesAnEngagedFactoryAtTurnEnd(t *testing.T) {
+	workDir := t.TempDir()
+	prov := &fakeProvider{responses: []*provider.Response{
+		{
+			Content: []provider.Content{{
+				Type: provider.BlockToolUse, ID: "call-1", Name: "write_file",
+				Input: map[string]any{"path": filepath.Join(workDir, "src", "main.go")},
+			}},
+			StopReason: "tool_use",
+		},
+		textResponse("done"),
+	}}
+	engine := newFactoryEngine(t, workDir, "edit-job", stateVerifyFactory)
+	sink := &recordingSink{}
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(&fakeTool{name: "write_file"}),
+		Permission: fixedManager{decision: permission.Allow},
+		Factories:  engine,
+		Sink:       sink,
+		MaxTurns:   2,
+	})
+
+	resp, err := loop.Run(context.Background(), "do something ordinary")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if resp.Text() != "done" {
+		t.Errorf("text = %q, want done", resp.Text())
+	}
+	if len(prov.requests) != 2 {
+		t.Fatalf("the provider was called %d times, want 2: the reminder must not extend the cap", len(prov.requests))
+	}
+	if len(prov.requests[1].Tools) != 0 {
+		t.Errorf("the final turn offers %d tools, want none", len(prov.requests[1].Tools))
+	}
+	if engine.HasActive() {
+		t.Error("the engaged factory is still active: TurnEnd did not run on the wrap-up turn")
+	}
+	if len(sink.notices) != 1 || !strings.Contains(sink.notices[0], "turn limit reached (2 turns)") {
+		t.Errorf("notices = %v, want one turn-limit notice", sink.notices)
+	}
+}
+
 func TestTheStopCheckReminderContinuesTheTurn(t *testing.T) {
 	workDir := t.TempDir()
 	prov := &fakeProvider{responses: []*provider.Response{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -231,8 +232,14 @@ func TestLoopStopsAtMaxTurns(t *testing.T) {
 	if err == nil {
 		t.Fatal("Run returned no error: the turn cap must stop the loop")
 	}
+	if !strings.Contains(err.Error(), "gave up after 3 turns") {
+		t.Errorf("error = %q, want the turn cap to be named", err)
+	}
 	if len(prov.requests) != 3 {
 		t.Errorf("the provider was called %d times, want 3", len(prov.requests))
+	}
+	if len(prov.requests[2].Tools) != 0 {
+		t.Errorf("the final request offers %d tools, want none", len(prov.requests[2].Tools))
 	}
 }
 
