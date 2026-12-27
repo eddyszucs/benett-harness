@@ -7,3 +7,9 @@ package workspace
 func isReparsePoint(string) (bool, error) {
 	return false, nil
 }
+
+// expandShortName is a Windows concept: the other platforms have no 8.3
+// short names.
+func expandShortName(path string) string {
+	return path
+}

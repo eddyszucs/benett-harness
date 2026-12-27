@@ -1544,6 +1544,10 @@ deepest existing ancestor of a write target, refuses a symlink or Windows
 reparse point as the final component, and checks containment after
 resolution. A write through a junction or symlink cannot escape the area.
 `permissions.additional_dirs` is a user setting; a project cannot widen it.
+On Windows, an existing path component carrying an 8.3 short-name suffix is
+expanded to its long form during canonicalization, so a short spelling such
+as one coming from `os.TempDir()` and the long spelling of the same
+directory compare equal.
 
 A model write target under a version-control directory (`.git`, `.hg` or
 `.svn`) is refused in every mode, including `bypass`, and no allowlist rule,

@@ -3,11 +3,14 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // TestResolveForWriteRejectsJunctions checks the Windows path alias that does
@@ -224,4 +227,68 @@ func junction(link, target string) error {
 // junction on Windows where no symbolic-link privilege is needed.
 func createDirectoryLink(link, target string) error {
 	return junction(link, target)
+}
+
+// shortPathName returns the 8.3 short spelling of an existing path, or an
+// error when Windows cannot provide one.
+func shortPathName(path string) (string, error) {
+	from, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	const maxPath = 1 << 16
+	size := uint32(len(path) + 32)
+	for size < maxPath {
+		buf := make([]uint16, size)
+		n, err := windows.GetShortPathName(from, &buf[0], size)
+		if err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return "", fmt.Errorf("no short path for %s", path)
+		}
+		if n < size {
+			return windows.UTF16ToString(buf[:n]), nil
+		}
+		size = n + 1
+	}
+	return "", fmt.Errorf("short path for %s is too long", path)
+}
+
+// TestResolveExpandsAShortNameComponent checks that a path spelled with an
+// 8.3 short-name component resolves to the same long form as the long path.
+func TestResolveExpandsAShortNameComponent(t *testing.T) {
+	base := t.TempDir()
+	longDir := filepath.Join(base, "long-directory-name-for-short-alias")
+	if err := os.Mkdir(longDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	longFile := filepath.Join(longDir, "file.txt")
+	if err := os.WriteFile(longFile, []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	shortDir, err := shortPathName(longDir)
+	if err != nil {
+		t.Skipf("cannot compute the short path: %v", err)
+	}
+	if shortDir == filepath.Clean(longDir) {
+		t.Skipf("the volume has no 8.3 alias for %s", longDir)
+	}
+
+	r, err := New(base, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	got, err := r.Resolve(filepath.Join(shortDir, "file.txt"))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(longFile)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	if got != filepath.Clean(want) {
+		t.Errorf("Resolve(%q) = %q, want the long form %q", filepath.Join(shortDir, "file.txt"), got, filepath.Clean(want))
+	}
 }

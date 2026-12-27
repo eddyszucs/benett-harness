@@ -635,6 +635,9 @@ func resolvePath(abs string, depth int) (string, error) {
 		if !info.IsDir() && hasMeaningfulPart(parts[i+1:]) {
 			return "", fmt.Errorf("%s is not a directory", candidate)
 		}
+		if strings.Contains(part, "~") {
+			candidate = expandShortName(candidate)
+		}
 		current = candidate
 	}
 	return filepath.Clean(current), nil
