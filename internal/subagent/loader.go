@@ -2,11 +2,9 @@ package subagent
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
@@ -57,52 +55,28 @@ func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry
 
 // load reads the subagents of one root.
 func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry) error {
-	if dir == "" {
-		// The root is optional: a plugin has no subagents of the user.
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no subagents at all.
-			return nil
-		}
-		return fmt.Errorf("read the subagents %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), FileExtension) {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-
-		data, err := os.ReadFile(path)
+	return discovery.Scan(discovery.Options{
+		Root:           dir,
+		Kind:           "subagents",
+		Item:           "subagent",
+		Extensions:     []string{FileExtension},
+		FoldExtensions: true,
+		Policy:         discovery.PolicyWarn,
+		Warn:           r.warn,
+	}, func(entry discovery.Entry) error {
+		agent, err := Parse(entry.Path, entry.Data)
 		if err != nil {
-			r.warn(fmt.Errorf("read the subagent %s: %w", path, err))
-			continue
-		}
-
-		agent, err := Parse(path, data)
-		if err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		if err := checkSkills(agent, skillRegistry); err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		agent.User = user
 		r.agents[agent.Name] = agent
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // checkSkills refuses a subagent that preloads a skill which does not exist.

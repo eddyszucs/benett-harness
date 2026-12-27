@@ -2,11 +2,13 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
@@ -57,29 +59,17 @@ func Load(projectDir, userDir string, userDisabled, projectDisabled []string) (*
 
 // load reads the plugins of one root.
 func (s *Set) load(dir string, user bool, userDisabled, projectDisabled []string) error {
-	if dir == "" {
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no plugin at all.
-			return nil
-		}
-		return fmt.Errorf("read the plugins %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-		plugin, err := read(path, user)
+	return discovery.Scan(discovery.Options{
+		Root:   dir,
+		Kind:   "plugins",
+		Item:   "plugin",
+		Dirs:   true,
+		Policy: discovery.PolicyWarn,
+		Warn:   s.warn,
+	}, func(entry discovery.Entry) error {
+		plugin, err := read(entry.Root, entry.Dir, user)
 		if err != nil {
-			s.warn(err)
-			continue
+			return err
 		}
 
 		if switchedOff(plugin.Name, user, userDisabled, projectDisabled) {
@@ -96,14 +86,13 @@ func (s *Set) load(dir string, user bool, userDisabled, projectDisabled []string
 		// entirely: a plugin is a unit, and half a plugin is not a
 		// plugin.
 		s.plugins[plugin.Name] = plugin
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // read reads one plugin from its directory.
-func read(dir string, user bool) (Plugin, error) {
-	manifest, err := readManifest(filepath.Join(dir, ManifestFileName))
+func read(root, dir string, user bool) (Plugin, error) {
+	manifest, err := readManifest(root, filepath.Join(dir, ManifestFileName))
 	if err != nil {
 		return Plugin{}, err
 	}
@@ -168,10 +157,10 @@ func read(dir string, user bool) (Plugin, error) {
 // A manifest without a name is not a manifest: the name is the namespace of
 // everything the plugin contributes, and a plugin without one cannot be
 // mounted.
-func readManifest(path string) (Manifest, error) {
-	data, err := os.ReadFile(path)
+func readManifest(root, path string) (Manifest, error) {
+	data, err := discovery.ReadFile(root, path, discovery.DefaultMaxFileBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return Manifest{}, fmt.Errorf("the directory %s is not a plugin: it has no %s",
 				filepath.Dir(path), ManifestFileName)
 		}

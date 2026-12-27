@@ -1,10 +1,9 @@
 package skills
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
+
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 )
 
 // Registry holds the skills of a session.
@@ -49,48 +48,24 @@ func Load(projectDir, userDir string) (*Registry, error) {
 
 // load reads the skills of one root.
 func (r *Registry) load(dir string, user bool) error {
-	if dir == "" {
-		// The root is optional: a plugin has no skills of the user.
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no skills at all.
-			return nil
-		}
-		return fmt.Errorf("read the skills %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name(), FileName)
-
-		data, err := os.ReadFile(path)
+	return discovery.Scan(discovery.Options{
+		Root:   dir,
+		Kind:   "skills",
+		Item:   "skill",
+		Dirs:   true,
+		File:   FileName,
+		Policy: discovery.PolicyWarn,
+		Warn:   r.warn,
+	}, func(entry discovery.Entry) error {
+		skill, err := Parse(entry.Path, entry.Data)
 		if err != nil {
-			if os.IsNotExist(err) {
-				// A directory without a SKILL.md is not a skill.
-				continue
-			}
-			r.warn(fmt.Errorf("read the skill %s: %w", path, err))
-			continue
-		}
-
-		skill, err := Parse(path, data)
-		if err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		skill.User = user
 		r.skills[skill.Name] = skill
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // Add adds a skill to the registry.

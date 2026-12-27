@@ -11,14 +11,21 @@ import (
 // It is deliberately not a YAML library. The harness has no YAML dependency
 // and does not want one, and the frontmatter of a factory is a small,
 // regular document: nested mappings, lists, flow collections, quoted
-// scalars, comments and the two block scalars. Everything else — anchors,
-// aliases, tags, multiple documents — is refused with a message that names
-// the line, because a factory that is silently half read is worse than a
-// factory that does not load.
+// scalars, comments and the two block scalars. Malformed structure, a
+// duplicate key, a tab in the indentation and a second document are refused
+// with a message that names the line, because a factory that is silently
+// half read is worse than a factory that does not load. Anchors, aliases and
+// tags are not resolved: they stay plain scalars.
 //
 // The upstream factory format is YAML, and a factory is meant to be a file
 // that both a plugin and this harness can read, so the subset is the part
 // of YAML that a playbook actually uses.
+//
+// This dialect is a superset of the flat frontmatter of package frontmatter
+// (skills, subagents, commands). The deltas between the two — fence errors,
+// BOM handling, structure and strictness, body newlines — are documented
+// once in the package documentation of internal/frontmatter; read it before
+// changing either parser.
 
 // yamlLine is one significant line of a document.
 type yamlLine struct {
