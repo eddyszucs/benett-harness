@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -193,10 +194,28 @@ func blockRefusal(outcomes []hooks.Outcome) *hooks.Outcome {
 	return nil
 }
 
-// pluginOutcome returns the refusal of a plugin, if there is one.
+// blockRefusalOrCancel separates a refusal that blocks from the cancellation
+// of the run. A hook killed because the run was canceled did not refuse the
+// operation: the cancellation is the failure, and no refusal or plugin notice
+// may be recorded or shown for it.
+func blockRefusalOrCancel(ctx context.Context, outcomes []hooks.Outcome) (*hooks.Outcome, error) {
+	for i := range outcomes {
+		if !errors.Is(outcomes[i].Err, context.Canceled) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, context.Canceled
+	}
+	return blockRefusal(outcomes), nil
+}
+
+// pluginOutcome returns the refusal of a plugin, if there is one. A plugin
+// hook killed because the run was canceled did not refuse anything.
 func pluginOutcome(outcomes []hooks.Outcome) *hooks.Outcome {
 	for i := range outcomes {
-		if outcomes[i].Refused() && !outcomes[i].Blocking() {
+		if outcomes[i].Refused() && !outcomes[i].Blocking() && !errors.Is(outcomes[i].Err, context.Canceled) {
 			return &outcomes[i]
 		}
 	}

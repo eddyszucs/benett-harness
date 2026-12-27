@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/permission"
@@ -93,6 +95,38 @@ func TestUserPromptSubmitCanRefuseThePrompt(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "UserPromptSubmit") || !strings.Contains(err.Error(), "the prompt is not allowed") {
 		t.Errorf("error = %q, want the hook reason", err)
+	}
+	if len(prov.requests) != 0 {
+		t.Fatalf("the model was called %d times, want 0", len(prov.requests))
+	}
+}
+
+func TestUserPromptSubmitHookCanceledIsNotARefusal(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("never reached")}}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Hooks: hooks.NewExecutor([]hooks.Hook{{
+			Event:   hooks.EventUserPromptSubmit,
+			Command: platformCmd("sleep 5", "ping -n 6 127.0.0.1 > nul"),
+			Source:  hooks.SourceProject,
+		}}, nil),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	defer cancel()
+
+	_, err := loop.Run(ctx, "do it")
+	if err == nil {
+		t.Fatal("Run returned no error although the run was canceled")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %q, want it to carry the cancellation", err)
+	}
+	if strings.Contains(err.Error(), "refused") {
+		t.Errorf("error = %q, want the cancellation and not a hook refusal", err)
 	}
 	if len(prov.requests) != 0 {
 		t.Fatalf("the model was called %d times, want 0", len(prov.requests))
@@ -219,6 +253,126 @@ func TestSubagentStartCanAbortTheSpawn(t *testing.T) {
 				t.Errorf("the child called the model %d times, want 0", len(prov.requests))
 			}
 		})
+	}
+}
+
+func TestPreToolUseHookCanceledIsNotARefusal(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{
+		toolResponse("call-1", "fake_tool"),
+		textResponse("never reached"),
+	}}
+	tool := &fakeTool{name: "fake_tool"}
+	sink := &recordingSink{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(tool),
+		Permission: fixedManager{decision: permission.Allow},
+		Sink:       sink,
+		Hooks: hooks.NewExecutor([]hooks.Hook{{
+			Event:   hooks.EventPreToolUse,
+			Matcher: "fake_tool",
+			Command: platformCmd("sleep 5", "ping -n 6 127.0.0.1 > nul"),
+			Source:  hooks.SourceProject,
+		}}, nil),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	defer cancel()
+
+	_, err := loop.Run(ctx, "do it")
+	if err == nil {
+		t.Fatal("Run returned no error although the run was canceled")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %q, want it to carry the cancellation", err)
+	}
+	if strings.Contains(err.Error(), "refused") {
+		t.Errorf("error = %q, want the cancellation and not a hook refusal", err)
+	}
+	if tool.ran {
+		t.Fatal("the tool ran although its PreToolUse hook was canceled")
+	}
+	for _, notice := range sink.notices {
+		if strings.Contains(notice, "refused") {
+			t.Errorf("a canceled hook emitted a refusal notice: %q", notice)
+		}
+	}
+}
+
+func TestPreCompactHookCanceledIsNotARefusal(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("never reached")}}
+	loop := New(Options{
+		Provider:   prov,
+		Permission: allowAll{},
+		KeepTail:   1,
+		Hooks: hooks.NewExecutor([]hooks.Hook{{
+			Event:   hooks.EventPreCompact,
+			Command: platformCmd("sleep 5", "ping -n 6 127.0.0.1 > nul"),
+			Source:  hooks.SourceProject,
+		}}, nil),
+	})
+	loop.messages = []provider.Message{
+		{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "one"}}},
+		{Role: provider.RoleAssistant, Content: []provider.Content{{Type: provider.BlockText, Text: "two"}}},
+		{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "three"}}},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	defer cancel()
+
+	_, _, err := loop.Compact(ctx)
+	if err == nil {
+		t.Fatal("Compact returned no error although the run was canceled")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %q, want it to carry the cancellation", err)
+	}
+	if errors.Is(err, ErrCompactionSkipped) || strings.Contains(err.Error(), "refused") {
+		t.Errorf("error = %q, want the cancellation and not a hook refusal", err)
+	}
+}
+
+func TestSubagentStartHookCanceledIsNotARefusal(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("never reached")}}
+	sink := &recordingSink{}
+	agents := agentRegistry(t, "reviewer", "---\nname: reviewer\ndescription: d\ntools: []\n---\n\nYou review.\n")
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		Subagents:  agents,
+		Sink:       sink,
+		Hooks: hooks.NewExecutor([]hooks.Hook{{
+			Event:   hooks.EventSubagentStart,
+			Matcher: "reviewer",
+			Command: platformCmd("sleep 5", "ping -n 6 127.0.0.1 > nul"),
+			Source:  hooks.SourceProject,
+		}}, nil),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	defer cancel()
+
+	_, err := loop.Spawn(ctx, "reviewer", "review")
+	if err == nil {
+		t.Fatal("Spawn returned no error although the run was canceled")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %q, want it to carry the cancellation", err)
+	}
+	if strings.Contains(err.Error(), "refused") {
+		t.Errorf("error = %q, want the cancellation and not a hook refusal", err)
+	}
+	if len(prov.requests) != 0 {
+		t.Fatalf("the child called the model %d times, want 0", len(prov.requests))
+	}
+	for _, notice := range sink.notices {
+		if strings.Contains(notice, "refused") {
+			t.Errorf("a canceled hook emitted a refusal notice: %q", notice)
+		}
 	}
 }
 

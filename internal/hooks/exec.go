@@ -96,6 +96,9 @@ func NewExecutor(hooks []Hook, report func(error)) *Executor {
 
 // Warnings returns the problems found while the executor was built.
 func (e *Executor) Warnings() []error {
+	if e == nil {
+		return nil
+	}
 	return e.warnings
 }
 

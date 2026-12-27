@@ -228,7 +228,9 @@ func (r *SubagentRunner) checkSubagentStart(ctx context.Context, def subagent.Ag
 		AgentName: def.Name,
 		Brief:     brief,
 	})
-	if refusal := blockRefusal(outcomes); refusal != nil {
+	if refusal, canceled := blockRefusalOrCancel(ctx, outcomes); canceled != nil {
+		return canceled
+	} else if refusal != nil {
 		return fmt.Errorf("the agent %q was not started: the SubagentStart hook of %s refused the spawn: %s",
 			def.Name, refusal.Hook.Describe(), reason(*refusal))
 	}

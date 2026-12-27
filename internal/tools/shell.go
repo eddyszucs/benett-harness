@@ -115,30 +115,34 @@ func (t *Shell) Schema() map[string]any {
 
 // Run executes the command and returns its output and exit status.
 func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
-	if err := checkContext(ctx, "shell"); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	t.mu.Lock()
 	closed := t.closed
 	t.mu.Unlock()
 	if closed {
-		return "", fmt.Errorf("shell: the shell is closed")
+		return "", fmt.Errorf("the shell is closed")
 	}
 	command, err := requireString("shell", args, "command")
 	if err != nil {
-		return "", err
+		return "", withoutShellPrefix(err)
 	}
 	background, _, err := optionalBool("shell", args, "background")
 	if err != nil {
-		return "", err
+		return "", withoutShellPrefix(err)
 	}
 	if background {
-		return t.runBackground(command)
+		output, err := t.runBackground(command)
+		if err != nil {
+			return "", withoutShellPrefix(err)
+		}
+		return output, nil
 	}
 
 	timeout := t.timeout
 	if ms, ok, err := optionalInt("shell", args, "timeout_ms"); err != nil {
-		return "", err
+		return "", withoutShellPrefix(err)
 	} else if ok && ms > 0 {
 		timeout = time.Duration(ms) * time.Millisecond
 	}
@@ -156,14 +160,15 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	cmd.Stderr = out
 	if t.sandbox != nil {
 		if err := t.sandbox.Wrap(cmd); err != nil {
-			return "", fmt.Errorf("shell: sandbox: %w", err)
+			return "", fmt.Errorf("sandbox: %w", err)
 		}
 	}
+	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		if t.sandbox != nil {
 			t.sandbox.Release(cmd)
 		}
-		return "", fmt.Errorf("shell: start %q: %w", command, err)
+		return "", fmt.Errorf("start %q: %w", command, err)
 	}
 	if t.sandbox != nil {
 		t.sandbox.Release(cmd)
@@ -181,12 +186,21 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	case <-ctx.Done():
 		shell.Kill(cmd)
 		waitForKill(done)
-		return "", fmt.Errorf("shell: command canceled after %dms: %w", timeout.Milliseconds(), ctx.Err())
+		return "", fmt.Errorf("command canceled after %dms: %w", time.Since(start).Milliseconds(), ctx.Err())
 	case <-timer.C:
 		shell.Kill(cmd)
 		waitForKill(done)
-		return "", fmt.Errorf("shell: command timed out after %dms", timeout.Milliseconds())
+		return "", fmt.Errorf("command timed out after %dms", timeout.Milliseconds())
 	}
+}
+
+// withoutShellPrefix strips the tool-name prefix the argument helpers add:
+// the agent loop adds the name of the tool once to every error Run returns.
+func withoutShellPrefix(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(strings.TrimPrefix(err.Error(), "shell: "))
 }
 
 // runBackground starts the command and returns its handle.
