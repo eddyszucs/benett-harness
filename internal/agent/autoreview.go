@@ -151,9 +151,10 @@ func (l *Loop) auditReview(call permission.ToolCall, category, outcome, reason s
 // cases: an auto-review only ever takes a decision it can justify and record.
 //
 // It is called only for a prompt whose reason is permission.ReasonModeDefault
-// with no plugin ask pending: the git guard, an ordered rule ask and a
-// plugin ask never reach this function. A git write always prompts a human
-// (AGENTS.md §9), and auto-review must never approve or refuse one.
+// with no plugin ask pending: the git guard, the shell substitution guard,
+// an ordered rule ask and a plugin ask never reach this function. A git
+// write always prompts a human (AGENTS.md §9), and auto-review must never
+// approve or refuse one.
 func (l *Loop) autoReviewPrompt(ctx context.Context, call provider.Content, toolCall permission.ToolCall) (verdict, bool) {
 	category := permission.CategoryOf(toolCall, l.workDir)
 

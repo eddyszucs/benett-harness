@@ -51,12 +51,14 @@ func (s *memoryRecordingServer) request(t *testing.T, i int) string {
 }
 
 // buildMemorySession builds a live session against a local recording
-// server. The extra project configuration is merged over the provider.
+// server. The provider lives in the user configuration and the extra
+// project configuration is merged into the project file.
 func buildMemorySession(t *testing.T, home, work, srvURL, extra string) *Session {
 	t.Helper()
-	cfg := fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
-		srvURL)
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+		srvURL))
+	cfg := `{"model":"stub/model"}`
 	if extra != "" {
 		cfg = strings.TrimSuffix(cfg, "}") + "," + extra + "}"
 	}

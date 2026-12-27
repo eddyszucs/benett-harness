@@ -249,6 +249,30 @@ func TestUsageAddsUpTheCalls(t *testing.T) {
 	}
 }
 
+// TestUsageKeepsTheCacheSplit checks that Transcript.Usage reconstructs the
+// uncached share of every call and keeps the cache counters apart, so the
+// returned usage follows the runtime provider.Usage convention.
+func TestUsageKeepsTheCacheSplit(t *testing.T) {
+	transcript := transcriptWith(
+		Event{Type: EventAssistantMessage, Message: &MessageInfo{
+			Blocks: []string{"one"},
+			// Stored total input 110 = 85 uncached + 20 cache read + 5 cache write.
+			Usage: &Usage{Input: 110, Output: 11, CacheRead: 20, CacheCreation: 5},
+		}},
+		Event{Type: EventAssistantMessage, Message: &MessageInfo{
+			Blocks: []string{"two"},
+			Usage:  &Usage{Input: 50, Output: 5},
+		}},
+	)
+
+	got := transcript.Usage()
+	if got.InputTokens != 135 || got.CacheReadTokens != 20 || got.CacheCreationTokens != 5 ||
+		got.OutputTokens != 16 || got.TotalInputTokens() != 160 {
+		t.Errorf("usage = %+v (total input %d), want uncached 135 cache read 20 creation 5 output 16 total input 160",
+			got, got.TotalInputTokens())
+	}
+}
+
 func TestContextTokensIsTheLastCall(t *testing.T) {
 	transcript := transcriptWith(
 		Event{Type: EventAssistantMessage, Message: &MessageInfo{

@@ -1851,7 +1851,9 @@ func buildProviders(cfg config.Config) (provider.Provider, *provider.Registry, s
 }
 
 // buildProviderClient creates the client of one provider from its
-// configuration. A required key that is missing is an error.
+// configuration. A required key that is missing is an error, and so is an
+// empty effective base URL: a provider without an endpoint cannot serve a
+// request, and the failure belongs at build time.
 func buildProviderClient(cfg config.Config, providerName string, pc config.ProviderConfig) (provider.Provider, error) {
 	apiKey := cfg.APIKey(providerName)
 	if apiKey == "" && pc.RequiresAPIKey() {
@@ -1864,6 +1866,15 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 	if override := cfg.OverrideBaseURL(providerName); override != "" {
 		baseURL = override
 	}
+	if strings.TrimSpace(baseURL) == "" {
+		// A project-only provider may carry api_type and models while its
+		// endpoint was stripped (base_url is a user setting). Refuse it
+		// here with a clear message instead of failing at the first
+		// request with a relative-URL error.
+		return nil, fmt.Errorf(
+			"provider %q: no base_url configured: base_url is a user setting, not a project setting; set it in the user configuration or a profile, or set %s",
+			providerName, config.BaseURLEnvName(providerName))
+	}
 
 	// The capability overrides declared in the configuration for this
 	// provider's models resolve through the client, since the wire layer
@@ -1872,11 +1883,25 @@ func buildProviderClient(cfg config.Config, providerName string, pc config.Provi
 		return cfg.CapabilityOverrideFor(providerName, model)
 	}
 
+	// The prompt-cache policy is resolved per model from the provider and
+	// model declarations: cache_control switches every breakpoint off,
+	// cache_ttl selects the one-hour lifetime. The resolver is a pure
+	// function of the model because one client serves concurrent calls.
+	cachePolicy := func(model string) anthropic.CachePolicy {
+		policy := anthropic.CachePolicy{Enabled: true}
+		if pc.CacheControl != nil {
+			policy.Enabled = *pc.CacheControl
+		}
+		policy.TTL = cfg.CacheTTLFor(providerName, model)
+		return policy
+	}
+
 	switch pc.APIType {
 	case config.APITypeAnthropic:
 		client := anthropic.New(apiKey, baseURL,
 			anthropic.WithProviderName(providerName),
-			anthropic.WithCapabilityOverride(capabilityOverride))
+			anthropic.WithCapabilityOverride(capabilityOverride),
+			anthropic.WithCachePolicy(cachePolicy))
 		// The Anthropic API and MiniMax search the web on their own
 		// servers, and a gateway that speaks the same format may not:
 		// the configuration of the session decides.
@@ -2261,6 +2286,12 @@ func runPrint(ctx context.Context, stdout, stderr io.Writer, sess *Session, task
 // its result.
 func runPrintJSON(ctx context.Context, stdout, stderr io.Writer, sess *Session, task, agent string, quiet bool) error {
 	sink := newJSONSink(stdout, sess.SessionID, quiet)
+	// cost_usd prices each step with the model in effect at the moment the
+	// step closes, from the session configuration; an unpriced model or an
+	// unmeasured usage emits null.
+	sink.costFn = func(usage provider.Usage) (float64, bool) {
+		return costForCallUsage(sess.Config, sess.Loop.RequestModel(), usage)
+	}
 	sess.Loop.SetSink(sink)
 	sink.Session()
 
@@ -2418,7 +2449,7 @@ func (s *printSink) SubagentFinished(name string, usage provider.Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "[subagent %s] finished: %d tokens in, %d tokens out\n",
-		name, usage.InputTokens, usage.OutputTokens)
+		name, usage.TotalInputTokens(), usage.OutputTokens)
 }
 
 // SubagentFailed implements agent.SubagentSink.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -164,14 +165,15 @@ func TestBuildHandlesBrokenHarnessSearchConfiguration(t *testing.T) {
 	})
 
 	t.Run("provider relying on the harness search fails the build", func(t *testing.T) {
-		appTestEnv(t)
+		home, work := appTestEnv(t)
 		clearOtherProviderKeys(t)
 
-		work := t.TempDir()
-		writeProjectConfig(t, work, `{
+		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{
 		  "providers": {
 		    "local": {"api_type": "openai", "base_url": "http://127.0.0.1:1/v1", "auth": "none", "models": {"m": {"context_window": 1000}}}
-		  },
+		  }
+		}`)
+		writeProjectConfig(t, work, `{
 		  "web": {"search": {"provider": "nonsense"}}
 		}`)
 

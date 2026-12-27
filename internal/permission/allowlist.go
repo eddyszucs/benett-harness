@@ -249,14 +249,18 @@ func matchWildcard(pattern, s string) bool {
 
 // matchCommandAll reports whether every segment of a compound shell command
 // matches the rule. A prefix rule may approve its own command, but not a
-// second command hidden behind a separator.
+// second command hidden behind a separator or a command substitution: the
+// outer segment and every inner segment must match.
+//
+// A command the scanner cannot classify is never approved: an unparsed
+// substitution could hide a second command behind the one the rule names.
 func matchCommandAll(pattern, command string) bool {
-	segments := splitCommand(command)
-	if len(segments) == 0 {
+	scan := scanShellCommand(command)
+	if scan.Unclassified || len(scan.Segments) == 0 {
 		return false
 	}
-	for _, segment := range segments {
-		if !matchCommandPattern(pattern, segment) {
+	for _, segment := range scan.Segments {
+		if !matchSegmentPattern(pattern, segment) {
 			return false
 		}
 	}
@@ -264,10 +268,74 @@ func matchCommandAll(pattern, command string) bool {
 }
 
 // matchCommandAny reports whether any segment of a compound shell command
-// matches the rule. A deny rule fires when one segment is forbidden.
+// matches the rule, including the segments inside a command substitution. A
+// deny rule fires when one segment is forbidden. An unclassified command
+// does not manufacture a match: the rule fires only on a segment it really
+// matches, and the substitution guard of Decide prompts the rest.
 func matchCommandAny(pattern, command string) bool {
-	for _, segment := range splitCommand(command) {
-		if matchCommandPattern(pattern, segment) {
+	for _, segment := range scanShellCommand(command).Segments {
+		if matchSegmentPattern(pattern, segment) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchCommandRules reports whether the allow rules of the tool approve every
+// segment of a compound shell command, including the segments inside a
+// command substitution.
+//
+// Each segment must match at least one allow rule of the tool: the outer
+// command may be approved by one rule ("echo:*") and the inner command by
+// another ("date:*"), but a rule that approves the outer command does not
+// approve the inner one by itself. A command the scanner cannot classify is
+// never approved, and an unscoped rule does not approve it either: the shell
+// substitution guard of Decide prompts it.
+func matchCommandRules(rules []Rule, tool, command string) bool {
+	scan := scanShellCommand(command)
+	if scan.Unclassified || len(scan.Segments) == 0 {
+		return false
+	}
+	for _, segment := range scan.Segments {
+		matched := false
+		for _, rule := range rules {
+			if rule.Tool != tool {
+				continue
+			}
+			if rule.Pattern == "" || matchSegmentPattern(rule.Pattern, segment) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// segmentCandidates returns the strings a shell segment is matched against:
+// the segment as written and, when the scanner produced words and they
+// differ, its canonical form — the scanner words joined by single spaces
+// with quotes, backslash escapes and cmd.exe carets resolved. The canonical
+// form is what the shell will execute, so quote obfuscation cannot hide a
+// command from a deny or ask rule, and an allow rule may match it too.
+func segmentCandidates(segment shellSegment) []string {
+	candidates := []string{segment.Text}
+	if len(segment.Words) == 0 {
+		return candidates
+	}
+	if canonical := strings.Join(segment.Words, " "); canonical != segment.Text {
+		candidates = append(candidates, canonical)
+	}
+	return candidates
+}
+
+// matchSegmentPattern reports whether the pattern matches the segment text
+// or its canonical word form.
+func matchSegmentPattern(pattern string, segment shellSegment) bool {
+	for _, candidate := range segmentCandidates(segment) {
+		if matchCommandPattern(pattern, candidate) {
 			return true
 		}
 	}

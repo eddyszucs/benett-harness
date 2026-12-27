@@ -312,7 +312,9 @@ func TestReviewCallRequestShapeAndParsing(t *testing.T) {
 
 func TestReviewCallAccountsUsageWithoutMovingContext(t *testing.T) {
 	prov := &autoReviewProvider{steps: []reviewStep{
-		stepUsage(`{"decision":"allow","reason":"fine"}`, provider.Usage{InputTokens: 21, OutputTokens: 7}),
+		stepUsage(`{"decision":"allow","reason":"fine"}`, provider.Usage{
+			InputTokens: 21, OutputTokens: 7, CacheReadTokens: 3, CacheCreationTokens: 1,
+		}),
 	}}
 	loop := New(Options{
 		Provider: prov,
@@ -328,8 +330,10 @@ func TestReviewCallAccountsUsageWithoutMovingContext(t *testing.T) {
 		permission.ToolCall{Name: "shell", Args: map[string]any{"command": "echo hi"}}, "shell"); err != nil {
 		t.Fatalf("reviewCall: %v", err)
 	}
-	if usage := loop.Usage(); usage.InputTokens != 21 || usage.OutputTokens != 7 {
-		t.Errorf("usage = %+v, want the reviewer spend counted", usage)
+	if usage := loop.Usage(); usage.InputTokens != 21 || usage.OutputTokens != 7 ||
+		usage.CacheReadTokens != 3 || usage.CacheCreationTokens != 1 || usage.TotalInputTokens() != 25 {
+		t.Errorf("usage = %+v (total input %d), want the reviewer spend with its cache split counted",
+			usage, usage.TotalInputTokens())
 	}
 	if got := loop.ContextTokens(); got != 500 {
 		t.Errorf("context tokens = %d, want the measurement untouched", got)
@@ -687,6 +691,151 @@ func TestAutoReviewNeverReplacesTheGitGuard(t *testing.T) {
 	refusal := strings.Join(toolResultsOf(prov.requests[1]), "\n")
 	if !strings.Contains(refusal, "git guard") {
 		t.Errorf("refusal = %q, want the git guard named", refusal)
+	}
+}
+
+func TestAutoReviewNeverReplacesASubstitutionGitGuard(t *testing.T) {
+	work := t.TempDir()
+	tool := &fakeTool{name: "shell"}
+	prov := &autoReviewProvider{steps: []reviewStep{
+		stepCall("call-1", "shell", map[string]any{"command": "x=$(git commit -m y)"}),
+		stepReply("done"),
+	}}
+	approver := &recordingApprover{allow: false}
+	rec := &recordingRecorder{}
+	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(tool),
+		Permission: policy,
+		Approver:   approver,
+		Recorder:   rec,
+		WorkDir:    work,
+		AutoReview: &AutoReviewConfig{
+			Enabled:    true,
+			Categories: map[string]string{"shell": permission.AutoReviewAllow},
+		},
+	})
+
+	if _, err := loop.Run(context.Background(), "commit"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(approver.calls) != 1 {
+		t.Fatalf("the approver was asked %d times, want 1: a git write inside a substitution prompts a human", len(approver.calls))
+	}
+	if tool.ran {
+		t.Error("the git commit ran although the human refused it")
+	}
+	if events := reviewEvents(rec.events); len(events) != 0 {
+		t.Errorf("review events = %+v, want none for a git guard prompt", events)
+	}
+	if len(prov.requests) != 2 {
+		t.Errorf("the provider was called %d times, want 2 (no reviewer call)", len(prov.requests))
+	}
+	refusal := strings.Join(toolResultsOf(prov.requests[1]), "\n")
+	if !strings.Contains(refusal, "git guard") {
+		t.Errorf("refusal = %q, want the git guard named", refusal)
+	}
+}
+
+func TestAutoReviewNeverReplacesTheShellSubstitutionGuard(t *testing.T) {
+	work := t.TempDir()
+	tool := &fakeTool{name: "shell"}
+	prov := &autoReviewProvider{steps: []reviewStep{
+		stepCall("call-1", "shell", map[string]any{"command": "echo $(unterminated"}),
+		stepReply("done"),
+	}}
+	approver := &recordingApprover{allow: false}
+	rec := &recordingRecorder{}
+	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(tool),
+		Permission: policy,
+		Approver:   approver,
+		Recorder:   rec,
+		WorkDir:    work,
+		AutoReview: &AutoReviewConfig{
+			Enabled:    true,
+			Categories: map[string]string{"shell": permission.AutoReviewAllow},
+		},
+	})
+
+	if _, err := loop.Run(context.Background(), "run"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(approver.calls) != 1 {
+		t.Fatalf("the approver was asked %d times, want 1: an unclassified command always prompts a human", len(approver.calls))
+	}
+	if tool.ran {
+		t.Error("the unclassified command ran although the human refused it")
+	}
+	if events := reviewEvents(rec.events); len(events) != 0 {
+		t.Errorf("review events = %+v, want none for a shell substitution guard prompt", events)
+	}
+	if len(prov.requests) != 2 {
+		t.Errorf("the provider was called %d times, want 2 (no reviewer call)", len(prov.requests))
+	}
+	refusal := strings.Join(toolResultsOf(prov.requests[1]), "\n")
+	if !strings.Contains(refusal, permission.ReasonShellSubstitution) {
+		t.Errorf("refusal = %q, want the shell substitution guard named", refusal)
+	}
+}
+
+func TestAutoReviewMayApproveAClassifiedSubstitution(t *testing.T) {
+	work := t.TempDir()
+	tool := &fakeTool{name: "shell"}
+	prov := &autoReviewProvider{steps: []reviewStep{
+		stepCall("call-1", "shell", map[string]any{"command": "echo $(date)"}),
+		stepReply("done"),
+	}}
+	approver := &recordingApprover{allow: false}
+	rec := &recordingRecorder{}
+	// The echo rule alone does not approve the inner date command, so the
+	// call falls through to the mode default: a classified substitution is
+	// an ordinary prompt and auto-review may approve it.
+	policy := permission.NewPolicy(permission.PolicyOptions{
+		Mode:    permission.ModeDefault,
+		WorkDir: work,
+		Lists: []permission.Allowlist{{
+			Allow: []permission.Rule{{Tool: "shell", Pattern: "echo:*"}},
+		}},
+	})
+
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(tool),
+		Permission: policy,
+		Approver:   approver,
+		Recorder:   rec,
+		WorkDir:    work,
+		AutoReview: &AutoReviewConfig{
+			Enabled:    true,
+			Categories: map[string]string{"shell": permission.AutoReviewAllow},
+		},
+	})
+
+	if _, err := loop.Run(context.Background(), "run"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(approver.calls) != 0 {
+		t.Errorf("the approver was asked %d times, want none: auto-review allows the mode-default prompt", len(approver.calls))
+	}
+	if !tool.ran {
+		t.Error("the tool did not run after auto-review allowed the classified substitution")
+	}
+	events := reviewEvents(rec.events)
+	if len(events) != 1 || events[0].PermissionReview == nil {
+		t.Fatalf("review events = %+v, want one permission_review", events)
+	}
+	got := events[0].PermissionReview
+	if got.Tool != "shell" || got.Category != "shell" || got.Outcome != "allowed" {
+		t.Errorf("audit = %+v, want allowed shell", got)
+	}
+	if len(prov.requests) != 2 {
+		t.Errorf("the provider was called %d times, want 2 (main calls only)", len(prov.requests))
 	}
 }
 

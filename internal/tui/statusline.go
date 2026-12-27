@@ -48,19 +48,22 @@ type statusLineResultMsg struct {
 // statusPayload is the JSON document handed to the status-line script on
 // its standard input.
 type statusPayload struct {
-	Model          string      `json:"model"`
-	Branch         string      `json:"branch"`
-	WorkDir        string      `json:"workdir"`
-	Mode           string      `json:"mode"`
-	Profile        string      `json:"profile"`
-	Effort         string      `json:"effort"`
-	ContextPercent int         `json:"context_percent"`
-	TokensIn       int         `json:"tokens_in"`
-	TokensOut      int         `json:"tokens_out"`
-	CostUSD        *float64    `json:"cost_usd"`
-	SessionID      string      `json:"session_id"`
-	Tabs           []statusTab `json:"tabs"`
-	Timestamp      string      `json:"timestamp"`
+	Model               string      `json:"model"`
+	Branch              string      `json:"branch"`
+	WorkDir             string      `json:"workdir"`
+	Mode                string      `json:"mode"`
+	Profile             string      `json:"profile"`
+	Effort              string      `json:"effort"`
+	ContextPercent      int         `json:"context_percent"`
+	TokensIn            int         `json:"tokens_in"`
+	TokensOut           int         `json:"tokens_out"`
+	CacheReadTokens     int         `json:"cache_read_tokens"`
+	CacheCreationTokens int         `json:"cache_creation_tokens"`
+	CacheHitPercent     int         `json:"cache_hit_percent"`
+	CostUSD             *float64    `json:"cost_usd"`
+	SessionID           string      `json:"session_id"`
+	Tabs                []statusTab `json:"tabs"`
+	Timestamp           string      `json:"timestamp"`
 }
 
 // statusTab is one entry of the tabs array of the payload.
@@ -213,20 +216,33 @@ func (m *model) statusPayload(t *tab, now time.Time) ([]byte, error) {
 		tabs = append(tabs, statusTab{Title: tabTitle(other), State: state})
 	}
 
+	// The hit ratio is the cached share of the total input, or -1 while
+	// no input has been measured (the same unknown marker as the context
+	// percentage). InputTokens holds the uncached share, so the total is
+	// TotalInputTokens().
+	totalInput := t.usage.TotalInputTokens()
+	hitPercent := -1
+	if totalInput > 0 {
+		hitPercent = t.usage.CacheReadTokens * 100 / totalInput
+	}
+
 	payload := statusPayload{
-		Model:          t.model,
-		Branch:         t.branch,
-		WorkDir:        t.workDir,
-		Mode:           mode,
-		Profile:        t.profile,
-		Effort:         effort,
-		ContextPercent: percent,
-		TokensIn:       t.usage.InputTokens,
-		TokensOut:      t.usage.OutputTokens,
-		CostUSD:        cost,
-		SessionID:      m.tabSessionID(t),
-		Tabs:           tabs,
-		Timestamp:      now.UTC().Format(time.RFC3339),
+		Model:               t.model,
+		Branch:              t.branch,
+		WorkDir:             t.workDir,
+		Mode:                mode,
+		Profile:             t.profile,
+		Effort:              effort,
+		ContextPercent:      percent,
+		TokensIn:            totalInput,
+		TokensOut:           t.usage.OutputTokens,
+		CacheReadTokens:     t.usage.CacheReadTokens,
+		CacheCreationTokens: t.usage.CacheCreationTokens,
+		CacheHitPercent:     hitPercent,
+		CostUSD:             cost,
+		SessionID:           m.tabSessionID(t),
+		Tabs:                tabs,
+		Timestamp:           now.UTC().Format(time.RFC3339),
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {

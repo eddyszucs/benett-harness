@@ -64,6 +64,21 @@ const (
 
 	// maxServerSearches is how many searches one request may run.
 	maxServerSearches = 5
+
+	// extendedCacheTTLHeader and extendedCacheTTLValue enable the extended
+	// prompt-cache lifetime on the API. They are sent only when the
+	// resolved policy of the request asks for the one-hour TTL.
+	extendedCacheTTLHeader = "anthropic-beta"
+	extendedCacheTTLValue  = "extended-cache-ttl-2025-04-11"
+
+	// cacheTTLOneHour is the extended cache lifetime. The default
+	// five-minute cache is encoded by omitting ttl, so a default request
+	// stays byte-identical to the one sent before TTL selection existed.
+	cacheTTLOneHour = "1h"
+
+	// maxCacheBreakpoints is the largest number of cache_control blocks
+	// the Messages API accepts in one request.
+	maxCacheBreakpoints = 4
 )
 
 // Client calls the Anthropic Messages API.
@@ -76,6 +91,10 @@ type Client struct {
 	// configuration for a model, or false when there is none. Nil means
 	// the embedded snapshot and the heuristic fallback alone decide.
 	capabilitiesOverride func(model string) (provider.CapabilityOverride, bool)
+
+	// cachePolicy resolves the prompt-cache policy of a model. Nil means
+	// the default: enabled with the default five-minute lifetime.
+	cachePolicy func(model string) CachePolicy
 
 	// completeClient has an overall timeout; streamClient does not.
 	completeClient *http.Client
@@ -118,6 +137,34 @@ func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOver
 	return func(c *Client) {
 		c.capabilitiesOverride = resolver
 	}
+}
+
+// CachePolicy is the prompt-cache configuration resolved for one model.
+//
+// Enabled false switches every cache_control off for the request, for a
+// gateway that rejects the field. TTL is "" or "5m" for the default
+// five-minute cache and "1h" for the extended lifetime, which also sends
+// the extended-cache-ttl beta header.
+type CachePolicy struct {
+	Enabled bool
+	TTL     string
+}
+
+// WithCachePolicy installs the resolver that returns the prompt-cache
+// policy of a model. Without it caching is enabled with the default
+// five-minute lifetime.
+func WithCachePolicy(resolver func(model string) CachePolicy) Option {
+	return func(c *Client) {
+		c.cachePolicy = resolver
+	}
+}
+
+// cachePolicyFor returns the resolved prompt-cache policy of a model.
+func (c *Client) cachePolicyFor(model string) CachePolicy {
+	if c.cachePolicy == nil {
+		return CachePolicy{Enabled: true}
+	}
+	return c.cachePolicy(model)
 }
 
 // New returns a client for the Anthropic Messages format.
@@ -211,13 +258,13 @@ func contextWindow(model string) int {
 
 // Complete performs one model call and returns the full response.
 func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.Response, error) {
-	payload, err := c.buildRequest(req, false)
+	payload, extendedTTL, err := c.buildRequestFor(req, false)
 	if err != nil {
 		return nil, err
 	}
 
 	var wire wireResponse
-	err = c.post(ctx, payload, false, nil, func(_ context.Context, _ func(), status int, header http.Header, body io.Reader) error {
+	err = c.post(ctx, payload, false, extendedTTL, nil, func(_ context.Context, _ func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
 			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
 			if err != nil {
@@ -250,14 +297,14 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 // nothing has reached the sink: once an event was emitted, a failure is
 // returned as is rather than replaying a partial answer.
 func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider.EventSink) (*provider.Response, error) {
-	payload, err := c.buildRequest(req, true)
+	payload, extendedTTL, err := c.buildRequestFor(req, true)
 	if err != nil {
 		return nil, err
 	}
 
 	tracker := &emitTracker{sink: sink}
 	var streamed *provider.Response
-	err = c.post(ctx, payload, true, tracker, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error {
+	err = c.post(ctx, payload, true, extendedTTL, tracker, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
 			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
 			if err != nil {
@@ -280,8 +327,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 
 // buildRequest encodes a provider request in the Anthropic wire format.
 func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error) {
+	payload, _, err := c.buildRequestFor(req, stream)
+	return payload, err
+}
+
+// buildRequestFor encodes a provider request and reports whether the request
+// needs the extended cache TTL beta header.
+func (c *Client) buildRequestFor(req provider.Request, stream bool) ([]byte, bool, error) {
 	if err := provider.ValidateTools(req.Tools); err != nil {
-		return nil, fmt.Errorf("anthropic: %w", err)
+		return nil, false, fmt.Errorf("anthropic: %w", err)
 	}
 
 	maxTokens := req.MaxTokens
@@ -318,11 +372,25 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 		}
 	}
 
+	policy := c.cachePolicyFor(req.Model)
+	ttl := ""
+	if policy.Enabled && policy.TTL == cacheTTLOneHour {
+		ttl = cacheTTLOneHour
+	}
+	cache := cacheSettings{enabled: policy.Enabled, ttl: ttl}
+
+	// Both Complete and Stream go through buildRequestFor, so the cache
+	// breakpoints are placed identically on both paths.
+	system := buildSystemWithCache(req, cache)
+	messages := buildMessagesWithCache(req.Messages, cache)
+	addRollingBreakpoint(system, messages, cache)
+	enforceCacheBudget(system, messages)
+
 	wire := wireRequest{
 		Model:         req.Model,
 		MaxTokens:     maxTokens,
-		Messages:      buildMessages(req.Messages),
-		System:        buildSystem(req),
+		Messages:      messages,
+		System:        system,
 		Tools:         buildTools(req.Tools, req.WebSearch && c.serverWebSearch),
 		Temperature:   req.Temperature,
 		StopSequences: req.StopSequences,
@@ -333,9 +401,9 @@ func (c *Client) buildRequest(req provider.Request, stream bool) ([]byte, error)
 
 	payload, err := json.Marshal(wire)
 	if err != nil {
-		return nil, fmt.Errorf("anthropic: encode request: %w", err)
+		return nil, false, fmt.Errorf("anthropic: encode request: %w", err)
 	}
-	return payload, nil
+	return payload, cache.enabled && cache.ttl == cacheTTLOneHour, nil
 }
 
 // applySnapshotReasoning translates a snapshot capability record into the
@@ -491,12 +559,38 @@ func applyHeuristicReasoning(model, effort string, maxTokens *int) (*wireThinkin
 	return thinking, outputConfig
 }
 
+// cacheSettings is the prompt-cache policy of one request after the TTL
+// has been normalized. enabled false turns every cache_control off; ttl is
+// "" for the default five-minute cache or "1h" for the extended lifetime.
+type cacheSettings struct {
+	enabled bool
+	ttl     string
+}
+
+// control returns the cache_control block of the request, or nil when cache
+// control is switched off.
+func (c cacheSettings) control() *wireCacheControl {
+	if !c.enabled {
+		return nil
+	}
+	return &wireCacheControl{Type: "ephemeral", TTL: c.ttl}
+}
+
 // buildSystem encodes the system prompt.
 //
 // A prompt with one block is sent as a plain string, the way it was sent
 // before caching existed. A prompt with several blocks is sent as a list,
 // because that is the shape that carries the cache control.
 func buildSystem(req provider.Request) any {
+	return buildSystemWithCache(req, cacheSettings{enabled: true})
+}
+
+// buildSystemWithCache encodes the system prompt under a cache policy.
+//
+// A Cacheable block carries cache_control when the policy is enabled: the
+// ttl field is left out for the default five-minute cache, so a default
+// request stays byte-identical to the one sent before TTL selection.
+func buildSystemWithCache(req provider.Request, cache cacheSettings) any {
 	if len(req.SystemBlocks) == 0 {
 		if req.System == "" {
 			return nil
@@ -508,7 +602,7 @@ func buildSystem(req provider.Request) any {
 	for _, block := range req.SystemBlocks {
 		wire := wireSystemBlock{Type: "text", Text: block.Text}
 		if block.Cacheable {
-			wire.CacheControl = &wireCacheControl{Type: "ephemeral"}
+			wire.CacheControl = cache.control()
 		}
 		blocks = append(blocks, wire)
 	}
@@ -524,7 +618,10 @@ func buildSystem(req provider.Request) any {
 // failure is not deterministic. A streaming attempt carries an idle
 // watchdog that cancels its context when the provider stays silent too
 // long; resetIdle pushes the deadline forward after every line.
-func (c *Client) post(ctx context.Context, payload []byte, streaming bool, tracker *emitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error) error {
+// extendedCacheTTL adds the anthropic-beta header of the one-hour cache;
+// it is a parameter and not client state because one client is shared by
+// concurrent requests.
+func (c *Client) post(ctx context.Context, payload []byte, streaming, extendedCacheTTL bool, tracker *emitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error) error {
 	url := messagesURL(c.baseURL)
 
 	return provider.Do(ctx, c.retryPolicy, func(attemptCtx context.Context, cancelIdle func()) (bool, error) {
@@ -544,6 +641,9 @@ func (c *Client) post(ctx context.Context, payload []byte, streaming bool, track
 			httpReq.Header.Set("x-api-key", c.apiKey)
 		}
 		httpReq.Header.Set("anthropic-version", apiVersion)
+		if extendedCacheTTL {
+			httpReq.Header.Set(extendedCacheTTLHeader, extendedCacheTTLValue)
+		}
 
 		client := c.completeClient
 		if streaming {
@@ -767,7 +867,24 @@ func truncate(s string, max int) string {
 // grouped into one user message, because the API expects a single user
 // turn per batch of results.
 func buildMessages(messages []provider.Message) []wireMessage {
+	return buildMessagesWithCache(messages, cacheSettings{enabled: true})
+}
+
+// buildMessagesWithCache converts provider messages into the Anthropic wire
+// format under a cache policy.
+//
+// A Content marked Cacheable carries cache_control on its wire block when
+// cache control is enabled; an opaque or server-tool block is sent back as
+// it came and is never rewritten.
+func buildMessagesWithCache(messages []provider.Message, cache cacheSettings) []wireMessage {
 	var out []wireMessage
+
+	contentControl := func(c provider.Content) *wireCacheControl {
+		if !c.Cacheable {
+			return nil
+		}
+		return cache.control()
+	}
 
 	// addResults appends tool_result blocks to the conversation. They
 	// go into a user message, and into the previous one when that is a
@@ -815,10 +932,11 @@ func buildMessages(messages []provider.Message) []wireMessage {
 					continue
 				}
 				blocks = append(blocks, wireToolResultBlock{
-					Type:      "tool_result",
-					ToolUseID: c.ToolUseID,
-					Content:   c.Text,
-					IsError:   c.IsError,
+					Type:         "tool_result",
+					ToolUseID:    c.ToolUseID,
+					Content:      c.Text,
+					IsError:      c.IsError,
+					CacheControl: contentControl(c),
 				})
 			}
 			addResults(blocks)
@@ -827,17 +945,18 @@ func buildMessages(messages []provider.Message) []wireMessage {
 			for _, c := range msg.Content {
 				switch c.Type {
 				case provider.BlockText:
-					blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text})
+					blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c)})
 				case provider.BlockToolUse:
 					input := c.Input
 					if input == nil {
 						input = map[string]any{}
 					}
 					blocks = append(blocks, wireToolUseBlock{
-						Type:  "tool_use",
-						ID:    c.ID,
-						Name:  c.Name,
-						Input: input,
+						Type:         "tool_use",
+						ID:           c.ID,
+						Name:         c.Name,
+						Input:        input,
+						CacheControl: contentControl(c),
 					})
 				case provider.BlockServerToolUse:
 					blocks = append(blocks, serverToolUseBlock(c))
@@ -862,7 +981,7 @@ func buildMessages(messages []provider.Message) []wireMessage {
 				switch c.Type {
 				case provider.BlockText:
 					if c.Text != "" {
-						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text})
+						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c)})
 					}
 				case provider.BlockImage:
 					if len(c.Data) == 0 || c.MediaType == "" {
@@ -875,15 +994,17 @@ func buildMessages(messages []provider.Message) []wireMessage {
 							MediaType: c.MediaType,
 							Data:      base64.StdEncoding.EncodeToString(c.Data),
 						},
+						CacheControl: contentControl(c),
 					})
 				case provider.BlockToolResult:
 					// A tool result carried by a user message is still
 					// a tool result for the API.
 					results = append(results, wireToolResultBlock{
-						Type:      "tool_result",
-						ToolUseID: c.ToolUseID,
-						Content:   c.Text,
-						IsError:   c.IsError,
+						Type:         "tool_result",
+						ToolUseID:    c.ToolUseID,
+						Content:      c.Text,
+						IsError:      c.IsError,
+						CacheControl: contentControl(c),
 					})
 				}
 			}
@@ -893,6 +1014,190 @@ func buildMessages(messages []provider.Message) []wireMessage {
 	}
 
 	return out
+}
+
+// addRollingBreakpoint marks the last markable block of the conversation as
+// a cache breakpoint, so the growing prefix that every turn resends is served
+// from the cache by the next call.
+//
+// The rolling mark is placed only when no message block already carries a
+// cache control (an explicit Content.Cacheable suppresses it) and the
+// request stays within the API limit of maxCacheBreakpoints including the
+// marked system blocks. Opaque and server-tool blocks are sent back as they
+// came and are never rewritten, so the walk steps over them; a conversation
+// with no markable block is left untouched.
+func addRollingBreakpoint(system any, messages []wireMessage, cache cacheSettings) {
+	if !cache.enabled {
+		return
+	}
+	if hasMessageBreakpoint(messages) {
+		return
+	}
+	if countSystemBreakpoints(system) >= maxCacheBreakpoints {
+		return
+	}
+
+	for i := len(messages) - 1; i >= 0; i-- {
+		blocks := messages[i].Content
+		for j := len(blocks) - 1; j >= 0; j-- {
+			control := cache.control()
+			switch block := blocks[j].(type) {
+			case wireTextBlock:
+				block.CacheControl = control
+				blocks[j] = block
+			case wireImageBlock:
+				block.CacheControl = control
+				blocks[j] = block
+			case wireToolUseBlock:
+				block.CacheControl = control
+				blocks[j] = block
+			case wireToolResultBlock:
+				block.CacheControl = control
+				blocks[j] = block
+			default:
+				continue
+			}
+			messages[i].Content = blocks
+			return
+		}
+	}
+}
+
+// enforceCacheBudget keeps a request within the API limit of
+// maxCacheBreakpoints cache_control blocks when explicit Content.Cacheable
+// marks (on message blocks or system blocks) exceed it.
+//
+// The earliest marks are dropped first — the earliest system blocks, then
+// the earliest message blocks — so the latest marks, the tail of the
+// conversation, are the ones retained.
+func enforceCacheBudget(system any, messages []wireMessage) {
+	excess := countBreakpoints(system, messages) - maxCacheBreakpoints
+	if excess <= 0 {
+		return
+	}
+
+	if blocks, ok := system.([]wireSystemBlock); ok {
+		for i := range blocks {
+			if excess == 0 {
+				break
+			}
+			if blocks[i].CacheControl == nil {
+				continue
+			}
+			blocks[i].CacheControl = nil
+			excess--
+		}
+	}
+
+	for i := 0; excess > 0 && i < len(messages); i++ {
+		blocks := messages[i].Content
+		for j := 0; excess > 0 && j < len(blocks); j++ {
+			switch block := blocks[j].(type) {
+			case wireTextBlock:
+				if block.CacheControl == nil {
+					continue
+				}
+				block.CacheControl = nil
+				blocks[j] = block
+				excess--
+			case wireImageBlock:
+				if block.CacheControl == nil {
+					continue
+				}
+				block.CacheControl = nil
+				blocks[j] = block
+				excess--
+			case wireToolUseBlock:
+				if block.CacheControl == nil {
+					continue
+				}
+				block.CacheControl = nil
+				blocks[j] = block
+				excess--
+			case wireToolResultBlock:
+				if block.CacheControl == nil {
+					continue
+				}
+				block.CacheControl = nil
+				blocks[j] = block
+				excess--
+			}
+		}
+		messages[i].Content = blocks
+	}
+}
+
+// countBreakpoints returns how many cache_control blocks a request carries
+// across its system blocks and its message blocks.
+func countBreakpoints(system any, messages []wireMessage) int {
+	n := countSystemBreakpoints(system)
+	for _, msg := range messages {
+		for _, raw := range msg.Content {
+			switch block := raw.(type) {
+			case wireTextBlock:
+				if block.CacheControl != nil {
+					n++
+				}
+			case wireImageBlock:
+				if block.CacheControl != nil {
+					n++
+				}
+			case wireToolUseBlock:
+				if block.CacheControl != nil {
+					n++
+				}
+			case wireToolResultBlock:
+				if block.CacheControl != nil {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+// countSystemBreakpoints returns how many system blocks already carry a
+// cache control.
+func countSystemBreakpoints(system any) int {
+	blocks, ok := system.([]wireSystemBlock)
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, block := range blocks {
+		if block.CacheControl != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// hasMessageBreakpoint reports whether any message block already carries a
+// cache control.
+func hasMessageBreakpoint(messages []wireMessage) bool {
+	for _, msg := range messages {
+		for _, raw := range msg.Content {
+			switch block := raw.(type) {
+			case wireTextBlock:
+				if block.CacheControl != nil {
+					return true
+				}
+			case wireImageBlock:
+				if block.CacheControl != nil {
+					return true
+				}
+			case wireToolUseBlock:
+				if block.CacheControl != nil {
+					return true
+				}
+			case wireToolResultBlock:
+				if block.CacheControl != nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // withThinking puts the text of a reasoning block back into the block.

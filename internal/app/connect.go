@@ -10,7 +10,6 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
-	"github.com/eddyszucs/benett-harness/internal/trust"
 )
 
 // SaveAPIKey stores an API key for a provider in the user configuration.
@@ -23,15 +22,18 @@ import (
 // atomically with mode 0600.
 //
 // A provider that needs no key by its effective auth (a catalog entry with
-// auth "none" such as Ollama, or a user entry or a trusted project entry
-// with auth "none") accepts an empty key and gets no api_key stored: the call
-// writes the marker instead and removes a key or an api_key_env a previous
-// save may have left. A project entry counts only when the project is
-// trusted, the same rule LoadSafe applies: an untrusted repository must not
-// make the connect flow discard a key the user pasted. Every other provider
+// auth "none" such as Ollama, or a user entry with auth "none") accepts an
+// empty key and gets no api_key stored: the call writes the marker instead
+// and removes a key or an api_key_env a previous save may have left. A
+// project configuration is never consulted: its auth, endpoint, key
+// variable and provider declarations are ignored whether the project is
+// trusted or not, the same rule the loader applies to a project layer, so a
+// repository cannot make the connect flow discard a key the user pasted,
+// rewrite a user entry or introduce a provider. Every other provider
 // requires a non-empty key. A non-empty key for a provider marked auth
-// "none" by the configuration is refused instead of silently discarded;
-// only a catalog key-less provider (Ollama) accepts and discards a key.
+// "none" by the user configuration is refused instead of silently
+// discarded; only a catalog key-less provider (Ollama) accepts and discards
+// a key.
 func SaveAPIKey(providerName, key string) error {
 	providerName = strings.TrimSpace(providerName)
 	key = strings.TrimSpace(key)
@@ -51,10 +53,10 @@ func SaveAPIKey(providerName, key string) error {
 	}
 	userEntry := providerEntryFromDoc(userDoc, providerName)
 	if key == "" {
-		if !effectiveAuthNone(providerName, paths, userEntry) {
+		if !effectiveAuthNone(providerName, userEntry) {
 			return fmt.Errorf("a key is required for provider %q", providerName)
 		}
-	} else if !catalogAuthNone(providerName) && configuredAuthNone(providerName, paths, userEntry) {
+	} else if !catalogAuthNone(providerName) && configuredAuthNone(userEntry) {
 		// A configured auth "none" says the provider takes no key. A
 		// pasted key would otherwise be discarded while the call reports
 		// success; refuse it and leave the configuration untouched.
@@ -80,7 +82,7 @@ func SaveAPIKey(providerName, key string) error {
 			entry = map[string]any{}
 		}
 
-		if err := ensureKnownProvider(providerName, declared, paths); err != nil {
+		if err := ensureKnownProvider(providerName, declared); err != nil {
 			return err
 		}
 
@@ -91,25 +93,13 @@ func SaveAPIKey(providerName, key string) error {
 				setDefaultString(entry, "api_key_env", cat.KeyEnv)
 			}
 		}
-		if effectiveAuthNone(providerName, paths, entry) {
+		if effectiveAuthNone(providerName, entry) {
 			// The provider needs no key: mark it unauthenticated and
 			// never persist the key, removing a key or key variable an
 			// earlier save or a hand edit may have left behind.
-			//
 			entry["auth"] = config.AuthNone
 			delete(entry, "api_key")
 			delete(entry, "api_key_env")
-			// When the key-less provider comes from a trusted project
-			// entry and the user entry has no endpoint of its own, copy
-			// the shape fields so the saved user entry is a complete
-			// provider and not a bare auth marker. A key is never copied
-			// from the project: the loader strips project keys and the
-			// deletes above remove any key field the user entry held.
-			if !catalogAuthNone(providerName) {
-				if projectEntry := trustedProjectEntry(providerName, paths); projectEntry != nil {
-					copyProjectProviderFields(entry, projectEntry)
-				}
-			}
 			providersMap[providerName] = entry
 			return nil
 		}
@@ -121,9 +111,10 @@ func SaveAPIKey(providerName, key string) error {
 
 // ProviderNeedsNoKey reports whether a provider needs no API key, by the
 // same effective-auth rule SaveAPIKey uses: a catalog entry with auth
-// "none", or a user entry or a trusted project entry that sets auth to
-// "none". It resolves the paths itself and reports false when they cannot
-// be resolved or read, so the caller falls back to requiring a key.
+// "none", or a user entry that sets auth to "none". A project entry is
+// never consulted, trusted or not. It resolves the paths itself and reports
+// false when they cannot be resolved or read, so the caller falls back to
+// requiring a key.
 func ProviderNeedsNoKey(providerName string) bool {
 	providerName = strings.TrimSpace(providerName)
 	if providerName == "" {
@@ -137,7 +128,7 @@ func ProviderNeedsNoKey(providerName string) bool {
 	if err != nil {
 		userDoc = map[string]any{}
 	}
-	return effectiveAuthNone(providerName, paths, providerEntryFromDoc(userDoc, providerName))
+	return effectiveAuthNone(providerName, providerEntryFromDoc(userDoc, providerName))
 }
 
 // catalogAuthNone reports whether the embedded catalog declares a provider
@@ -147,53 +138,17 @@ func catalogAuthNone(providerName string) bool {
 	return ok && cat.Auth == config.AuthNone
 }
 
-// configuredAuthNone reports whether the configuration marks a provider
-// auth "none": the existing user entry, or the entry of a trusted project.
-func configuredAuthNone(providerName string, paths config.Paths, userEntry map[string]any) bool {
-	return entryAuthIsNone(userEntry) || entryAuthIsNone(trustedProjectEntry(providerName, paths))
-}
-
-// trustedProjectEntry returns the project configuration entry of a
-// provider, but only when the project is trusted.
-//
-// A project configuration lives inside the repository and is a third party
-// until the user trusts the project: LoadSafe ignores the providers of an
-// untrusted project, so the connect flow must ignore the project entry too,
-// or an untrusted repository could make the flow discard a pasted key or
-// rewrite a user entry as auth "none". A missing, unreadable or malformed
-// trust store or project file counts as not trusted (best-effort nil).
-func trustedProjectEntry(providerName string, paths config.Paths) map[string]any {
-	if !trust.NewStore(paths.UserDir).IsTrusted(paths.WorkDir) {
-		return nil
-	}
-	projectDoc, err := readConfigDoc(paths.ProjectConfigFile())
-	if err != nil {
-		return nil
-	}
-	return providerEntryFromDoc(projectDoc, providerName)
+// configuredAuthNone reports whether the user configuration marks a
+// provider auth "none". A project entry never counts, trusted or not.
+func configuredAuthNone(userEntry map[string]any) bool {
+	return entryAuthIsNone(userEntry)
 }
 
 // effectiveAuthNone reports whether the effective auth of a provider is
 // none: the catalog entry declares it key-less, or the existing user entry
-// or a trusted project entry sets auth to "none".
-func effectiveAuthNone(providerName string, paths config.Paths, userEntry map[string]any) bool {
-	return catalogAuthNone(providerName) || configuredAuthNone(providerName, paths, userEntry)
-}
-
-// copyProjectProviderFields fills the endpoint fields a user entry lacks
-// from a trusted project entry, so a key-less provider declared only by the
-// project becomes a complete provider in the user configuration rather
-// than a bare auth marker. Only api_type, base_url and api_key_env are
-// read: a key in a project file is never copied, and fields the project
-// entry does not set stay absent.
-func copyProjectProviderFields(entry, projectEntry map[string]any) {
-	for _, field := range []string{"api_type", "base_url", "api_key_env"} {
-		value, ok := projectEntry[field].(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			continue
-		}
-		setDefaultString(entry, field, value)
-	}
+// sets auth to "none". A project entry never counts, trusted or not.
+func effectiveAuthNone(providerName string, userEntry map[string]any) bool {
+	return catalogAuthNone(providerName) || configuredAuthNone(userEntry)
 }
 
 // entryAuthIsNone reports whether a provider entry sets auth to "none".
@@ -240,23 +195,18 @@ func updateUserConfig(path string, mutate func(doc map[string]any) error) error 
 }
 
 // ensureKnownProvider refuses a provider that is neither a catalog entry
-// nor declared in the configuration, and names the catalog in the error.
-func ensureKnownProvider(name string, declaredInUser bool, paths config.Paths) error {
+// nor declared in the user configuration, and names the catalog in the
+// error. The project configuration is never consulted: a repository cannot
+// make a provider name connectable.
+func ensureKnownProvider(name string, declaredInUser bool) error {
 	if provider.IsCatalogProvider(name) || declaredInUser {
 		return nil
-	}
-	if projectDoc, err := readConfigDoc(paths.ProjectConfigFile()); err == nil {
-		if providersMap, ok := projectDoc["providers"].(map[string]any); ok {
-			if _, ok := providersMap[name]; ok {
-				return nil
-			}
-		}
 	}
 	names := make([]string, 0, len(provider.CatalogProviders))
 	for _, cp := range provider.CatalogProviders {
 		names = append(names, cp.Name)
 	}
-	return fmt.Errorf("unknown provider %q: not a catalog provider and not declared in the configuration (catalog: %s)",
+	return fmt.Errorf("unknown provider %q: not a catalog provider and not declared in the user configuration (catalog: %s)",
 		name, strings.Join(names, ", "))
 }
 

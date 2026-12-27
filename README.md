@@ -242,7 +242,7 @@ not change these events.
 | `tool_started` | `id`, `name` | The model began a tool call |
 | `tool_completed` | `id`, `name`, `args` | The arguments are complete; `args` is always an object (`{}` when nil). If the arguments cannot be marshalled, `args_error` (a string) replaces `args` and the run continues |
 | `tool_result` | `id`, `name`, `output`, `error` (bool) | A tool finished; suppressed by `--quiet` |
-| `step_finish` | `usage` | The model call finished and reported its usage |
+| `step_finish` | `usage`, `cost_usd` | The model call finished and reported its usage; `cost_usd` is the estimated cost of the step in USD, or `null` when the model is unpriced or the usage is unmeasured |
 | `notice` | `text` | A remark of the session |
 | `subagent_started` | `name` | A subagent began to run |
 | `subagent_activity` | `name`, `activity` | A subagent reported what it is doing |
@@ -256,7 +256,12 @@ cache_creation_tokens, unmeasured}`. Each number is the raw count of the
 provider: `input_tokens` is the input that was neither read from nor written
 to the cache, so the whole size of the input is `input_tokens +
 cache_read_tokens + cache_creation_tokens`. `unmeasured: true` means the
-provider reported no usage, which is not the same as a measured zero.
+provider reported no usage, which is not the same as a measured zero. The
+`step_finish` event also carries a top-level `cost_usd` (a number, or `null`
+when the model that served the step — including a skill or command model
+override — has no known price or the usage is unmeasured); it is additive in
+v1 and never inside `usage`, which keeps exactly its five keys.
+`subagent_finished` carries no `cost_usd`.
 
 `tool_delta` fragments are not emitted: `tool_completed` carries the
 complete arguments. A response that produced no stream event (a command of
@@ -928,22 +933,77 @@ The order in which a call is decided:
 9. an approval of the session;
 10. the global ordered rules of the configuration (last match wins);
 11. allowlist allow rules;
-12. the mode default.
+12. the shell substitution guard — always prompts, even in bypass mode;
+13. the mode default.
 
 A per-agent deny therefore beats bypass mode, a session approval and an
 allowlist allow; an ask still asks when the session already approved the
-same call; plan mode, the git guard, a session refusal, a sensitive read
-and a write outside the allowed area all stand above any rule. An ordered
-allow, like an allowlist allow, never approves a write outside the allowed
-area or a memory write.
+same call; plan mode, the git guard, the shell substitution guard, a session
+refusal, a sensitive read and a write outside the allowed area all stand
+above any rule. An ordered allow, like an allowlist allow, never approves a
+write outside the allowed area or a memory write.
 
-A shell command is checked segment by segment on `&&`, `||`, `;`, `|` and
-newline outside single and double quotes (backslash escapes the next
-character outside single quotes). A deny in any segment refuses the whole
-command, an ask in any segment asks, and the command is allowed only when
-every segment matched an allow rule; otherwise the rules have no opinion
-and the rest of the policy decides. The split is textual, like the git
-guard: a separator hidden inside a substitution or a script is not seen.
+A shell command is checked segment by segment on `&&`, `||`, `;`, `|`, `&`
+and newline outside quotes. On a POSIX shell unquoted, unescaped redirection
+operators (`&>`, `>&`, `>|`, `>>|`, `&>>`, `&>|`) are not separators, so
+`2>&1`, `&>/dev/null` and `>|` stay attached to their command; an escaped `>`
+(`\>`) is literal and the `&` after it still separates. On a POSIX shell
+single and double quotes protect a separator and backslash escapes the next
+character outside single quotes; a `#` at the start of a word outside quotes
+begins a comment to the newline, and a `#` inside a word is literal. On
+Windows the shell is cmd.exe: single quotes do not protect anything, backslash
+does not escape, a caret escapes the next character outside double quotes
+(only double quotes protect a separator), `#` is an ordinary character (cmd
+has no comments), `&` and `|` are separators (except `&&`/`||`, so bare `&>`
+and `>|` are not combined operators; handle duplication `2>&1`/`>&2` stays
+attached), and a newline ends the segment and resets an open double quote or
+single-quoted span because cmd parses `/c` input line by line (POSIX quoted
+strings span lines). cmd.exe has no `$((...))` arithmetic expansion, so a
+`$((` in the cmd.exe model is unclassified (the substitution guard prompts
+it) while still consuming the balanced span so scanning can continue. A
+leading `@` of a cmd.exe command line is ignored when normalizing the command
+word, and the git subcommand is matched case-insensitively (`git PUSH` is
+`git push`). The scanner descends
+into command substitutions — `$(...)`, backticks and process substitutions
+`<(...)`/`>(...)`: a substitution inside double quotes is active, inside
+single quotes it is literal (in the cmd.exe model single quotes do not
+protect a separator, but a single-quoted `$(...)` is still taken literally),
+and the outer command and every inner command are segments of their own. A
+deny in any segment refuses the whole command, an ask in any segment asks,
+and the command is allowed only when every segment matched an allow rule —
+the outer command by one rule and an inner command by its own
+(`shell(echo:*)` together with `shell(date:*)` for `echo $(date)`); a compound
+`a && b` therefore needs a rule for each segment (`shell(a:*)` and
+`shell(b:*)`), unless one rule matches both. Allowlist and ordered shell
+patterns are matched against both the segment as written and its canonical
+word form (quotes, backslash escapes and cmd.exe carets resolved), so
+`cu'rl' evil`, `c\url evil` and `c^url evil` still match `curl:*` or
+`curl *`; an allow rule may match the canonical form too because those are
+the words that execute. Otherwise the rules have no
+opinion and the rest of the policy decides. The git guard walks the outer and
+inner segments too, expands `${IFS}`/`$IFS` between words (not a longer name
+such as `$IFSX`) and splits shell quoting and redirections, so
+`git${IFS}push`, `git p"ush"`, `git >">" push` and `git 2>/dev/null push` all
+still prompt, and an unexpanded `$`/`%` in the git subcommand slot (`git $X
+push`) prompts too. Git subcommands are compared case-insensitively and the
+conditional write flags include `switch --create/--force-create` and
+`branch -f/--force/-M`. A command the scanner cannot classify — an unterminated
+substitution, `$(<file)`, a here-document, a non-assignment word that
+concatenates an expansion with literal text (`$(echo g)it`, `x$(date)`), an
+opaque effective command word (a command substitution, an unexpanded `$var`,
+a `%NAME%` expansion on Windows including `%NAME:...%`, an executor such as
+`env`/`sh`/`cmd`/`busybox` — also with a path, `.exe` suffix or leading
+grouping character — whose argument's raw text carries a substitution or
+variable trigger
+even inside quotes, or a cmd.exe assignment carrying `%NAME%`) — is never
+approved by a rule or a mode: the shell substitution guard prompts it even in
+bypass mode, and auto-review never sees it. "Allow always" on a command with
+a substitution or an unclassified construct degrades to the session. The
+split is textual, like the git guard, not a sandbox: a separator hidden inside
+a script, an alias or a shell `case` pattern is not seen; `%VAR%` in ordinary
+argument position and brace, glob and tilde expansions are not modeled;
+PowerShell or interpreter text beyond the raw executor triggers is not
+parsed; and an arithmetic expression nested past the recursion limit prompts.
 
 The `why` of a decision travels with it. `Policy.DecideWithReason` returns
 the deciding reason (`rule "deny write_file"`, `agent rule "ask shell(git *)"`,
@@ -1011,10 +1071,11 @@ because refusing is the safe direction.
 
 **What auto-review never touches.** Git write operations always prompt a
 human (the `git guard` prompt is not a mode-default prompt, so auto-review
-never approves or refuses one). An `ask` ordered rule, a session refusal,
-a pending plugin ask, plan mode and bypass mode are not replaced either:
-only the mode default is. The auto-review subsystem lives in the agent
-loop, on top of the permission layer, and does not change the
+never approves or refuses one), and so does a shell command the scanner
+cannot classify (the `shell substitution guard`). An `ask` ordered rule, a
+session refusal, a pending plugin ask, plan mode and bypass mode are not
+replaced either: only the mode default is. The auto-review subsystem lives in
+the agent loop, on top of the permission layer, and does not change the
 `Decision`-order of the policy.
 
 **Audit.** Every auto-review decision appends a `permission_review` event
@@ -1141,7 +1202,7 @@ an already-connected MCP server, attached to an event of the session:
 | `SubagentStop` | after a subagent returned or failed; payload carries `result` | no |
 | `PreCompact` | before a compaction summarizes the conversation; payload `trigger` is `"auto"` (threshold) or `"manual"` (`/compact`) | yes: non-zero exit skips this compaction; the run continues uncompacted |
 | `PostCompact` | after a compaction succeeded; payload `trigger` is `"auto"` or `"manual"` | no |
-| `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard) |
+| `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard or the shell substitution guard) |
 | `PermissionDenied` | the permission layer denied a call; payload carries `tool_name` and `reason` | no |
 | `TaskCreated` | a `todo` call added an item; payload carries the raw `tool_input` and `tool_response` | no |
 | `TaskCompleted` | a `todo` call moved an item to `completed` | no |
@@ -1392,7 +1453,19 @@ additional write roots, session retention, hooks, MCP servers, plugins,
 skills and agents are disabled until the user runs `benett --trust-project`
 once. The project may still tighten the permission mode to `plan`. The
 trust decision is stored in the user's `~/.benett` directory, keyed by the
-canonical project path.
+canonical project path. Trust never covers credential routing: even a
+trusted project cannot set `providers.<name>.base_url`,
+`providers.<name>.api_key_env`, `providers.<name>.auth`,
+`web.search.base_url` or `web.search.api_key_env`; those are ignored with a
+warning and belong in `~/.benett/config.json` or a user profile. Only two
+environment overrides exist, and only for the provider endpoint and key
+value: `BENNETT_<PROVIDER>_BASE_URL` and `BENNETT_<PROVIDER>_API_KEY` (the
+latter supplies the key value, not the `api_key_env` field). There is no
+environment override for `providers.<name>.auth`, `web.search.base_url` or
+`web.search.api_key_env`. A project may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`, `max_results` and
+`timeout_ms`.
 
 The web search of the harness needs a key too, and it comes from the
 environment the same way:
@@ -1408,6 +1481,14 @@ do not need one. Which search a session uses is a setting of the provider:
 The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely. A trusted project can override
 the non-secret settings in `.benett/config.json`; an untrusted project cannot.
+Credential routing is not among them: `providers.<name>.base_url`,
+`api_key_env` and `auth`, and `web.search.base_url` and `api_key_env`, are
+ignored in a project configuration, trusted or not. Move them to
+`~/.benett/config.json` or a user profile. The provider endpoint may
+instead come from `BENNETT_<PROVIDER>_BASE_URL`, and the provider key value
+from `BENNETT_<PROVIDER>_API_KEY`; `auth` and the `web.search` fields have
+no environment override (the web search key value is read from the variable
+named by the user-configured `api_key_env`, default `BRAVE_SEARCH_API_KEY`).
 The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Remote MCP servers with OAuth
@@ -1519,7 +1600,9 @@ need no sign-in.
 The status bar shows the estimated cost of the session next to the token
 spend once every model that spent tokens has a known price: `12.4k tok ·
 $0.0042`. A model without a known price is never shown as free: the cost
-segment is left off, and the usage view says `unpriced`.
+segment is left off, and the usage view says `unpriced`. Once the session has
+spent cache tokens, the bar also shows their share of the input
+(`cache 40%`).
 
 **Pricing.** Prices are US dollars per million tokens. A price declared in the
 configuration always wins over the embedded catalogue, whose prices are
@@ -1529,11 +1612,15 @@ reference values only (they go stale; verify them before relying on a budget):
 {
   "providers": {
     "anthropic": {
+      "cache_control": true,
       "models": {
         "claude-sonnet-4-5": {
           "context_window": 200000,
+          "cache_ttl": "1h",
           "price_input_per_mtok": 3,
-          "price_output_per_mtok": 15
+          "price_output_per_mtok": 15,
+          "price_cache_read_per_mtok": 0.3,
+          "price_cache_write_per_mtok": 3.75
         }
       }
     }
@@ -1550,18 +1637,37 @@ deploy overlays price fields like the context window: a model setting that
 omits the price keeps the one of the lower layer, and a positive price of the
 higher layer wins.
 
-The estimate is `total input tokens × input price + output tokens × output
-price`. The total input includes the tokens read from the cache and written to
-it, so **cache tokens are billed at the input rate**; a transcript stores the
-total input directly, and a runtime `provider.Usage` is summed with
-`TotalInputTokens()` so both paths agree.
+The optional `price_cache_read_per_mtok` and `price_cache_write_per_mtok`
+declare the cache rates, also merged per field (zero or a negative value means
+unset and falls back to the input rate; the write price is a single rate for
+both cache lifetimes). `cache_ttl` picks the prompt-cache lifetime of the
+model: `"5m"` or empty is the default five minutes, `"1h"` requests the
+extended lifetime (with the `extended-cache-ttl-2025-04-11` beta header); any
+other value fails the configuration load. The provider-level
+`"cache_control": false` opts out of every `cache_control` breakpoint of that
+provider (system and conversation) and of the beta header, for a gateway that
+rejects the field. The Anthropic format marks the static system block and a
+rolling breakpoint on the last content block of the last message (four
+breakpoints at most); the OpenAI format ignores the cache settings.
+
+The estimate is split: uncached input × input price + output × output price +
+cache-read tokens × cache-read price + cache-write tokens × cache-write price.
+A cache price that is unset falls back to the input rate, so a model with only
+input and output prices keeps the historical
+`total input tokens × input price + output tokens × output price` estimate and
+**cache tokens are billed at the input rate** there; with cache prices
+declared, cache reads and writes are billed at those rates instead. A
+transcript stores the total input directly (the uncached share is
+`input - cache_read - cache_creation`), and a runtime `provider.Usage` keeps
+the shares apart, so both paths agree.
 
 **`/usage`, `/cost`, `/stats` in the session.** The three commands open one
 read-only modal titled `Usage`: one row per model with input, output, cache
-read/write (when non-zero) and the estimated cost or `unpriced`, then the total
-tokens, the total estimated cost (listing the unpriced models), and the context
-fill with its percentage. It is a snapshot of the loop's mutex-guarded usage,
-so it is allowed while a request is running.
+read/write (when non-zero), cache hit ratio (`hit 40%` when cache reads were
+made) and the estimated cost or `unpriced`, then the total tokens, the total
+estimated cost (listing the unpriced models), and the context fill with its
+percentage. It is a snapshot of the loop's mutex-guarded usage, so it is
+allowed while a request is running.
 
 **`benett stats` — the shareable report.**
 
@@ -1606,11 +1712,14 @@ carries no project at all. JSON shape:
 ```
 
 `cost_usd` is `null` for an unpriced model, and the total `cost_usd` is `null`
-when any model is unpriced or none is priced. Events are counted from the live
-fold of each transcript: usage hidden by a rewind is excluded, and history
-recorded before the model field existed falls back to the model in effect (the
-last `model_switch` or the `session_start` model), or `unknown`. The report
-streams the transcripts line by line.
+when any model is unpriced or none is priced. Each priced row uses the same
+split as the session cost: cache reads and writes are billed at the declared
+cache rates (falling back to the input rate), and the stored input is split
+into uncached and cached shares. Events are counted from the live fold of each
+transcript: usage hidden by a rewind is excluded, and history recorded before
+the model field existed falls back to the model in effect (the last
+`model_switch` or the `session_start` model), or `unknown`. The report streams
+the transcripts line by line.
 
 **`benett doctor` and `/doctor`.** The checkup reports, with `✓` ok, `!` warn
 and `✗` fail:
@@ -1647,8 +1756,12 @@ any check failed. `--json` prints `{"checks":[{"status","name","detail"},…]}`.
 A named profile is a small override file in `~/.benett/profiles/<name>.json`
 layered over the user configuration. It can carry anything the user
 configuration can — model, permission mode, providers, limits, and
-credentials. Profiles live only in the user directory: a project can at
-most name one (and only when it is trusted), never supply its contents.
+credentials, including the credential-routing fields (`base_url`,
+`api_key_env`, `auth`, `web.search.base_url`, `web.search.api_key_env`).
+Profiles live only in the user directory: a project can at most name one
+(and only when it is trusted), never supply its contents. A profile is the
+migration target for credential-routing fields that used to sit in a project
+configuration.
 
 Select a profile for one run with `benett --profile <name>` or `-p <name>`.
 Profiles can also be selected by `BENNETT_PROFILE`, by a `"profile"` field
@@ -1669,10 +1782,17 @@ selected.
 Precedence, lowest to highest: defaults, user configuration, selected
 profile, project configuration, environment, flags. Flags win over the
 environment, the environment wins over the profile, and the profile wins
-over the base user configuration. A selected profile that is missing or
-not valid JSON is an error; there is no silent fallback to the base
-configuration. A `profile` field inside a profile file is ignored and
-never chains to another profile.
+over the base user configuration. The credential-routing fields
+(`providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url`, `web.search.api_key_env`)
+are the exception: a project configuration never supplies them, trusted or
+not; they come only from the user configuration or a selected profile. Only
+the provider endpoint and key value have environment overrides
+(`BENNETT_<PROVIDER>_BASE_URL`, `BENNETT_<PROVIDER>_API_KEY`);
+`providers.<name>.auth` and the `web.search` fields have none. A selected
+profile that is missing or not valid JSON is an error; there is no silent
+fallback to the base configuration. A `profile` field inside a profile file
+is ignored and never chains to another profile.
 
 A few user-only settings worth knowing:
 
@@ -1700,6 +1820,19 @@ A few user-only settings worth knowing:
 `auth: "none"` is for a local endpoint that does not require a key. The
 additional directories and sensitive-path exceptions are user decisions; a
 project cannot add them to an untrusted session.
+
+The five credential-routing fields are user-only too, trusted project or
+not: `providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url` and `web.search.api_key_env`.
+Put them in `~/.benett/config.json` or a profile. The provider endpoint may
+instead come from `BENNETT_<PROVIDER>_BASE_URL` and the provider key value
+from `BENNETT_<PROVIDER>_API_KEY`; `auth` and the two `web.search` fields
+have no environment override, and the web search key value is read from the
+variable named by the user-configured `api_key_env` (default
+`BRAVE_SEARCH_API_KEY`). A project configuration may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`,
+`web.search.max_results` and `web.search.timeout_ms`.
 
 ### Factories
 
@@ -2080,11 +2213,14 @@ first output line is shown between the task panel and the prompt:
   (`interval_seconds` defaults to 5; a negative value fails the
   configuration load). Each run has a 2 second timeout.
 - The session data is passed as JSON on standard input: `model`, `branch`,
-  `workdir`, `mode`, `profile`, `effort`, `context_percent` (0–100, or -1
-  when the context is unknown), `tokens_in`, `tokens_out`, `cost_usd` (a
-  number, or `null` when unpriced), `session_id`, `tabs` (array of
-  `{title, state}` where state is `active`, `needs-input`, `unread`,
-  `running` or `idle`) and `timestamp` (RFC 3339).
+  `workdir`, `mode`, `profile`, `effort`, `context_percent` (0-100, or -1
+  when the context is unknown), `tokens_in` (total input, cached shares
+  included), `tokens_out`, `cache_read_tokens`, `cache_creation_tokens`,
+  `cache_hit_percent` (0-100, or -1 while the input is unknown), `cost_usd`
+  (a number, or `null` when unpriced), `session_id`, `tabs` (array of
+  `{title, state}` where state is
+  `active`, `needs-input`, `unread`, `running` or `idle`) and `timestamp`
+  (RFC 3339).
 - Only the first line is shown; control sequences are stripped and the line
   is cut to the terminal width. A failing script keeps the last good line
   and is reported once per distinct error.

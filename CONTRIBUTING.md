@@ -126,6 +126,12 @@ its configuration (including its allowlist), hooks, MCP servers, plugins,
 skills, agents and factories are disabled. The project may only tighten the
 permission mode to `plan`. Trust is stored in the user's `~/.benett`
 directory, keyed by the canonical project path, never in the repository.
+Even a trusted project never supplies the credential-routing fields
+(`providers.<name>.base_url`, `api_key_env`, `auth`, and `web.search.base_url`,
+`api_key_env`); they are ignored with a warning and belong in the user
+configuration or a profile. Only the provider endpoint and key value have
+environment overrides (`BENNETT_<PROVIDER>_BASE_URL`,
+`BENNETT_<PROVIDER>_API_KEY`); `auth` and the `web.search` fields have none.
 
 ### Skills — `SKILL.md`
 
@@ -511,9 +517,16 @@ Credentials never belong in this repository.
   outside the checkout entirely.
 - A key in a *project* configuration (`.benett/config.json`) is ignored by
   the loader: that file is committed with the repository, so a key in it
-  would leak. An untrusted project's provider settings are ignored entirely;
-  after `--trust-project`, a project still uses credentials from the
-  environment rather than storing them.
+  would leak. An untrusted project's provider settings are ignored entirely.
+  A project configuration never supplies credential routing either, trusted
+  or not: `providers.<name>.base_url`, `api_key_env` and `auth`, and
+  `web.search.base_url` and `api_key_env`, are ignored and reported as
+  warnings. Put them in `~/.benett/config.json` or a user profile. The
+  provider endpoint may instead come from `BENNETT_<PROVIDER>_BASE_URL` and
+  the provider key value from `BENNETT_<PROVIDER>_API_KEY`; `auth` and the
+  two `web.search` fields have no environment override, and the web search
+  key value is read from the variable named by the user-configured
+  `api_key_env` (default `BRAVE_SEARCH_API_KEY`).
 - `.env` is git-ignored. `.env.example` holds variable **names** only, and
   benett does not read `.env` files — it is a convenience for your shell.
 - CI runs [gitleaks](https://github.com/gitleaks/gitleaks) over the full git

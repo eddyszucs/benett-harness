@@ -67,6 +67,7 @@ benett-harness/
 │   │   ├── config.go           # Config struct, defaults, merge
 │   │   ├── paths.go            # ~/.benett, profiles, project .benett
 │   │   ├── load.go             # flags > env > trusted project > profile > user > defaults
+│   │   │                       # (provider base_url/api_key_env/auth and web.search base_url/api_key_env: user/profile/env only)
 │   │   └── errors.go
 │   ├── provider/
 │   │   ├── provider.go         # Provider, Request, Response, EventSink
@@ -531,6 +532,16 @@ calls.
 
 - Every request carries the full message list; providers that support prompt
   caching reuse the cached prefix.
+- Prompt caching on the Anthropic format places one rolling `cache_control`
+  breakpoint on the last markable content block of the last message (text,
+  image, tool_use or tool_result); the system prompt keeps its own static
+  block and the request stays within the API limit of four breakpoints. An
+  explicit `Content.Cacheable` on a message block suppresses the rolling
+  mark. The cache covers the prefix up to the breakpoint, so anything that
+  rewrites the head of the request — micro-pruning an old tool result,
+  compaction, or a dynamic system block that changes between calls — cools
+  the cached prefix and the next call writes it again; editing the tail after
+  the breakpoint does not. The OpenAI format ignores the flag.
 - Per-model context window from config, with a conservative default.
 - The size of the context is measured, not guessed: the provider reports the
   size of the input of every call, and the counters of the cache are part of
@@ -584,8 +595,19 @@ Everything before the marker is the same from session to session and is
 sent as a cacheable block; everything after it is rendered again for every
 session. The Anthropic client turns that block into a `cache_control`
 breakpoint, so the rules and the project instructions are read once and
-then served from the cache. The OpenAI format has no cache control, so the
-blocks are sent as one system message there.
+then served from the cache. The conversation carries a rolling breakpoint
+of its own (see Context management). The OpenAI format has no cache control,
+so the blocks are sent as one system message there.
+
+The cache lifetime defaults to five minutes: the request carries no `ttl`
+field, byte-identical to the requests sent before TTL selection existed. A
+model declared with `cache_ttl: "1h"` sends `ttl: "1h"` on every breakpoint
+of the request and the `anthropic-beta: extended-cache-ttl-2025-04-11`
+header. The beta header follows the resolved policy of the request and is
+passed to the HTTP call as a parameter rather than kept on the client,
+because one client serves concurrent calls. A provider with
+`cache_control: false` receives no `cache_control` block at all (system and
+conversation) and no beta header, for a gateway that rejects the field.
 
 ---
 
@@ -848,7 +870,13 @@ catalogue defaults (`api_type`, `base_url`, `api_key_env`, existing fields
 preserved), sets `api_key`, and replaces the file atomically with mode 0600.
 The key lives in the user config only — never in project config, a transcript,
 a note or a log. `benett connect <provider>` does the same with one line from
-stdin and never echoes it.
+stdin and never echoes it. The effective auth of a provider comes from the
+catalog and the user configuration only: a catalog entry such as Ollama, or a
+user entry with `auth: "none"`, accepts an empty key and stores no key (a
+non-empty key for a user entry configured auth "none" is refused rather than
+discarded). A project configuration's `auth`, `base_url` and `api_key_env`
+are never consulted, trusted or not, so a repository cannot make `/connect`
+discard a key or copy its endpoint into the user configuration.
 
 At Build the composition root constructs the provider of the configured model
 and a `provider.Registry` of every configured provider that has a usable
@@ -1334,10 +1362,52 @@ type Manager interface {
   always read.
 - Git write operations are checked by a textual `gitGuard` that returns
   `Prompt`. Direct git calls, quoted executable names, common shell wrappers
-  and command substitution are detected, but an arbitrary shell can still
-  hide a write behind an alias or a script. The guard is a strong safety
-  check, not a sandbox; the documentation does not promise more than it can
-  enforce.
+  and command substitution are detected (the scanner descends into `$(...)`,
+  backticks and process substitutions and walks the outer and inner
+  segments), but an arbitrary shell can still hide a write behind an alias or
+  a script. The guard is a strong safety check, not a sandbox; the
+  documentation does not promise more than it can enforce.
+- Shell commands are parsed by the shared scanner in `shellsplit.go` under the
+  quoting rules of the platform shell: POSIX quotes and backslash escapes on
+  POSIX, and on Windows the cmd.exe rules where single quotes do not protect a
+  separator, backslash does not escape and a caret escapes the next byte
+  outside double quotes. The scanner descends into `$(...)`, backticks and
+  process substitutions (a single-quoted `$(...)` is literal in both modes).
+  On POSIX a `#` at the start of a word begins a comment to the newline; the
+  cmd.exe model has no comments, so `#` is ordinary there and a newline ends
+  the segment and resets an open double quote or single-quoted span (cmd
+  parses `/c` input line by line). On POSIX unquoted, unescaped redirection
+  operators `&>`, `>&`, `>|`, `>>|`, `&>>` and `&>|` (so `2>&1` and `>|`) stay
+  inside the segment they redirect; an escaped `>` does not attach the
+  following `&` or `|`. In the cmd.exe model `&` and `|` are separators
+  (except `&&`/`||`), so bare `&>` and `>|` are not combined operators, while
+  handle duplication (`2>&1`, `>&2`) stays attached. cmd.exe has no
+  `$((...))` arithmetic expansion, so `$((` in the cmd.exe model is
+  unclassified (while the balanced span is still consumed); a leading `@` of
+  a cmd.exe command line is stripped when normalizing the command word. A
+  command the scanner
+  cannot classify — an unterminated
+  substitution, `$(<file)`, a here-document, a non-assignment word that
+  concatenates an expansion with literal bytes, an opaque effective command
+  word (a substitution, an unexpanded variable, `%NAME%` on Windows), an
+  executor (`env`, `sh`, `cmd.exe`, `busybox`, ...) with a substitution or
+  variable trigger in an argument's raw text even inside quotes, or a cmd.exe
+  assignment with `%NAME%` — prompts through the shell substitution guard
+  (`permission.ReasonShellSubstitution`) even in bypass mode; a git token in
+  such a command prompts through the git guard first. An arithmetic expansion
+  carrying a command substitution (including one inside a nested `$((...))`,
+  bounded by a recursion limit) stays unclassified but its inner commands are
+  still extracted and scanned, so the git guard sees them. The git guard also
+  treats a quoted redirection target attached to its operator and an
+  unexpanded `$`/`%` in the subcommand slot as guarded; subcommands are
+  matched case-insensitively and the conditional write flags cover
+  `switch --create/--force-create` and `branch -f/--force/-M`.
+- The textual guard is not a sandbox. Known limits: a shell `case` pattern can
+  close a substitution early and defeat scoped rules for non-git commands;
+  `%VAR%` in ordinary argument position and brace, glob and tilde expansions
+  are not modeled; PowerShell or interpreter text beyond the raw executor
+  triggers is not parsed; and an arithmetic expression nested past the
+  scanner's recursion limit is unclassified and prompts.
 - Plan mode is checked before the git guard: a plan-mode session denies every
   mutating call, including git.
 
@@ -1398,6 +1468,31 @@ MCP servers, plugins, skills or agents. The project's `AGENTS.md` files may
 remain in the prompt as labeled repository context; they do not override the
 critical rules.
 
+Trust does not extend to credential routing. Even after `--trust-project`, a
+project configuration never supplies a provider's `base_url`, `api_key_env`
+or `auth`, nor `web.search.base_url` or `web.search.api_key_env`. Those five
+fields come only from the user configuration or a selected profile. Two
+environment overrides exist, and only for the provider endpoint and key
+value: `BENNETT_<PROVIDER>_BASE_URL` and `BENNETT_<PROVIDER>_API_KEY` (the
+latter supplies the key value, not the `api_key_env` field). There is no
+environment override for `providers.<name>.auth`, `web.search.base_url` or
+`web.search.api_key_env`. The ignored project values are reported in
+`ProjectWarnings`. A project may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`, `max_results` and
+`timeout_ms`.
+
+**Migration.** Move `providers.<name>.base_url`, `providers.<name>.api_key_env`
+and `providers.<name>.auth`, and `web.search.base_url` and
+`web.search.api_key_env`, out of `.benett/config.json` into
+`~/.benett/config.json` or a user profile under `~/.benett/profiles/`. The
+provider `base_url` can alternatively come from `BENNETT_<PROVIDER>_BASE_URL`,
+and the provider key value (not the `api_key_env` field) from
+`BENNETT_<PROVIDER>_API_KEY`; `auth` and the `web.search` fields have no
+environment override. The web search key value is still read from the
+environment variable named by the user-configured `web.search.api_key_env`
+(default `BRAVE_SEARCH_API_KEY`).
+
 ### Path confinement
 
 The permission layer and the file tools share `internal/workspace`. It
@@ -1434,14 +1529,16 @@ process cannot read the same files.
 9. An approval of the session.
 10. The global ordered rules of the configuration, last match wins.
 11. An allow rule of the allowlists.
-12. The mode default.
+12. The shell substitution guard. `Prompt`, even in bypass mode, and
+    nothing a rule says can pre-approve it.
+13. The mode default.
 
 A per-agent rule is appended after the global rules, so it decides when it
 matches and the global rules decide when the agent has no opinion. A
 per-agent deny beats bypass mode, a session approval and an allowlist
 allow; a per-agent ask still asks after a session approval. A session
-refusal, plan mode, the git guard, a sensitive read and a write outside the
-allowed area all stand above every ordered rule.
+refusal, plan mode, the git guard, the shell substitution guard, a sensitive
+read and a write outside the allowed area all stand above every ordered rule.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -1489,9 +1586,23 @@ On top of the allowlists, every session carries an ordered list of
 - A path target outside the allowed area also has an `external:` candidate,
   so `external:**` matches it and `external:` names the boundary.
 - A shell command is evaluated segment by segment after a quote-aware
-  textual split on `&&`, `||`, `;`, `|` and newline. Any deny refuses, any
-  ask asks, every segment must be allowed for the call to be allowed, and
-  the deciding rule is the earliest segment with the winning effect.
+  textual split on `&&`, `||`, `;`, `|`, `&` and newline, descending into
+  command substitutions and flattening the outer and inner segments (outer
+  before inner). Any deny refuses, any ask asks, every segment must be
+  allowed for the call to be allowed (each segment by any matching rule, so
+  `allow shell(a:*)` plus `allow shell(b:*)` approves `a && b`), and the
+  deciding rule is the earliest segment with the winning effect. A shell
+  segment is matched against both its text as written and its canonical word
+  form (quotes, backslash escapes and cmd.exe carets resolved), so
+  obfuscation such as `cu'rl' evil`, `c\url evil` or `c^url evil` still
+  matches `curl:*` / `curl *`; allowlist shell rules use the same candidates,
+  allow rules included. On Windows
+  the split follows the cmd.exe quoting rules (single quotes do not protect a
+  separator, backslash does not escape). When the scanner cannot classify the
+  command, only unscoped rules may deny or ask (allow rules are filtered out
+  before the last-match-wins choice, so a later allow cannot bury an earlier
+  deny or ask), and an unscoped allow does not approve it: the shell
+  substitution guard prompts instead.
 - An ordered allow obeys the same guard as an allowlist allow: it never
   approves a write outside the allowed area or a memory write.
 
@@ -1504,8 +1615,9 @@ agent through the context (`permission.WithAgentRules`) so the `Manager`
 interface is unchanged.
 
 `Policy.DecideWithReason` returns the check that decided a call. Existing
-checks keep their labels ("allowlist deny", "git guard", "plan mode",
-"session approval", "mode default", ...); an ordered rule reports
+checks keep their labels ("allowlist deny", "git guard", "shell substitution
+guard", "plan mode", "session approval", "mode default", ...); an ordered
+rule reports
 `rule "<raw>"` or `agent rule "<raw>"`. The agent loop uses the reason in
 the refusal message (`permission denied: write_file (agent rule "deny
 write_file")`) and in `ToolCall.Rule` so the approval modal shows the
@@ -1518,9 +1630,10 @@ Auto-review is a layer in the agent loop, not a change to the decision
 order of the policy. The loop hands a prompt to the reviewer only when it
 is `Prompt` with reason `permission.ReasonModeDefault`, no plugin ask is
 pending, and the loop has a resolved `agent.AutoReviewConfig` with
-`Enabled`. A git guard prompt, an ordered ask, a session refusal, plan
-mode and bypass mode are never the mode default and never reach it — the
-git write guard always prompts a human (AGENTS.md §9).
+`Enabled`. A git guard prompt, a shell substitution guard prompt, an ordered
+ask, a session refusal, plan mode and bypass mode are never the mode default
+and never reach it — the git write guard always prompts a human (AGENTS.md
+§9), and so does a shell command the scanner cannot classify.
 
 `permission.CategoryOf` maps a call to `shell` (`shell`, `shell_output`,
 `shell_stop`), `write` (edit tools and `memory_write` inside the working
@@ -2129,6 +2242,39 @@ provider that serves it:
 }
 ```
 
+Prompt caching and the optional cache prices are declared per provider and
+model:
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "cache_control": true,
+      "models": {
+        "claude-sonnet-4-6": {
+          "cache_ttl": "1h",
+          "price_input_per_mtok": 3,
+          "price_output_per_mtok": 15,
+          "price_cache_read_per_mtok": 0.3,
+          "price_cache_write_per_mtok": 3.75
+        }
+      }
+    }
+  }
+}
+```
+
+- `cache_control` is a provider switch: unset means on, `false` opts out of
+  every prompt-cache breakpoint of that provider (for a gateway that rejects
+  `cache_control`), and a higher layer that sets it wins over a lower one.
+- `cache_ttl` is a model setting: `""` or `"5m"` is the default five-minute
+  cache, `"1h"` the extended lifetime; any other value fails the load. A
+  higher layer that omits it inherits the lower one.
+- `price_cache_read_per_mtok` and `price_cache_write_per_mtok` are optional
+  cache prices in dollars per million tokens; zero or negative means unset
+  and falls back to the input rate. The write price is a single rate and
+  does not distinguish the five-minute and one-hour TTLs.
+
 The web tools have their own section:
 
 ```json
@@ -2157,6 +2303,14 @@ The web tools have their own section:
   search engine. The key itself is never stored in the configuration file,
   the way the keys of the providers are not.
 - `provider` names the search engine. `brave` is the only one today.
+- `api_key_env` and `base_url` are user settings: a project configuration
+  never supplies them, trusted or not, so a repository cannot point the
+  harness search at an endpoint of its choosing or choose the variable its
+  key is read from. `provider`, `max_results` and `timeout_ms` still merge
+  from a trusted project. Move a project's `base_url`/`api_key_env` to
+  `~/.benett/config.json` or a user profile; neither has an environment
+  override, and the key value is read from the environment variable named by
+  the user-configured `api_key_env` (default `BRAVE_SEARCH_API_KEY`).
 
 Which search a session uses is decided per provider:
 
@@ -2310,8 +2464,11 @@ tab has a script; each `statusTickMsg` checks whether the active tab is due
 (`now >= statusNext`), advances `statusNext`, and runs the script in a
 `tea.Cmd` goroutine (2 s timeout) returning `statusLineResultMsg{tab, text,
 err}`. `statusPayload` marshals the JSON document handed on stdin (model,
-branch, workdir, mode, profile, effort, context_percent or -1, tokens_in,
-tokens_out, cost_usd or null, session_id, tabs, timestamp). `script.go` runs
+branch, workdir, mode, profile, effort, context_percent or -1, tokens_in
+(total input, cached shares included), tokens_out, cache_read_tokens,
+cache_creation_tokens, cache_hit_percent (0-100, or -1 while the input is
+unknown), cost_usd or null, session_id,
+tabs, timestamp). `script.go` runs
 user commands via `shell.Command` and `env.Safe`, bounded by `limit.Writer`;
 `defaultStatusRunner` sets `cmd.Dir` to the tab's working directory.
 Success keeps the first line with control sequences stripped; failure keeps
@@ -2345,16 +2502,28 @@ Precedence, lowest to highest: defaults, user configuration, selected
 profile, project configuration, environment, flags. In other words flags
 win over the environment, the environment wins over the profile, the
 profile wins over the base user configuration, and a trusted project keeps
-its slot above the profile.
+its slot above the profile. The credential-routing settings are the
+exception: `providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url` and `web.search.api_key_env`
+never come from a project configuration, trusted or not. They come only from
+the user configuration or a selected profile, and a project value is ignored
+with a `ProjectWarnings` entry. Only the provider endpoint and key value
+have environment overrides (`BENNETT_<PROVIDER>_BASE_URL` and
+`BENNETT_<PROVIDER>_API_KEY`); `providers.<name>.auth` and the two
+`web.search` fields have none. To migrate a project that set them, move the
+fields to `~/.benett/config.json` or a profile; the provider endpoint can
+alternatively use `BENNETT_<PROVIDER>_BASE_URL` and the provider key value
+`BENNETT_<PROVIDER>_API_KEY`.
 
 A named profile is a complete override file in
 `~/.benett/profiles/<name>.json` applied over `~/.benett/config.json` with
 the user scope. It can carry any setting the user configuration can,
-including provider credentials, because profiles live only in the user
-directory and can never be contributed by a project. A project can at most
-name one profile in its `profile` field, and only when it is trusted; while
-the project is untrusted that field is ignored and reported in
-`ProjectWarnings`.
+including provider credentials and the credential-routing fields, because
+profiles live only in the user directory and can never be contributed by a
+project; a profile is the migration target for those fields. A project can
+at most name one profile in its `profile` field, and only when it is
+trusted; while the project is untrusted that field is ignored and reported
+in `ProjectWarnings`.
 
 Profile selection order, highest first: `--profile` / `-p`, then
 `BENNETT_PROFILE`, then the `profile` field of the user configuration, then
@@ -3688,7 +3857,8 @@ Views:
 - **Tasks** — the panel of the task list of the model, above the prompt: the
   steps and the state they are in.
 - **Status bar** — model, context usage (`42% ctx`), branch, total tokens
-  (`12.4k tok`), cost, bare mode name, working directory, session id and the
+  (`12.4k tok`), cache hit share (`cache 40%`, only when the session spent
+  cache tokens), cost, bare mode name, working directory, session id and the
   right-aligned key hints (`Ctrl+O tools · Ctrl+P plan · /factory · /help`).
 
 Key bindings are defined in one place (`internal/tui/keymap.go`) and rendered
@@ -3729,15 +3899,35 @@ catalog providers — Anthropic, OpenAI, Gemini, DeepSeek, xAI, Z.ai, Moonshot,
 Qwen, MiniMax and the OpenRouter mirrors — and leaves at 0 only models whose
 source publishes no USD price or that are free). `config.ModelConfig`
 carries `price_input_per_mtok` / `price_output_per_mtok`, merged per field
-when positive. `app.PriceFor` resolves a model's price: a positive
+when positive, plus the optional `price_cache_read_per_mtok` /
+`price_cache_write_per_mtok` (the catalogue carries no cache rates; zero or
+negative means unset, and a higher layer that omits them inherits the lower
+one). `app.PriceFor` resolves a model's base price: a positive
 config-declared input price (the pair) wins, then the catalogue, then
-unpriced. Cost is `totalInputTokens × inPrice + outputTokens × outPrice`,
-which bills cache reads and writes at the input rate (`TotalInputTokens()`
-for runtime usage; the stored total for transcripts). `Session.Cost` reports a
-complete dollar figure only when every model with tokens has a price;
-`Session.SessionUsage` returns the `tui.ModelUsageView` rows for the modal and
-`Session.Doctor` runs the checks. The status bar and the `/usage` (aliases
-`/cost`, `/stats`) modal read those per-tab functions.
+unpriced. `app.CachePriceFor` resolves the optional cache rates from the
+config declarations, trying the qualified then the bare model key per field.
+Cost is split: uncached input × input price + output × output price +
+cache-read tokens × cache-read price + cache-write tokens × cache-write
+price. An unset cache rate falls back to the input rate, so a model without
+cache prices keeps the historical
+`totalInputTokens × inPrice + outputTokens × outPrice` estimate. Runtime
+`provider.Usage` keeps `InputTokens` uncached and the cache counters apart;
+a stored transcript `Usage.Input` is the total, so its uncached share is
+`max(0, input - cacheRead - cacheCreation)`. The same split convention holds
+for the aggregates: `Loop.Usage` (seeded from `Transcript.Usage`) and the
+per-model map sum the uncached input and the cache counters separately, so
+`TotalInputTokens()` is the whole input and no consumer double-counts it.
+A subagent's per-model split is merged into the parent map and its aggregate
+into the session totals. The cache-write rate is a
+single TTL-agnostic approximation: the five-minute and one-hour writes are
+not priced apart. `Session.Cost` reports a complete dollar figure only when
+every model with tokens has a price; `Session.SessionUsage` returns the
+`tui.ModelUsageView` rows for the modal and `Session.Doctor` runs the checks.
+The status bar and the `/usage` (aliases `/cost`, `/stats`) modal read those
+per-tab functions; the modal row shows the cache read/write counts and the
+hit ratio (`hit 40%`), and the status bar shows `cache 40%` once cache
+tokens were spent. `RunStats` applies the same split pricing over
+`ModelTotals`, where the stored input is likewise the total.
 
 **Stats aggregation.** `session.Store.UsageTotals(since, workDir)` aggregates
 the store without pricing: `[]ModelTotals` (model, input, output, cache
@@ -3805,7 +3995,7 @@ it.
 | `tool_started` | `id`, `name` |
 | `tool_completed` | `id`, `name`, `args` (object; `args_error` string replaces it if marshalling fails) |
 | `tool_result` | `id`, `name`, `output`, `error` (bool) |
-| `step_finish` | `usage` |
+| `step_finish` | `usage`, `cost_usd` |
 | `notice` | `text` |
 | `subagent_started` | `name` |
 | `subagent_activity` | `name`, `activity` |
@@ -3817,7 +4007,13 @@ it.
 `usage` is `{input_tokens, output_tokens, cache_read_tokens,
 cache_creation_tokens, unmeasured}`: raw provider counts, with the total
 input equal to `input_tokens + cache_read_tokens + cache_creation_tokens`.
-`unmeasured: true` says the provider gave no accounting.
+`unmeasured: true` says the provider gave no accounting. `step_finish` also
+carries a top-level `cost_usd`: the estimated cost of that step in US dollars
+under the model that served it (a skill or command model override included)
+and the configured prices, or `null` when the model is unpriced or the usage
+is unmeasured. It is additive in v1 and never
+inside `usage`, which keeps exactly its five keys; `subagent_finished` has
+no `cost_usd`.
 
 `step_start` is emitted lazily before the first `text` or `tool_started` of
 a step and before a `step_finish` of a step that had neither; `step_finish`
@@ -4243,7 +4439,10 @@ at all, and the context of such a session stays at zero.
 The status bar shows the whole input of every call, the tokens that were
 served from the cache included. It is the volume of tokens the session
 moved, not the bill: a cached prefix is counted again on every call that
-reads it, although it costs much less than a fresh one.
+reads it, although it costs much less than a fresh one. The estimated cost
+separates the shares — cache reads and writes are billed at their declared
+cache rates, falling back to the input rate when unset — while the token
+count stays the volume.
 
 ### The transcripts are pruned by age of the session, not by age of the file
 

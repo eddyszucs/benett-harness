@@ -8,11 +8,18 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
 // parseEvents decodes an NDJSON stream into one map per line.
@@ -299,6 +306,220 @@ func TestJSONSinkUsageFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestJSONSinkStepFinishCostUSD checks the additive top-level cost_usd of
+// step_finish: priced is a number, unpriced or unmeasured is null, and the
+// usage object keeps its five keys with no cost inside.
+func TestJSONSinkStepFinishCostUSD(t *testing.T) {
+	tests := []struct {
+		name     string
+		costFn   func(provider.Usage) (float64, bool)
+		usage    provider.Usage
+		wantCost any
+	}{
+		{
+			name:     "a priced step carries the number",
+			costFn:   func(provider.Usage) (float64, bool) { return 0.0042, true },
+			usage:    provider.Usage{InputTokens: 10, OutputTokens: 2},
+			wantCost: 0.0042,
+		},
+		{
+			name:     "an unpriced step carries null",
+			costFn:   func(provider.Usage) (float64, bool) { return 0, false },
+			usage:    provider.Usage{InputTokens: 10, OutputTokens: 2},
+			wantCost: nil,
+		},
+		{
+			name:     "an unmeasured step carries null",
+			costFn:   func(provider.Usage) (float64, bool) { return 0, false },
+			usage:    provider.Usage{Unmeasured: true},
+			wantCost: nil,
+		},
+		{
+			name:     "a sink without a cost function carries null",
+			costFn:   nil,
+			usage:    provider.Usage{InputTokens: 10, OutputTokens: 2},
+			wantCost: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sink := newJSONSink(&out, "sess-1", false)
+			sink.costFn = tt.costFn
+			sink.TokenUsage(tt.usage)
+			sink.RunFinished()
+
+			events := parseEvents(t, out.String())
+			assertVersionOne(t, events)
+			var finish map[string]any
+			for _, event := range events {
+				if event["type"] == "step_finish" {
+					finish = event
+				}
+			}
+			if finish == nil {
+				t.Fatalf("the events = %v, want a step_finish", eventTypes(events))
+			}
+			gotCost, has := finish["cost_usd"]
+			if !has {
+				t.Fatalf("the step_finish has no cost_usd: %v", finish)
+			}
+			if gotCost != tt.wantCost {
+				t.Errorf("step_finish.cost_usd = %v, want %v", gotCost, tt.wantCost)
+			}
+			usage, ok := finish["usage"].(map[string]any)
+			if !ok {
+				t.Fatalf("the usage = %T, want an object", finish["usage"])
+			}
+			if len(usage) != 5 {
+				t.Errorf("the usage fields = %v, want exactly the five v1 keys", usage)
+			}
+			if _, ok := usage["cost_usd"]; ok {
+				t.Errorf("cost_usd leaked into the usage object: %v", usage)
+			}
+
+			// subagent_finished keeps its shape with no cost_usd.
+			out.Reset()
+			sink.SubagentFinished("reviewer", tt.usage)
+			subEvents := parseEvents(t, out.String())
+			if _, ok := subEvents[0]["cost_usd"]; ok {
+				t.Errorf("subagent_finished carries cost_usd: %v", subEvents[0])
+			}
+		})
+	}
+}
+
+// TestRunPrintJSONEmitsStepCostUSD checks that the headless run prices the
+// step_finish event from the session configuration and its current model.
+func TestRunPrintJSONEmitsStepCostUSD(t *testing.T) {
+	prov := &stubProvider{response: &provider.Response{
+		Model:   "stub-model",
+		Content: []provider.Content{{Type: provider.BlockText, Text: "the answer"}},
+		Usage: provider.Usage{
+			InputTokens:         100,
+			OutputTokens:        10,
+			CacheReadTokens:     900,
+			CacheCreationTokens: 50,
+		},
+	}}
+	sess := stubSession(t, prov, "20260101-120000-abc")
+	cfg := config.Default()
+	cfg.Providers["stub"] = config.ProviderConfig{
+		APIType: config.APITypeOpenAI,
+		Models: map[string]config.ModelConfig{
+			"model": {
+				PriceInputPerMTok:      3,
+				PriceOutputPerMTok:     15,
+				PriceCacheReadPerMTok:  0.3,
+				PriceCacheWritePerMTok: 3.75,
+			},
+		},
+	}
+	sess.Config = cfg
+
+	var out, errOut bytes.Buffer
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "the task", "", false); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	events := parseEvents(t, out.String())
+	assertVersionOne(t, events)
+	var finish map[string]any
+	for _, event := range events {
+		if event["type"] == "step_finish" {
+			finish = event
+		}
+	}
+	if finish == nil {
+		t.Fatalf("the events = %v, want a step_finish", eventTypes(events))
+	}
+	cost, ok := finish["cost_usd"].(float64)
+	if !ok {
+		t.Fatalf("step_finish.cost_usd = %v, want a number", finish["cost_usd"])
+	}
+	want := (100*3 + 900*0.3 + 50*3.75 + 10*15) / 1_000_000.0
+	if math.Abs(cost-want) > 1e-12 {
+		t.Errorf("cost_usd = %v, want %v", cost, want)
+	}
+	usage, ok := finish["usage"].(map[string]any)
+	if !ok || len(usage) != 5 {
+		t.Fatalf("usage = %v, want the five v1 keys", finish["usage"])
+	}
+	if _, ok := usage["cost_usd"]; ok {
+		t.Errorf("cost_usd leaked into the usage object: %v", usage)
+	}
+}
+
+// TestRunPrintJSONPricesASkillOverrideWithTheOverrideModel checks that the
+// step_finish cost_usd of a turn served by a skill model override is priced
+// with that override model (and not with the session's configured model).
+func TestRunPrintJSONPricesASkillOverrideWithTheOverrideModel(t *testing.T) {
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "review")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skill := "---\nname: review\ndescription: review with the other model\nmodel: child\n---\n\nLook closely.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, skills.FileName), []byte(skill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := skills.Load(dir, filepath.Join(dir, "no-user-skills"))
+	if err != nil {
+		t.Fatalf("skills.Load: %v", err)
+	}
+
+	prov := &stubProvider{response: &provider.Response{
+		Model:   "child",
+		Content: []provider.Content{{Type: provider.BlockText, Text: "the answer"}},
+		Usage:   provider.Usage{InputTokens: 100, OutputTokens: 10},
+	}}
+	loop := agent.New(agent.Options{
+		Provider:     prov,
+		Tools:        tools.NewRegistry(),
+		Permission:   permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: dir}),
+		Skills:       registry,
+		Model:        "parent",
+		ProviderName: "stub",
+	})
+	sess := &Session{Loop: loop, SessionID: "20260101-120000-abc"}
+	cfg := config.Default()
+	cfg.Providers["stub"] = config.ProviderConfig{
+		APIType: config.APITypeOpenAI,
+		Models: map[string]config.ModelConfig{
+			"parent": {PriceInputPerMTok: 1, PriceOutputPerMTok: 1},
+			"child":  {PriceInputPerMTok: 10, PriceOutputPerMTok: 20},
+		},
+	}
+	sess.Config = cfg
+
+	var out, errOut bytes.Buffer
+	if err := runPrintJSON(context.Background(), &out, &errOut, sess, "/review", "", false); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+
+	events := parseEvents(t, out.String())
+	var finish map[string]any
+	for _, event := range events {
+		if event["type"] == "step_finish" {
+			finish = event
+		}
+	}
+	if finish == nil {
+		t.Fatalf("the events = %v, want a step_finish", eventTypes(events))
+	}
+	cost, ok := finish["cost_usd"].(float64)
+	if !ok {
+		t.Fatalf("step_finish.cost_usd = %v, want a number", finish["cost_usd"])
+	}
+	// The override model child is 10/20 per Mtok; the configured parent
+	// model is 1/1, so a wrong model would be off by a factor of ten.
+	want := (100*10 + 10*20) / 1_000_000.0
+	if math.Abs(cost-want) > 1e-12 {
+		t.Errorf("cost_usd = %v, want %v billed with the override model", cost, want)
 	}
 }
 
@@ -654,7 +875,7 @@ func TestRunRefusesAnInvalidFormat(t *testing.T) {
 // TestRunWritesTheJSONStreamToStdout checks the JSON mode from the top: the
 // configuration, the provider, the session and the event stream.
 func TestRunWritesTheJSONStreamToStdout(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -672,9 +893,10 @@ func TestRunWritesTheJSONStreamToStdout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	writeProjectConfig(t, work, fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
 		server.URL))
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	var out, errOut bytes.Buffer
 	if err := Run(&out, &errOut, Options{

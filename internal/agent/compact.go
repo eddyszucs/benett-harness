@@ -171,8 +171,7 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	}
 
 	l.usageMu.Lock()
-	l.usage.InputTokens += usage.TotalInputTokens()
-	l.usage.OutputTokens += usage.OutputTokens
+	l.addUsageLocked(usage)
 	l.addModelUsageLocked(l.qualifiedModel(model), usage)
 	l.usageMu.Unlock()
 
