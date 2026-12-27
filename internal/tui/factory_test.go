@@ -122,6 +122,12 @@ func TestFactoryRunKeepsTheFactoryOriginInTheLoop(t *testing.T) {
 	if len(content) != 1 || content[0].Type != provider.BlockText || content[0].Text != runPrompt {
 		t.Errorf("the factory prompt reached the model as %+v, want the literal prompt without attachments", content)
 	}
+
+	// End the run and wait for its goroutine to finish before returning:
+	// the loop persists factory state while unwinding, and the TempDir
+	// cleanups must not race that write.
+	m.stop()
+	m.tab.runWG.Wait()
 }
 
 func TestFactoryCommandShowsTheOutput(t *testing.T) {
