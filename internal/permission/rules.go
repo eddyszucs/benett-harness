@@ -399,7 +399,7 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 		return "", nil
 	}
 
-	if call.Name == "shell" && scope.kind == scopeCommand {
+	if scope.kind == scopeCommand {
 		if !scope.known {
 			// The command argument could not be resolved, so no allow
 			// rule may approve it: only an unscoped deny or ask can

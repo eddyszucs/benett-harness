@@ -63,7 +63,7 @@ func (l *Loop) observeTool(call provider.Content, phase, output string, isError 
 
 	// A shell call is more than a tool call: the command is what a
 	// playbook watches, and its result is what a closing step proves.
-	if name != "shell" || phase != "before" {
+	if !l.isCheckTool(name) || phase != "before" {
 		return
 	}
 	command := stringArgument(call.Input, "command")
@@ -93,7 +93,7 @@ func (l *Loop) observeToolResult(call provider.Content, output string, isError b
 	if tool, ok := l.tools.Get(call.Name); ok {
 		name = tools.PermissionName(tool)
 	}
-	if name != "shell" {
+	if !l.isCheckTool(name) {
 		return
 	}
 	command := stringArgument(call.Input, "command")

@@ -223,6 +223,16 @@ func NewShellOutput(shell *Shell) *ShellOutput {
 // Name implements tools.Tool.
 func (t *ShellOutput) Name() string { return "shell_output" }
 
+// Policy implements PolicyProvider.
+func (t *ShellOutput) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		Polling:  true,
+		Category: "shell",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description implements tools.Tool.
 func (t *ShellOutput) Description() string {
 	return "Read the output of a command started in the background with the shell tool. " +
@@ -333,6 +343,14 @@ func NewShellStop(shell *Shell) *ShellStop {
 
 // Name implements tools.Tool.
 func (t *ShellStop) Name() string { return "shell_stop" }
+
+// Policy implements PolicyProvider.
+func (t *ShellStop) Policy() ToolPolicy {
+	return ToolPolicy{
+		Category: "shell",
+		Subagent: SubagentInherited,
+	}
+}
 
 // Description implements tools.Tool.
 func (t *ShellStop) Description() string {

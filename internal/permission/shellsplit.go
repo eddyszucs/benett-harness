@@ -112,8 +112,8 @@ func scanShellCommand(command string) shellScan {
 // scopeOf does: a string, a []string or a []any of strings joined with a
 // newline so every element is its own command line. present reports whether
 // the key exists; ok whether the value could be resolved.
-func shellCommandOf(call ToolCall) (command string, present, ok bool) {
-	if call.Name != "shell" {
+func shellCommandOf(call ToolCall, commandCall bool) (command string, present, ok bool) {
+	if !commandCall {
 		return "", false, false
 	}
 	value, present := call.Args["command"]
@@ -147,8 +147,8 @@ func shellCommandOf(call ToolCall) (command string, present, ok bool) {
 // shellUnclassified reports whether the call is a shell call whose command
 // the scanner cannot classify. A command argument that cannot be resolved is
 // unclassified too: the policy fails closed instead of skipping the check.
-func shellUnclassified(call ToolCall) bool {
-	command, present, ok := shellCommandOf(call)
+func (p *Policy) shellUnclassified(call ToolCall) bool {
+	command, present, ok := shellCommandOf(call, p.isCommandCall(call.Name))
 	if !present {
 		return false
 	}
@@ -160,8 +160,8 @@ func shellUnclassified(call ToolCall) bool {
 
 // shellHasSubstitution reports whether the call is a shell call whose
 // command carries a command substitution.
-func shellHasSubstitution(call ToolCall) bool {
-	command, _, ok := shellCommandOf(call)
+func (p *Policy) shellHasSubstitution(call ToolCall) bool {
+	command, _, ok := shellCommandOf(call, p.isCommandCall(call.Name))
 	if !ok {
 		return false
 	}

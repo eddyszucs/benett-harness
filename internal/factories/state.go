@@ -30,6 +30,12 @@ type PredicateContext struct {
 	// read delegated events; a trigger never fires on the work of a
 	// child.
 	Delegated bool
+
+	// SourceTool reports whether a tool name changes a file, for the
+	// path classification of a tool predicate. The name arrives
+	// lower-cased. When nil, the built-in source tool names below
+	// apply.
+	SourceTool func(name string) bool
 }
 
 // PredicateMatch is a predicate that matched, and the evidence.
@@ -38,13 +44,30 @@ type PredicateMatch struct {
 	Detail string
 }
 
-// sourceTools are the tools that change a file. A tool predicate that names
-// one of them classifies the path even without a path spec, because the
-// point of "the first edit" is the file, not the tool.
+// sourceTools are the tools that change a file, as the fallback when
+// no SourceTool is supplied: the built-in edit tools plus the
+// spellings other harnesses use in a trace. A tool predicate that
+// names one of them classifies the path even without a path spec,
+// because the point of "the first edit" is the file, not the tool.
 var sourceTools = map[string]bool{
 	"edit": true, "write": true, "patch": true, "multiedit": true,
 	"apply_patch": true, "str_replace": true,
 	"edit_file": true, "write_file": true,
+}
+
+// externalSourceTools are the source spellings no tool of this harness
+// declares: they keep classifying paths when a SourceTool answers for
+// the built-in names.
+var externalSourceTools = map[string]bool{
+	"edit": true, "write": true, "patch": true, "multiedit": true, "str_replace": true,
+}
+
+// isSourceTool reports whether a lower-cased tool name changes a file.
+func isSourceTool(ctx PredicateContext, lowerName string) bool {
+	if ctx.SourceTool != nil {
+		return ctx.SourceTool(lowerName) || externalSourceTools[lowerName]
+	}
+	return sourceTools[lowerName]
 }
 
 // EvaluatePredicate answers whether an event matches a predicate.
@@ -162,7 +185,7 @@ func toolMatches(predicate Predicate, event Observed, ctx PredicateContext) (Pre
 	classify := predicate.Path != nil
 	if !classify {
 		for _, tool := range predicate.Tools {
-			if sourceTools[strings.ToLower(tool)] {
+			if isSourceTool(ctx, strings.ToLower(tool)) {
 				classify = true
 				break
 			}

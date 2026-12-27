@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 )
 
 // scopeKind says what a rule pattern is matched against.
@@ -28,51 +30,29 @@ const (
 	scopeOrigin
 )
 
-// toolScope describes what a rule may be scoped to for one tool.
-//
-// This is the single place that knows, per tool, which argument carries the
-// target of the call. The allowlist matching, the write confinement check
-// and the rule that "allow always" persists all read this table, so a tool
-// cannot be half-supported in one place and missing in another — which is
+// toolScopes is the default scope table of the built-in tools: the
+// classification a policy falls back to when the composition root
+// derives none from the tools' declarations. The allowlist matching,
+// the write confinement check and the rule that "allow always"
+// persists all read this table through the policy, so a tool cannot
+// be half-supported in one place and missing in another — which is
 // how apply_patch came to persist an unscoped rule that approved every
 // later patch.
-type toolScope struct {
-	// kind is the matching semantics of the scope.
-	kind scopeKind
-
-	// args are the argument names that carry the scope value. The first
-	// one that is present wins.
-	args []string
-
-	// defaults holds the value an argument takes when the model leaves it
-	// out. A tool with no default and no argument has an unknown scope.
-	defaults map[string]string
-
-	// patch marks a tool whose scope is the set of files the patch
-	// touches rather than a single argument.
-	patch bool
-}
-
-// toolScopes is the scope table of the built-in tools.
-//
-// The write tools are the ones that matter most: their scope decides both
-// whether a write stays inside the working directory and what an
-// "allow always" approval is allowed to unlock afterwards.
 //
 // The web search is not in the table: a search has no target to scope a
 // rule to, the way the tools of an MCP server have none. An approval of a
 // search is an approval of the search, and the rule names the tool.
-var toolScopes = map[string]toolScope{
-	"read_file":   {kind: scopePath, args: []string{"path"}},
-	"write_file":  {kind: scopePath, args: []string{"path"}},
-	"edit_file":   {kind: scopePath, args: []string{"path"}},
-	"apply_patch": {kind: scopePath, patch: true},
-	"read_files":  {kind: scopePath, args: []string{"paths"}},
-	"ls":          {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
-	"glob":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
-	"grep":        {kind: scopePath, args: []string{"path"}, defaults: map[string]string{"path": "."}},
-	"shell":       {kind: scopeCommand, args: []string{"command"}},
-	"web_fetch":   {kind: scopeOrigin, args: []string{"url"}},
+var toolScopes = map[string]ScopeSpec{
+	"read_file":   {Kind: scopePath, Args: []string{"path"}},
+	"write_file":  {Kind: scopePath, Args: []string{"path"}},
+	"edit_file":   {Kind: scopePath, Args: []string{"path"}},
+	"apply_patch": {Kind: scopePath, Patch: true},
+	"read_files":  {Kind: scopePath, Args: []string{"paths"}},
+	"ls":          {Kind: scopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+	"glob":        {Kind: scopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+	"grep":        {Kind: scopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+	"shell":       {Kind: scopeCommand, Args: []string{"command"}},
+	"web_fetch":   {Kind: scopeOrigin, Args: []string{"url"}},
 }
 
 // memoryWriteTools are the write-class tools whose target is the agent's
@@ -118,26 +98,26 @@ type callScope struct {
 
 // scopeOf returns what the call touches.
 func (p *Policy) scopeOf(call ToolCall) callScope {
-	spec, known := toolScopes[call.Name]
+	spec, known := p.tables().Scopes[call.Name]
 	if !known {
 		return callScope{kind: scopeUnknown}
 	}
 
-	if spec.patch {
+	if spec.Patch {
 		return p.patchScope(spec, call)
 	}
 
-	for _, name := range spec.args {
+	for _, name := range spec.Args {
 		values, ok := stringValues(call.Args[name])
 		if !ok {
-			if def, has := spec.defaults[name]; has {
+			if def, has := spec.Defaults[name]; has {
 				values = []string{def}
 			} else {
 				continue
 			}
 		}
 
-		if spec.kind == scopeCommand {
+		if spec.Kind == scopeCommand {
 			// A shell command spelled as a list of pieces is evaluated as
 			// one command line with a newline between the pieces: every
 			// piece is a command of its own, the same way shellCommandOf
@@ -151,9 +131,9 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 				continue
 			}
 			target := scopeTarget{raw: value}
-			switch spec.kind {
+			switch spec.Kind {
 			case scopePath:
-				target.resolved = p.absPath(value, editTools[call.Name])
+				target.resolved = p.absPath(value, p.tables().Edit[call.Name])
 			case scopeOrigin:
 				// The scope of a fetch is the origin of the URL and
 				// not the URL: a rule that named the whole address
@@ -174,12 +154,12 @@ func (p *Policy) scopeOf(call ToolCall) callScope {
 		if len(targets) == 0 {
 			continue
 		}
-		return callScope{known: true, kind: spec.kind, targets: targets}
+		return callScope{known: true, kind: spec.Kind, targets: targets}
 	}
 
 	// The argument is missing and the tool has no default for it, so
 	// nothing is known about the target of the call.
-	return callScope{kind: spec.kind}
+	return callScope{kind: spec.Kind}
 }
 
 // originOf returns the origin of a URL: the scheme, the host and the port.
@@ -240,41 +220,26 @@ func stringValues(value any) ([]string, bool) {
 
 // patchScope returns the files a patch touches.
 //
-// The patch format is scanned here rather than reused from the tools
+// The patch format is scanned by the one patch parser of the patchparse
 // package: the permission package must not depend on the tools, and only
 // the file headers matter for the scope.
-func (p *Policy) patchScope(spec toolScope, call ToolCall) callScope {
+func (p *Policy) patchScope(spec ScopeSpec, call ToolCall) callScope {
 	patch, _ := call.Args["patch"].(string)
 	paths := patchTargets(patch)
 	if len(paths) == 0 {
-		return callScope{kind: spec.kind}
+		return callScope{kind: spec.Kind}
 	}
 
 	targets := make([]scopeTarget, 0, len(paths))
 	for _, path := range paths {
 		targets = append(targets, scopeTarget{raw: path, resolved: p.absPath(path, true)})
 	}
-	return callScope{known: true, kind: spec.kind, targets: targets}
+	return callScope{known: true, kind: spec.Kind, targets: targets}
 }
 
 // patchTargets returns the files a patch touches.
 func patchTargets(patch string) []string {
-	var out []string
-
-	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		for _, prefix := range []string{"*** Update File:", "*** Add File:", "*** Delete File:"} {
-			if !strings.HasPrefix(trimmed, prefix) {
-				continue
-			}
-			path := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
-			if path != "" {
-				out = append(out, path)
-			}
-			break
-		}
-	}
-	return out
+	return patchparse.Paths(patch)
 }
 
 // absPath resolves a path against the working directory.

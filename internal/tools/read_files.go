@@ -44,6 +44,17 @@ func NewReadFiles(options ...Option) *ReadFiles {
 // Name implements tools.Tool.
 func (t *ReadFiles) Name() string { return "read_files" }
 
+// Policy implements PolicyProvider.
+func (t *ReadFiles) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		ReadPath: true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"paths"}},
+		Category: "other",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description implements tools.Tool.
 func (t *ReadFiles) Description() string {
 	return "Read several files in one call, one section per file, with line numbers. " +

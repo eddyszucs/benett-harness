@@ -11,12 +11,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -206,6 +204,17 @@ func NewReadFile(options ...Option) *ReadFile {
 // Name returns the tool name the model calls.
 func (t *ReadFile) Name() string { return "read_file" }
 
+// Policy implements PolicyProvider.
+func (t *ReadFile) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		ReadPath: true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"path"}},
+		Category: "other",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *ReadFile) Description() string {
 	return "Read a text file and return its lines, each prefixed with the 1-based line number and a tab. " +
@@ -359,6 +368,15 @@ func NewWriteFile(options ...Option) *WriteFile {
 // Name returns the tool name the model calls.
 func (t *WriteFile) Name() string { return "write_file" }
 
+// Policy implements PolicyProvider.
+func (t *WriteFile) Policy() ToolPolicy {
+	return ToolPolicy{
+		Edit:     true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"path"}},
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *WriteFile) Description() string {
 	return "Write a text file, creating the parent directories if needed and overwriting any existing file. " +
@@ -386,18 +404,7 @@ func (t *WriteFile) Schema() map[string]any {
 // CheckReadBeforeWrite reports whether an existing target was read in this
 // session and has not changed since. It never writes or snapshots.
 func (t *WriteFile) CheckReadBeforeWrite(args map[string]any) error {
-	if t.reads == nil {
-		return nil
-	}
-	path, ok := checkPathArg("write_file", args, "path")
-	if !ok {
-		return nil
-	}
-	resolved, ok := resolveForCheck(t.resolver, t.workDir, path)
-	if !ok {
-		return nil
-	}
-	return checkReadTarget(t.reads, t.resolver, "write_file", path, resolved)
+	return checkReadBeforeWrite("write_file", t.reads, t.resolver, t.workDir, args)
 }
 
 // Run writes the content to the path.
@@ -492,6 +499,15 @@ func NewEditFile(options ...Option) *EditFile {
 // Name returns the tool name the model calls.
 func (t *EditFile) Name() string { return "edit_file" }
 
+// Policy implements PolicyProvider.
+func (t *EditFile) Policy() ToolPolicy {
+	return ToolPolicy{
+		Edit:     true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"path"}},
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *EditFile) Description() string {
 	return "Replace an exact string in a file. old_string must occur exactly once unless replace_all is true; " +
@@ -527,18 +543,7 @@ func (t *EditFile) Schema() map[string]any {
 // CheckReadBeforeWrite reports whether an existing target was read in this
 // session and has not changed since. It never writes or snapshots.
 func (t *EditFile) CheckReadBeforeWrite(args map[string]any) error {
-	if t.reads == nil {
-		return nil
-	}
-	path, ok := checkPathArg("edit_file", args, "path")
-	if !ok {
-		return nil
-	}
-	resolved, ok := resolveForCheck(t.resolver, t.workDir, path)
-	if !ok {
-		return nil
-	}
-	return checkReadTarget(t.reads, t.resolver, "edit_file", path, resolved)
+	return checkReadBeforeWrite("edit_file", t.reads, t.resolver, t.workDir, args)
 }
 
 // Run applies the replacement to the file.
@@ -636,6 +641,17 @@ func NewLs(options ...Option) *Ls {
 // Name returns the tool name the model calls.
 func (t *Ls) Name() string { return "ls" }
 
+// Policy implements PolicyProvider.
+func (t *Ls) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		ReadPath: true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+		Category: "other",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *Ls) Description() string {
 	return "List the entries of a directory as \"<mode> <size> <modtime> <name>\", one per line, " +
@@ -727,6 +743,17 @@ func NewGlob(options ...Option) *Glob {
 
 // Name returns the tool name the model calls.
 func (t *Glob) Name() string { return "glob" }
+
+// Policy implements PolicyProvider.
+func (t *Glob) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		ReadPath: true,
+		Scope:    ToolScope{Kind: ScopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+		Category: "other",
+		Subagent: SubagentInherited,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *Glob) Description() string {
@@ -858,6 +885,18 @@ func NewGrep(options ...Option) *Grep {
 
 // Name returns the tool name the model calls.
 func (t *Grep) Name() string { return "grep" }
+
+// Policy implements PolicyProvider.
+func (t *Grep) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly:       true,
+		ReadPath:       true,
+		ReadsDirectory: true,
+		Scope:          ToolScope{Kind: ScopePath, Args: []string{"path"}, Defaults: map[string]string{"path": "."}},
+		Category:       "other",
+		Subagent:       SubagentInherited,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *Grep) Description() string {
@@ -1530,115 +1569,4 @@ func checkContext(ctx context.Context, tool string) error {
 		return fmt.Errorf("%s: %w", tool, err)
 	}
 	return nil
-}
-
-// requireString returns a required string argument. An empty value is only
-// rejected when the argument must carry a value.
-func requireString(tool string, args map[string]any, key string, allowEmpty ...bool) (string, error) {
-	value, ok := args[key]
-	if !ok {
-		return "", fmt.Errorf("%s: missing required argument %q", tool, key)
-	}
-	s, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%s: %s: expected a string, got %T", tool, key, value)
-	}
-	if s == "" && !allowsEmpty(allowEmpty) {
-		return "", fmt.Errorf("%s: %s: must not be empty", tool, key)
-	}
-	return s, nil
-}
-
-// optionalString returns an optional string argument, or the default.
-func optionalString(tool string, args map[string]any, key, def string) (string, error) {
-	value, ok := args[key]
-	if !ok || value == nil {
-		return def, nil
-	}
-	s, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%s: %s: expected a string, got %T", tool, key, value)
-	}
-	if s == "" {
-		return def, nil
-	}
-	return s, nil
-}
-
-// optionalStringSlice returns an optional list of strings. A missing
-// argument yields an empty list.
-func optionalStringSlice(tool string, args map[string]any, key string) ([]string, error) {
-	value, ok := args[key]
-	if !ok || value == nil {
-		return nil, nil
-	}
-
-	switch list := value.(type) {
-	case []string:
-		return list, nil
-	case []any:
-		out := make([]string, 0, len(list))
-		for i, item := range list {
-			s, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("%s: %s[%d]: expected a string, got %T", tool, key, i, item)
-			}
-			out = append(out, s)
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("%s: %s: expected a list of strings, got %T", tool, key, value)
-	}
-}
-
-// optionalInt returns an optional integer argument.
-func optionalInt(tool string, args map[string]any, key string) (int, bool, error) {
-	value, ok := args[key]
-	if !ok || value == nil {
-		return 0, false, nil
-	}
-	switch n := value.(type) {
-	case int:
-		return n, true, nil
-	case int64:
-		return int(n), true, nil
-	case float64:
-		if n != math.Trunc(n) {
-			return 0, false, fmt.Errorf("%s: %s: expected an integer, got %v", tool, key, n)
-		}
-		return int(n), true, nil
-	case json.Number:
-		i, err := n.Int64()
-		if err != nil {
-			return 0, false, fmt.Errorf("%s: %s: expected an integer, got %q", tool, key, n.String())
-		}
-		return int(i), true, nil
-	default:
-		return 0, false, fmt.Errorf("%s: %s: expected an integer, got %T", tool, key, value)
-	}
-}
-
-// optionalBool returns an optional boolean argument.
-func optionalBool(tool string, args map[string]any, key string) (bool, bool, error) {
-	value, ok := args[key]
-	if !ok || value == nil {
-		return false, false, nil
-	}
-	switch b := value.(type) {
-	case bool:
-		return b, true, nil
-	case string:
-		parsed, err := strconv.ParseBool(b)
-		if err != nil {
-			return false, false, fmt.Errorf("%s: %s: expected a boolean, got %q", tool, key, b)
-		}
-		return parsed, true, nil
-	default:
-		return false, false, fmt.Errorf("%s: %s: expected a boolean, got %T", tool, key, value)
-	}
-}
-
-// allowsEmpty reports whether the caller tolerates an empty string.
-func allowsEmpty(allowEmpty []bool) bool {
-	return len(allowEmpty) > 0 && allowEmpty[0]
 }

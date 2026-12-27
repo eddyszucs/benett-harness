@@ -163,6 +163,16 @@ type Options struct {
 	// nil, and a call that cannot be previewed simply shows no diff.
 	Preview func(call permission.ToolCall) (string, error)
 
+	// IsEditTool reports whether a tool changes files, for the
+	// files-changed aggregate of the conversation. It may be nil, and
+	// then the built-in edit names apply.
+	IsEditTool func(name string) bool
+
+	// IsPatchTool reports whether a tool's patch argument names the
+	// files it touches, for the same aggregate. It may be nil, and
+	// then the built-in patch tool applies.
+	IsPatchTool func(name string) bool
+
 	// Skills are the skills of the session. They are listed in the help
 	// overlay, and the prompt suggests them when it starts with a slash.
 	Skills []skills.Skill

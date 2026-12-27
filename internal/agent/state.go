@@ -208,8 +208,7 @@ func (l *Loop) trackOutcome(name string, call provider.Content, output string, i
 	}
 	l.state.clearFailure(name)
 
-	switch name {
-	case "shell":
+	if l.isCheckTool(name) {
 		background, _ := call.Input["background"].(bool)
 		if background {
 			return
@@ -223,13 +222,15 @@ func (l *Loop) trackOutcome(name string, call provider.Content, output string, i
 			if command := oneLine(session.Redact(stringArgument(call.Input, "command"))); command != "" {
 				summary += ": " + command
 			}
-			l.state.recordFailure("shell", summary)
+			l.state.recordFailure(name, summary)
 		}
-	default:
-		if isEditTool(name) {
-			for _, path := range editToolPaths(name, call.Input) {
-				l.state.recordFile(path)
-			}
+		return
+	}
+
+	pol, declared := l.toolPolicy(name)
+	if isEditToolWith(pol, declared, name) {
+		for _, path := range editToolPathsWith(pol, declared, name, call.Input) {
+			l.state.recordFile(path)
 		}
 	}
 }

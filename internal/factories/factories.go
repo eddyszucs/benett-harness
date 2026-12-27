@@ -569,6 +569,12 @@ type Options struct {
 	// Disabled switches the whole feature off for the session.
 	Disabled bool
 
+	// SourceTool reports whether a tool name changes a file, for the
+	// path classification of a tool predicate. The composition root
+	// derives it from the tools' declarations. Nil falls back to the
+	// built-in source tool names.
+	SourceTool func(name string) bool
+
 	// Redact replaces the credential-shaped strings of a text before it
 	// reaches the trace, the exported fixture and the persisted ledger.
 	// The composition root passes the redaction of the transcript, so

@@ -88,31 +88,21 @@ func stuckFailureSignature(toolName string, argsJSON, output string) string {
 	return stuckHash(toolName, argsJSON, stuckNormalizeOutput(output))
 }
 
-// stuckShellExit returns the shell exit status read from the raw output of a
-// shell call, or -1 when the call is not a shell call or the raw output
-// carries no exit-status line. The raw output is needed because the built
-// result may be bounded at a tiny cap that cuts the exit-status line off.
-func stuckShellExit(toolName, rawText string) int {
-	if toolName != "shell" {
-		return -1
-	}
-	return shellExitStatus(rawText)
-}
-
 // observe updates the failure streak with one tool result. text is the built
 // (redacted and bounded) result used for the fingerprint and the detail;
-// shellExit is the exit status read from the raw output of a shell call (-1
-// when not a shell call or unknown). A success resets the streak; a failure
-// either extends it or starts a new one. When the same failure reaches two in
-// a row, a recovery message is queued for the loop to inject as a user
-// message.
-func (s *stuckState) observe(toolName string, input map[string]any, text string, isError bool, shellExit int) {
-	if stuckExempt(toolName) {
+// shellExit is the exit status read from the raw output of a check call (-1
+// when not a check call or unknown); exempt reports whether the tool is a
+// polling tool whose repeated calls are expected. A success resets the
+// streak; a failure either extends it or starts a new one. When the same
+// failure reaches two in a row, a recovery message is queued for the loop to
+// inject as a user message.
+func (s *stuckState) observe(toolName string, input map[string]any, text string, isError bool, shellExit int, exempt bool) {
+	if exempt {
 		return
 	}
 
 	failed := isError
-	if !failed && toolName == "shell" && shellExit > 0 {
+	if !failed && shellExit > 0 {
 		failed = true
 	}
 

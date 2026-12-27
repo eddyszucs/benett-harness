@@ -103,6 +103,15 @@ func NewWebSearch(searcher Searcher, count int) *WebSearch {
 // Name returns the tool name the model calls.
 func (s *WebSearch) Name() string { return "web_search" }
 
+// Policy implements PolicyProvider.
+func (s *WebSearch) Policy() ToolPolicy {
+	return ToolPolicy{
+		UnscopedApproval: true,
+		Category:         "web",
+		Subagent:         SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (s *WebSearch) Description() string {
 	return "Search the web and return the pages that match a query: the title, the URL and a snippet of each. " +
@@ -150,8 +159,11 @@ func (s *WebSearch) Run(ctx context.Context, args map[string]any) (string, error
 	}
 
 	count := s.results
-	if asked, ok := args["count"].(float64); ok {
-		count = int(asked)
+	// A count the coercion cannot read (a word, a fraction) falls back
+	// to the configured count instead of failing the search: the count
+	// is a preference of the model, not a precondition of the call.
+	if asked, present, err := optionalInt("web_search", args, "count"); err == nil && present {
+		count = asked
 	}
 	if count <= 0 {
 		count = s.results

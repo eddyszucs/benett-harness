@@ -495,17 +495,23 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	vimMode := sess.Config.UI.VimMode != nil && *sess.Config.UI.VimMode
 	statusLineCommand := strings.TrimSpace(sess.Config.UI.StatusLine.Command)
 	return "", tui.Run(ctx, tui.Options{
-		Loop:               sess.Loop,
-		Model:              sess.Model,
-		WorkDir:            sess.WorkDir,
-		Branch:             sess.Branch,
-		ContextWindow:      sess.ContextWindow,
-		SessionID:          sess.SessionID,
-		Title:              sessionTitle(sess.Store, sess.SessionID),
-		Sessions:           sess.Store,
-		CurrentSessionID:   sess.SessionID,
-		Usage:              sess.Loop.Usage(),
-		Preview:            toolPreview(sess.Tools),
+		Loop:             sess.Loop,
+		Model:            sess.Model,
+		WorkDir:          sess.WorkDir,
+		Branch:           sess.Branch,
+		ContextWindow:    sess.ContextWindow,
+		SessionID:        sess.SessionID,
+		Title:            sessionTitle(sess.Store, sess.SessionID),
+		Sessions:         sess.Store,
+		CurrentSessionID: sess.SessionID,
+		Usage:            sess.Loop.Usage(),
+		Preview:          toolPreview(sess.Tools),
+		IsEditTool: func(name string) bool {
+			return registryToolFlag(sess.Tools, name, func(p tools.ToolPolicy) bool { return p.Edit })
+		},
+		IsPatchTool: func(name string) bool {
+			return registryToolFlag(sess.Tools, name, func(p tools.ToolPolicy) bool { return p.Scope.Patch })
+		},
 		Skills:             sess.Skills.List(),
 		Commands:           sess.Commands.List(),
 		Subagents:          sess.Subagents.List(),
@@ -1235,7 +1241,7 @@ func Build(opts Options) (result *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, err = buildPolicy(paths, mode, resolver, cfg.Permissions, opts.TrustedProject)
+	policy, err = buildPolicy(paths, mode, resolver, registry, cfg.Permissions, opts.TrustedProject)
 	if err != nil {
 		return nil, err
 	}
@@ -1573,6 +1579,9 @@ func Build(opts Options) (result *Session, err error) {
 		Disabled:       cfg.Factories.Disabled,
 		Redact:         session.Redact,
 		VCSSampler:     workingTree(paths.WorkDir),
+		SourceTool: func(name string) bool {
+			return registryEditTool(registry, name)
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the factories: %w", err)
@@ -2227,8 +2236,8 @@ func (d *planDecider) PlanDecided(approved bool) {
 //
 // The personal project file wins over the committed policy, which wins over
 // the global file.
-func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, permissions config.PermissionConfig, trustedProject bool) (*permission.Policy, error) {
-	return buildPolicyAt(paths, mode, resolver, paths.WorkDir, permissions, trustedProject, paths.LocalAllowlistFile())
+func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, registry *tools.Registry, permissions config.PermissionConfig, trustedProject bool) (*permission.Policy, error) {
+	return buildPolicyAt(paths, mode, resolver, registry, paths.WorkDir, permissions, trustedProject, paths.LocalAllowlistFile())
 }
 
 // buildPolicyAt loads the allowlists and returns a permission policy for a
@@ -2242,7 +2251,7 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 // worktrees directory allows that directory, because the worktrees live
 // under the sensitive user directory, and a policy rooted elsewhere gets no
 // carve-out.
-func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
+func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, registry *tools.Registry, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
 	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
 	if err != nil {
 		return nil, err
@@ -2279,7 +2288,7 @@ func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace
 		}
 	}
 
-	return permission.NewPolicy(permission.PolicyOptions{
+	opts := permission.PolicyOptions{
 		Mode:           mode,
 		WorkDir:        workDir,
 		Workspace:      resolver,
@@ -2288,7 +2297,16 @@ func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace
 		Lists:          []permission.Allowlist{local, project, global},
 		Rules:          rules,
 		LocalPath:      localPath,
-	}), nil
+	}
+	if registry != nil {
+		// Derived lazily: registration of the built-in tools
+		// finishes after the policy is built, and the tables are
+		// read on the first decision.
+		opts.Tables = func() permission.ToolTables {
+			return deriveToolTables(registry)
+		}
+	}
+	return permission.NewPolicy(opts), nil
 }
 
 // defaultSensitivePaths are the credential stores model read tools may not

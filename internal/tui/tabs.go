@@ -272,6 +272,8 @@ func newTabFromOptions(th theme, opts Options) *tab {
 	}
 	t.input.setVim(opts.VimMode)
 	t.conv.showThinking = opts.ShowThinking
+	t.conv.isEditTool = opts.IsEditTool
+	t.conv.isPatchTool = opts.IsPatchTool
 	t.conv.workDir = t.workDir
 	t.conv.restore(opts.History)
 	for _, notice := range opts.Notices {
@@ -366,6 +368,8 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 	t.input.setVim(m.opts.VimMode)
 	t.input.ta.Blur()
 	t.conv.showThinking = m.opts.ShowThinking
+	t.conv.isEditTool = m.opts.IsEditTool
+	t.conv.isPatchTool = m.opts.IsPatchTool
 	t.conv.workDir = t.workDir
 	t.conv.restore(opened.History)
 	for _, notice := range opened.Notices {

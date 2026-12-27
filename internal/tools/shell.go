@@ -86,6 +86,16 @@ func NewShell(timeout time.Duration, options ...Option) *Shell {
 // Name returns the tool name the model calls.
 func (t *Shell) Name() string { return "shell" }
 
+// Policy implements PolicyProvider.
+func (t *Shell) Policy() ToolPolicy {
+	return ToolPolicy{
+		Check:    true,
+		Scope:    ToolScope{Kind: ScopeCommand, Args: []string{"command"}},
+		Category: "shell",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does and which shell is active.
 func (t *Shell) Description() string { return t.description }
 

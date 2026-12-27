@@ -677,69 +677,17 @@ func (r *SubagentRunner) childBlocks(def subagent.Agent) []provider.SystemBlock 
 	return blocks
 }
 
-// childFactoryTools are the factory tools a subagent never receives.
-//
-// The playbook belongs to the parent. A child that could record a step or
-// read a body is a child that writes the parent's ledger from inside a
-// brief: the parent's closing check would then close on the word of a
-// subagent, and the harness would report a job as proven by a worker that
-// only claimed it. The child still contributes evidence — its tool and
-// shell results are mirrored to the parent — but it does not speak for the
-// run.
-var childFactoryTools = map[string]bool{
-	"factory_step":  true,
-	"factory_show":  true,
-	"factory_brief": true,
-}
-
-// childMemoryTools are the memory tools of the parent that a subagent never
-// inherits.
-//
-// The main memory belongs to the session: a child that received the parent's
-// memory tools would read and write the notes of the main thread. A child
-// that opts in with "memory: project" gets separate tools bound to its own
-// file, built by childTools.
-var childMemoryTools = map[string]bool{
-	"memory_write": true,
-	"memory_read":  true,
-}
-
-// childAgentTools are the background agent tools a subagent never receives.
-//
-// The depth limit is one: a subagent does not spawn another subagent, and a
-// child that could spawn one in the background would walk around the limit
-// just as surely as one that called the task tool. The tools are not in the
-// registry of the child at all: a tool that is absent cannot be called.
-var childAgentTools = map[string]bool{
-	"agent_spawn": true,
-	"agent_steer": true,
-	"agent_wait":  true,
-	"agent_close": true,
-	"agent_list":  true,
-}
-
-// childScheduleTools are the schedule tools a subagent never receives.
-//
-// The schedule belongs to the session: a child that could create a loop
-// would schedule prompts that fire into the conversation of the parent after
-// the child is gone. The tools are not in the registry of the child at all:
-// a tool that is absent cannot be called.
-var childScheduleTools = map[string]bool{
-	"loop_create":    true,
-	"loop_list":      true,
-	"loop_delete":    true,
-	"loop_mark_done": true,
-}
-
-// childSearchTools is the search tool of the parent that a subagent never
-// inherits.
-//
-// The search_tools tool of the parent is bound to the loaded set of the
-// parent: a child that inherited it would mark the schemas of the parent as
-// loaded and would never mark its own. A child whose definition allows
-// search_tools and that has deferred tools it may load gets its own
-// search_tools bound to its own loaded set, built by childToolsFrom.
-var childSearchTools = map[string]bool{
+// undeclaredChildExcluded are the tool names a subagent never
+// inherits when the tool declares no policy: the session's factory,
+// background-agent and schedule tools, its search tool, and the
+// memory tools of the parent. Declared tools carry this in their
+// policy instead; the names remain the posture for stubs and any
+// tool that declares nothing.
+var undeclaredChildExcluded = map[string]bool{
+	"factory_step": true, "factory_show": true, "factory_brief": true,
+	"memory_write": true, "memory_read": true,
+	"agent_spawn": true, "agent_steer": true, "agent_wait": true, "agent_close": true, "agent_list": true,
+	"loop_create": true, "loop_list": true, "loop_delete": true, "loop_mark_done": true,
 	"search_tools": true,
 }
 
@@ -785,11 +733,24 @@ func (r *SubagentRunner) childTools(def subagent.Agent) *tools.Registry {
 func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool, ls *loadedSet) *tools.Registry {
 	var list []tools.Tool
 
+	// The inheritance of each tool is its declaration: the factory,
+	// background-agent and schedule tools are excluded (the session's
+	// own state belongs to the parent), and the task, search and
+	// memory tools are replaced (the child gets a refused task tool,
+	// its own search tool and, when it opts in, its own memory tools
+	// — never the parent's instances). A tool that declares nothing
+	// falls back to the exclusion by name: the depth limit is one,
+	// and a delegating or session-state tool that declares nothing
+	// must still not be inherited by accident.
 	for _, tool := range source {
 		if tool.Name() == taskToolName {
 			continue
 		}
-		if childFactoryTools[tool.Name()] || childMemoryTools[tool.Name()] || childAgentTools[tool.Name()] || childScheduleTools[tool.Name()] || childSearchTools[tool.Name()] {
+		if pol, declared := tools.PolicyOf(tool); declared {
+			if pol.Subagent == tools.SubagentExcluded || pol.Subagent == tools.SubagentReplaced {
+				continue
+			}
+		} else if undeclaredChildExcluded[tool.Name()] {
 			continue
 		}
 		if !def.Allows(tool.Name()) {

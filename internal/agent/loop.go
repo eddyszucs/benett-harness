@@ -1639,10 +1639,11 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		// that reports no usage leaves the context unmeasured and never
 		// prunes.
 		if !compacted && l.shouldPrune(compactionWindow) {
-			l.messages = pruneToolResults(
+			l.messages = pruneToolResultsWithPolicy(
 				l.messages,
-				inFlightPaths(l.messages, l.workDir),
+				inFlightPathsWithPolicy(l.messages, l.workDir, l.toolPolicy),
 				l.workDir,
+				l.toolPolicy,
 			)
 		}
 
@@ -2577,7 +2578,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				result := l.result(call, p.immediate, true)
 				if !p.duplicateRefusal && len(result.Content) > 0 {
 					l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
-						stuckShellExit(hookCall.Name, p.immediate))
+						l.shellExitFor(hookCall.Name, p.immediate), l.isPollingTool(hookCall.Name))
 				}
 				if err := l.recordToolResult(call, result); err != nil {
 					return nil, err
@@ -2595,7 +2596,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				result := l.result(call, errText, true)
 				if len(result.Content) > 0 {
 					l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
-						stuckShellExit(hookCall.Name, errText))
+						l.shellExitFor(hookCall.Name, errText), l.isPollingTool(hookCall.Name))
 				}
 				if err := l.recordToolResult(call, result); err != nil {
 					return nil, err
@@ -2629,7 +2630,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			result := l.result(call, output, false)
 			if len(result.Content) > 0 {
 				l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
-					stuckShellExit(hookCall.Name, output))
+					l.shellExitFor(hookCall.Name, output), l.isPollingTool(hookCall.Name))
 			}
 			if err := l.recordToolResult(call, result); err != nil {
 				return nil, err
@@ -2822,7 +2823,7 @@ func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, too
 		Event:     hooks.EventPermissionRequest,
 		ToolName:  toolCall.Name,
 		ToolInput: call.Input,
-		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Category:  l.categoryOf(toolCall),
 		Reason:    permissionReason,
 	})
 
@@ -2889,7 +2890,7 @@ func (l *Loop) firePermissionDenied(ctx context.Context, call provider.Content, 
 		Event:     hooks.EventPermissionDenied,
 		ToolName:  toolCall.Name,
 		ToolInput: call.Input,
-		Category:  permission.CategoryOf(toolCall, l.workDir),
+		Category:  l.categoryOf(toolCall),
 		Reason:    reason,
 	})
 }

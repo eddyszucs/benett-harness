@@ -204,6 +204,15 @@ func NewWebFetch(timeout time.Duration, maxBody, maxText int) *WebFetch {
 // Name returns the tool name the model calls.
 func (f *WebFetch) Name() string { return "web_fetch" }
 
+// Policy implements PolicyProvider.
+func (f *WebFetch) Policy() ToolPolicy {
+	return ToolPolicy{
+		Scope:    ToolScope{Kind: ScopeOrigin, Args: []string{"url"}},
+		Category: "web",
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (f *WebFetch) Description() string {
 	return "Fetch a page over HTTP and return its readable text: the title, the text and the links. " +

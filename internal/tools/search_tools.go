@@ -69,6 +69,16 @@ func NewSearchTools(deferred func() []Tool, markLoaded func(names []string), loa
 // Name implements Tool.
 func (t *SearchTool) Name() string { return "search_tools" }
 
+// Policy implements PolicyProvider.
+func (t *SearchTool) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentReplaced,
+	}
+}
+
 // Description implements Tool.
 func (t *SearchTool) Description() string {
 	return "Search the deferred tools whose schemas are not loaded yet, and load up to " +

@@ -118,21 +118,24 @@ func EffectiveAutoReviewCategories(configured map[string]string) map[string]stri
 
 // CategoryOf returns the auto-review category of a call.
 //
-// workDir is the session's working directory, used for the lexical
-// external-write check: a target is resolved with filepath.Abs against
-// workDir and compared with the one lexical containment of the workspace
-// package, the same rule the manager decides with.
-func CategoryOf(call ToolCall, workDir string) string {
-	name := call.Name
+// The caller supplies the tool's declared facts (from the registry
+// declaration, through the policy's tables, or the defaults): a
+// declared category wins, a name with a slash is a tool of a server,
+// and the write classes are told apart by whether the lexical target
+// stays inside the working directory. workDir is the session's
+// working directory for that check: a target is resolved with
+// filepath.Abs against workDir and compared with the one lexical
+// containment of the workspace package, the same rule the manager
+// decides with.
+func CategoryOf(call ToolCall, workDir string, facts ToolFacts) string {
+	if facts.Category != "" {
+		return facts.Category
+	}
 	switch {
-	case name == "shell" || name == "shell_output" || name == "shell_stop":
-		return CategoryShell
-	case strings.Contains(name, "/"):
+	case strings.Contains(call.Name, "/"):
 		return CategoryMCP
-	case name == "web_fetch" || name == "web_search":
-		return CategoryWeb
-	case editTools[name] || memoryWriteTools[name]:
-		if isExternalWrite(call, workDir) {
+	case facts.Edit || facts.MemoryWrite:
+		if isExternalWrite(call, workDir, facts) {
 			return CategoryExternal
 		}
 		return CategoryWrite
@@ -143,23 +146,23 @@ func CategoryOf(call ToolCall, workDir string) string {
 
 // isExternalWrite reports whether a write-class call names a target outside
 // the working directory.
-func isExternalWrite(call ToolCall, workDir string) bool {
-	if memoryWriteTools[call.Name] {
+func isExternalWrite(call ToolCall, workDir string, facts ToolFacts) bool {
+	if facts.MemoryWrite {
 		// The memory store lives outside the working tree, but the call
 		// carries no path: it belongs to the write category.
 		return false
 	}
-	spec, known := toolScopes[call.Name]
-	if !known || spec.kind != scopePath {
+	spec := facts.Scope
+	if spec.Kind != scopePath {
 		return false
 	}
 
 	var paths []string
-	if spec.patch {
+	if spec.Patch {
 		patch, _ := call.Args["patch"].(string)
 		paths = patchTargets(patch)
 	} else {
-		for _, name := range spec.args {
+		for _, name := range spec.Args {
 			values, ok := stringValues(call.Args[name])
 			if !ok {
 				continue

@@ -133,6 +133,26 @@ func hashCurrentFile(path string, info os.FileInfo) (string, error) {
 	return sha256Hex(data), nil
 }
 
+// checkReadBeforeWrite is the read-before-write check both file-changing
+// tools run before they write: an existing target must have been read in
+// this session and must not have changed since. A malformed call is left
+// for Run to report, so the check passes silently and Run refuses it with
+// its own error.
+func checkReadBeforeWrite(tool string, reads *ReadRegistry, resolver *workspace.Resolver, workDir string, args map[string]any) error {
+	if reads == nil {
+		return nil
+	}
+	path, ok := checkPathArg(tool, args, "path")
+	if !ok {
+		return nil
+	}
+	resolved, ok := resolveForCheck(resolver, workDir, path)
+	if !ok {
+		return nil
+	}
+	return checkReadTarget(reads, resolver, tool, path, resolved)
+}
+
 // checkPathArg returns a required path argument for a precondition check.
 // A malformed call is left for Run to report with its own error.
 func checkPathArg(tool string, args map[string]any, key string) (string, bool) {

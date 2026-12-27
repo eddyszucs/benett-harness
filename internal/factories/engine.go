@@ -369,7 +369,7 @@ func (e *Engine) TurnEnd() (string, bool) {
 
 	result := StopCheck(e.ledger, events, StopCheckOptions{
 		MaxReminders: e.opts.MaxReminders,
-		Context:      PredicateContext{ProjectRoot: e.opts.WorkDir, Config: e.registry.Config(), VCS: vcs},
+		Context:      PredicateContext{ProjectRoot: e.opts.WorkDir, Config: e.registry.Config(), VCS: vcs, SourceTool: e.opts.SourceTool},
 		At:           at,
 	})
 
@@ -482,7 +482,7 @@ func (e *Engine) processObservations(observations []Observed) {
 	}
 
 	vcs := e.lastVCS
-	ctx := PredicateContext{ProjectRoot: e.opts.WorkDir, Config: e.registry.Config(), VCS: vcs}
+	ctx := PredicateContext{ProjectRoot: e.opts.WorkDir, Config: e.registry.Config(), VCS: vcs, SourceTool: e.opts.SourceTool}
 
 	for _, factory := range e.registry.Matchable() {
 		if len(factory.State) == 0 {

@@ -156,7 +156,7 @@ func (l *Loop) auditReview(call permission.ToolCall, category, outcome, reason s
 // write always prompts a human (AGENTS.md §9), and auto-review must never
 // approve or refuse one.
 func (l *Loop) autoReviewPrompt(ctx context.Context, call provider.Content, toolCall permission.ToolCall) (verdict, bool) {
-	category := permission.CategoryOf(toolCall, l.workDir)
+	category := l.categoryOf(toolCall)
 
 	switch l.autoReview.policyFor(category) {
 	case permission.AutoReviewAsk:

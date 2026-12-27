@@ -586,7 +586,7 @@ func (i *worktreeIsolator) Create(ctx context.Context, label string, parentMode 
 		return fail(err)
 	}
 
-	policy, err = buildPolicyAt(i.paths, parentMode, resolver, wt.Dir, i.cfg.Permissions, i.trustedProject, "")
+	policy, err = buildPolicyAt(i.paths, parentMode, resolver, registry, wt.Dir, i.cfg.Permissions, i.trustedProject, "")
 	if err != nil {
 		_ = shellTool.Close()
 		return fail(err)

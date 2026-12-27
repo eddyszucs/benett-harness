@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -97,6 +98,34 @@ type conversation struct {
 	// display state of the tab and is checked at render time, so toggling
 	// it affects entries that are already in the stream.
 	showThinking bool
+
+	// isEditTool and isPatchTool classify a tool by name for the
+	// files-changed aggregate, from the declarations of the session's
+	// tools. Nil means the built-in names.
+	isEditTool  func(name string) bool
+	isPatchTool func(name string) bool
+}
+
+// isEdit reports whether the named tool changes files.
+func (c *conversation) isEdit(name string) bool {
+	if c != nil && c.isEditTool != nil {
+		return c.isEditTool(name)
+	}
+	switch name {
+	case "write_file", "edit_file", "apply_patch":
+		return true
+	default:
+		return false
+	}
+}
+
+// isPatch reports whether the named tool's patch argument names the
+// files it touches.
+func (c *conversation) isPatch(name string) bool {
+	if c != nil && c.isPatchTool != nil {
+		return c.isPatchTool(name)
+	}
+	return name == "apply_patch"
 }
 
 // touch marks the rendered view as stale.
@@ -176,10 +205,10 @@ func (c *conversation) completeTool(id, name string, args map[string]any) {
 		t.name = name
 	}
 	t.summary = summarizeArgsIn(c.workDir, t.name, args)
-	if t.name == "apply_patch" {
+	if c.isPatch(t.name) {
 		// A patch can touch several files: all of them count towards the
 		// files-changed aggregate, while the summary keeps the first path.
-		for _, path := range patchPaths(scalarText(args, "patch")) {
+		for _, path := range patchparse.Paths(scalarText(args, "patch")) {
 			if shown := relativePath(c.workDir, path); shown != "" {
 				t.paths = append(t.paths, shown)
 			}
@@ -404,9 +433,7 @@ func (c *conversation) render(width int, spinner string) []string {
 		if t == nil || t.state != toolSucceeded {
 			return
 		}
-		switch t.name {
-		case "write_file", "edit_file", "apply_patch":
-		default:
+		if !c.isEdit(t.name) {
 			return
 		}
 		addPath := func(path string) {
@@ -417,7 +444,7 @@ func (c *conversation) render(width int, spinner string) []string {
 			filesChanged[path] = true
 			filesChangedOrder = append(filesChangedOrder, path)
 		}
-		if t.name == "apply_patch" && len(t.paths) > 0 {
+		if c.isPatch(t.name) && len(t.paths) > 0 {
 			for _, path := range t.paths {
 				addPath(path)
 			}
@@ -1015,7 +1042,12 @@ func summarizeArgsIn(workDir, name string, args map[string]any) string {
 		}
 		return strings.Join(paths, ", ")
 	case "apply_patch":
-		return rel(firstPatchPath(scalarText(args, "patch")))
+		paths := patchparse.Paths(scalarText(args, "patch"))
+		first := ""
+		if len(paths) > 0 {
+			first = paths[0]
+		}
+		return rel(first)
 	case "grep":
 		summary := `"` + scalarText(args, "pattern") + `"`
 		if path := scalarText(args, "path"); path != "" && path != "." {
@@ -1169,61 +1201,6 @@ func todoItemCount(args map[string]any) int {
 	default:
 		return 0
 	}
-}
-
-// firstPatchPath returns the first file path of a patch: a "File:" header
-// wins, then a unified diff "+++ b/" or "--- a/" line.
-func firstPatchPath(patch string) string {
-	fallback := ""
-	for _, line := range strings.Split(patch, "\n") {
-		if idx := strings.Index(line, "File:"); idx >= 0 {
-			if path := strings.TrimSpace(line[idx+len("File:"):]); path != "" {
-				return path
-			}
-		}
-		if fallback == "" {
-			for _, marker := range []string{"+++ b/", "--- a/"} {
-				if idx := strings.Index(line, marker); idx >= 0 {
-					fields := strings.Fields(line[idx+len(marker):])
-					if len(fields) > 0 {
-						fallback = fields[0]
-					}
-				}
-			}
-		}
-	}
-	return fallback
-}
-
-// patchPaths returns every file path named by the headers of a patch: the
-// "File:" headers win, then the unified diff "+++ b/" and "--- a/" lines.
-// The paths are deduplicated in the order they first appear.
-func patchPaths(patch string) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(path string) {
-		path = strings.TrimSpace(path)
-		if path == "" || seen[path] {
-			return
-		}
-		seen[path] = true
-		out = append(out, path)
-	}
-	for _, line := range strings.Split(patch, "\n") {
-		if idx := strings.Index(line, "File:"); idx >= 0 {
-			add(line[idx+len("File:"):])
-			continue
-		}
-		for _, marker := range []string{"+++ b/", "--- a/"} {
-			if idx := strings.Index(line, marker); idx >= 0 {
-				fields := strings.Fields(line[idx+len(marker):])
-				if len(fields) > 0 {
-					add(fields[0])
-				}
-			}
-		}
-	}
-	return out
 }
 
 // wrapText breaks text into lines of at most width columns.

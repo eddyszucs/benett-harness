@@ -49,6 +49,16 @@ func NewFactoryStep(engine FactoryEngine) *FactoryStep {
 // Name returns the tool name the model calls.
 func (t *FactoryStep) Name() string { return "factory_step" }
 
+// Policy implements PolicyProvider.
+func (t *FactoryStep) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Enabled implements Gated.
 func (t *FactoryStep) Enabled() bool { return t.engine != nil && t.engine.HasActive() }
 
@@ -136,6 +146,16 @@ func NewFactoryShow(engine FactoryEngine) *FactoryShow {
 // Name returns the tool name the model calls.
 func (t *FactoryShow) Name() string { return "factory_show" }
 
+// Policy implements PolicyProvider.
+func (t *FactoryShow) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Enabled implements Gated.
 func (t *FactoryShow) Enabled() bool { return t.engine != nil && t.engine.HasActive() }
 
@@ -188,6 +208,16 @@ func NewFactoryBrief(engine FactoryEngine) *FactoryBrief {
 
 // Name returns the tool name the model calls.
 func (t *FactoryBrief) Name() string { return "factory_brief" }
+
+// Policy implements PolicyProvider.
+func (t *FactoryBrief) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
 
 // Enabled implements Gated.
 func (t *FactoryBrief) Enabled() bool { return t.engine != nil && t.engine.HasActive() }

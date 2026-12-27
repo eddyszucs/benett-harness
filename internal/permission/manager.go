@@ -212,6 +212,13 @@ type Policy struct {
 	// localPath is the file "allow always" is persisted to. When it is
 	// empty, "allow always" degrades to a session approval.
 	localPath string
+
+	// tablesSrc derives the tool classification tables on first use.
+	// It is lazy because the composition root finishes registering
+	// the built-in tools after it builds the policy.
+	tablesSrc   func() ToolTables
+	tablesOnce  sync.Once
+	tablesCache ToolTables
 }
 
 // PolicyOptions configures a Policy.
@@ -243,6 +250,11 @@ type PolicyOptions struct {
 	Rules []OrderedRule
 	// LocalPath is where "allow always" is persisted.
 	LocalPath string
+	// Tables derives the tool classification tables from the tools'
+	// declarations. It is called lazily, on the first decision, when
+	// registration is complete. When nil, the built-in defaults
+	// apply.
+	Tables func() ToolTables
 }
 
 // NewPolicy returns a Policy.
@@ -259,6 +271,7 @@ func NewPolicy(opts PolicyOptions) *Policy {
 		sessionAllow:   map[string]bool{},
 		sessionDeny:    map[string]bool{},
 		localPath:      opts.LocalPath,
+		tablesSrc:      opts.Tables,
 	}
 	if p.workspace == nil && opts.WorkDir != "" && len(p.sensitive) > 0 {
 		if resolver, err := workspace.New(opts.WorkDir, nil); err == nil {
@@ -363,7 +376,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// A write through a link or a target that cannot be resolved is not
 	// the path the user approved. Refuse it before a mode or an allow rule
 	// can turn it into a call.
-	if editTools[call.Name] && scope.known && p.hasUnresolvedTarget(scope) {
+	if p.tables().Edit[call.Name] && scope.known && p.hasUnresolvedTarget(scope) {
 		return Deny, "write target is unresolved"
 	}
 
@@ -371,7 +384,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// a hook or a config written there runs outside this decision the next
 	// time the user runs git. No rule, approval or mode may turn it into a
 	// write.
-	if editTools[call.Name] && p.writesProtectedTarget(scope) {
+	if p.tables().Edit[call.Name] && p.writesProtectedTarget(scope) {
 		return Deny, "protected path"
 	}
 
@@ -386,13 +399,13 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// not a question the user can answer: the tool will refuse it after the
 	// approval. Deny it before the prompt and point the user at
 	// additional_dirs.
-	if editTools[call.Name] && p.workspace != nil && !p.writesInsideAllowedArea(call) {
+	if p.tables().Edit[call.Name] && p.workspace != nil && !p.writesInsideAllowedArea(call) {
 		return Deny, "outside allowed area"
 	}
 
 	// Plan mode is read-only. No allowlist entry, approval, rule or git
 	// guard may turn a plan into a write.
-	if mode == ModePlan && !readOnlyTools[call.Name] && !planModeTools[call.Name] {
+	if mode == ModePlan && !p.tables().ReadOnly[call.Name] && !p.tables().PlanAllowed[call.Name] {
 		return Deny, "plan mode"
 	}
 
@@ -435,7 +448,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// A shell command whose substitutions cannot be classified is not
 	// approved by the mode or a rule: it prompts like the git write guard,
 	// even in bypass mode, and auto-review never sees it.
-	if shellUnclassified(call) {
+	if p.shellUnclassified(call) {
 		return Prompt, ReasonShellSubstitution
 	}
 
@@ -497,10 +510,10 @@ func (p *Policy) applyOrdered(effect Effect, rule *OrderedRule, call ToolCall, a
 // orderedAllowPermitted reports whether an ordered allow rule may approve
 // the call.
 func (p *Policy) orderedAllowPermitted(call ToolCall) bool {
-	if memoryWriteTools[call.Name] {
+	if p.tables().MemoryWrite[call.Name] {
 		return false
 	}
-	if editTools[call.Name] && !p.writesInsideAllowedArea(call) {
+	if p.tables().Edit[call.Name] && !p.writesInsideAllowedArea(call) {
 		return false
 	}
 	return true
@@ -549,7 +562,7 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 			p.rememberSessionAllow(key)
 			return nil
 		}
-		if shellHasSubstitution(call) || shellUnclassified(call) {
+		if p.shellHasSubstitution(call) || p.shellUnclassified(call) {
 			// A rule persisted for a command with a substitution or an
 			// unclassifiable shell construct would be matched against
 			// the outer and the inner segments and would never approve
@@ -561,7 +574,7 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 		}
 		rules := p.rulesFor(call)
 		if len(rules) == 0 {
-			if memoryWriteTools[call.Name] {
+			if p.tables().MemoryWrite[call.Name] {
 				// A memory write has no scope a rule can carry, and
 				// an unscoped rule would approve every future note
 				// unseen. "Allow always" is honored for this session
@@ -635,7 +648,7 @@ func (p *Policy) allowed(call ToolCall, scope callScope) bool {
 	// pre-approve a note the user has not seen, so the call asks unless
 	// the mode itself approves edits. "Allow for this session" works, and
 	// "allow always" degrades to it in Remember.
-	if memoryWriteTools[call.Name] {
+	if p.tables().MemoryWrite[call.Name] {
 		return false
 	}
 	rules := p.allowRules()
@@ -651,7 +664,7 @@ func (p *Policy) allowed(call ToolCall, scope callScope) bool {
 		if !p.covers(rule, call, scope) {
 			continue
 		}
-		if editTools[call.Name] && !p.writesInsideAllowedArea(call) {
+		if p.tables().Edit[call.Name] && !p.writesInsideAllowedArea(call) {
 			continue
 		}
 		return true
@@ -666,23 +679,23 @@ func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
 		return Allow
 
 	case ModePlan:
-		if readOnlyTools[call.Name] || planModeTools[call.Name] {
+		if p.tables().ReadOnly[call.Name] || p.tables().PlanAllowed[call.Name] {
 			return Allow
 		}
 		return Deny
 
 	case ModeAcceptEdits:
 		switch {
-		case readOnlyTools[call.Name]:
+		case p.tables().ReadOnly[call.Name]:
 			return Allow
-		case selfApprovedTools[call.Name]:
+		case p.tables().SelfApproved[call.Name]:
 			return Allow
-		case memoryWriteTools[call.Name]:
+		case p.tables().MemoryWrite[call.Name]:
 			// A memory write is an edit-class tool: the memory lives
 			// in the user directory, outside the working tree, so it
 			// does not take the path-confinement branch below.
 			return Allow
-		case editTools[call.Name]:
+		case p.tables().Edit[call.Name]:
 			if p.writesInsideAllowedArea(call) {
 				return Allow
 			}
@@ -693,9 +706,9 @@ func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
 
 	default: // ModeDefault
 		switch {
-		case readOnlyTools[call.Name]:
+		case p.tables().ReadOnly[call.Name]:
 			return Allow
-		case selfApprovedTools[call.Name]:
+		case p.tables().SelfApproved[call.Name]:
 			return Allow
 		default:
 			return Prompt
@@ -709,7 +722,7 @@ func (p *Policy) modeDefault(mode Mode, call ToolCall) Decision {
 // Every file a write touches has to be inside: a patch that changes one
 // file in the project and one file outside it is a write outside.
 func (p *Policy) writesInsideAllowedArea(call ToolCall) bool {
-	if !editTools[call.Name] {
+	if !p.tables().Edit[call.Name] {
 		return true
 	}
 
@@ -829,7 +842,7 @@ var readPathTools = map[string]bool{
 // sensitiveRead reports whether a read targets a sensitive path that the
 // user has not explicitly allowed.
 func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
-	if !readPathTools[call.Name] {
+	if !p.tables().ReadPath[call.Name] {
 		return false
 	}
 	for _, target := range scope.targets {
@@ -1095,13 +1108,13 @@ func (p *Policy) callKey(call ToolCall) string {
 // scoped would approve every future call of the tool, which for a write
 // tool means every file on the machine.
 func (p *Policy) rulesFor(call ToolCall) []Rule {
-	spec, known := toolScopes[call.Name]
+	spec, known := p.tables().Scopes[call.Name]
 	if !known {
 		// A tool with no target may persist a rule that names it. An
 		// unknown tool may be a write tool of an MCP server, so it cannot
 		// become an unscoped approval: the user may allow it for this
 		// session instead.
-		if unscopedApprovalTools[call.Name] {
+		if p.tables().UnscopedApproval[call.Name] {
 			return []Rule{{Tool: call.Name}}
 		}
 		return nil
@@ -1112,7 +1125,7 @@ func (p *Policy) rulesFor(call ToolCall) []Rule {
 		return nil
 	}
 
-	if spec.kind == scopeCommand {
+	if spec.Kind == scopeCommand {
 		return []Rule{{Tool: call.Name, Pattern: scope.targets[0].raw}}
 	}
 

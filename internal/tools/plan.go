@@ -68,6 +68,16 @@ func NewPlan(approver PlanApprover, decider PlanDecider) *Plan {
 // Name returns the tool name the model calls.
 func (p *Plan) Name() string { return "plan" }
 
+// Policy implements PolicyProvider.
+func (p *Plan) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (p *Plan) Description() string {
 	return "Present a plan to the user and wait for the decision. " +

@@ -53,6 +53,15 @@ func NewApplyPatch(options ...Option) *ApplyPatch {
 // Name implements tools.Tool.
 func (a *ApplyPatch) Name() string { return "apply_patch" }
 
+// Policy implements PolicyProvider.
+func (a *ApplyPatch) Policy() ToolPolicy {
+	return ToolPolicy{
+		Edit:     true,
+		Scope:    ToolScope{Kind: ScopePath, Patch: true},
+		Subagent: SubagentInherited,
+	}
+}
+
 // Description implements tools.Tool.
 func (a *ApplyPatch) Description() string {
 	return "Apply a multi-file patch with context matching. The patch uses the " +

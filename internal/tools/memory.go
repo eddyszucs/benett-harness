@@ -51,6 +51,14 @@ func NewMemoryWrite(options ...Option) *MemoryWrite {
 // Name returns the tool name the model calls.
 func (t *MemoryWrite) Name() string { return "memory_write" }
 
+// Policy implements PolicyProvider.
+func (t *MemoryWrite) Policy() ToolPolicy {
+	return ToolPolicy{
+		MemoryWrite: true,
+		Subagent:    SubagentReplaced,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *MemoryWrite) Description() string {
 	return "Save a durable note in this project's long-term memory so a future session starts knowing it: " +
@@ -181,6 +189,15 @@ func NewMemoryRead(options ...Option) *MemoryRead {
 
 // Name returns the tool name the model calls.
 func (t *MemoryRead) Name() string { return "memory_read" }
+
+// Policy implements PolicyProvider.
+func (t *MemoryRead) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		Category: "other",
+		Subagent: SubagentReplaced,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *MemoryRead) Description() string {

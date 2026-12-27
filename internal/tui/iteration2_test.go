@@ -975,7 +975,7 @@ func TestRelativePathSummaries(t *testing.T) {
 		{"read_files under the dir", work, "read_files", map[string]any{"paths": []any{inside, filepath.Join(work, "go.mod")}}, "internal/tui/todo.go, go.mod"},
 		{"grep path under the dir", work, "grep", map[string]any{"pattern": "foo", "path": filepath.Join(work, "internal")}, `"foo" in internal`},
 		{"ls path under the dir", work, "ls", map[string]any{"path": filepath.Join(work, "internal")}, "internal"},
-		{"apply_patch path under the dir", work, "apply_patch", map[string]any{"patch": "*** Update File: " + inside + "\n"}, "internal/tui/todo.go"},
+		{"apply_patch path under the dir", work, "apply_patch", map[string]any{"patch": "*** Begin Patch\n*** Update File: " + inside + "\n*** End Patch\n"}, "internal/tui/todo.go"},
 		{"outside absolute is kept", work, "read_file", map[string]any{"path": outside}, outside},
 		{"relative path is kept", work, "read_file", map[string]any{"path": "a/b.go"}, "a/b.go"},
 		{"no workdir keeps the absolute path", "", "read_file", map[string]any{"path": inside}, inside},
