@@ -922,22 +922,65 @@ The order in which a call is decided:
 9. an approval of the session;
 10. the global ordered rules of the configuration (last match wins);
 11. allowlist allow rules;
-12. the mode default.
+12. the shell substitution guard — always prompts, even in bypass mode;
+13. the mode default.
 
 A per-agent deny therefore beats bypass mode, a session approval and an
 allowlist allow; an ask still asks when the session already approved the
-same call; plan mode, the git guard, a session refusal, a sensitive read
-and a write outside the allowed area all stand above any rule. An ordered
-allow, like an allowlist allow, never approves a write outside the allowed
-area or a memory write.
+same call; plan mode, the git guard, the shell substitution guard, a session
+refusal, a sensitive read and a write outside the allowed area all stand
+above any rule. An ordered allow, like an allowlist allow, never approves a
+write outside the allowed area or a memory write.
 
-A shell command is checked segment by segment on `&&`, `||`, `;`, `|` and
-newline outside single and double quotes (backslash escapes the next
-character outside single quotes). A deny in any segment refuses the whole
-command, an ask in any segment asks, and the command is allowed only when
-every segment matched an allow rule; otherwise the rules have no opinion
-and the rest of the policy decides. The split is textual, like the git
-guard: a separator hidden inside a substitution or a script is not seen.
+A shell command is checked segment by segment on `&&`, `||`, `;`, `|`, `&`
+and newline outside quotes. On a POSIX shell unquoted, unescaped redirection
+operators (`&>`, `>&`, `>|`, `>>|`, `&>>`, `&>|`) are not separators, so
+`2>&1`, `&>/dev/null` and `>|` stay attached to their command; an escaped `>`
+(`\>`) is literal and the `&` after it still separates. On a POSIX shell
+single and double quotes protect a separator and backslash escapes the next
+character outside single quotes; a `#` at the start of a word outside quotes
+begins a comment to the newline, and a `#` inside a word is literal. On
+Windows the shell is cmd.exe: single quotes do not protect anything, backslash
+does not escape, a caret escapes the next character outside double quotes
+(only double quotes protect a separator), `#` is an ordinary character (cmd
+has no comments), `&` and `|` are separators (except `&&`/`||`, so bare `&>`
+and `>|` are not combined operators; handle duplication `2>&1`/`>&2` stays
+attached), and a newline ends the segment and resets an open double quote or
+single-quoted span because cmd parses `/c` input line by line (POSIX quoted
+strings span lines). The scanner descends
+into command substitutions — `$(...)`, backticks and process substitutions
+`<(...)`/`>(...)`: a substitution inside double quotes is active, inside
+single quotes it is literal (in the cmd.exe model single quotes do not
+protect a separator, but a single-quoted `$(...)` is still taken literally),
+and the outer command and every inner command are segments of their own. A
+deny in any segment refuses the whole command, an ask in any segment asks,
+and the command is allowed only when every segment matched an allow rule —
+the outer command by one rule and an inner command by its own
+(`shell(echo:*)` together with `shell(date:*)` for `echo $(date)`); a compound
+`a && b` therefore needs a rule for each segment (`shell(a:*)` and
+`shell(b:*)`), unless one rule matches both. Otherwise the rules have no
+opinion and the rest of the policy decides. The git guard walks the outer and
+inner segments too, expands `${IFS}`/`$IFS` between words (not a longer name
+such as `$IFSX`) and splits shell quoting and redirections, so
+`git${IFS}push`, `git p"ush"`, `git >">" push` and `git 2>/dev/null push` all
+still prompt, and an unexpanded `$`/`%` in the git subcommand slot (`git $X
+push`) prompts too. A command the scanner cannot classify — an unterminated
+substitution, `$(<file)`, a here-document, a non-assignment word that
+concatenates an expansion with literal text (`$(echo g)it`, `x$(date)`), an
+opaque effective command word (a command substitution, an unexpanded `$var`,
+a `%NAME%` expansion on Windows including `%NAME:...%`, an executor such as
+`env`/`sh`/`cmd`/`busybox` — also with a path, `.exe` suffix or leading
+grouping character — whose argument's raw text carries a substitution or
+variable trigger
+even inside quotes, or a cmd.exe assignment carrying `%NAME%`) — is never
+approved by a rule or a mode: the shell substitution guard prompts it even in
+bypass mode, and auto-review never sees it. "Allow always" on a command with
+a substitution or an unclassified construct degrades to the session. The
+split is textual, like the git guard, not a sandbox: a separator hidden inside
+a script, an alias or a shell `case` pattern is not seen; `%VAR%` in ordinary
+argument position and brace, glob and tilde expansions are not modeled;
+PowerShell or interpreter text beyond the raw executor triggers is not
+parsed; and an arithmetic expression nested past the recursion limit prompts.
 
 The `why` of a decision travels with it. `Policy.DecideWithReason` returns
 the deciding reason (`rule "deny write_file"`, `agent rule "ask shell(git *)"`,
@@ -1005,10 +1048,11 @@ because refusing is the safe direction.
 
 **What auto-review never touches.** Git write operations always prompt a
 human (the `git guard` prompt is not a mode-default prompt, so auto-review
-never approves or refuses one). An `ask` ordered rule, a session refusal,
-a pending plugin ask, plan mode and bypass mode are not replaced either:
-only the mode default is. The auto-review subsystem lives in the agent
-loop, on top of the permission layer, and does not change the
+never approves or refuses one), and so does a shell command the scanner
+cannot classify (the `shell substitution guard`). An `ask` ordered rule, a
+session refusal, a pending plugin ask, plan mode and bypass mode are not
+replaced either: only the mode default is. The auto-review subsystem lives in
+the agent loop, on top of the permission layer, and does not change the
 `Decision`-order of the policy.
 
 **Audit.** Every auto-review decision appends a `permission_review` event
@@ -1135,7 +1179,7 @@ an already-connected MCP server, attached to an event of the session:
 | `SubagentStop` | after a subagent returned or failed; payload carries `result` | no |
 | `PreCompact` | before a compaction summarizes the conversation; payload `trigger` is `"auto"` (threshold) or `"manual"` (`/compact`) | yes: non-zero exit skips this compaction; the run continues uncompacted |
 | `PostCompact` | after a compaction succeeded; payload `trigger` is `"auto"` or `"manual"` | no |
-| `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard) |
+| `PermissionRequest` | a call would prompt the user, after auto-review declined; matcher = tool name | yes: stdout JSON `{"decision":"approve"\|"deny","reason":"…"}` decides the call (a JSON approve never overrides the git-write guard or the shell substitution guard) |
 | `PermissionDenied` | the permission layer denied a call; payload carries `tool_name` and `reason` | no |
 | `TaskCreated` | a `todo` call added an item; payload carries the raw `tool_input` and `tool_response` | no |
 | `TaskCompleted` | a `todo` call moved an item to `completed` | no |

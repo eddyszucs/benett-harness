@@ -19,6 +19,15 @@ import (
 // guard, a rule ask or a pending plugin ask.
 const ReasonModeDefault = "mode default"
 
+// ReasonShellSubstitution is the reason DecideWithReason reports when a
+// shell command carries a substitution the scanner cannot classify (an
+// unterminated substitution, a here-document, an opaque command word, ...).
+//
+// Like the git write guard the gate always prompts, even in bypass mode,
+// and nothing a rule says can pre-approve it. The reason is deliberately
+// not ReasonModeDefault so auto-review never replaces the prompt.
+const ReasonShellSubstitution = "shell substitution guard"
+
 // readOnlyTools never mutate anything, so they are auto-approved in every
 // mode except bypass, where it does not matter.
 var readOnlyTools = map[string]bool{
@@ -137,14 +146,16 @@ var unscopedApprovalTools = map[string]bool{
 //
 // 10. the global ordered rules of the configuration
 // 11. allow rules from the allowlists
-// 12. the mode default
+// 12. the shell substitution guard — always prompts, even in bypass mode
+// 13. the mode default
 //
 // The ordered rules of a list are last-match-wins. The per-agent rules and
 // the global rules are two lists: the per-agent list is appended after the
 // global one, so a per-agent rule wins when it matches and the global
 // rules decide when the agent has no opinion. A shell command is evaluated
-// segment by segment, so the second half of a compound command cannot
-// smuggle itself past a rule about the first.
+// segment by segment over the outer command and the commands inside its
+// substitutions, so the second half of a compound command cannot smuggle
+// itself past a rule about the first.
 //
 // An allow rule never approves a write outside the working directory: the
 // rule may name the file, but the file still has to be somewhere the
@@ -368,6 +379,13 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 		return Allow, "allowlist allow"
 	}
 
+	// A shell command whose substitutions cannot be classified is not
+	// approved by the mode or a rule: it prompts like the git write guard,
+	// even in bypass mode, and auto-review never sees it.
+	if shellUnclassified(call) {
+		return Prompt, ReasonShellSubstitution
+	}
+
 	return p.modeDefault(mode, call), ReasonModeDefault
 }
 
@@ -478,6 +496,16 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 			p.rememberSessionAllow(key)
 			return nil
 		}
+		if shellHasSubstitution(call) || shellUnclassified(call) {
+			// A rule persisted for a command with a substitution or an
+			// unclassifiable shell construct would be matched against
+			// the outer and the inner segments and would never approve
+			// the command again (or could not be evaluated at all).
+			// "Allow always" degrades to this session, like a memory
+			// write.
+			p.rememberSessionAllow(key)
+			return nil
+		}
 		rules := p.rulesFor(call)
 		if len(rules) == 0 {
 			if memoryWriteTools[call.Name] {
@@ -557,7 +585,16 @@ func (p *Policy) allowed(call ToolCall, scope callScope) bool {
 	if memoryWriteTools[call.Name] {
 		return false
 	}
-	for _, rule := range p.allowRules() {
+	rules := p.allowRules()
+	if scope.known && scope.kind == scopeCommand {
+		for _, target := range scope.targets {
+			if !matchCommandRules(rules, call.Name, target.raw) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, rule := range rules {
 		if !p.covers(rule, call, scope) {
 			continue
 		}

@@ -580,6 +580,37 @@ func TestAPermissionRequestHookCannotApproveAGitWrite(t *testing.T) {
 	}
 }
 
+func TestAPermissionRequestHookCannotApproveAShellSubstitutionGuard(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{toolResponse("call-1", "fake_tool"), textResponse("done")}}
+	tool := &fakeTool{name: "fake_tool"}
+	approvals := 0
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(tool),
+		Permission: reasonedFixedManager{decision: permission.Prompt, reason: permission.ReasonShellSubstitution},
+		Approver: approverFunc(func(permission.ToolCall) (bool, permission.Scope, error) {
+			approvals++
+			return false, permission.ScopeOnce, nil
+		}),
+		Hooks: hooks.NewExecutor([]hooks.Hook{{
+			Event:   hooks.EventPermissionRequest,
+			Matcher: "fake_tool",
+			Command: jsonEchoCommand(`{"decision":"approve"}`),
+			Source:  hooks.SourceUser,
+		}}, nil),
+	})
+
+	if _, err := loop.Run(context.Background(), "do it"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if approvals != 1 {
+		t.Fatalf("the human was asked %d times, want 1: the hook approved an unclassifiable shell command", approvals)
+	}
+	if tool.ran {
+		t.Fatal("the tool ran although the human refused it")
+	}
+}
+
 func TestPermissionDeniedFiresOncePerDeniedCall(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "denied")
 	prov := &fakeProvider{responses: []*provider.Response{toolResponse("call-1", "fake_tool"), textResponse("done")}}

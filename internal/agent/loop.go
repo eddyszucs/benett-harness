@@ -2272,7 +2272,8 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	// the user, or a project hook whose entry is hash-approved) is the
 	// user's explicit configuration answering the prompt, not a default:
 	// the fail-closed rule stays for every call no hook decided. A plugin
-	// may not answer it, and an approval never overrides the git guard.
+	// may not answer it, and an approval never overrides the git guard or
+	// the shell substitution guard.
 	if result, handled := l.permissionRequest(ctx, call, toolCall, reason); handled {
 		if result.Decision == permission.Deny {
 			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
@@ -2335,7 +2336,7 @@ const gitGuardReason = "git guard"
 // project that ran successfully: approve allows the call, deny refuses it
 // with the reason of the hook. A plugin decision is ignored entirely, an
 // unparseable output is ignored, and an approval never allows a git write
-// (AGENTS.md §9): the human decides.
+// (AGENTS.md §9) or an unclassifiable shell command: the human decides.
 func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, toolCall permission.ToolCall, permissionReason string) (verdict, bool) {
 	if l.hooks == nil {
 		return verdict{}, false
@@ -2386,11 +2387,15 @@ func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, too
 	if approve == nil {
 		return verdict{}, false
 	}
-	if permissionReason == gitGuardReason {
-		// A hook may not approve a git write: the hard rule of the
-		// permission layer beats a JSON decision. The hook may still
-		// deny one, above.
-		l.notice("the PermissionRequest hook approved a git write, but a git write always prompts: the user decides")
+	if permissionReason == gitGuardReason || permissionReason == permission.ReasonShellSubstitution {
+		// A hook may not approve a git write or a shell command the
+		// scanner could not classify: the hard rules of the permission
+		// layer beat a JSON decision. The hook may still deny one, above.
+		if permissionReason == gitGuardReason {
+			l.notice("the PermissionRequest hook approved a git write, but a git write always prompts: the user decides")
+		} else {
+			l.notice("the PermissionRequest hook approved an unclassifiable shell command, but the shell substitution guard always prompts: the user decides")
+		}
 		return verdict{}, false
 	}
 	return verdict{Decision: permission.Allow, Reason: "hook approved (PermissionRequest)"}, true

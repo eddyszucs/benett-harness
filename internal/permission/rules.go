@@ -383,22 +383,38 @@ func evalOrderedSegmentFold(rules []OrderedRule, tool string, candidates []strin
 //
 // The last matching rule wins. A rule with a scope pattern matches when it
 // matches any candidate of the call. A shell call is evaluated segment by
-// segment with the segment as the scope: a deny in any segment refuses the
-// whole command, an ask in any segment asks, and the command is allowed
-// only when every segment matched an allow rule. The deciding rule is the
-// one of the earliest segment that carries the winning effect.
+// segment with the segment as the scope, over the outer segments and the
+// segments inside a command substitution in order (outer before inner): a
+// deny in any segment refuses the whole command, an ask in any segment
+// asks, and the command is allowed only when every segment matched an allow
+// rule. The deciding rule is the one of the earliest segment that carries
+// the winning effect.
+//
+// When the scanner cannot classify the command, only unscoped rules are
+// consulted: a scoped pattern cannot be trusted against segments that were
+// not understood, and an unscoped allow does not approve the command (the
+// shell substitution guard of Decide prompts it instead).
 func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external bool) (Effect, *OrderedRule) {
 	if len(rules) == 0 {
 		return "", nil
 	}
 
 	if call.Name == "shell" && scope.kind == scopeCommand {
+		if !scope.known {
+			// The command argument could not be resolved, so no allow
+			// rule may approve it: only an unscoped deny or ask can
+			// decide through the unclassified filtering path.
+			if effect, rule := evalOrderedShellSegment(rules, call.Name, "", true); effect != "" {
+				return effect, rule
+			}
+			return "", nil
+		}
 		command := ""
 		if len(scope.targets) > 0 {
 			command = scope.targets[0].raw
 		}
-		segments := SplitShellSegments(command)
-		if len(segments) == 0 {
+		scan := scanShellCommand(command)
+		if len(scan.Segments) == 0 {
 			// No command to split: evaluate the tool rule as a whole.
 			return evalOrderedSegment(rules, call.Name, scopeCandidates(scope, external), true)
 		}
@@ -407,9 +423,14 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 			effect Effect
 			rule   *OrderedRule
 		}
-		results := make([]segmentResult, 0, len(segments))
-		for _, segment := range segments {
-			effect, rule := evalOrderedSegment(rules, call.Name, []string{segment}, true)
+		results := make([]segmentResult, 0, len(scan.Segments))
+		for _, segment := range scan.Segments {
+			effect, rule := evalOrderedShellSegment(rules, call.Name, segment.Text, scan.Unclassified)
+			if scan.Unclassified && effect == EffectAllow {
+				// An unscoped allow does not approve a command the
+				// scanner could not classify: the gate prompts it.
+				effect, rule = "", nil
+			}
 			results = append(results, segmentResult{effect: effect, rule: rule})
 		}
 
@@ -432,4 +453,27 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 	}
 
 	return evalOrderedSegment(rules, call.Name, scopeCandidates(scope, external), scope.kind == scopeCommand)
+}
+
+// evalOrderedShellSegment returns the effect of the last matching rule of
+// one shell segment and that rule. When unclassified is true, rules with a
+// scope pattern and allow-effect rules are filtered out before the
+// last-match-wins selection: only an unscoped ask or deny may decide, and a
+// later unscoped allow cannot bury an earlier unscoped deny or ask.
+func evalOrderedShellSegment(rules []OrderedRule, tool, segment string, unclassified bool) (Effect, *OrderedRule) {
+	fold := caseInsensitiveFS()
+	var effect Effect
+	var decided *OrderedRule
+	for i := range rules {
+		if unclassified && (rules[i].Scope != "" || rules[i].Effect == EffectAllow) {
+			continue
+		}
+		if !ruleMatchesFold(rules[i], tool, []string{segment}, true, fold) {
+			continue
+		}
+		effect = rules[i].Effect
+		rule := rules[i]
+		decided = &rule
+	}
+	return effect, decided
 }
