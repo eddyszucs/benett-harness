@@ -12,6 +12,10 @@ The summary must preserve, explicitly and under their own headings:
   done to it.
 - **The plan**: what the plan is, and which step is in progress.
 - **The open questions**: what was left unanswered, and what was ruled out.
+- **The verification**: every check that was run and passed — the command
+  and its result — and what it proved.
+- **The failed attempts**: what was tried and did not work, and why it was
+  abandoned, so it is not repeated.
 
 Write it as dense notes under those headings, not as a narrative. Keep the
 paths and the identifiers exactly as they appear in the conversation: they

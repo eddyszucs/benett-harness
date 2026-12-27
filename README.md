@@ -117,10 +117,13 @@ What works today:
   the TUI several live sessions stay open at once as tabs; tabs are
   runtime-only and sessions persist as transcripts exactly as before.
 - Compaction: the context is measured when the provider reports usage, and
-  the oldest messages are summarized when the window fills up. `/compact`
-  summarizes on demand, whether or not the threshold has been reached, and
-  reports how many messages were summarized and how many were kept. The
-  task, the decisions, the paths and the plan survive the summary.
+  the oldest messages are summarized when the window fills up; old tool
+  results are first pruned in memory once the context comes under pressure.
+  `/compact` summarizes on demand, whether or not the threshold has been
+  reached, and reports how many messages were summarized and how many were
+  kept. The task, the decisions, the paths, the plan, the verification and
+  the failed attempts survive the summary, and the next requests carry the
+  task list, files changed, checks, open failures, mode and git state.
 
 The v0.1.0 release is tagged. This branch is the hardening pass: project
 trust, path confinement, bounded tool results, provider/MCP conformance, and

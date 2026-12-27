@@ -85,7 +85,8 @@ benett-harness/
 │   │   ├── side.go             # /btw: a side question outside the conversation
 │   │   ├── autoreview.go       # "approve for me": the reviewer for mode-default prompts
 │   │   ├── compact.go          # context compaction / summarization
-│   │   ├── prune.go            # old tool results pruned to a placeholder before a request
+│   │   ├── prune.go            # old tool results pruned under context pressure
+│   │   ├── state.go            # structured session state block after compaction
 │   │   ├── subagent.go         # subagent runner (in-process, foreground + background handles)
 │   │   └── hooks.go            # the hooks around the calls of the model
 │   ├── tools/
@@ -624,17 +625,77 @@ calls.
 - When history crosses the threshold, **compact**: summarize the oldest
   messages into a single summary message, keep the recent tail verbatim.
 - Compaction must preserve: the user's original task, decisions made, file
-  paths touched, and the current plan. A summary that drops the active task
-  is a bug.
+  paths touched, the current plan, the verification that passed and the
+  failed attempts that were abandoned. A summary that drops the active task
+  is a bug. The built-in compaction prompt (`internal/prompt/templates/compaction.md.tpl`)
+  asks for all of these under their own headings.
 - A tool result that exceeds a size cap is truncated with a marker rather
   than silently cut.
-- Before every model call, old tool results are micro-pruned in memory
-  (`internal/agent/prune.go`): the results of the latest turn (after the last
-  assistant `tool_use` message) are always kept whole; among the results of
-  earlier turns, the five most recent are kept and older ones larger than 4096
-  bytes are replaced by a placeholder that names the tool and the byte count
-  and says to call it again if needed. The transcript on disk is untouched. It
-  sits below the 70% compaction.
+- Old tool results are micro-pruned in memory (`internal/agent/prune.go`)
+  **only under context pressure**: when the measured context is at least
+  75% of the compaction threshold (`prunePressureRatio`, so 0.525 of the
+  window at the 70% default threshold) and below it the conversation is
+  left byte-identical and the cached prefix stays warm. A provider that
+  reports no usage, or a model without a window, never prunes. A compaction
+  clears the measured context to zero and the iteration that just compacted
+  never prunes, so pruning and auto-compaction stay off until a fresh
+  measured response arrives. When pruning runs, the results of the latest
+  turn (after the last assistant `tool_use` message) are always kept whole;
+  among the results of earlier turns, the five most recent are kept and
+  older ones larger than 4096 bytes are replaced with a bounded placeholder:
+  the old marker `[tool result from <tool> pruned (<n> bytes` plus one
+  argument summary (path, paths, command or query, sorted keys and capped at
+  160 bytes; `apply_patch` lists at most 256 files of the patch), the
+  call-it-again hint, and the first and last non-empty line of the result
+  (each collapsed to one line and capped at 120 bytes; a single-line result
+  shows only the first line). Argument values and the result text are
+  redacted with `session.Redact` before any truncation, so a credential that
+  straddles a cap is replaced whole rather than cut into a fragment, and the
+  final placeholder is redacted again as defence in depth. A result whose
+  tool call reads a path changed by a successful `write_file`, `edit_file`
+  or `apply_patch` since the last compaction summary stays whole, so an
+  in-flight edit keeps the content it just read. Both sides resolve relative
+  paths against the working directory (`filepath.Join` + `filepath.Abs`,
+  then `filepath.Clean`, case-insensitive on Windows); a `grep` without a
+  path searches the working directory and its result stays whole when a
+  changed file is the grep path or lies under that directory. The transcript
+  on disk is untouched.
+- After the first compaction, the system prompt carries a structured state
+  block (`internal/agent/state.go`, rendered by `requestBlocks` after the
+  deferred-tools catalog and before the skill and factory blocks, never for
+  a subagent): the todo list (status + content, capped at 20), files changed
+  (ordered, deduplicated, capped at 20 plus the count), the last 3
+  successful foreground shell checks (exit 0), up to 5 unresolved failures
+  (a later success of the same tool clears them; a non-zero shell exit
+  carries the redacted capped command), the permission mode, and the git
+  branch plus porcelain status lines capped at 20 rendered lines in total
+  (branch + status + truncation marker). Every entry is redacted and capped
+  at 160 bytes, and the whole block including the separator `requestBlocks`
+  prepends stays within 4096 bytes; a truncated block still closes with
+  `</session_state>`. Tool identity in the tracker is the wire tool name the
+  model called (`call.Name`), the one identity the transcript carries back
+  on resume, so live and restored sessions key failures and successes the
+  same way. The state is session-scoped, not reset by a compaction; it is
+  rebuilt from the messages on resume, where a compaction summary is
+  recognised only when the head user message carries the full framing
+  (opening tag, framing sentence and closing tag). `Reset` clears the state
+  tracker, the measured context, the last-compaction baseline and the git
+  cache, so a rewind to before a compaction starts uncompacted again. The
+  git state is read at most once per `Run` under one shared 2s timeout with
+  a 64 KiB read cap, CRLF normalized, skipped silently outside a repository,
+  never per request. The block sits among the system blocks because the wire
+  layout has no slot after the rolling cache breakpoint; it is deterministic
+  with no timestamps, so unchanged state renders byte-identical text and the
+  static cache breakpoint before it still hits - only a change of state
+  changes the block.
+- Resume limitation and subagent limitation: the tracker behind the state
+  block is rebuilt from the messages of the restored session (tool calls and
+  results), so it knows the files, checks and failures recorded after the
+  compaction; details of the pre-compaction work come from the summary,
+  which is why the summary prompt asks for the verification and the failed
+  attempts. A subagent loop is delegated and keeps its own tracker: the
+  parent's Files changed list does not include files changed only by a
+  subagent.
 
 ### The system prompt
 
@@ -1461,8 +1522,8 @@ and the tail (about one third) and omits the middle, with an explicit
 `… [truncated N bytes, middle omitted]` marker, cut on UTF-8 boundaries.
 Errors returned to the model are phrased as actionable facts, not stack
 traces. Old tool results in the conversation are additionally micro-pruned
-before a model call (§3, Context management); the transcript on disk keeps
-them.
+before a model call once the context comes under pressure (§3, Context
+management); the transcript on disk keeps them.
 
 ---
 
@@ -2418,8 +2479,24 @@ The summary is a record, not a turn: it enters the conversation as a user
 message, it is not an answer of the model, and it is recorded as a
 `compaction` event so that a resumed session has the same context as a live
 one. The prompt of the summarization call asks for the user's original task,
-the decisions that were made, the paths that were touched and the current
-plan. A summary that drops the active task is a bug, not a compromise.
+the decisions that were made, the paths that were touched, the current plan,
+the verification that passed and the failed attempts that were abandoned. A
+summary that drops the active task is a bug, not a compromise.
+
+A compaction replaces the conversation, so the measured context is reset to
+zero and the next call measures it again; `Transcript.ContextTokens` reports
+zero after a compaction event the same way. The growth guard baseline is the
+pre-compaction measurement for a live loop; a resumed compacted
+conversation, which only has the post-compaction transcript, records the
+baseline as unknown (`-1`) and establishes it on its first measured call, so
+it never immediately re-summarizes the summary. The iteration that compacted
+does not prune; every later request of a compacted session also carries the
+structured state block in its system prompt (see Context management): the
+todo list, files changed, the last successful checks, unresolved failures,
+the permission mode and the git state. The block is request-only and never
+enters the transcript, so the transcript format is unchanged; on resume the
+tracker is rebuilt from the restored messages and the block returns once the
+restored conversation begins with a fully framed compaction summary.
 
 The spend of a session is the sum of the whole input and the output of every
 call, the summarization call included.

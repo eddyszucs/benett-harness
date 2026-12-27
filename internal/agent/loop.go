@@ -26,6 +26,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
+	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -244,6 +245,12 @@ type Options struct {
 	// deferred tools injects nothing.
 	DeferredBlock func() string
 
+	// Todos is the task list of the session, the same list the todo tool
+	// writes and the interface shows. After a compaction the state block
+	// carries its items in the system prompt, so the plan survives the
+	// summary. It may be nil, and then the state block has no todo section.
+	Todos *todo.List
+
 	// SubagentMemory is the memory offered to subagents whose definition
 	// opts in with "memory: project". It may be nil, and then no subagent
 	// keeps a memory of its own.
@@ -455,6 +462,7 @@ type Loop struct {
 	systemBlocks      []provider.SystemBlock
 	memoryBlock       func() string
 	deferredBlock     func() string
+	todos             *todo.List
 	hiddenTools       map[string]bool
 	loadedTools       *loadedSet
 	prepareTools      func(ctx context.Context) error
@@ -489,6 +497,16 @@ type Loop struct {
 	usageByModel   map[string]provider.Usage
 	contextTokens  int
 	lastCompaction int
+
+	// state is the tracker behind the state block of a compacted session.
+	// It is rebuilt from the messages on Restore and cleared by Reset.
+	state loopState
+
+	// gitStatus caches the git state of the state block for one Run, so
+	// rendering the system blocks per iteration never spawns git per call.
+	// The cache is cleared at the start of every Run.
+	gitStatusReady bool
+	gitStatus      string
 
 	// requestModel is the qualified model of the request in flight or of
 	// the last request the loop sent. A skill or command model override
@@ -600,6 +618,7 @@ func New(opts Options) *Loop {
 		systemBlocks:      opts.SystemBlocks,
 		memoryBlock:       opts.MemoryBlock,
 		deferredBlock:     opts.DeferredBlock,
+		todos:             opts.Todos,
 		hiddenTools:       map[string]bool{},
 		loadedTools:       loadedTools,
 		prepareTools:      opts.PrepareTools,
@@ -921,6 +940,11 @@ func (l *Loop) ContextTokens() int {
 // context, so the compaction trigger knows where the session stands.
 func (l *Loop) Restore(history History) {
 	l.messages = append(l.messages, history.Messages...)
+
+	// The tracker of the state block is derived again from the restored
+	// messages: the transcript holds the tool calls and their results.
+	l.restoreState(history.Messages)
+
 	l.usageMu.Lock()
 	l.usage = history.Usage
 	l.usageByModel = make(map[string]provider.Usage, len(history.UsageByModel))
@@ -928,6 +952,22 @@ func (l *Loop) Restore(history History) {
 		l.usageByModel[model] = usage
 	}
 	l.contextTokens = history.ContextTokens
+	// The growth guard follows the restored conversation. A live
+	// compaction records the measurement from before the summary was
+	// written; a resumed one only has the transcript, which measures the
+	// context after the compaction (zero right after a compaction event,
+	// session/resume.go ContextTokens). When that measurement is zero the
+	// baseline is unknown and lastCompaction is the -1 sentinel, so the
+	// first measured call establishes it instead of compacting again at
+	// once. A conversation that was not compacted starts at zero.
+	switch {
+	case !l.state.compacted:
+		l.lastCompaction = 0
+	case history.ContextTokens > 0:
+		l.lastCompaction = history.ContextTokens
+	default:
+		l.lastCompaction = -1
+	}
 	l.requestModel = ""
 	l.usageMu.Unlock()
 }
@@ -1176,9 +1216,21 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	return prev, window, nil
 }
 
-// Reset clears the conversation.
+// Reset clears the conversation and the session state derived from it: the
+// state tracker, the last compaction baseline and the measured context.
+// The next Restore rebuilds the state from the messages it is given, so a
+// rewind to before a compaction starts uncompacted again. The git status
+// cached for the state block is cleared as well.
 func (l *Loop) Reset() {
 	l.messages = nil
+	l.state.reset()
+
+	l.usageMu.Lock()
+	l.contextTokens = 0
+	l.lastCompaction = 0
+	l.usageMu.Unlock()
+
+	l.resetGitCache()
 }
 
 // SetUserTurns sets the number of user prompts the session has had so far.
@@ -1303,6 +1355,11 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 	if l.verify != nil && l.verifyOwned {
 		l.verify.reset()
 	}
+
+	// The git state of the state block is read at most once per turn:
+	// a tree that changed between turns is read again, and rendering the
+	// system blocks per iteration never spawns git per call.
+	l.resetGitCache()
 
 	// A message that starts with /factory is a command of the session and
 	// not a request for the model. The command either answers (the ledger
@@ -1545,11 +1602,25 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		// happens before the call that would not fit. The threshold runs
 		// against the compaction window: the context window capped by the
 		// separate input limit of the model when it has one.
-		if err := l.compactIfNeeded(ctx, model, l.compactionWindowFor(model, window)); err != nil {
+		compactionWindow := l.compactionWindowFor(model, window)
+		compacted, err := l.compactIfNeeded(ctx, model, compactionWindow)
+		if err != nil {
 			return nil, err
 		}
 
-		l.messages = pruneToolResults(l.messages)
+		// Old tool results are pruned only under memory pressure, and not
+		// on the iteration that just compacted: the context measurement is
+		// the one from before the compaction, and pruning against it would
+		// rewrite results the summary just decided to keep. A provider
+		// that reports no usage leaves the context unmeasured and never
+		// prunes.
+		if !compacted && l.shouldPrune(compactionWindow) {
+			l.messages = pruneToolResults(
+				l.messages,
+				inFlightPaths(l.messages, l.workDir),
+				l.workDir,
+			)
+		}
 
 		// The system prompt of the request is rebuilt for every call:
 		// the body of an invoked skill and the playbooks of the active
@@ -1569,10 +1640,14 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 
 		// requestBlocks seeds from l.systemBlocks only. A loop configured
-		// with the SystemPrompt string alone keeps it as the first block
-		// once the budget warning or the wrap-up block makes the request
-		// carry blocks; the normal turns stay on the System string.
-		if (finalTurn || turn >= warnTurn) && len(l.systemBlocks) == 0 && l.systemPrompt != "" {
+		// with the SystemPrompt string alone has to carry that prompt as
+		// the first block whenever the request carries any blocks at all —
+		// a hook, memory, the deferred catalog, the compacted-state block,
+		// or the warnings of the turn cap — because SystemText reads the
+		// blocks instead of the string. A normal turn with no blocks stays
+		// on the System string alone.
+		if (len(systemBlocks) > 0 || finalTurn || turn >= warnTurn) &&
+			len(l.systemBlocks) == 0 && l.systemPrompt != "" {
 			systemBlocks = append([]provider.SystemBlock{{Text: l.systemPrompt}}, systemBlocks...)
 		}
 
@@ -2161,11 +2236,13 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 					if p.immediateFailure {
 						l.fire(ctx, hooks.EventPostToolUseFailure, p.hookCall, p.immediate)
 					}
+					l.trackToolOutcome(p.call, p.immediate, true)
 					result := l.result(p.call, p.immediate, true)
 					_ = l.recordToolResult(p.call, result)
 					results[p.idx] = result
 					continue
 				}
+				l.trackToolOutcome(p.call, gateErr.Error(), true)
 				result := l.result(p.call, gateErr.Error(), true)
 				_ = l.recordToolResult(p.call, result)
 				results[p.idx] = result
@@ -2355,6 +2432,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				if p.immediateFailure {
 					l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, p.immediate)
 				}
+				l.trackToolOutcome(call, p.immediate, true)
 				result := l.result(call, p.immediate, true)
 				if err := l.recordToolResult(call, result); err != nil {
 					return nil, err
@@ -2367,6 +2445,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				errText := errs[i].Error()
 				l.observeTool(call, "after", errText, true)
 				l.observeToolResult(call, errText, true)
+				l.trackToolOutcome(call, errText, true)
 				l.fire(ctx, hooks.EventPostToolUseFailure, hookCall, errText)
 				result := l.result(call, errText, true)
 				if err := l.recordToolResult(call, result); err != nil {
@@ -2380,6 +2459,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			l.observeTool(call, "after", output, false)
 			l.observeToolResult(call, output, false)
 			l.observeVerification(call, output)
+			l.trackToolOutcome(call, output, false)
 			l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
 
 			// A call of the todo tool that changed the list is a task created

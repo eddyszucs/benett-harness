@@ -1616,6 +1616,7 @@ func Build(opts Options) (result *Session, err error) {
 		SystemBlocks:          systemBlocks,
 		MemoryBlock:           sessionMemory.mainBlock,
 		DeferredBlock:         mcpManager.CatalogBlock,
+		Todos:                 taskList,
 		SubagentMemory:        subagentMemory(cfg, memoryStore, memoryKey, sessionMemory),
 		Isolator:              isolator,
 		Sandbox:               sandboxEnv,

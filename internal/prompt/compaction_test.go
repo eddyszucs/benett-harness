@@ -18,7 +18,7 @@ func TestTheCompactionPromptAsksForARecord(t *testing.T) {
 		t.Fatalf("Compaction: %v", err)
 	}
 
-	for _, want := range []string{"The task", "The decisions", "The files", "The plan"} {
+	for _, want := range []string{"The task", "The decisions", "The files", "The plan", "The verification", "The failed attempts"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the compaction prompt does not ask for %q:\n%s", want, got)
 		}
