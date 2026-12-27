@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -75,7 +76,7 @@ func TestKeyEnvName(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := keyEnvName(tc.provider, tc.routing); got != tc.want {
+			if got := cli.KeyEnvName(tc.provider, tc.routing); got != tc.want {
 				t.Errorf("the variable is %q, want %q", got, tc.want)
 			}
 		})

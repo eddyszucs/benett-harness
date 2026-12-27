@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -168,7 +169,7 @@ func (s *Session) ModelList() []tui.ModelInfo {
 		})
 	}
 
-	for _, providerName := range sortedProviderNames(s.Config.Providers) {
+	for _, providerName := range cli.SortedProviderNames(s.Config.Providers) {
 		pc := s.Config.Providers[providerName]
 		configured := s.hasProvider(providerName)
 		declared := map[string]bool{}
@@ -381,11 +382,11 @@ func (s *Session) Providers() []tui.ProviderInfo {
 			KeyEnv:      keyEnv,
 			Auth:        auth,
 			EnvSet:      keyEnv != "" && os.Getenv(keyEnv) != "",
-			KeyInConfig: apiKeyInUserConfig(s.Paths, cp.Name) || (hasConfig && pc.APIKey != ""),
+			KeyInConfig: cli.APIKeyInUserConfig(s.Paths, cp.Name) || (hasConfig && pc.APIKey != ""),
 			Configured:  s.hasProvider(cp.Name),
 		})
 	}
-	for _, name := range sortedProviderNames(s.Config.Providers) {
+	for _, name := range cli.SortedProviderNames(s.Config.Providers) {
 		if inCatalog[name] {
 			continue
 		}
@@ -406,7 +407,7 @@ func (s *Session) Providers() []tui.ProviderInfo {
 			KeyEnv:      keyEnv,
 			Auth:        pc.Auth,
 			EnvSet:      keyEnv != "" && os.Getenv(keyEnv) != "",
-			KeyInConfig: apiKeyInUserConfig(s.Paths, name) || pc.APIKey != "",
+			KeyInConfig: cli.APIKeyInUserConfig(s.Paths, name) || pc.APIKey != "",
 			Configured:  s.hasProvider(name),
 			Custom:      true,
 		})
@@ -416,7 +417,7 @@ func (s *Session) Providers() []tui.ProviderInfo {
 
 // Connect saves an API key for a provider to the user configuration.
 func (s *Session) Connect(providerName, key string) error {
-	return SaveAPIKey(providerName, key)
+	return cli.SaveAPIKey(providerName, key)
 }
 
 // hasProvider reports whether a provider is in the running registry.
@@ -450,16 +451,6 @@ func splitQualifiedModel(qualified string) (providerName, model string) {
 		return qualified[:idx], qualified[idx+1:]
 	}
 	return "", qualified
-}
-
-// sortedProviderNames returns the provider names of a provider map, sorted.
-func sortedProviderNames(providers map[string]config.ProviderConfig) []string {
-	names := make([]string, 0, len(providers))
-	for name := range providers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // sortedModelNames returns the model names of a model map, sorted.

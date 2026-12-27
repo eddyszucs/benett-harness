@@ -4,7 +4,7 @@
 // is the name the picker shows, an archive here hides the session in the
 // picker, and a delete here removes it for good.
 
-package app
+package cli
 
 import (
 	"encoding/json"
@@ -218,7 +218,7 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 		if err != nil {
 			return err
 		}
-		n, err := offlineUndo(store, paths, id)
+		n, err := OfflineUndo(store, paths, id)
 		if err != nil {
 			return err
 		}
@@ -233,7 +233,7 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 		if err != nil {
 			return err
 		}
-		if err := offlineRedo(store, paths, id); err != nil {
+		if err := OfflineRedo(store, paths, id); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(out, "redid %s\n", id)
@@ -257,7 +257,7 @@ func RunSessions(out io.Writer, workDir string, args []string, opts SessionsOpti
 		} else if opts.ConversationOnly {
 			scope = session.ScopeConversation
 		}
-		if _, err := offlineRewind(store, paths, id, at, scope); err != nil {
+		if _, err := OfflineRewind(store, paths, id, at, scope); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(out, "rewound %s to before prompt %d\n", id, at)

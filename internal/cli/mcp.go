@@ -7,7 +7,7 @@
 // state. Tokens live in ~/.benett/mcp-auth/, never in a project file, and
 // are never printed.
 
-package app
+package cli
 
 import (
 	"bufio"
@@ -29,7 +29,6 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/trust"
-	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
 // ErrMCPUsage marks a usage error of the mcp command: the arguments are
@@ -43,14 +42,14 @@ func mcpUsage(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrMCPUsage, fmt.Sprintf(format, args...))
 }
 
-// loadMCPServers reads the MCP servers of the user and, when the project is
+// LoadMCPServers reads the MCP servers of the user and, when the project is
 // trusted, of the project.
 //
 // It is the one loader the session, the doctor check and the mcp command
 // share: an untrusted project contributes no server at all, so a project
 // .mcp.json with an oauth block or a server URL is never read and never
 // starts a sign-in.
-func loadMCPServers(paths config.Paths, trusted bool) ([]mcp.Server, []error, error) {
+func LoadMCPServers(paths config.Paths, trusted bool) ([]mcp.Server, []error, error) {
 	projectDir := ""
 	if trusted {
 		projectDir = paths.ProjectDir
@@ -68,8 +67,8 @@ func loadMCPServers(paths config.Paths, trusted bool) ([]mcp.Server, []error, er
 	return servers, warnings, nil
 }
 
-// mcpServerRow is one row of `benett mcp list` and the /mcp modal.
-type mcpServerRow struct {
+// MCPServerRow is one row of `benett mcp list` and the /mcp modal.
+type MCPServerRow struct {
 	Name          string `json:"name"`
 	Type          string `json:"type"`
 	Endpoint      string `json:"endpoint"`
@@ -91,10 +90,10 @@ func hasAuthorizationHeader(headers map[string]string) bool {
 	return false
 }
 
-// mcpRowFor derives the sign-in state of one server. It never reads a token
+// MCPRowFor derives the sign-in state of one server. It never reads a token
 // value into the row.
-func mcpRowFor(server mcp.Server, store *mcp.TokenStore, now time.Time) mcpServerRow {
-	row := mcpServerRow{Name: server.Name, Type: server.Type, Disabled: server.Disabled}
+func MCPRowFor(server mcp.Server, store *mcp.TokenStore, now time.Time) MCPServerRow {
+	row := MCPServerRow{Name: server.Name, Type: server.Type, Disabled: server.Disabled}
 	if server.Stdio() {
 		row.Type = "stdio"
 		endpoint := server.Command
@@ -145,7 +144,7 @@ func mcpRowFor(server mcp.Server, store *mcp.TokenStore, now time.Time) mcpServe
 }
 
 // mcpAuthText renders the AUTH column of a row.
-func mcpAuthText(row mcpServerRow) string {
+func mcpAuthText(row MCPServerRow) string {
 	switch row.Status {
 	case "authenticated":
 		if row.ExpiresAt != "" {
@@ -219,14 +218,14 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 		if len(rest) != 0 {
 			return mcpUsage("list takes no arguments")
 		}
-		servers, warnings, err := loadMCPServers(paths, trusted)
+		servers, warnings, err := LoadMCPServers(paths, trusted)
 		if err != nil {
 			return err
 		}
 		now := time.Now()
-		rows := make([]mcpServerRow, 0, len(servers))
+		rows := make([]MCPServerRow, 0, len(servers))
 		for _, server := range servers {
-			rows = append(rows, mcpRowFor(server, store, now))
+			rows = append(rows, MCPRowFor(server, store, now))
 		}
 		if jsonOut {
 			enc := json.NewEncoder(out)
@@ -291,7 +290,7 @@ func runMCPCommand(out io.Writer, in io.Reader, workDir string, args []string, j
 			return mcpUsage("benett mcp auth <name>")
 		}
 		name := rest[0]
-		servers, _, err := loadMCPServers(paths, trusted)
+		servers, _, err := LoadMCPServers(paths, trusted)
 		if err != nil {
 			return err
 		}
@@ -405,78 +404,4 @@ func readMCPServersDoc(path string) (map[string]any, error) {
 		doc = map[string]any{}
 	}
 	return doc, nil
-}
-
-// mcpRows returns the configured MCP servers of the session with their
-// sign-in state.
-func (s *Session) mcpRows() []mcpServerRow {
-	if s == nil {
-		return nil
-	}
-	servers, _, err := loadMCPServers(s.Paths, s.ProjectTrusted)
-	if err != nil {
-		return nil
-	}
-	store := mcp.NewTokenStore(s.Paths.MCPAuthDir())
-	now := time.Now()
-	rows := make([]mcpServerRow, 0, len(servers))
-	for _, server := range servers {
-		rows = append(rows, mcpRowFor(server, store, now))
-	}
-	return rows
-}
-
-// MCPServers returns the configured MCP servers with their sign-in state
-// for the /mcp modal.
-func (s *Session) MCPServers() []tui.MCPAuthState {
-	rows := s.mcpRows()
-	out := make([]tui.MCPAuthState, 0, len(rows))
-	for _, row := range rows {
-		state := tui.MCPAuthState{
-			Name:     row.Name,
-			Type:     row.Type,
-			Endpoint: row.Endpoint,
-			Auth:     row.Auth,
-			Status:   row.Status,
-			Disabled: row.Disabled,
-		}
-		if row.ExpiresAt != "" {
-			if when, err := time.Parse(time.RFC3339, row.ExpiresAt); err == nil {
-				state.ExpiresAt = when
-			}
-		}
-		out = append(out, state)
-	}
-	return out
-}
-
-// MCPAuthenticate signs in to one HTTP MCP server from the /mcp modal: the
-// loopback browser flow only, no paste prompt (the modal has no input line;
-// the error tells the user to run `benett mcp auth <name>` in a terminal).
-func (s *Session) MCPAuthenticate(ctx context.Context, name string) error {
-	servers, _, err := loadMCPServers(s.Paths, s.ProjectTrusted)
-	if err != nil {
-		return err
-	}
-	for _, server := range servers {
-		if server.Name != name {
-			continue
-		}
-		if server.Stdio() {
-			return fmt.Errorf("the MCP server %q is a stdio server: only HTTP servers support OAuth sign-in", name)
-		}
-		store := mcp.NewTokenStore(s.Paths.MCPAuthDir())
-		_, err := mcp.Authorize(ctx, store, server, mcp.AuthorizeOptions{OpenBrowser: mcp.OpenBrowser})
-		return err
-	}
-	return fmt.Errorf("the MCP server %q is not configured", name)
-}
-
-// MCPLogout removes the stored sign-in of one MCP server.
-func (s *Session) MCPLogout(name string) error {
-	if s == nil {
-		return fmt.Errorf("no session")
-	}
-	store := mcp.NewTokenStore(s.Paths.MCPAuthDir())
-	return store.Delete(name)
 }

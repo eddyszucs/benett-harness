@@ -1,4 +1,4 @@
-package app
+package cli
 
 import (
 	"bytes"
@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
@@ -319,9 +318,9 @@ func TestComputeDiffNotGit(t *testing.T) {
 	needGit(t)
 	dir := t.TempDir()
 
-	view, err := computeDiff(t.Context(), dir, "", "", DiffScopeUncommitted)
+	view, err := ComputeDiff(t.Context(), dir, "", "", DiffScopeUncommitted)
 	if err != nil {
-		t.Fatalf("computeDiff: %v", err)
+		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if !view.NotGit {
 		t.Error("the view does not say the directory is not a repository")
@@ -345,9 +344,9 @@ func TestComputeDiffUncommitted(t *testing.T) {
 	writeDiffFile(t, work, "bin.dat", "\x00\x01\x02binary")
 	writeDiffFile(t, work, "big.dat", strings.Repeat("x", maxDiffUntrackedBytes+1))
 
-	view, err := computeDiff(t.Context(), work, "", "", DiffScopeUncommitted)
+	view, err := ComputeDiff(t.Context(), work, "", "", DiffScopeUncommitted)
 	if err != nil {
-		t.Fatalf("computeDiff: %v", err)
+		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if view.NotGit {
 		t.Fatal("a repository was taken for a non-repository")
@@ -403,9 +402,9 @@ func TestComputeDiffCommittedBaseAndAll(t *testing.T) {
 	writeDiffFile(t, work, "u.txt", "untracked\n")
 
 	t.Run("committed is base..HEAD", func(t *testing.T) {
-		view, err := computeDiff(t.Context(), work, "", "", DiffScopeCommitted)
+		view, err := ComputeDiff(t.Context(), work, "", "", DiffScopeCommitted)
 		if err != nil {
-			t.Fatalf("computeDiff: %v", err)
+			t.Fatalf("ComputeDiff: %v", err)
 		}
 		if view.Base != "main" {
 			t.Errorf("base = %q, want main", view.Base)
@@ -423,9 +422,9 @@ func TestComputeDiffCommittedBaseAndAll(t *testing.T) {
 	})
 
 	t.Run("base is merge-base..worktree without untracked files", func(t *testing.T) {
-		view, err := computeDiff(t.Context(), work, "", "", DiffScopeBase)
+		view, err := ComputeDiff(t.Context(), work, "", "", DiffScopeBase)
 		if err != nil {
-			t.Fatalf("computeDiff: %v", err)
+			t.Fatalf("ComputeDiff: %v", err)
 		}
 		if view.Base != "main" {
 			t.Errorf("base = %q, want main", view.Base)
@@ -440,9 +439,9 @@ func TestComputeDiffCommittedBaseAndAll(t *testing.T) {
 	})
 
 	t.Run("all is base plus untracked files", func(t *testing.T) {
-		view, err := computeDiff(t.Context(), work, "", "", DiffScopeAll)
+		view, err := ComputeDiff(t.Context(), work, "", "", DiffScopeAll)
 		if err != nil {
-			t.Fatalf("computeDiff: %v", err)
+			t.Fatalf("ComputeDiff: %v", err)
 		}
 		got := hunkText(findFile(t, view, "a.txt"))
 		if !strings.Contains(got, "+uncommitted") {
@@ -462,9 +461,9 @@ func TestComputeDiffCommittedBaseAndAll(t *testing.T) {
 		}
 		gitTest(t, work, "commit", "--allow-empty", "-q", "-m", "initial")
 
-		_, err := computeDiff(t.Context(), work, "", "", DiffScopeCommitted)
+		_, err := ComputeDiff(t.Context(), work, "", "", DiffScopeCommitted)
 		if err == nil {
-			t.Fatal("computeDiff found a base branch in a repository with only trunk")
+			t.Fatal("ComputeDiff found a base branch in a repository with only trunk")
 		}
 		for _, want := range []string{"upstream", "origin/HEAD", "main", "master"} {
 			if !strings.Contains(err.Error(), want) {
@@ -527,9 +526,9 @@ func TestComputeDiffLastTurn(t *testing.T) {
 	}
 	writeDiffFile(t, work, "new.txt", "born\n")
 
-	view, err := computeDiff(t.Context(), work, id, snaps, DiffScopeLastTurn)
+	view, err := ComputeDiff(t.Context(), work, id, snaps, DiffScopeLastTurn)
 	if err != nil {
-		t.Fatalf("computeDiff: %v", err)
+		t.Fatalf("ComputeDiff: %v", err)
 	}
 	if view.NoCheckpoint {
 		t.Fatal("the view says there is no checkpoint")
@@ -572,9 +571,9 @@ func TestComputeDiffLastTurn(t *testing.T) {
 		cp.EndTurn()
 		writeDiffFile(t, work, "ed.txt", "three\n")
 
-		view, err := computeDiff(t.Context(), work, id, snaps, DiffScopeLastTurn)
+		view, err := ComputeDiff(t.Context(), work, id, snaps, DiffScopeLastTurn)
 		if err != nil {
-			t.Fatalf("computeDiff: %v", err)
+			t.Fatalf("ComputeDiff: %v", err)
 		}
 		if len(view.Files) != 1 {
 			t.Fatalf("files = %v, want only ed.txt", filePaths(view))
@@ -586,9 +585,9 @@ func TestComputeDiffLastTurn(t *testing.T) {
 	})
 
 	t.Run("no checkpoint is a marker, not an error", func(t *testing.T) {
-		view, err := computeDiff(t.Context(), work, "20261122-160000-ffff", snaps, DiffScopeLastTurn)
+		view, err := ComputeDiff(t.Context(), work, "20261122-160000-ffff", snaps, DiffScopeLastTurn)
 		if err != nil {
-			t.Fatalf("computeDiff: %v", err)
+			t.Fatalf("ComputeDiff: %v", err)
 		}
 		if !view.NoCheckpoint {
 			t.Error("the view does not mark the missing checkpoint")
@@ -709,58 +708,4 @@ func TestRunDiff(t *testing.T) {
 			t.Errorf("last-turn output = %q, want the no-checkpoint marker", out.String())
 		}
 	})
-}
-
-// TestSessionDiffUsesItsWorkDirAndCheckpoints checks the session wiring:
-// the uncommitted scope runs in the session's working directory and the
-// last-turn scope reads the session's own checkpoints.
-func TestSessionDiffUsesItsWorkDirAndCheckpoints(t *testing.T) {
-	needGit(t)
-	home, work := appTestEnv(t)
-	t.Setenv("MINIMAX_API_KEY", "test-key")
-	restoreWorkDir(t)
-	initDiffRepo(t, work)
-
-	writeDiffFile(t, work, "u.txt", "untracked\n")
-	srv := twoTurnServer(t)
-	sess := buildRewindSession(t, home, work, srv)
-
-	view, err := sess.Diff(DiffScopeUncommitted)
-	if err != nil {
-		t.Fatalf("Diff(uncommitted): %v", err)
-	}
-	if view.NotGit {
-		t.Fatal("the session working directory was taken for a non-repository")
-	}
-	untracked := findFile(t, view, "u.txt")
-	if untracked.Status != "untracked" {
-		t.Errorf("u.txt status = %q, want untracked", untracked.Status)
-	}
-
-	// The first turn writes a.txt through write_file: the checkpoint
-	// records it as absent before the turn.
-	runTurn(t, sess, "make a.txt")
-	lastTurn, err := sess.Diff(DiffScopeLastTurn)
-	if err != nil {
-		t.Fatalf("Diff(last-turn): %v", err)
-	}
-	if lastTurn.NoCheckpoint {
-		t.Fatal("the last-turn diff found no checkpoint after a write_file turn")
-	}
-	added := findFile(t, lastTurn, "a.txt")
-	if added.Status != "added" {
-		t.Errorf("a.txt status = %q, want added", added.Status)
-	}
-	if got := hunkText(added); !strings.Contains(got, "+one") {
-		t.Errorf("a.txt hunks = %q, want +one", got)
-	}
-
-	// The session's snapshot directory is the one under the test home.
-	paths, err := config.ResolvePaths(work)
-	if err != nil {
-		t.Fatalf("resolve paths: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(paths.SnapshotsDir(), "sessions", sess.SessionID)); err != nil {
-		t.Errorf("the session checkpoints are not under the snapshots directory: %v", err)
-	}
 }

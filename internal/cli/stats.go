@@ -6,7 +6,7 @@
 // report is filtered to the current project, and the JSON carries no project
 // at all.
 
-package app
+package cli
 
 import (
 	"encoding/json"

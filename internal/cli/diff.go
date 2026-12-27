@@ -13,7 +13,7 @@
 // last-turn scope is the same as rewind: only files benett's own edit
 // tools changed are snapshotted, so a shell edit is invisible there.
 
-package app
+package cli
 
 import (
 	"bytes"
@@ -126,14 +126,14 @@ func validDiffScope(scope DiffScope) bool {
 	return false
 }
 
-// computeDiff computes the diff of a scope.
+// ComputeDiff computes the diff of a scope.
 //
 // It is a pure function of its inputs: the working directory, the session
 // identity (for the last-turn checkpoints), the snapshots directory and the
 // scope. A directory that is not a git repository is not an error: the
 // view says NotGit and the interface explains it. A git failure is a
 // wrapped error with the stderr trimmed.
-func computeDiff(ctx context.Context, workDir, sessionID, snapshotsDir string, scope DiffScope) (*DiffView, error) {
+func ComputeDiff(ctx context.Context, workDir, sessionID, snapshotsDir string, scope DiffScope) (*DiffView, error) {
 	if !validDiffScope(scope) {
 		return nil, fmt.Errorf("diff: unknown scope %q (want %s, %s, %s, %s or %s)",
 			scope, DiffScopeUncommitted, DiffScopeCommitted, DiffScopeBase, DiffScopeAll, DiffScopeLastTurn)
@@ -141,7 +141,7 @@ func computeDiff(ctx context.Context, workDir, sessionID, snapshotsDir string, s
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, fmt.Errorf("diff: git is required: %w", err)
 	}
-	if _, err := runGit(ctx, workDir, false, "rev-parse", "--git-dir"); err != nil {
+	if _, err := RunGit(ctx, workDir, false, "rev-parse", "--git-dir"); err != nil {
 		// A directory that is not a repository has no diff, and that is
 		// an answer for the interface, not a failure.
 		return &DiffView{Scope: scope, NotGit: true}, nil //nolint:nilerr // the absence of a repository is an answer, not a failure
@@ -189,7 +189,7 @@ func computeDiff(ctx context.Context, workDir, sessionID, snapshotsDir string, s
 			return nil, err
 		}
 		view.Base = baseRef
-		base, err := runGit(ctx, workDir, false, "merge-base", "HEAD", baseRef)
+		base, err := RunGit(ctx, workDir, false, "merge-base", "HEAD", baseRef)
 		if err != nil {
 			return nil, fmt.Errorf("diff: merge-base of HEAD and %s: %w", baseRef, err)
 		}
@@ -210,7 +210,7 @@ func computeDiff(ctx context.Context, workDir, sessionID, snapshotsDir string, s
 
 // hasHead reports whether the repository has a commit to compare against.
 func hasHead(ctx context.Context, workDir string) bool {
-	out, err := runGit(ctx, workDir, false, "rev-parse", "--verify", "--quiet", "HEAD")
+	out, err := RunGit(ctx, workDir, false, "rev-parse", "--verify", "--quiet", "HEAD")
 	return err == nil && strings.TrimSpace(out) != ""
 }
 
@@ -221,14 +221,14 @@ func hasHead(ctx context.Context, workDir string) bool {
 func resolveBaseRef(ctx context.Context, workDir string) (string, error) {
 	tried := []string{}
 
-	if out, err := runGit(ctx, workDir, false, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
+	if out, err := RunGit(ctx, workDir, false, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
 		if ref := strings.TrimSpace(out); ref != "" {
 			return ref, nil
 		}
 	}
 	tried = append(tried, "the upstream of the current branch")
 
-	if out, err := runGit(ctx, workDir, false, "rev-parse", "--abbrev-ref", "origin/HEAD"); err == nil {
+	if out, err := RunGit(ctx, workDir, false, "rev-parse", "--abbrev-ref", "origin/HEAD"); err == nil {
 		if ref := strings.TrimSpace(out); ref != "" && ref != "origin/HEAD" {
 			return ref, nil
 		}
@@ -236,7 +236,7 @@ func resolveBaseRef(ctx context.Context, workDir string) (string, error) {
 	tried = append(tried, "origin/HEAD")
 
 	for _, name := range []string{"main", "master"} {
-		if _, err := runGit(ctx, workDir, false, "rev-parse", "--verify", "--quiet", "refs/heads/"+name); err == nil {
+		if _, err := RunGit(ctx, workDir, false, "rev-parse", "--verify", "--quiet", "refs/heads/"+name); err == nil {
 			return name, nil
 		}
 		tried = append(tried, name)
@@ -250,7 +250,10 @@ func resolveBaseRef(ctx context.Context, workDir string) (string, error) {
 // the trimmed stderr (capped at maxDiffStderrChars); allowDiffExit accepts
 // exit status 1 as well, which is what `git diff --no-index` returns when
 // the files differ.
-func runGit(ctx context.Context, dir string, allowDiffExit bool, args ...string) (string, error) {
+// RunGit runs a git command in a directory and returns its stdout. It
+// is exported for the session's file listing, which reads the same
+// tracked-file list the diff walks.
+func RunGit(ctx context.Context, dir string, allowDiffExit bool, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	stdout := limit.NewWriter(maxGitOutputBytes)
@@ -286,13 +289,13 @@ func gitErrorText(stderr string, err error) string {
 func gitDiff(ctx context.Context, workDir string, args ...string) (string, error) {
 	full := append([]string{"-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff"}, args...)
 	allowExitOne := len(args) > 0 && args[0] == "--no-index"
-	return runGit(ctx, workDir, allowExitOne, full...)
+	return RunGit(ctx, workDir, allowExitOne, full...)
 }
 
 // addUntracked diffs the untracked files of the working directory against
 // the null device, one added-file diff each, sorted as git lists them.
 func (b *diffBuilder) addUntracked(ctx context.Context, workDir string) error {
-	out, err := runGit(ctx, workDir, false, "ls-files", "--others", "--exclude-standard", "-z")
+	out, err := RunGit(ctx, workDir, false, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return fmt.Errorf("diff: list the untracked files: %w", err)
 	}
@@ -770,12 +773,6 @@ func (b *diffBuilder) parseBinaryLine(file *FileDiff, line string) {
 	}
 }
 
-// Diff computes the diff of a scope for the session: its working
-// directory, its identifier and its snapshot store.
-func (s *Session) Diff(scope tui.DiffScope) (*tui.DiffView, error) {
-	return computeDiff(context.Background(), s.WorkDir, s.SessionID, s.Paths.SnapshotsDir(), scope)
-}
-
 // RunDiff runs the diff command: it computes the scope for a working
 // directory and writes the text rendering to out.
 //
@@ -806,7 +803,7 @@ func RunDiff(out io.Writer, workDir, scope string) (*DiffView, error) {
 		}
 	}
 
-	view, err := computeDiff(context.Background(), paths.WorkDir, sessionID, paths.SnapshotsDir(), diffScope)
+	view, err := ComputeDiff(context.Background(), paths.WorkDir, sessionID, paths.SnapshotsDir(), diffScope)
 	if err != nil {
 		return nil, err
 	}

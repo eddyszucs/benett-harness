@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -52,7 +53,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("text output is one line naming source and fork", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", src}, SessionsOptions{}); err != nil {
+		if err := cli.RunSessions(&out, work, []string{"fork", src}, cli.SessionsOptions{}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		got := out.String()
@@ -83,7 +84,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("json reports source, new id and branch point", func(t *testing.T) {
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", src, "2"}, SessionsOptions{JSON: true}); err != nil {
+		if err := cli.RunSessions(&out, work, []string{"fork", src, "2"}, cli.SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions: %v", err)
 		}
 		var got struct {
@@ -107,7 +108,7 @@ func TestRunSessionsFork(t *testing.T) {
 
 		// A fork from the end records the user-message count plus one.
 		out.Reset()
-		if err := RunSessions(&out, work, []string{"fork", src}, SessionsOptions{JSON: true}); err != nil {
+		if err := cli.RunSessions(&out, work, []string{"fork", src}, cli.SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions end fork: %v", err)
 		}
 		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
@@ -129,7 +130,7 @@ func TestRunSessionsFork(t *testing.T) {
 		}()
 
 		var out bytes.Buffer
-		if err := RunSessions(&out, work, []string{"fork", "orders grid"}, SessionsOptions{JSON: true}); err != nil {
+		if err := cli.RunSessions(&out, work, []string{"fork", "orders grid"}, cli.SessionsOptions{JSON: true}); err != nil {
 			t.Fatalf("RunSessions fork by name: %v", err)
 		}
 		var got struct {
@@ -146,11 +147,11 @@ func TestRunSessionsFork(t *testing.T) {
 
 	t.Run("a branch point past the end is an operational error", func(t *testing.T) {
 		var out bytes.Buffer
-		err := RunSessions(&out, work, []string{"fork", src, "99"}, SessionsOptions{})
+		err := cli.RunSessions(&out, work, []string{"fork", src, "99"}, cli.SessionsOptions{})
 		if err == nil {
 			t.Fatal("RunSessions returned no error for an index past the last prompt")
 		}
-		if errors.Is(err, ErrSessionsUsage) {
+		if errors.Is(err, cli.ErrSessionsUsage) {
 			t.Errorf("error = %q, want an operational error, not a usage error", err)
 		}
 		if !strings.Contains(err.Error(), "2 user messages") {
@@ -174,35 +175,14 @@ func TestRunSessionsForkUsageErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := RunSessions(&out, work, tt.args, SessionsOptions{})
+			err := cli.RunSessions(&out, work, tt.args, cli.SessionsOptions{})
 			if err == nil {
 				t.Fatal("RunSessions returned no error")
 			}
-			if !errors.Is(err, ErrSessionsUsage) {
+			if !errors.Is(err, cli.ErrSessionsUsage) {
 				t.Errorf("error = %q, want a usage error", err)
 			}
 		})
-	}
-}
-
-func TestRunRejectsForkWithResume(t *testing.T) {
-	_, work := appTestEnv(t)
-	resume := "20261122-153000-a3f1"
-	fork := "20261122-153001-b2c2"
-
-	var stdout, stderr bytes.Buffer
-	err := Run(&stdout, &stderr, Options{WorkDir: work, Resume: &resume, Fork: &fork})
-	if err == nil {
-		t.Fatal("Run returned no error for --fork together with --resume")
-	}
-	for _, want := range []string{"--fork", "--resume"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error = %q, want it to mention %s", err, want)
-		}
-	}
-
-	if _, err := Build(Options{WorkDir: work, Resume: &resume, Fork: &fork}); err == nil {
-		t.Fatal("Build returned no error for Fork together with Resume")
 	}
 }
 

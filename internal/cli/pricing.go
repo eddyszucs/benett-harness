@@ -1,13 +1,11 @@
-package app
+package cli
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
-	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
 // PriceFor returns the price of a model in US dollars per million input and
@@ -102,10 +100,10 @@ func costForUsageSplit(uncached, cacheRead, cacheWrite, outputTokens int, inPerM
 		float64(outputTokens)*outPerMTok) / 1_000_000
 }
 
-// costForModelUsage returns the estimated cost of one runtime usage record
+// CostForModelUsage returns the estimated cost of one runtime usage record
 // for a model and whether the model is priced. The runtime Usage keeps the
 // uncached input apart from the cache counters, so the split is exact.
-func costForModelUsage(cfg config.Config, model string, usage provider.Usage) (float64, bool) {
+func CostForModelUsage(cfg config.Config, model string, usage provider.Usage) (float64, bool) {
 	inPrice, outPrice, ok := PriceFor(cfg, model)
 	if !ok {
 		return 0, false
@@ -115,14 +113,14 @@ func costForModelUsage(cfg config.Config, model string, usage provider.Usage) (f
 		usage.OutputTokens, inPrice, outPrice, readPrice, writePrice), true
 }
 
-// costForCallUsage returns the estimated cost of one call's usage for a
+// CostForCallUsage returns the estimated cost of one call's usage for a
 // model and whether it is priced. An unmeasured usage is not priced: there
 // is no token count to bill.
-func costForCallUsage(cfg config.Config, model string, usage provider.Usage) (float64, bool) {
+func CostForCallUsage(cfg config.Config, model string, usage provider.Usage) (float64, bool) {
 	if usage.Unmeasured {
 		return 0, false
 	}
-	return costForModelUsage(cfg, model, usage)
+	return CostForModelUsage(cfg, model, usage)
 }
 
 // formatUSD renders a dollar amount: below one cent four decimals with
@@ -140,77 +138,4 @@ func formatUSD(amount float64) string {
 		return "$" + text
 	}
 	return fmt.Sprintf("$%.2f", amount)
-}
-
-// Cost returns the estimated cost of the session in US dollars and whether
-// the total is complete: priced is false when the session spent no tokens or
-// when any model that spent tokens has no known price.
-func (s *Session) Cost() (usd float64, priced bool) {
-	if s == nil || s.Loop == nil {
-		return 0, false
-	}
-
-	byModel := s.Loop.UsageByModel()
-	if len(byModel) == 0 {
-		return 0, false
-	}
-
-	for model, usage := range byModel {
-		input := usage.TotalInputTokens()
-		if input == 0 && usage.OutputTokens == 0 {
-			continue
-		}
-		cost, ok := costForModelUsage(s.Config, model, usage)
-		if !ok {
-			return 0, false
-		}
-		usd += cost
-	}
-	if usd == 0 && !anyTokens(byModel) {
-		return 0, false
-	}
-	return usd, true
-}
-
-// anyTokens reports whether any row of a usage map spent tokens.
-func anyTokens(byModel map[string]provider.Usage) bool {
-	for _, usage := range byModel {
-		if usage.TotalInputTokens() > 0 || usage.OutputTokens > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// SessionUsage returns the per-model usage and estimated cost of the session
-// for the /usage modal, sorted by model.
-func (s *Session) SessionUsage() []tui.ModelUsageView {
-	if s == nil || s.Loop == nil {
-		return nil
-	}
-
-	byModel := s.Loop.UsageByModel()
-	names := make([]string, 0, len(byModel))
-	for model := range byModel {
-		names = append(names, model)
-	}
-	sort.Strings(names)
-
-	views := make([]tui.ModelUsageView, 0, len(names))
-	for _, model := range names {
-		usage := byModel[model]
-		view := tui.ModelUsageView{
-			Model:         model,
-			Input:         usage.TotalInputTokens(),
-			Output:        usage.OutputTokens,
-			CacheRead:     usage.CacheReadTokens,
-			CacheCreation: usage.CacheCreationTokens,
-		}
-		if cost, ok := costForModelUsage(s.Config, model, usage); ok {
-			view.Priced = true
-			view.CostUSD = cost
-		}
-		views = append(views, view)
-	}
-	return views
 }

@@ -1,4 +1,4 @@
-package app
+package cli
 
 import (
 	"bytes"
@@ -496,9 +496,9 @@ func TestLoadMCPServersRunsInTheSessionDirectory(t *testing.T) {
 		t.Fatalf("ResolvePaths: %v", err)
 	}
 
-	servers, _, err := loadMCPServers(paths, false)
+	servers, _, err := LoadMCPServers(paths, false)
 	if err != nil {
-		t.Fatalf("loadMCPServers: %v", err)
+		t.Fatalf("LoadMCPServers: %v", err)
 	}
 	if len(servers) != 1 {
 		t.Fatalf("the servers = %v, want one", servers)

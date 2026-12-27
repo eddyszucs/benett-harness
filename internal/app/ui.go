@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/tui"
@@ -73,7 +74,7 @@ func SaveUITheme(name, mode string) error {
 	}
 	userPath := paths.UserConfigFile()
 
-	return updateUserConfig(userPath, func(doc map[string]any) error {
+	return cli.UpdateUserConfig(userPath, func(doc map[string]any) error {
 		uiMap, ok := doc["ui"].(map[string]any)
 		if !ok {
 			if existing, exists := doc["ui"]; exists && existing != nil {

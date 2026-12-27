@@ -1,4 +1,4 @@
-package app
+package cli
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ func SaveAPIKey(providerName, key string) error {
 		return fmt.Errorf("provider %q is configured with auth \"none\" in the configuration; remove the auth setting to save a key", providerName)
 	}
 
-	return updateUserConfig(userPath, func(doc map[string]any) error {
+	return UpdateUserConfig(userPath, func(doc map[string]any) error {
 		providersMap, ok := doc["providers"].(map[string]any)
 		if !ok {
 			if existing, exists := doc["providers"]; exists && existing != nil {
@@ -173,11 +173,11 @@ func providerEntryFromDoc(doc map[string]any, providerName string) map[string]an
 	return entry
 }
 
-// updateUserConfig reads the user configuration as a generic object, lets
+// UpdateUserConfig reads the user configuration as a generic object, lets
 // mutate change it, and writes it back atomically with mode 0600. Unrelated
 // keys are preserved because the file is read as an object and not as a
 // Config: naming one setting must not drop the others.
-func updateUserConfig(path string, mutate func(doc map[string]any) error) error {
+func UpdateUserConfig(path string, mutate func(doc map[string]any) error) error {
 	doc, err := readConfigDoc(path)
 	if err != nil {
 		return err
@@ -243,10 +243,10 @@ func readConfigDoc(path string) (map[string]any, error) {
 	return doc, nil
 }
 
-// apiKeyInUserConfig reports whether the user configuration holds a
+// APIKeyInUserConfig reports whether the user configuration holds a
 // non-empty key for a provider. It reads the file fresh so a key saved a
 // moment ago is seen; the value is never returned.
-func apiKeyInUserConfig(paths config.Paths, name string) bool {
+func APIKeyInUserConfig(paths config.Paths, name string) bool {
 	doc, err := readConfigDoc(paths.UserConfigFile())
 	if err != nil {
 		return false

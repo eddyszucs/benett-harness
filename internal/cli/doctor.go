@@ -1,4 +1,4 @@
-package app
+package cli
 
 import (
 	"context"
@@ -77,7 +77,7 @@ type doctorMCPChecker struct{}
 
 // Check implements MCPChecker.
 func (doctorMCPChecker) Check(ctx context.Context, paths config.Paths, trusted bool) []tui.DoctorCheck {
-	servers, warnings, err := loadMCPServers(paths, trusted)
+	servers, warnings, err := LoadMCPServers(paths, trusted)
 
 	var checks []tui.DoctorCheck
 	if err != nil {
@@ -227,7 +227,7 @@ func RunDoctorChecks(ctx context.Context, paths config.Paths, opts DoctorOptions
 
 	trusted := trust.NewStore(paths.UserDir).IsTrusted(paths.WorkDir)
 
-	cfg, err := loadConfig(paths, trusted, "")
+	cfg, err := LoadConfig(paths, trusted, "")
 	if err != nil {
 		add(tui.DoctorFail, "config", err.Error())
 	} else {
@@ -235,13 +235,13 @@ func RunDoctorChecks(ctx context.Context, paths config.Paths, opts DoctorOptions
 		for _, warning := range cfg.ProjectWarnings {
 			add(tui.DoctorWarn, "config", warning)
 		}
-		if sb, sbErr := resolveSandbox(cfg, paths.WorkDir); sbErr != nil {
+		if sb, sbErr := ResolveSandbox(cfg, paths.WorkDir); sbErr != nil {
 			add(tui.DoctorFail, "sandbox", sbErr.Error())
 		} else {
-			level, capability := sandboxDescription(sb)
+			level, capability := SandboxDescription(sb)
 			add(tui.DoctorOK, "sandbox", fmt.Sprintf("%s (%s)", level, capability))
 		}
-		for _, name := range sortedProviderNames(cfg.Providers) {
+		for _, name := range SortedProviderNames(cfg.Providers) {
 			pc := cfg.Providers[name]
 			checks = append(checks, providerKeyCheck(name, pc))
 			checks = append(checks, providerReachabilityCheck(ctx, cfg, name, pc, probe))
@@ -308,7 +308,7 @@ func providerKeyCheck(name string, pc config.ProviderConfig) tui.DoctorCheck {
 		return check
 	}
 	check.Status = tui.DoctorFail
-	check.Detail = fmt.Sprintf("set %s or paste one with /connect", keyEnvName(pc, name))
+	check.Detail = fmt.Sprintf("set %s or paste one with /connect", KeyEnvName(pc, name))
 	return check
 }
 
@@ -359,14 +359,6 @@ func isLoopbackURL(raw string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// Doctor returns the setup checks of the session for the /doctor modal.
-func (s *Session) Doctor(ctx context.Context) []tui.DoctorCheck {
-	if s == nil {
-		return nil
-	}
-	return RunDoctorChecks(ctx, s.Paths, DoctorOptions{Version: s.Version})
 }
 
 // RunDoctor runs the setup checks of a working directory and writes the
