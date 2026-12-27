@@ -517,6 +517,11 @@ func TestIsProtectedPath(t *testing.T) {
 	if IsProtectedPath(nil, filepath.Join(root, ".git", "config")) {
 		t.Error("IsProtectedPath with no roots = true, want false")
 	}
+	if runtime.GOOS == "windows" {
+		if !IsProtectedPath(roots, filepath.Join(root, ".git::$DATA")) {
+			t.Error("IsProtectedPath(.git::$DATA) = false, want true")
+		}
+	}
 }
 
 func TestResolveForWriteRefusesProtectedDirectories(t *testing.T) {

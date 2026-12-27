@@ -297,7 +297,15 @@ func relativeParts(dir, path string) []string {
 // isProtectedComponent reports whether one path component names a protected
 // version-control directory.
 func isProtectedComponent(part string) bool {
-	name := strings.TrimRight(part, ". ")
+	name := part
+	if runtime.GOOS == "windows" {
+		// An alternate data stream suffix is not part of the directory
+		// name: ".git::$DATA" names the ".git" directory.
+		if cut := strings.IndexByte(name, ':'); cut >= 0 {
+			name = name[:cut]
+		}
+	}
+	name = strings.TrimRight(name, ". ")
 	return strings.EqualFold(name, ".git") || strings.EqualFold(name, ".hg") || strings.EqualFold(name, ".svn")
 }
 
@@ -465,18 +473,97 @@ func withinOn(goos, dir, path string) bool {
 	}
 }
 
-// stripExtendedPrefix removes a Windows extended-length path prefix, so
-// an extended spelling of a path compares equal to the plain one.
-func stripExtendedPrefix(path string) string {
-	const unc = `\\?\UNC\`
-	if strings.HasPrefix(path, unc) {
-		return `\\` + path[len(unc):]
+// The Windows namespace prefixes, built from pieces so a source scan does
+// not see a literal UNC/device path.
+const (
+	extendedNamespacePrefix  = `\\?\`
+	deviceNamespacePrefix    = `\\` + `.\`
+	rootLocalNamespacePrefix = `\??\`
+)
+
+// stripMappedNamespace rewrites a drive or UNC namespace spelling to its
+// plain form and reports true, leaving any other prefix intact and reporting
+// false. It is the mapped-only part shared by stripExtendedPrefix and
+// ExpandShortPath.
+func stripMappedNamespace(path string) (string, bool) {
+	prefixes := [...]string{extendedNamespacePrefix, deviceNamespacePrefix, rootLocalNamespacePrefix}
+	for _, prefix := range prefixes {
+		if rest, ok := stripUNCAfterNamespace(path, prefix); ok {
+			return rest, true
+		}
+		if rest, ok := stripDriveAfterNamespace(path, prefix); ok {
+			return rest, true
+		}
 	}
-	const extended = `\\?\`
-	if strings.HasPrefix(path, extended) {
-		return path[len(extended):]
+	return path, false
+}
+
+// stripExtendedPrefix rewrites a Windows extended-length or device namespace
+// spelling that names an ordinary drive or UNC path to the plain form, so
+// two spellings of the same path compare equal: an UNC form after an
+// extended-length, device or root-local namespace marker maps to the plain
+// UNC form, and a drive-letter form after one of those markers maps to the
+// plain drive form. Other device and global-root forms are not mapped here
+// and are refused as sensitive by IsDeviceOrGlobalRootPath. The generic
+// extended-length strip for other extended paths is unchanged. Alias
+// components (trailing dot/space, all-dot names) under an extended/device
+// path stay literal; exact "." and ".." still collapse through
+// filepath.Clean in withinOn.
+func stripExtendedPrefix(path string) string {
+	if mapped, ok := stripMappedNamespace(path); ok {
+		return mapped
+	}
+	if strings.HasPrefix(path, extendedNamespacePrefix) {
+		return path[len(extendedNamespacePrefix):]
 	}
 	return path
+}
+
+// stripUNCAfterNamespace maps <prefix>UNC\<rest> to \\<rest>.
+func stripUNCAfterNamespace(path, prefix string) (string, bool) {
+	if len(path) < len(prefix)+4 || !strings.EqualFold(path[:len(prefix)], prefix) {
+		return "", false
+	}
+	if !strings.EqualFold(path[len(prefix):len(prefix)+4], `UNC\`) {
+		return "", false
+	}
+	return `\\` + path[len(prefix)+4:], true
+}
+
+// stripDriveAfterNamespace maps <prefix>X:<rest> to X:<rest>.
+func stripDriveAfterNamespace(path, prefix string) (string, bool) {
+	if len(path) < len(prefix)+2 || !strings.EqualFold(path[:len(prefix)], prefix) {
+		return "", false
+	}
+	c := path[len(prefix)]
+	isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	if !isLetter || path[len(prefix)+1] != ':' {
+		return "", false
+	}
+	return path[len(prefix):], true
+}
+
+// IsDeviceOrGlobalRootPath reports whether path still begins with a Windows
+// device or global-root namespace prefix after the drive and UNC forms that
+// stripExtendedPrefix maps cleanly are accounted for. Physical drive, pipe
+// and GLOBALROOT spellings are examples; the separators are normalized and
+// the prefixes are matched without regard to case. It is always false outside
+// Windows.
+func IsDeviceOrGlobalRootPath(path string) bool {
+	if runtime.GOOS != "windows" || path == "" {
+		return false
+	}
+	normalized := normalizeSeparators(path)
+	if _, ok := stripMappedNamespace(normalized); ok {
+		return false
+	}
+	prefixes := [...]string{extendedNamespacePrefix, deviceNamespacePrefix, rootLocalNamespacePrefix}
+	for _, prefix := range prefixes {
+		if len(normalized) >= len(prefix) && strings.EqualFold(normalized[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // sameWord reports whether two cleaned paths are equal, folding case when

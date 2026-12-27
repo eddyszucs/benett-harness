@@ -64,17 +64,114 @@ const (
 	ellipsis = "…"
 )
 
-// resolveIn resolves a relative path against the working directory of a
-// tool.
+// resolveIn resolves a path a tool works on against the working directory
+// of the tool.
 //
-// A tool built without a working directory keeps the path as written, so a
-// tool used on its own does not acquire a hidden dependency on the process
-// directory either.
+// A relative path is joined without a lexical Clean, so a ".." after a
+// symbolic link or junction keeps the filesystem-order meaning the permission
+// resolver reads. When the path needs resolver resolution and a resolver can
+// be built, the path is pre-resolved through the shared workspace resolver
+// instead: Win32 collapses ".." lexically before it follows a reparse point,
+// and a walker root containing ".." would otherwise have its children
+// re-cleaned lexically by filepath.Join. The resolver walks components
+// literally (exact "." skipped, exact ".." popped); paths carrying Windows
+// alias spellings (".. ", "...", trailing dots) are pre-resolved through it
+// so the tool opens the same spelling the permission layer analyzed. A path
+// without such
+// components keeps its spelling, and resolution errors fall back to the raw
+// joined spelling. An absolute path with no working directory builds the
+// resolver from its volume root.
 func resolveIn(workDir, path string) string {
-	if workDir == "" || path == "" || filepath.IsAbs(path) {
+	if path == "" {
 		return path
 	}
-	return filepath.Join(workDir, path)
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	if needsResolverResolution(path) {
+		base := workDir
+		if base == "" && filepath.IsAbs(path) {
+			base = volumeRootForPath(path)
+		}
+		if base != "" {
+			if resolver, err := workspace.New(base, nil); err == nil {
+				if resolved, err := resolver.Resolve(path); err == nil {
+					return resolved
+				}
+			}
+		}
+	}
+	if workDir == "" || filepath.IsAbs(path) {
+		return path
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(workDir, sep) {
+		return workDir + path
+	}
+	return workDir + sep + path
+}
+
+// needsResolverResolution reports whether path carries a component that the
+// tools must resolve through the workspace resolver before the operating
+// system or a walker sees it: a ".." (also when written with trailing
+// spaces), and on Windows an all-dot/space component, a trailing dot or
+// space on any component, an alternate data stream colon on the final
+// component, or a drive-relative first component of a non-rooted path.
+func needsResolverResolution(path string) bool {
+	if filepath.Separator == '\\' {
+		path = strings.ReplaceAll(path, "/", `\`)
+	}
+	rooted := strings.HasPrefix(path, string(filepath.Separator))
+	parts := strings.Split(path, string(filepath.Separator))
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if strings.TrimRight(part, " ") == ".." {
+			return true
+		}
+		if runtime.GOOS != "windows" {
+			continue
+		}
+		if part != "." && strings.TrimRight(part, ". ") != part {
+			return true
+		}
+		driveRelative := i == 0 && !rooted && len(part) > 2 && part[1] == ':'
+		if driveRelative {
+			c := part[0]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				return true
+			}
+		}
+		if i == len(parts)-1 && strings.Contains(part, ":") {
+			if i == 0 && !rooted && isDriveRelativePrefix(part) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// isDriveRelativePrefix reports whether part begins with a drive letter and
+// a colon, such as "C:foo".
+func isDriveRelativePrefix(part string) bool {
+	if len(part) < 2 || part[1] != ':' {
+		return false
+	}
+	c := part[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// volumeRootForPath returns the existing root a resolver can be built from
+// for an absolute path with no working directory: the volume root on
+// Windows, or "/" elsewhere.
+func volumeRootForPath(path string) string {
+	volume := filepath.VolumeName(path)
+	if volume == "" {
+		return string(filepath.Separator)
+	}
+	return volume + string(filepath.Separator)
 }
 
 // isSensitivePath reports whether a sensitive-path check refuses path. A nil

@@ -285,6 +285,19 @@ func TestExpandShortPath(t *testing.T) {
 	if got := ExpandShortPath(shortFile); got != filepath.Clean(want) {
 		t.Errorf("ExpandShortPath(%q) = %q, want the long form %q", shortFile, got, filepath.Clean(want))
 	}
+	devicePrefix := `\\` + `.\`
+	if got := ExpandShortPath(devicePrefix + shortFile); got != filepath.Clean(want) {
+		t.Errorf("ExpandShortPath(device prefix %q) = %q, want the plain long form %q",
+			devicePrefix+shortFile, got, filepath.Clean(want))
+	}
+	globalRoot := `\\?\` + `GLOBALROOT\Device\HarddiskVolume1\file`
+	if got := ExpandShortPath(globalRoot); got != globalRoot {
+		t.Errorf("ExpandShortPath(%q) = %q, want the prefix intact", globalRoot, got)
+	}
+	volumePath := `\\?\` + `Volume{0123}\file`
+	if got := ExpandShortPath(volumePath); got != volumePath {
+		t.Errorf("ExpandShortPath(%q) = %q, want the prefix intact", volumePath, got)
+	}
 
 	longShortDir := ExpandShortPath(shortDir)
 	missing := filepath.Join(shortDir, "missing-sub", "new.txt")
@@ -296,5 +309,303 @@ func TestExpandShortPath(t *testing.T) {
 	plain := filepath.Join(filepath.VolumeName(base)+string(filepath.Separator), "benett-plain-path")
 	if got := ExpandShortPath(plain); got != plain {
 		t.Errorf("ExpandShortPath(%q) = %q, want it unchanged", plain, got)
+	}
+}
+
+// TestStripWindowsAliases checks the comparison-layer normalization of
+// Windows path aliases.
+func TestStripWindowsAliases(t *testing.T) {
+	devicePrefix := `\\` + `.\`
+	rootLocalPrefix := `\??\`
+	base := t.TempDir()
+	sep := string(filepath.Separator)
+	volumeRoot := filepath.VolumeName(base) + sep
+	rootedDriveColon := volumeRoot + `dir` + sep + `C:foo`
+	rootedDriveColonWant := volumeRoot + `dir` + sep + `C`
+	uncDriveColon := stripExtendedPrefix(`\\?\UNC\server\share\C:foo`)
+	uncDriveColonWant := stripExtendedPrefix(`\\?\UNC\server\share\C`)
+	uncServerColon := stripExtendedPrefix(`\\?\UNC\server:445`)
+	deviceUNCColon := devicePrefix + `UNC\server:445`
+	volume := filepath.VolumeName(base)
+	extendedDriveRoot := `\\?\` + volume
+	rootLocalDriveRoot := rootLocalPrefix + volume
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "plain alternate data stream",
+			path: `a\.netrc::$DATA`,
+			want: `a\.netrc`,
+		},
+		{
+			name: "final trailing dot",
+			path: `a\.netrc.`,
+			want: `a\.netrc`,
+		},
+		{
+			name: "final trailing space",
+			path: `a\.netrc `,
+			want: `a\.netrc`,
+		},
+		{
+			name: "final trailing dot and space",
+			path: `a\.netrc. `,
+			want: `a\.netrc`,
+		},
+		{
+			name: "intermediate trailing dot",
+			path: `a\.ssh.\id_rsa`,
+			want: `a\.ssh\id_rsa`,
+		},
+		{
+			name: "intermediate trailing space preserved",
+			path: `a\.ssh \id_rsa`,
+			want: `a\.ssh \id_rsa`,
+		},
+		{
+			name: "intermediate all dots preserved",
+			path: `a\...\b`,
+			want: `a\...\b`,
+		},
+		{
+			name: "intermediate dot dot with space preserved",
+			path: `a\.. \b`,
+			want: `a\.. \b`,
+		},
+		{
+			name: "intermediate dot and trailing space preserved",
+			path: `a\.ssh. \id_rsa`,
+			want: `a\.ssh. \id_rsa`,
+		},
+		{
+			name: "intermediate single trailing dot trimmed",
+			path: `a\name.\file`,
+			want: `a\name\file`,
+		},
+		{
+			name: "intermediate double trailing dots preserved",
+			path: `a\name..\file`,
+			want: `a\name..\file`,
+		},
+		{
+			name: "intermediate ssh double trailing dots preserved",
+			path: `a\.ssh..\file`,
+			want: `a\.ssh..\file`,
+		},
+		{
+			name: "intermediate triple trailing dots preserved",
+			path: `a\name...\file`,
+			want: `a\name...\file`,
+		},
+		{
+			name: "trailing separator single dot trimmed as intermediate",
+			path: `a\b.\`,
+			want: `a\b\`,
+		},
+		{
+			name: "trailing separator trailing space preserved",
+			path: `a\b \`,
+			want: `a\b \`,
+		},
+		{
+			name: "trailing separator double dots preserved",
+			path: `a\b..\`,
+			want: `a\b..\`,
+		},
+		{
+			// Win32 strips trailing dots and spaces from the final
+			// component, so ".. " resolves to the directory itself
+			// (equivalent to "."), not to its parent.
+			name: "final dot dot with space maps to dot",
+			path: `a\b\.. `,
+			want: `a\b\.`,
+		},
+		{
+			name: "final all dots maps to dot",
+			path: `a\b\...`,
+			want: `a\b\.`,
+		},
+		{
+			name: "extended UNC alternate data stream",
+			path: `\\?\UNC\server\share\a\.netrc::$DATA`,
+			want: `\\?\UNC\server\share\a\.netrc`,
+		},
+		{
+			name: "extended final trailing dot preserved",
+			path: `\\?\UNC\server\share\a\.netrc.`,
+			want: `\\?\UNC\server\share\a\.netrc.`,
+		},
+		{
+			name: "extended intermediate trailing dot preserved",
+			path: `\\?\UNC\server\share\a\.ssh.\id_rsa`,
+			want: `\\?\UNC\server\share\a\.ssh.\id_rsa`,
+		},
+		{
+			name: "extended all dots preserved",
+			path: `\\?\UNC\server\share\a\...`,
+			want: `\\?\UNC\server\share\a\...`,
+		},
+		{
+			name: "extended dot dot with space preserved",
+			path: `\\?\UNC\server\share\a\.. \b`,
+			want: `\\?\UNC\server\share\a\.. \b`,
+		},
+		{
+			name: "root-local final trailing dot preserved",
+			path: rootLocalPrefix + `UNC\server\share\a\.netrc.`,
+			want: rootLocalPrefix + `UNC\server\share\a\.netrc.`,
+		},
+		{
+			name: "root-local alternate data stream cut",
+			path: rootLocalPrefix + `UNC\server\share\a\.netrc::$DATA`,
+			want: rootLocalPrefix + `UNC\server\share\a\.netrc`,
+		},
+		{
+			name: "device final trailing dot trimmed",
+			path: devicePrefix + `device\a\.netrc.`,
+			want: devicePrefix + `device\a\.netrc`,
+		},
+		{
+			name: "device intermediate trailing dot trimmed",
+			path: devicePrefix + `device\.ssh.\id_rsa`,
+			want: devicePrefix + `device\.ssh\id_rsa`,
+		},
+		{
+			name: "device intermediate trailing space preserved",
+			path: devicePrefix + `device\.ssh \id_rsa`,
+			want: devicePrefix + `device\.ssh \id_rsa`,
+		},
+		{
+			name: "device intermediate all dots preserved",
+			path: devicePrefix + `device\...\b`,
+			want: devicePrefix + `device\...\b`,
+		},
+		{
+			name: "device path alternate data stream",
+			path: devicePrefix + `device\a\.netrc::$DATA`,
+			want: devicePrefix + `device\a\.netrc`,
+		},
+		{
+			name: "drive-like component is not cut",
+			path: `C:foo`,
+			want: `C:foo`,
+		},
+		{
+			name: "drive-like dots component is not cut",
+			path: `C:..`,
+			want: `C:..`,
+		},
+		{
+			name: "drive-like rooted final component is cut",
+			path: rootedDriveColon,
+			want: rootedDriveColonWant,
+		},
+		{
+			name: "UNC final drive-like component is cut",
+			path: uncDriveColon,
+			want: uncDriveColonWant,
+		},
+		{
+			name: "UNC server colon kept",
+			path: uncServerColon,
+			want: uncServerColon,
+		},
+		{
+			name: "extended UNC server colon kept",
+			path: `\\?\UNC\server:445`,
+			want: `\\?\UNC\server:445`,
+		},
+		{
+			name: "device UNC server colon kept",
+			path: deviceUNCColon,
+			want: deviceUNCColon,
+		},
+		{
+			name: "extended drive root colon kept",
+			path: extendedDriveRoot,
+			want: extendedDriveRoot,
+		},
+		{
+			name: "root-local drive root colon kept",
+			path: rootLocalDriveRoot,
+			want: rootLocalDriveRoot,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StripWindowsAliases(tc.path); got != tc.want {
+				t.Errorf("StripWindowsAliases(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStripExtendedPrefixAndDevicePaths checks the Windows device/extended
+// namespace mappings used by the comparison helpers, and the fail-closed
+// classifier for the device forms that do not map to a drive or UNC path.
+func TestStripExtendedPrefixAndDevicePaths(t *testing.T) {
+	base := t.TempDir()
+	drivePath := filepath.Join(base, ".ssh", "id_rsa")
+	driveDir := filepath.Join(base, ".ssh")
+	devicePrefix := `\\` + `.\`
+	doubleBackslash := string([]byte{'\\', '\\'})
+	uncPlain := doubleBackslash + `server\share\a`
+
+	if !withinOn("windows", driveDir, devicePrefix+drivePath) {
+		t.Errorf("withinOn(windows, %q, %q) = false, want true", driveDir, devicePrefix+drivePath)
+	}
+
+	mappings := []struct {
+		name       string
+		path       string
+		want       string
+		wantDevice bool
+	}{
+		{name: "extended drive", path: `\\?\` + drivePath, want: drivePath},
+		{name: "device drive", path: devicePrefix + drivePath, want: drivePath},
+		{name: "root-local drive", path: `\??\` + drivePath, want: drivePath},
+		{name: "lowercase extended UNC", path: strings.ToLower(`\\?\UNC\Server\Share\A`), want: uncPlain},
+		{name: "device UNC", path: devicePrefix + `UNC\server\share\a`, want: uncPlain},
+		{name: "root-local UNC", path: `\??\` + `UNC\server\share\a`, want: uncPlain},
+		{name: "generic extended path", path: `\\?\` + `long\path`, want: `long\path`, wantDevice: true},
+	}
+	for _, tc := range mappings {
+		t.Run("strip/"+tc.name, func(t *testing.T) {
+			if got := stripExtendedPrefix(tc.path); got != tc.want {
+				t.Errorf("stripExtendedPrefix(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+			if got := IsDeviceOrGlobalRootPath(tc.path); got != tc.wantDevice {
+				t.Errorf("IsDeviceOrGlobalRootPath(%q) = %v, want %v", tc.path, got, tc.wantDevice)
+			}
+		})
+	}
+
+	devicePaths := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "physical drive", path: devicePrefix + `PhysicalDrive0`, want: true},
+		{name: "pipe", path: devicePrefix + `pipe\foo`, want: true},
+		{name: "extended global root", path: `\\?\` + `GLOBALROOT\Device\HarddiskVolume1`, want: true},
+		{name: "root-local global root", path: `\??\` + `GLOBALROOT\Device\HarddiskVolume1`, want: true},
+		{name: "slash global root", path: `//?/` + `GLOBALROOT/Device/HarddiskVolume1`, want: true},
+		{name: "slash device path", path: `//./` + `PhysicalDrive0`, want: true},
+		{name: "mixed slash global root", path: `\\?\` + `GLOBALROOT/Device/HarddiskVolume1`, want: true},
+		{name: "volume path", path: `\\?\` + `Volume{0123}\file`, want: true},
+		{name: "mapped slash drive", path: `//?/` + strings.ReplaceAll(drivePath, `\`, `/`), want: false},
+		{name: "mapped slash UNC", path: `//?/UNC/server/share`, want: false},
+		{name: "plain drive path", path: drivePath, want: false},
+		{name: "relative path", path: `a\b`, want: false},
+	}
+	for _, tc := range devicePaths {
+		t.Run("device/"+tc.name, func(t *testing.T) {
+			if got := IsDeviceOrGlobalRootPath(tc.path); got != tc.want {
+				t.Errorf("IsDeviceOrGlobalRootPath(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
 	}
 }

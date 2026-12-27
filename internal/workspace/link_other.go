@@ -13,3 +13,10 @@ func isReparsePoint(string) (bool, error) {
 func ExpandShortPath(path string) string {
 	return path
 }
+
+// StripWindowsAliases is a Windows concept: the other platforms have no
+// trailing dot/space aliases or alternate data streams, so the path is
+// returned unchanged.
+func StripWindowsAliases(path string) string {
+	return path
+}

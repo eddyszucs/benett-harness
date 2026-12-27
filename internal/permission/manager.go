@@ -829,14 +829,30 @@ var readPathTools = map[string]bool{
 // sensitiveRead reports whether a read targets a sensitive path that the
 // user has not explicitly allowed.
 func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
-	if len(p.sensitive) == 0 || !readPathTools[call.Name] {
+	if !readPathTools[call.Name] {
 		return false
 	}
 	for _, target := range scope.targets {
-		if target.resolved == "" {
+		if workspace.IsDeviceOrGlobalRootPath(target.raw) {
+			return true
+		}
+	}
+	if len(p.sensitive) == 0 {
+		return false
+	}
+	for _, target := range scope.targets {
+		candidate := target.resolved
+		if candidate == "" {
+			// The resolver refused the target (for example a file followed
+			// by ".."). Do not skip the check: canonicalize the raw
+			// spelling lexically and fail closed when it lands in a
+			// sensitive location.
+			candidate = target.raw
+		}
+		if candidate == "" {
 			continue
 		}
-		canon := p.canonicalPath(target.resolved)
+		canon := p.canonicalPath(candidate)
 		if canon == "" {
 			continue
 		}
@@ -857,7 +873,13 @@ func (p *Policy) sensitiveRead(call ToolCall, scope callScope) bool {
 // policy built without a usable resolver falls back to lexical resolution. A
 // nil receiver has no policy and considers nothing sensitive.
 func (p *Policy) SensitiveReadPath(path string) bool {
-	if p == nil || len(p.sensitive) == 0 || strings.TrimSpace(path) == "" {
+	if p == nil || strings.TrimSpace(path) == "" {
+		return false
+	}
+	if workspace.IsDeviceOrGlobalRootPath(path) {
+		return true
+	}
+	if len(p.sensitive) == 0 {
 		return false
 	}
 	canon := p.canonicalPath(path)
@@ -889,7 +911,13 @@ func (p *Policy) SensitiveReadPath(path string) bool {
 // falls back to lexical resolution. A nil receiver has no policy and
 // considers nothing sensitive.
 func (p *Policy) SensitiveWalkPath(path string) bool {
-	if p == nil || len(p.sensitive) == 0 || strings.TrimSpace(path) == "" {
+	if p == nil || strings.TrimSpace(path) == "" {
+		return false
+	}
+	if workspace.IsDeviceOrGlobalRootPath(path) {
+		return true
+	}
+	if len(p.sensitive) == 0 {
 		return false
 	}
 	canon := p.canonicalPath(path)
@@ -910,6 +938,9 @@ func (p *Policy) SensitiveWalkPath(path string) bool {
 // sensitiveCanonical reports whether a canonical path lies in the sensitive
 // locations and no explicit exception covers it.
 func (p *Policy) sensitiveCanonical(canon string) bool {
+	if workspace.IsDeviceOrGlobalRootPath(canon) {
+		return true
+	}
 	if !withinAnyAbsolute(p.sensitive, canon) && !withinAny(p.sensitiveCanon, canon) {
 		return false
 	}
@@ -946,7 +977,7 @@ func (p *Policy) canonicalPath(path string) string {
 			if resolved == "" {
 				return ""
 			}
-			return workspace.ExpandShortPath(resolved)
+			return workspace.ExpandShortPath(workspace.StripWindowsAliases(resolved))
 		}
 	}
 
@@ -963,7 +994,7 @@ func (p *Policy) canonicalPath(path string) string {
 	if canon == "" {
 		return ""
 	}
-	return workspace.ExpandShortPath(canon)
+	return workspace.ExpandShortPath(workspace.StripWindowsAliases(canon))
 }
 
 // resolveExistingPrefix resolves the symlinks of the deepest existing

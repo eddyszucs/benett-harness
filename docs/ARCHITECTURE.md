@@ -1544,13 +1544,27 @@ deepest existing ancestor of a write target, refuses a symlink or Windows
 reparse point as the final component, and checks containment after
 resolution. A write through a junction or symlink cannot escape the area.
 `permissions.additional_dirs` is a user setting; a project cannot widen it.
-On Windows, existing path components carrying an 8.3 short-name suffix are
-expanded to their long forms where paths are compared for the same location
+On Windows, an existing path component carrying an 8.3 short-name suffix is
+expanded to its long form where paths are compared for the same location
 — sensitive-path canonicalization, protected-path checks and the project-trust
 directory comparison — so a short spelling such as one coming from
 `os.TempDir()` and the long spelling of the same directory compare equal; the
 resolver's own output keeps the spelling it was given, because session,
-snapshot, diff and allowlist matching rely on that spelling.
+snapshot, diff and allowlist matching rely on that spelling. During traversal
+the resolver walks components literally: exact `.` is skipped and exact `..`
+pops the current directory in every path form, extended/device included (an
+accepted residual: the tools pre-resolve `..` through the same resolver, so
+tool and permission agree). In the comparison layer a Windows intermediate
+component drops exactly one trailing dot (two or more trailing dots, an
+all-dot component such as `...`, and a trailing space stay literal; a
+component before a trailing separator follows the same intermediate rule),
+the final component drops trailing dots and spaces (a final `.. ` names the
+directory itself and maps to `.`), and extended-length or root-local verbatim
+paths keep their components verbatim apart from the final alternate data
+stream cut (a root-only drive designator keeps its colon); device paths
+follow the plain rules. Generic device or global-root namespaces
+(`GLOBALROOT`, `Volume`, `PhysicalDrive`, pipes) are refused fail-closed
+before canonicalization, including slash and mixed-separator spellings.
 
 A model write target under a version-control directory (`.git`, `.hg` or
 `.svn`) is refused in every mode, including `bypass`, and no allowlist rule,
@@ -1558,7 +1572,8 @@ session approval or "allow always" can pre-approve it. The check compares
 path components relative to the containing root as whole names, case-folded
 and with trailing dots and spaces trimmed (so `.git`, `.GIT` and `.git.`
 match on every platform), while `.gitignore` and `.github` are ordinary
-paths. Both the canonical target and the lexical absolute spelling of what
+paths. On Windows an alternate data stream suffix is ignored in the
+comparison too, so `.git::$DATA` is protected. Both the canonical target and the lexical absolute spelling of what
 the model wrote are checked, so a symlink or junction named `.git` cannot
 hide behind its target's name. The tools share the same predicate in
 `workspace.ResolveForWrite`, so a direct call cannot bypass the policy.
@@ -1578,7 +1593,17 @@ filesystem, which exposes process environments and memory (the resolver
 follows `/proc/self` to `/proc/<pid>`). An explicit user-only
 `permissions.sensitive_paths_allow` names exceptions to the list. This is a
 defence against a prompt-injected read, not a claim that the shell or a child
-process cannot read the same files.
+process cannot read the same files. On Windows the comparison layer trims a
+single trailing dot from intermediate components (two trailing dots or more
+stay literal), trims trailing dots and spaces from the final component
+(a final `.. ` maps to the directory itself), removes an alternate data
+stream suffix from the final component, and expands 8.3 short names: `.ssh.`
+(intermediate) and `.netrc::$DATA` or `.netrc.` (final) name the sensitive
+paths, while an intermediate trailing space or `.. ` stays literal, verbatim
+namespace paths keep their components verbatim, and device or global-root
+namespace paths (including slash variants) are refused fail-closed. The
+resolver's own output spelling is unchanged, and the tools pre-resolve any
+alias form so the path opened and the path compared agree.
 
 The directory walkers enforce the same policy entry by entry, not only on
 the scope root: `grep`, recursive `ls` and `glob` skip a sensitive subtree
