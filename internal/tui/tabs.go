@@ -611,11 +611,8 @@ func (m *model) tabBar(width int) []string {
 		// still fit side by side; the marker is appended after the cut so
 		// it is never lost.
 		segment := truncateEnd(strconv.Itoa(i+1)+" "+tabTitle(t), tabSegmentBudget)
-		switch {
-		case t.needsInput:
-			segment += " " + symAttention
-		case t.unread:
-			segment += " " + symUnread
+		if marker := tabMarker(t); marker != "" {
+			segment += " " + marker
 		}
 		plain[i] = segment
 	}
@@ -627,9 +624,11 @@ func (m *model) tabBar(width int) []string {
 	}
 
 	// The active segment may be wider than the whole terminal: it is cut
-	// at the end and stays visible rather than being dropped.
+	// at the end and stays visible rather than being dropped. The trailing
+	// marker survives the cut, so the attention or unread state is never
+	// hidden by a narrow terminal.
 	if start == m.active && lipgloss.Width(plain[start]) > budget {
-		plain[start] = truncateEnd(plain[start], budget)
+		plain[start] = truncateTabSegment(plain[start], tabMarker(m.tabs[start]), budget)
 	}
 
 	end := start
@@ -658,6 +657,38 @@ func (m *model) tabBar(width int) []string {
 		parts = append(parts, m.theme.dim.Render(plain[i]))
 	}
 	return []string{inset + strings.Join(parts, m.theme.screen.Render(sep))}
+}
+
+// tabMarker returns the trailing state marker of a tab, or the empty string
+// when the tab carries none.
+func tabMarker(t *tab) string {
+	switch {
+	case t.needsInput:
+		return symAttention
+	case t.unread:
+		return symUnread
+	default:
+		return ""
+	}
+}
+
+// truncateTabSegment cuts a tab segment to the width budget while keeping
+// its trailing state marker. The marker is stripped first, the remainder is
+// cut to the space that is left, and the marker is appended back.
+func truncateTabSegment(segment, marker string, budget int) string {
+	if marker == "" {
+		return truncateEnd(segment, budget)
+	}
+	suffix := " " + marker
+	body, ok := strings.CutSuffix(segment, suffix)
+	if !ok {
+		return truncateEnd(segment, budget)
+	}
+	keep := budget - lipgloss.Width(suffix)
+	if keep < 1 {
+		return truncateEnd(marker, budget)
+	}
+	return truncateEnd(body, keep) + suffix
 }
 
 // lineWidth is the rendered width of segments joined by a separator.

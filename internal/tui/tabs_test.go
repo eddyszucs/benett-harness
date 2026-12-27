@@ -764,6 +764,41 @@ func TestTabBarCapsLongTitlesSoSeveralTabsFit(t *testing.T) {
 	m.stop()
 }
 
+// The active segment is cut when it alone exceeds the terminal, and its
+// trailing marker survives the cut: the unread and attention states are
+// never hidden by a narrow terminal.
+func TestTabBarKeepsTheMarkerWhenActiveSegmentIsTruncated(t *testing.T) {
+	m := newTabsModel(t)
+	long := "a long active tab title that exceeds the budget"
+	m.title = long
+	m.tabs[0].title = long
+	m.tabs[0].unread = true
+
+	bar := m.tabBar(12)
+	if len(bar) != 1 {
+		t.Fatalf("the tab bar is %v, want one line", bar)
+	}
+	if !strings.Contains(bar[0], symUnread) {
+		t.Errorf("the unread marker did not survive the truncation: %q", bar[0])
+	}
+	if w := lipgloss.Width(bar[0]); w > 12 {
+		t.Errorf("the tab bar is %d columns wide, want at most 12: %q", w, bar[0])
+	}
+
+	m.tabs[0].unread = false
+	m.tabs[0].needsInput = true
+	bar = m.tabBar(12)
+	if len(bar) != 1 {
+		t.Fatalf("the tab bar is %v, want one line", bar)
+	}
+	if !strings.Contains(bar[0], symAttention) {
+		t.Errorf("the attention marker did not survive the truncation: %q", bar[0])
+	}
+	if w := lipgloss.Width(bar[0]); w > 12 {
+		t.Errorf("the tab bar is %d columns wide, want at most 12: %q", w, bar[0])
+	}
+}
+
 func TestRuntimeNoticesLandInTheirTab(t *testing.T) {
 	m := newTabsModel(t)
 	notices := make(chan string, 1)

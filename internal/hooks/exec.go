@@ -157,11 +157,21 @@ func (e *Executor) Fire(ctx context.Context, req Request) []Outcome {
 		}
 		outcome := e.run(ctx, entry.hook, req)
 		outcomes = append(outcomes, outcome)
-		if outcome.Refused() && !BlockingCapable(req.Event) {
+		if outcome.Refused() && !BlockingCapable(req.Event) && !hookCanceled(ctx, outcome) {
 			e.reportf(fmt.Errorf("%s: %w", entry.hook.Describe(), outcome.Failure()))
 		}
 	}
 	return outcomes
+}
+
+// hookCanceled reports whether an outcome is the cancellation of the run and
+// not a failure of the hook. A hook whose context ended while it ran must
+// not be reported as a failure: the run itself ended.
+func hookCanceled(ctx context.Context, outcome Outcome) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	return errors.Is(outcome.Err, context.Canceled) || errors.Is(outcome.Err, context.DeadlineExceeded)
 }
 
 // matches reports whether a hook runs for the request.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func testMCPServers() []MCPAuthState {
@@ -93,6 +94,37 @@ func TestMCPModalOpensAndRenders(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.mcp != nil {
 		t.Error("escape did not close the MCP modal")
+	}
+}
+
+// The footer of the MCP modal is truncated to the content width at narrow
+// terminals instead of wrapping into extra rows or overflowing the box.
+func TestMCPModalFooterFitsNarrowWidths(t *testing.T) {
+	m := newTestModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.mcpServersFn = func() []MCPAuthState {
+		return []MCPAuthState{{Name: "docs", Type: "http", Endpoint: "https://docs.example/mcp", Auth: "oauth", Status: "authenticated"}}
+	}
+	sendPrompt(t, m, "/mcp")
+
+	for _, width := range []int{24, 40, 80} {
+		box := m.mcpBox(width)
+		foundFooter := false
+		for i, line := range box {
+			plain := stripControlSequences(line)
+			if w := lipgloss.Width(line); w > width {
+				t.Errorf("width %d: box line %d is %d columns wide: %q", width, i+1, w, plain)
+			}
+			if strings.Contains(plain, "[esc]") {
+				foundFooter = true
+				if w := lipgloss.Width(line); w > width {
+					t.Errorf("width %d: the footer is %d columns wide: %q", width, w, plain)
+				}
+			}
+		}
+		if !foundFooter {
+			t.Errorf("width %d: the footer is missing:\n%s", width, strings.Join(box, "\n"))
+		}
 	}
 }
 

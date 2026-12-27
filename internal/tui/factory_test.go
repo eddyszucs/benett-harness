@@ -3,12 +3,15 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/agent"
+	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -40,6 +43,86 @@ func (p *capturingBlockingProvider) Complete(ctx context.Context, req provider.R
 
 // ContextWindow implements provider.Provider.
 func (p *capturingBlockingProvider) ContextWindow(string) int { return 1000 }
+
+// capturingRequestProvider reports the whole request the loop sent and then
+// waits for cancellation, so a test can inspect what reached the model.
+type capturingRequestProvider struct {
+	seen chan provider.Request
+}
+
+var _ provider.Provider = (*capturingRequestProvider)(nil)
+
+// Name implements provider.Provider.
+func (p *capturingRequestProvider) Name() string { return "capturing-request" }
+
+// Complete implements provider.Provider.
+func (p *capturingRequestProvider) Complete(ctx context.Context, req provider.Request) (*provider.Response, error) {
+	select {
+	case p.seen <- req:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// ContextWindow implements provider.Provider.
+func (p *capturingRequestProvider) ContextWindow(string) int { return 1000 }
+
+// A factory-generated prompt reaches the loop with the "factory" origin, so
+// its @-references stay literal instead of expanding into attachments the
+// way a prompt typed by the user does.
+func TestFactoryRunKeepsTheFactoryOriginInTheLoop(t *testing.T) {
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "notes.txt"), []byte("the attachment body"), 0o644); err != nil {
+		t.Fatalf("write the attachment file: %v", err)
+	}
+	engine, err := factories.New(factories.Options{
+		SessionID: "tui-factory-origin",
+		WorkDir:   workDir,
+		GlobalDir: t.TempDir(),
+		StateDir:  t.TempDir(),
+		Log:       func(string, string) {},
+	})
+	if err != nil {
+		t.Fatalf("factories.New: %v", err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+
+	prov := &capturingRequestProvider{seen: make(chan provider.Request, 1)}
+	loop := agent.New(agent.Options{
+		Provider:  prov,
+		WorkDir:   workDir,
+		Factories: engine,
+	})
+	m := newModel(context.Background(), Options{
+		Loop:    loop,
+		Model:   "capture/model",
+		WorkDir: workDir,
+	})
+	defer m.stop()
+
+	const runPrompt = "please review @notes.txt"
+	m.factoryFn = func(string) (string, string, error) {
+		return "", runPrompt, nil
+	}
+
+	if cmd := sendPrompt(t, m, "/factory review notes"); cmd == nil {
+		t.Fatal("sending the factory prompt produced no command")
+	}
+	var req provider.Request
+	select {
+	case req = <-prov.seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop never reached the provider with the generated prompt")
+	}
+	if len(req.Messages) == 0 {
+		t.Fatal("the request carries no message")
+	}
+	content := req.Messages[0].Content
+	if len(content) != 1 || content[0].Type != provider.BlockText || content[0].Text != runPrompt {
+		t.Errorf("the factory prompt reached the model as %+v, want the literal prompt without attachments", content)
+	}
+}
 
 func TestFactoryCommandShowsTheOutput(t *testing.T) {
 	t.Run("list", func(t *testing.T) {

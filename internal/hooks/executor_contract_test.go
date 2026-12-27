@@ -519,6 +519,33 @@ func TestAHookThatIsCanceledRefusesTheCall(t *testing.T) {
 	}
 }
 
+// A non-blocking hook whose run was canceled is not a failed hook: the run
+// ended, and reporting its kill as a failure would blame the configuration
+// of the user for a cancellation.
+func TestACanceledNonBlockingHookIsNotReportedAsAFailure(t *testing.T) {
+	reported := 0
+	executor := NewExecutor([]Hook{{
+		Event:   EventPostToolUse,
+		Command: sleepCommand(),
+		Timeout: time.Minute,
+	}}, func(error) { reported++ })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	defer cancel()
+
+	outcomes := executor.Fire(ctx, Request{Event: EventPostToolUse, ToolName: "shell", ToolOutput: "ok"})
+	if len(outcomes) != 1 {
+		t.Fatalf("the hook ran %d times, want 1", len(outcomes))
+	}
+	if !outcomes[0].Refused() {
+		t.Errorf("the canceled hook did not stop: %+v", outcomes[0])
+	}
+	if reported != 0 {
+		t.Errorf("the canceled hook was reported as a failure %d times, want 0", reported)
+	}
+}
+
 // TestCapOutputCutsAnOversizedOutput checks that the output of a hook is
 // cut and that the cut is announced.
 //

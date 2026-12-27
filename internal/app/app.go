@@ -440,7 +440,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	// stderr in the headless modes. Printing them unconditionally would
 	// show every warning twice in the interactive session, because
 	// sessionNotices feeds the same list to the conversation.
-	writeStartupWarnings(stderr, sess, opts.Print != "")
+	writeStartupWarnings(stderr, sess, startupWarningsHeadless(opts))
 
 	// Runtime reports of hooks and MCP servers belong in the conversation
 	// in the interactive session; raw stderr would land behind the
@@ -811,6 +811,12 @@ func sessionWarnings(sess *Session) []error {
 // screen and the user would never see the missing component.
 func sessionNotices(sess *Session) []string {
 	return warningTexts(sessionWarnings(sess))
+}
+
+// startupWarningsHeadless reports whether the startup warnings belong on
+// stderr: a print run has no conversation to show them in.
+func startupWarningsHeadless(opts Options) bool {
+	return opts.Print != ""
 }
 
 // writeStartupWarnings prints the startup warnings of the session to stderr

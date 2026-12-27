@@ -1864,10 +1864,15 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 
 		results, err := l.runTools(ctx, calls)
+		if len(results) > 0 {
+			// A canceled run returns the results already recorded so every
+			// tool_use of the assistant message stays paired with its
+			// tool_result on the next request.
+			l.messages = append(l.messages, results...)
+		}
 		if err != nil {
 			return nil, err
 		}
-		l.messages = append(l.messages, results...)
 
 		// The stuck-loop recovery reaches the model as a user message on
 		// the next call. The final turn returned above before any tool ran,
@@ -2242,6 +2247,7 @@ type pendingCall struct {
 // messages come back in the order the model made the calls.
 func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provider.Message, error) {
 	results := make([]provider.Message, len(calls))
+	recorded := make([]bool, len(calls))
 
 	// Resolve each tool once and partition the calls into batches.
 	slots := make([]callSlot, len(calls))
@@ -2299,6 +2305,39 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			}
 		}
 
+		// fillCanceled pairs every call of the response with a result when
+		// the run is canceled in the gate phase. The calls that were already
+		// answered keep their result; the calls that did not run get an
+		// error result that says so, recorded in the transcript the same
+		// way a gate refusal records its own. A tool_use without a
+		// tool_result is rejected by the provider on the next request.
+		fillCanceled := func(canceled error) {
+			for _, slot := range slots {
+				if len(results[slot.idx].Content) > 0 {
+					continue
+				}
+				call := slot.call
+				if !recorded[slot.idx] {
+					if err := l.record(session.Event{
+						Type: session.EventToolCall,
+						Tool: &session.ToolInfo{
+							ID:           call.ID,
+							Name:         call.Name,
+							Input:        call.Input,
+							ExtraContent: call.ExtraContent,
+						},
+					}); err == nil {
+						recorded[slot.idx] = true
+					}
+				}
+				errText := fmt.Sprintf("%s did not run: the run was canceled: %v", call.Name, canceled)
+				l.trackToolOutcome(call, errText, true)
+				result := l.result(call, errText, true)
+				_ = l.recordToolResult(call, result)
+				results[slot.idx] = result
+			}
+		}
+
 		// Gate the calls of the batch in order. A gate refusal is queued
 		// with its refusal text; its result is emitted in the report phase,
 		// in call order, so a refusal never lands in the transcript before
@@ -2321,6 +2360,7 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 				flushAborted(err)
 				return nil, err
 			}
+			recorded[slot.idx] = true
 
 			// The hooks and the permission layer use the documented tool
 			// name. The model may call a provider-safe alias for an MCP
@@ -2425,9 +2465,11 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 			if refusal, canceled := blockRefusalOrCancel(ctx, outcomes); canceled != nil {
 				// A hook killed by the cancellation did not refuse the
 				// call: the run aborts with the context error and records
-				// no refusal.
+				// no refusal. The calls already recorded still get a result,
+				// so the assistant message and the next request stay paired.
 				flushAborted(canceled)
-				return nil, canceled
+				fillCanceled(canceled)
+				return results, canceled
 			} else if refusal != nil {
 				// The user notice is shown as the gate passes the call; the
 				// result of the refusal waits for the report phase and
@@ -2449,6 +2491,11 @@ func (l *Loop) runTools(ctx context.Context, calls []provider.Content) ([]provid
 
 			decision, err := l.decide(ctx, call, request)
 			if err != nil {
+				if canceled := runCancellation(ctx, err); canceled != nil {
+					flushAborted(canceled)
+					fillCanceled(canceled)
+					return results, canceled
+				}
 				flushAborted(err)
 				return nil, err
 			}
@@ -2781,6 +2828,12 @@ func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, too
 	var approve *hooks.Decision
 	for i := range outcomes {
 		outcome := &outcomes[i]
+		if runCancellation(ctx, outcome.Err) != nil {
+			// A hook killed because the run was canceled neither decided
+			// the permission nor failed: the cancellation is the failure,
+			// and no failure notice may be shown for it.
+			continue
+		}
 		if outcome.Hook.Source == hooks.SourcePlugin {
 			if outcome.Refused() {
 				l.notice(fmt.Sprintf(
