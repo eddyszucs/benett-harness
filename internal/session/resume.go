@@ -149,6 +149,11 @@ func (t *Transcript) Messages() []provider.Message {
 // It is the sum of the accounting of every call the session made, so a
 // resumed session knows what the session cost so far. The summarization
 // call of a compaction is a call and it is paid for.
+//
+// The transcript stores the total input of a call in Usage.Input and the
+// cached shares beside it; the returned provider.Usage follows the runtime
+// convention: InputTokens is the uncached input and the cache counters are
+// kept apart, so TotalInputTokens is the whole input of the session.
 func (t *Transcript) Usage() provider.Usage {
 	var total provider.Usage
 
@@ -168,8 +173,14 @@ func (t *Transcript) Usage() provider.Usage {
 		if usage == nil {
 			continue
 		}
-		total.InputTokens += usage.Input
+		uncached := usage.Input - usage.CacheRead - usage.CacheCreation
+		if uncached < 0 {
+			uncached = 0
+		}
+		total.InputTokens += uncached
 		total.OutputTokens += usage.Output
+		total.CacheReadTokens += usage.CacheRead
+		total.CacheCreationTokens += usage.CacheCreation
 	}
 	return total
 }

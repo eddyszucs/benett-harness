@@ -149,6 +149,9 @@ func (m *model) usageBox(width int) []string {
 			line := fmt.Sprintf("%s  in %d  out %d", stripControlSequences(row.Model), row.Input, row.Output)
 			if row.CacheRead > 0 || row.CacheCreation > 0 {
 				line += fmt.Sprintf("  cache r/w %d/%d", row.CacheRead, row.CacheCreation)
+				if row.Input > 0 && row.CacheRead > 0 {
+					line += fmt.Sprintf("  hit %d%%", row.CacheRead*100/row.Input)
+				}
 			}
 			if row.Priced {
 				pricedCost += row.CostUSD

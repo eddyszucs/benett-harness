@@ -119,6 +119,13 @@ type Content struct {
 	// The wire that produced it resends it on the matching tool call;
 	// other wires ignore it.
 	ExtraContent json.RawMessage
+
+	// Cacheable marks this block as a prompt-cache breakpoint on a wire
+	// that supports cache control (the Anthropic format sets
+	// cache_control on the block). It is a wire-only hint: it is never
+	// stored in the transcript, and a wire without cache control (the
+	// OpenAI format) ignores it.
+	Cacheable bool
 }
 
 // Message is one turn of the conversation.

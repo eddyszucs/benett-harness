@@ -242,7 +242,7 @@ not change these events.
 | `tool_started` | `id`, `name` | The model began a tool call |
 | `tool_completed` | `id`, `name`, `args` | The arguments are complete; `args` is always an object (`{}` when nil). If the arguments cannot be marshalled, `args_error` (a string) replaces `args` and the run continues |
 | `tool_result` | `id`, `name`, `output`, `error` (bool) | A tool finished; suppressed by `--quiet` |
-| `step_finish` | `usage` | The model call finished and reported its usage |
+| `step_finish` | `usage`, `cost_usd` | The model call finished and reported its usage; `cost_usd` is the estimated cost of the step in USD, or `null` when the model is unpriced or the usage is unmeasured |
 | `notice` | `text` | A remark of the session |
 | `subagent_started` | `name` | A subagent began to run |
 | `subagent_activity` | `name`, `activity` | A subagent reported what it is doing |
@@ -256,7 +256,12 @@ cache_creation_tokens, unmeasured}`. Each number is the raw count of the
 provider: `input_tokens` is the input that was neither read from nor written
 to the cache, so the whole size of the input is `input_tokens +
 cache_read_tokens + cache_creation_tokens`. `unmeasured: true` means the
-provider reported no usage, which is not the same as a measured zero.
+provider reported no usage, which is not the same as a measured zero. The
+`step_finish` event also carries a top-level `cost_usd` (a number, or `null`
+when the model that served the step — including a skill or command model
+override — has no known price or the usage is unmeasured); it is additive in
+v1 and never inside `usage`, which keeps exactly its five keys.
+`subagent_finished` carries no `cost_usd`.
 
 `tool_delta` fragments are not emitted: `tool_completed` carries the
 complete arguments. A response that produced no stream event (a command of
@@ -1513,7 +1518,9 @@ need no sign-in.
 The status bar shows the estimated cost of the session next to the token
 spend once every model that spent tokens has a known price: `12.4k tok ·
 $0.0042`. A model without a known price is never shown as free: the cost
-segment is left off, and the usage view says `unpriced`.
+segment is left off, and the usage view says `unpriced`. Once the session has
+spent cache tokens, the bar also shows their share of the input
+(`cache 40%`).
 
 **Pricing.** Prices are US dollars per million tokens. A price declared in the
 configuration always wins over the embedded catalogue, whose prices are
@@ -1523,11 +1530,15 @@ reference values only (they go stale; verify them before relying on a budget):
 {
   "providers": {
     "anthropic": {
+      "cache_control": true,
       "models": {
         "claude-sonnet-4-5": {
           "context_window": 200000,
+          "cache_ttl": "1h",
           "price_input_per_mtok": 3,
-          "price_output_per_mtok": 15
+          "price_output_per_mtok": 15,
+          "price_cache_read_per_mtok": 0.3,
+          "price_cache_write_per_mtok": 3.75
         }
       }
     }
@@ -1544,18 +1555,37 @@ deploy overlays price fields like the context window: a model setting that
 omits the price keeps the one of the lower layer, and a positive price of the
 higher layer wins.
 
-The estimate is `total input tokens × input price + output tokens × output
-price`. The total input includes the tokens read from the cache and written to
-it, so **cache tokens are billed at the input rate**; a transcript stores the
-total input directly, and a runtime `provider.Usage` is summed with
-`TotalInputTokens()` so both paths agree.
+The optional `price_cache_read_per_mtok` and `price_cache_write_per_mtok`
+declare the cache rates, also merged per field (zero or a negative value means
+unset and falls back to the input rate; the write price is a single rate for
+both cache lifetimes). `cache_ttl` picks the prompt-cache lifetime of the
+model: `"5m"` or empty is the default five minutes, `"1h"` requests the
+extended lifetime (with the `extended-cache-ttl-2025-04-11` beta header); any
+other value fails the configuration load. The provider-level
+`"cache_control": false` opts out of every `cache_control` breakpoint of that
+provider (system and conversation) and of the beta header, for a gateway that
+rejects the field. The Anthropic format marks the static system block and a
+rolling breakpoint on the last content block of the last message (four
+breakpoints at most); the OpenAI format ignores the cache settings.
+
+The estimate is split: uncached input × input price + output × output price +
+cache-read tokens × cache-read price + cache-write tokens × cache-write price.
+A cache price that is unset falls back to the input rate, so a model with only
+input and output prices keeps the historical
+`total input tokens × input price + output tokens × output price` estimate and
+**cache tokens are billed at the input rate** there; with cache prices
+declared, cache reads and writes are billed at those rates instead. A
+transcript stores the total input directly (the uncached share is
+`input - cache_read - cache_creation`), and a runtime `provider.Usage` keeps
+the shares apart, so both paths agree.
 
 **`/usage`, `/cost`, `/stats` in the session.** The three commands open one
 read-only modal titled `Usage`: one row per model with input, output, cache
-read/write (when non-zero) and the estimated cost or `unpriced`, then the total
-tokens, the total estimated cost (listing the unpriced models), and the context
-fill with its percentage. It is a snapshot of the loop's mutex-guarded usage,
-so it is allowed while a request is running.
+read/write (when non-zero), cache hit ratio (`hit 40%` when cache reads were
+made) and the estimated cost or `unpriced`, then the total tokens, the total
+estimated cost (listing the unpriced models), and the context fill with its
+percentage. It is a snapshot of the loop's mutex-guarded usage, so it is
+allowed while a request is running.
 
 **`benett stats` — the shareable report.**
 
@@ -1600,11 +1630,14 @@ carries no project at all. JSON shape:
 ```
 
 `cost_usd` is `null` for an unpriced model, and the total `cost_usd` is `null`
-when any model is unpriced or none is priced. Events are counted from the live
-fold of each transcript: usage hidden by a rewind is excluded, and history
-recorded before the model field existed falls back to the model in effect (the
-last `model_switch` or the `session_start` model), or `unknown`. The report
-streams the transcripts line by line.
+when any model is unpriced or none is priced. Each priced row uses the same
+split as the session cost: cache reads and writes are billed at the declared
+cache rates (falling back to the input rate), and the stored input is split
+into uncached and cached shares. Events are counted from the live fold of each
+transcript: usage hidden by a rewind is excluded, and history recorded before
+the model field existed falls back to the model in effect (the last
+`model_switch` or the `session_start` model), or `unknown`. The report streams
+the transcripts line by line.
 
 **`benett doctor` and `/doctor`.** The checkup reports, with `✓` ok, `!` warn
 and `✗` fail:
@@ -2074,11 +2107,14 @@ first output line is shown between the task panel and the prompt:
   (`interval_seconds` defaults to 5; a negative value fails the
   configuration load). Each run has a 2 second timeout.
 - The session data is passed as JSON on standard input: `model`, `branch`,
-  `workdir`, `mode`, `profile`, `effort`, `context_percent` (0–100, or -1
-  when the context is unknown), `tokens_in`, `tokens_out`, `cost_usd` (a
-  number, or `null` when unpriced), `session_id`, `tabs` (array of
-  `{title, state}` where state is `active`, `needs-input`, `unread`,
-  `running` or `idle`) and `timestamp` (RFC 3339).
+  `workdir`, `mode`, `profile`, `effort`, `context_percent` (0-100, or -1
+  when the context is unknown), `tokens_in` (total input, cached shares
+  included), `tokens_out`, `cache_read_tokens`, `cache_creation_tokens`,
+  `cache_hit_percent` (0-100, or -1 while the input is unknown), `cost_usd`
+  (a number, or `null` when unpriced), `session_id`, `tabs` (array of
+  `{title, state}` where state is
+  `active`, `needs-input`, `unread`, `running` or `idle`) and `timestamp`
+  (RFC 3339).
 - Only the first line is shown; control sequences are stripped and the line
   is cut to the terminal width. A failing script keeps the last good line
   and is reported once per distinct error.

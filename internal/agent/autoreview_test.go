@@ -312,7 +312,9 @@ func TestReviewCallRequestShapeAndParsing(t *testing.T) {
 
 func TestReviewCallAccountsUsageWithoutMovingContext(t *testing.T) {
 	prov := &autoReviewProvider{steps: []reviewStep{
-		stepUsage(`{"decision":"allow","reason":"fine"}`, provider.Usage{InputTokens: 21, OutputTokens: 7}),
+		stepUsage(`{"decision":"allow","reason":"fine"}`, provider.Usage{
+			InputTokens: 21, OutputTokens: 7, CacheReadTokens: 3, CacheCreationTokens: 1,
+		}),
 	}}
 	loop := New(Options{
 		Provider: prov,
@@ -328,8 +330,10 @@ func TestReviewCallAccountsUsageWithoutMovingContext(t *testing.T) {
 		permission.ToolCall{Name: "shell", Args: map[string]any{"command": "echo hi"}}, "shell"); err != nil {
 		t.Fatalf("reviewCall: %v", err)
 	}
-	if usage := loop.Usage(); usage.InputTokens != 21 || usage.OutputTokens != 7 {
-		t.Errorf("usage = %+v, want the reviewer spend counted", usage)
+	if usage := loop.Usage(); usage.InputTokens != 21 || usage.OutputTokens != 7 ||
+		usage.CacheReadTokens != 3 || usage.CacheCreationTokens != 1 || usage.TotalInputTokens() != 25 {
+		t.Errorf("usage = %+v (total input %d), want the reviewer spend with its cache split counted",
+			usage, usage.TotalInputTokens())
 	}
 	if got := loop.ContextTokens(); got != 500 {
 		t.Errorf("context tokens = %d, want the measurement untouched", got)

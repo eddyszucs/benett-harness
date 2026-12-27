@@ -61,9 +61,10 @@ func (p *sideStreamProvider) ContextWindow(string) int { return 1000 }
 // context, answers from them, and changes neither: the messages and the
 // transcript are untouched while the spend of the session grows.
 func TestASideQuestionReadsTheContextWithoutChangingIt(t *testing.T) {
-	prov := &fakeProvider{responses: []*provider.Response{
-		withUsage(textResponse("the config is in config.json"), 100, 20),
-	}}
+	asideResp := withUsage(textResponse("the config is in config.json"), 100, 20)
+	asideResp.Usage.CacheReadTokens = 10
+	asideResp.Usage.CacheCreationTokens = 5
+	prov := &fakeProvider{responses: []*provider.Response{asideResp}}
 	sink := &behaviorEventSink{}
 	recorder := &recordingRecorder{}
 
@@ -149,8 +150,9 @@ func TestASideQuestionReadsTheContextWithoutChangingIt(t *testing.T) {
 		t.Errorf("the side question reached the sink %d times with text and %d with usage, want none", len(sink.text), len(sink.usage))
 	}
 
-	if u := loop.Usage(); u.InputTokens != 111 || u.OutputTokens != 27 {
-		t.Errorf("usage = %+v, want input 111 and output 27", u)
+	if u := loop.Usage(); u.InputTokens != 111 || u.OutputTokens != 27 ||
+		u.CacheReadTokens != 10 || u.CacheCreationTokens != 5 || u.TotalInputTokens() != 126 {
+		t.Errorf("usage = %+v (total input %d), want input 111 cache read 10 creation 5 output 27", u, u.TotalInputTokens())
 	}
 	if ct := loop.ContextTokens(); ct != 900 {
 		t.Errorf("context tokens = %d, want the measurement unchanged at 900", ct)

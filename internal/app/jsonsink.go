@@ -37,7 +37,7 @@ const jsonEventVersion = 1
 //	tool_started        id, name
 //	tool_completed      id, name, args (or args_error when args cannot be marshaled)
 //	tool_result         id, name, output, error (bool)
-//	step_finish         usage
+//	step_finish         usage, cost_usd
 //	notice              text
 //	subagent_started    name
 //	subagent_activity   name, activity
@@ -54,6 +54,12 @@ const jsonEventVersion = 1
 // TotalInputTokens of the provider package). A reader must not add the
 // cache counts to a total that already includes them.
 //
+// step_finish also carries a top-level cost_usd: the estimated cost in US
+// dollars of that step's usage under the session model and the configured
+// prices, or null when the model is unpriced or the usage is unmeasured. The
+// field is additive in v1 and sits beside usage, which keeps exactly its
+// five keys; subagent_finished carries no cost_usd.
+//
 // The output of a tool is emitted verbatim and is the same exposure as in
 // text mode; redaction of secrets is a separate concern. The arguments of a
 // tool call are redacted, because a command argument can carry a key and
@@ -65,6 +71,12 @@ type jsonSink struct {
 	// quiet leaves tool_result out of the stream, for a script that
 	// wants the reply of the model alone.
 	quiet bool
+
+	// costFn prices one step's usage for the step_finish event. It returns
+	// the cost in US dollars and whether it is known; a nil function or a
+	// false answer emits cost_usd as null. It is set at construction and
+	// never changes while the stream runs.
+	costFn func(usage provider.Usage) (float64, bool)
 
 	// mu serializes the writes: a subagent runs on a goroutine of its
 	// own and reports its activity to this sink while the parent works,
@@ -249,7 +261,13 @@ func (s *jsonSink) TokenUsage(usage provider.Usage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureStepLocked()
-	s.emitLocked(map[string]any{"type": "step_finish", "usage": usageJSON(usage)})
+	var cost any
+	if s.costFn != nil {
+		if value, priced := s.costFn(usage); priced {
+			cost = value
+		}
+	}
+	s.emitLocked(map[string]any{"type": "step_finish", "usage": usageJSON(usage), "cost_usd": cost})
 	s.inStep = false
 }
 

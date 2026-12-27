@@ -141,8 +141,10 @@ type SubagentRunner struct {
 
 	// usage receives the token accounting of a subagent and the qualified
 	// model of the child that spent it. The spend of a child is part of
-	// the spend of the session, attributed to the model of the child.
-	usage func(model string, u provider.Usage)
+	// the spend of the session: total is the child's aggregate, byModel its
+	// per-model split (which carries a mid-run model switch of the child),
+	// and model is the fallback attribution when byModel is empty.
+	usage func(model string, total provider.Usage, byModel map[string]provider.Usage)
 
 	windows          func(model string) int
 	inputWindow      func(model string) int
@@ -403,9 +405,10 @@ func (r *SubagentRunner) qualifiedModel(model string) string {
 
 // childResult is what the goroutine of a subagent hands back.
 type childResult struct {
-	text  string
-	usage provider.Usage
-	err   error
+	text    string
+	usage   provider.Usage
+	byModel map[string]provider.Usage
+	err     error
 }
 
 // run runs the subagent on its own goroutine and waits for it.
@@ -418,14 +421,14 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 	done := make(chan childResult, 1)
 
 	go func() {
-		text, usage, err := r.runChild(ctx, def, model, window, brief)
-		done <- childResult{text: text, usage: usage, err: err}
+		text, usage, byModel, err := r.runChild(ctx, def, model, window, brief)
+		done <- childResult{text: text, usage: usage, byModel: byModel, err: err}
 	}()
 
 	select {
 	case res := <-done:
 		if r.usage != nil {
-			r.usage(r.qualifiedModel(model), res.usage)
+			r.usage(r.qualifiedModel(model), res.usage, res.byModel)
 		}
 		return res.text, res.usage, res.err
 
@@ -435,11 +438,11 @@ func (r *SubagentRunner) run(ctx context.Context, def subagent.Agent, model stri
 }
 
 // runChild runs the loop of the subagent and returns its result.
-func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, error) {
+func (r *SubagentRunner) runChild(ctx context.Context, def subagent.Agent, model string, window int, brief string) (string, provider.Usage, map[string]provider.Usage, error) {
 	child, finish, err := r.newChild(ctx, def, model, window,
 		&childSink{name: def.Name, sink: r.sink()}, r.approver())
 	if err != nil {
-		return "", provider.Usage{}, err
+		return "", provider.Usage{}, nil, err
 	}
 	resp, runErr := child.Run(ctx, brief)
 	return r.completeChild(def, child, finish, resp, runErr)
@@ -588,8 +591,9 @@ func pluginAgentRules(rules []permission.OrderedRule) []permission.OrderedRule {
 // completeChild finishes a subagent: it collects the usage, cleans up the
 // isolated environment and turns the response of the child into the result
 // the parent reads.
-func (r *SubagentRunner) completeChild(def subagent.Agent, child *Loop, finish func() (string, error), resp *provider.Response, err error) (string, provider.Usage, error) {
+func (r *SubagentRunner) completeChild(def subagent.Agent, child *Loop, finish func() (string, error), resp *provider.Response, err error) (string, provider.Usage, map[string]provider.Usage, error) {
 	usage := child.Usage()
+	byModel := child.UsageByModel()
 
 	// The isolated checkout is finished once the child is done, on every
 	// path: a clean checkout is removed, a dirty one is kept and a branch
@@ -602,15 +606,15 @@ func (r *SubagentRunner) completeChild(def subagent.Agent, child *Loop, finish f
 
 	if err != nil {
 		if cleanupErr != nil {
-			return "", usage, fmt.Errorf("the agent %q failed: %w (worktree cleanup failed: %w)",
+			return "", usage, byModel, fmt.Errorf("the agent %q failed: %w (worktree cleanup failed: %w)",
 				def.Name, err, cleanupErr)
 		}
-		return "", usage, fmt.Errorf("the agent %q failed: %w", def.Name, err)
+		return "", usage, byModel, fmt.Errorf("the agent %q failed: %w", def.Name, err)
 	}
 
 	result := resp.Text()
 	if strings.TrimSpace(result) == "" {
-		return "", usage, fmt.Errorf("the agent %q returned no result", def.Name)
+		return "", usage, byModel, fmt.Errorf("the agent %q returned no result", def.Name)
 	}
 
 	// The report of the worktree goes after the truncation, so it
@@ -624,7 +628,7 @@ func (r *SubagentRunner) completeChild(def subagent.Agent, child *Loop, finish f
 	if report != "" {
 		out += fmt.Sprintf("\n[worktree: %s]", report)
 	}
-	return out, usage, nil
+	return out, usage, byModel, nil
 }
 
 // childBlocks builds the system prompt of a subagent.
@@ -1169,9 +1173,9 @@ func (r *SubagentRunner) SpawnBackground(ctx context.Context, name, brief string
 	go func() {
 		defer r.bgWg.Done()
 		resp, runErr := child.Run(runCtx, brief)
-		result, usage, finalErr := r.completeChild(def, child, finish, resp, runErr)
+		result, usage, byModel, finalErr := r.completeChild(def, child, finish, resp, runErr)
 		if r.usage != nil {
-			r.usage(r.qualifiedModel(model), usage)
+			r.usage(r.qualifiedModel(model), usage, byModel)
 		}
 		r.fireSubagentStop(runCtx, def, brief, result, finalErr)
 		h.complete(result, finalErr)
