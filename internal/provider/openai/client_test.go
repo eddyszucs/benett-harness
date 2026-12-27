@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -63,13 +64,13 @@ func (s *recordingSink) snapshot() []string {
 // backoff and the stream idle timeout shortened so the tests stay fast.
 func testClient(apiKey, baseURL string) *Client {
 	c := New(apiKey, baseURL)
-	c.retryPolicy = provider.RetryPolicy{
+	c.RetryPolicy = provider.RetryPolicy{
 		MaxAttempts: provider.DefaultMaxAttempts,
 		BaseDelay:   time.Millisecond,
 		MaxDelay:    provider.DefaultMaxDelay,
 		MaxElapsed:  provider.DefaultMaxElapsed,
 	}
-	c.streamIdleTimeout = time.Second
+	c.StreamIdleTimeout = time.Second
 	return c
 }
 
@@ -1122,7 +1123,7 @@ func TestTruncate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := truncate(tt.text, tt.max); got != tt.want {
+			if got := limit.Prefix(tt.text, tt.max); got != tt.want {
 				t.Errorf("truncate(%q, %d) = %q, want %q", tt.text, tt.max, got, tt.want)
 			}
 		})
@@ -1144,7 +1145,7 @@ func TestRedact(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := New(tt.apiKey, "https://openrouter.ai/api/v1")
-			if got := client.redact(tt.text); got != tt.want {
+			if got := client.Redact(tt.text); got != tt.want {
 				t.Errorf("redact(%q) = %q, want %q", tt.text, got, tt.want)
 			}
 		})
@@ -1156,7 +1157,7 @@ func TestSnippetOfABrokenReader(t *testing.T) {
 
 	// A body that cannot be read carries nothing: the error message of
 	// the server is empty, not a panic.
-	if got := client.snippet(failingReader{}); got != "" {
+	if got := client.Snippet(failingReader{}); got != "" {
 		t.Errorf("the snippet = %q, want it to be empty", got)
 	}
 }
@@ -1170,7 +1171,7 @@ func TestCompleteStopsTheRetryWhenTheContextIsCancelled(t *testing.T) {
 
 	client := New("secret-key", srv.URL)
 	// The pause before the retry is long, so the cancellation lands in it.
-	client.retryPolicy = provider.RetryPolicy{
+	client.RetryPolicy = provider.RetryPolicy{
 		MaxAttempts: provider.DefaultMaxAttempts,
 		BaseDelay:   5 * time.Second,
 		MaxDelay:    5 * time.Second,

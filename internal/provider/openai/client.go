@@ -9,64 +9,21 @@
 package openai
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
-	"unicode/utf8"
 
-	"github.com/eddyszucs/benett-harness/internal/httpguard"
 	"github.com/eddyszucs/benett-harness/internal/provider"
-)
-
-const (
-	// completeTimeout bounds a non-streaming call. A stream has no overall
-	// bound: it may legitimately run for minutes, and the caller's context
-	// or the stream idle timeout ends it.
-	completeTimeout = 120 * time.Second
-
-	// errorSnippetLimit caps the echoed error body so a gateway that
-	// answers with an HTML page cannot flood the terminal.
-	errorSnippetLimit = 512
-
-	// maxEventBytes is the largest single SSE event accepted. Tool
-	// arguments can be large and the default scanner limit (64 KiB) is
-	// not enough.
-	maxEventBytes = 1 << 20
-
-	// maxResponseBytes bounds a non-streaming response.
-	maxResponseBytes = 16 << 20
 )
 
 // Client calls an OpenAI-compatible chat completions endpoint.
 type Client struct {
-	apiKey       string
-	baseURL      string
-	providerName string
-
-	// capabilitiesOverride returns the capability override declared in the
-	// configuration for a model, or false when there is none. Nil means
-	// the embedded snapshot and the heuristic fallback alone decide.
-	capabilitiesOverride func(model string) (provider.CapabilityOverride, bool)
-
-	// completeClient has an overall timeout; streamClient does not.
-	completeClient *http.Client
-	streamClient   *http.Client
-
-	// retryPolicy bounds the retries of one call. It is a field so tests
-	// need not wait the production backoff.
-	retryPolicy provider.RetryPolicy
-
-	// streamIdleTimeout aborts a stream attempt that stays silent for too
-	// long, including while waiting for the response headers.
-	streamIdleTimeout time.Duration
+	// Core is the state every wire format shares.
+	provider.Core
 }
 
 // Option configures a Client at construction.
@@ -78,7 +35,7 @@ type Option func(*Client)
 // elsewhere).
 func WithProviderName(name string) Option {
 	return func(c *Client) {
-		c.providerName = name
+		c.ProviderName = name
 	}
 }
 
@@ -88,7 +45,7 @@ func WithProviderName(name string) Option {
 // charge.
 func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
 	return func(c *Client) {
-		c.capabilitiesOverride = resolver
+		c.CapabilitiesOverride = resolver
 	}
 }
 
@@ -97,38 +54,13 @@ func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOver
 // baseURL is the API root, e.g. "https://openrouter.ai/api/v1" or
 // "http://localhost:11434/v1" for a local runtime.
 func New(apiKey, baseURL string, opts ...Option) *Client {
-	c := &Client{
-		apiKey:         apiKey,
-		baseURL:        baseURL,
-		completeClient: &http.Client{Timeout: completeTimeout, CheckRedirect: httpguard.CheckRedirect},
-		streamClient:   &http.Client{CheckRedirect: httpguard.CheckRedirect},
-		retryPolicy: provider.RetryPolicy{
-			MaxAttempts: provider.DefaultMaxAttempts,
-			BaseDelay:   provider.DefaultBaseDelay,
-			MaxDelay:    provider.DefaultMaxDelay,
-			MaxElapsed:  provider.DefaultMaxElapsed,
-		},
-		streamIdleTimeout: provider.DefaultStreamIdleTimeout,
-	}
+	c := &Client{Core: provider.NewCore(apiKey, baseURL)}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
 		}
 	}
 	return c
-}
-
-// overrideFor returns the configuration override to apply to a model, or
-// nil when no resolver is installed or the model has no override.
-func (c *Client) overrideFor(model string) *provider.CapabilityOverride {
-	if c.capabilitiesOverride == nil {
-		return nil
-	}
-	override, ok := c.capabilitiesOverride(model)
-	if !ok {
-		return nil
-	}
-	return &override
 }
 
 // Name returns the provider's routing name.
@@ -171,18 +103,18 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 	var wire wireResponse
 	err = c.post(ctx, payload, nil, false, nil, func(_ context.Context, _ func(), status int, header http.Header, body io.Reader, _ bool) error {
 		if status < 200 || status >= 300 {
-			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
+			raw, err := io.ReadAll(io.LimitReader(body, provider.ErrorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("openai: read response: %w", err)
 			}
-			return c.statusError(status, raw, header)
+			return provider.StatusError("openai", c.APIKey, status, raw, header)
 		}
-		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+		raw, err := io.ReadAll(io.LimitReader(body, provider.MaxResponseBytes+1))
 		if err != nil {
-			return fmt.Errorf("openai: read response: %w", &responseReadError{err: err})
+			return fmt.Errorf("openai: read response: %w", &provider.ResponseReadError{Err: err})
 		}
-		if len(raw) > maxResponseBytes {
-			return fmt.Errorf("openai: the response is larger than the %d-byte limit", maxResponseBytes)
+		if len(raw) > provider.MaxResponseBytes {
+			return fmt.Errorf("openai: the response is larger than the %d-byte limit", provider.MaxResponseBytes)
 		}
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			return fmt.Errorf("openai: decode response: %w", err)
@@ -214,15 +146,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 		return nil, err
 	}
 
-	tracker := &emitTracker{sink: sink}
+	tracker := provider.NewEmitTracker(sink)
 	var streamed *provider.Response
 	err = c.post(ctx, payload, fallbackPayload, true, tracker, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error {
 		if status < 200 || status >= 300 {
-			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
+			raw, err := io.ReadAll(io.LimitReader(body, provider.ErrorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("openai: read response: %w", err)
 			}
-			return c.statusError(status, raw, header)
+			return provider.StatusError("openai", c.APIKey, status, raw, header)
 		}
 		resp, sawUsage, err := c.readStream(attemptCtx, body, tracker, resetIdle)
 		if err != nil {
@@ -279,9 +211,12 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
-	if req.Effort != "" && c.providerName != "ollama" {
+	if req.Effort != "" && c.ProviderName != "ollama" {
 		// Ollama never gets reasoning_effort: local models take their own
-		// effort strings and the harness does not send one blindly.
+		// effort strings and the harness does not send one blindly. The
+		// anthropic client guards its thinking fields the same way for a
+		// provider named ollama, so a local runtime gets no reasoning
+		// fields on either wire.
 		// A snapshot record, or a heuristic record whose effort levels
 		// came from a configuration override (Configured), decides by its
 		// reasoning kind: an effort record, and a budget record that
@@ -290,12 +225,12 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		// record send nothing. Any other model keeps the legacy
 		// heuristic, including effortValue's GLM/Kimi mapping and the
 		// Claude exclusion.
-		record, found := provider.ResolveCapabilities(c.providerName, req.Model, c.overrideFor(req.Model))
+		record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
 		switch {
 		case !found && !record.Configured:
 			// Claude on this wire has its effort set through the
 			// Anthropic thinking budget, never reasoning_effort.
-			if provider.SupportsEffortFor(c.providerName, req.Model) && !provider.IsClaudeModel(req.Model) {
+			if provider.SupportsEffortFor(c.ProviderName, req.Model) && !provider.IsClaudeModel(req.Model) {
 				wire.ReasoningEffort = provider.LegacyReasoningEffortValue(req.Model, req.Effort)
 			}
 		case record.ReasoningKind == "effort",
@@ -331,204 +266,26 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 // call go straight to the fallback and pay for the refusal only once. The
 // attempt budget counts attempts, not HTTP requests: a refusal adds at most
 // one HTTP request to the budget of the call.
-func (c *Client) post(ctx context.Context, payload, fallbackPayload []byte, streaming bool, tracker *emitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error) error {
-	url := chatURL(c.baseURL)
-
-	refusedStreamOptions := false
-	return provider.Do(ctx, c.retryPolicy, func(attemptCtx context.Context, cancelIdle func()) (bool, error) {
-		resetIdle := func() {}
-		if streaming && c.streamIdleTimeout > 0 {
-			timer := time.AfterFunc(c.streamIdleTimeout, cancelIdle)
-			defer timer.Stop()
-			resetIdle = func() { timer.Reset(c.streamIdleTimeout) }
-		}
-
-		requestPayload := payload
-		fellBack := false
-		if refusedStreamOptions && len(fallbackPayload) > 0 {
-			requestPayload = fallbackPayload
-			fellBack = true
-		}
-
-		for {
-			httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, url, bytes.NewReader(requestPayload))
-			if err != nil {
-				return false, fmt.Errorf("openai: build request: %w", err)
+func (c *Client) post(ctx context.Context, payload, fallbackPayload []byte, streaming bool, tracker *provider.EmitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error) error {
+	return provider.Post(ctx, provider.PostConfig{
+		Format:            "openai",
+		URL:               chatURL(c.BaseURL),
+		APIKey:            c.APIKey,
+		Payload:           payload,
+		FallbackPayload:   fallbackPayload,
+		Streaming:         streaming,
+		CompleteClient:    c.CompleteClient,
+		StreamClient:      c.StreamClient,
+		RetryPolicy:       c.RetryPolicy,
+		StreamIdleTimeout: c.StreamIdleTimeout,
+		Tracker:           tracker,
+		FallbackRefused:   looksLikeStreamOptionsRefusal,
+		Headers: func(httpReq *http.Request) {
+			if c.APIKey != "" {
+				httpReq.Header.Set("authorization", "Bearer "+c.APIKey)
 			}
-			httpReq.Header.Set("content-type", "application/json")
-			if c.apiKey != "" {
-				httpReq.Header.Set("authorization", "Bearer "+c.apiKey)
-			}
-
-			client := c.completeClient
-			if streaming {
-				client = c.streamClient
-			}
-
-			resp, err := client.Do(httpReq)
-			if err != nil {
-				if errors.Is(context.Cause(attemptCtx), provider.ErrStreamIdleTimeout) {
-					return true, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
-				}
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				return true, fmt.Errorf("openai: request failed: %w", err)
-			}
-
-			if provider.IsRetryableStatus(resp.StatusCode) {
-				retryAfter, hasRetryAfter := provider.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-				snippet := c.snippet(resp.Body)
-				resp.Body.Close()
-				return true, &provider.HTTPStatusError{
-					Provider:      "openai",
-					Status:        resp.StatusCode,
-					RetryAfter:    retryAfter,
-					HasRetryAfter: hasRetryAfter,
-					Body:          snippet,
-				}
-			}
-
-			err = fn(attemptCtx, resetIdle, resp.StatusCode, resp.Header, resp.Body, fellBack)
-			resp.Body.Close()
-			if err == nil {
-				return false, nil
-			}
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			if !streaming {
-				return errors.Is(err, errResponseRead), err
-			}
-			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				// A refused redirect is a status error, or a body-read
-				// error when its body was truncated. Classify by the
-				// status so both shapes are non-retryable and the body
-				// is never mistaken for a stream_options refusal: a
-				// retry or fallback would replay the request the
-				// redirect guard just refused.
-				return false, err
-			}
-			var statusErr *provider.HTTPStatusError
-			if errors.As(err, &statusErr) {
-				if !fellBack && len(fallbackPayload) > 0 && tracker != nil && !tracker.emitted && looksLikeStreamOptionsRefusal(err) {
-					// Some OpenAI-compatible gateways reject
-					// stream_options. Rerun inside this attempt without
-					// it while nothing was emitted, and remember the
-					// refusal for the remaining attempts.
-					refusedStreamOptions = true
-					requestPayload = fallbackPayload
-					fellBack = true
-					resetIdle()
-					continue
-				}
-				return false, err
-			}
-			if tracker != nil && tracker.emitted {
-				return false, err
-			}
-			return !isStreamDeterministic(err), err
-		}
-	})
-}
-
-// emitTracker wraps a sink and records whether anything reached it.
-//
-// A stream is only retried while nothing was emitted: replaying a partial
-// answer would duplicate text or a tool call the user already saw.
-type emitTracker struct {
-	sink    provider.EventSink
-	emitted bool
-}
-
-// TextDelta implements provider.EventSink.
-func (t *emitTracker) TextDelta(text string) {
-	t.emitted = true
-	t.sink.TextDelta(text)
-}
-
-// ToolCallStarted implements provider.EventSink.
-func (t *emitTracker) ToolCallStarted(id, name string) {
-	t.emitted = true
-	t.sink.ToolCallStarted(id, name)
-}
-
-// ToolCallDelta implements provider.EventSink.
-func (t *emitTracker) ToolCallDelta(id, argumentsFragment string) {
-	t.emitted = true
-	t.sink.ToolCallDelta(id, argumentsFragment)
-}
-
-// ToolCallCompleted implements provider.EventSink.
-func (t *emitTracker) ToolCallCompleted(id, name string, arguments map[string]any) {
-	t.emitted = true
-	t.sink.ToolCallCompleted(id, name, arguments)
-}
-
-// ToolResult implements provider.EventSink.
-func (t *emitTracker) ToolResult(id, name, output string, isError bool) {
-	t.emitted = true
-	t.sink.ToolResult(id, name, output, isError)
-}
-
-// TokenUsage implements provider.EventSink.
-func (t *emitTracker) TokenUsage(usage provider.Usage) {
-	t.emitted = true
-	t.sink.TokenUsage(usage)
-}
-
-// errInvalidToolArguments marks the deterministic failure of tool
-// arguments that are not valid JSON.
-var errInvalidToolArguments = errors.New("invalid tool arguments")
-
-// errResponseRead marks a broken 2xx response body: the transport failed
-// while reading it, so another attempt may succeed. A body that decoded to
-// invalid JSON is not marked.
-var errResponseRead = errors.New("response body read failed")
-
-// responseReadError keeps the wording of the underlying read error while
-// matching errResponseRead through errors.Is.
-type responseReadError struct {
-	err error
-}
-
-// Error implements error.
-func (e *responseReadError) Error() string { return e.err.Error() }
-
-// Unwrap returns the underlying read error.
-func (e *responseReadError) Unwrap() error { return e.err }
-
-// Is reports the sentinel so a non-streaming body read failure is retried.
-func (e *responseReadError) Is(target error) bool { return target == errResponseRead }
-
-// invalidToolArgsError keeps the wording of the underlying JSON error while
-// matching errInvalidToolArguments through errors.Is.
-type invalidToolArgsError struct {
-	err error
-}
-
-// Error implements error.
-func (e *invalidToolArgsError) Error() string { return e.err.Error() }
-
-// Unwrap returns the JSON error.
-func (e *invalidToolArgsError) Unwrap() error { return e.err }
-
-// Is reports the sentinel so the stream classification sees a deterministic
-// failure.
-func (e *invalidToolArgsError) Is(target error) bool { return target == errInvalidToolArguments }
-
-// isStreamDeterministic reports whether a stream error is a malformed
-// stream that another attempt would only repeat.
-func isStreamDeterministic(err error) bool {
-	if errors.Is(err, errInvalidToolArguments) || errors.Is(err, bufio.ErrTooLong) {
-		return true
-	}
-	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
-		return true
-	}
-	var typeErr *json.UnmarshalTypeError
-	return errors.As(err, &typeErr)
+		},
+	}, fn)
 }
 
 // chatURL builds the chat completions endpoint for a base URL.
@@ -540,50 +297,6 @@ func chatURL(baseURL string) string {
 	default:
 		return base + "/chat/completions"
 	}
-}
-
-// statusError builds the error for a non-2xx response.
-func (c *Client) statusError(status int, body []byte, header http.Header) error {
-	retryAfter, hasRetryAfter := provider.ParseRetryAfter(header.Get("Retry-After"), time.Now())
-	return &provider.HTTPStatusError{
-		Provider:      "openai",
-		Status:        status,
-		RetryAfter:    retryAfter,
-		HasRetryAfter: hasRetryAfter,
-		Body:          c.redact(truncate(string(body), errorSnippetLimit)),
-	}
-}
-
-// snippet reads the beginning of a body for an error message.
-func (c *Client) snippet(r io.Reader) string {
-	b, err := io.ReadAll(io.LimitReader(r, errorSnippetLimit))
-	if err != nil {
-		return ""
-	}
-	return c.redact(truncate(string(b), errorSnippetLimit))
-}
-
-// redact removes the API key from a string.
-//
-// A gateway that echoes the request back must not be able to leak the key
-// through an error message.
-func (c *Client) redact(s string) string {
-	if c.apiKey == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, c.apiKey, "[redacted]")
-}
-
-// truncate cuts a string to at most max bytes without splitting a rune.
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	cut := s[:max]
-	for len(cut) > 0 && !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
-	}
-	return cut
 }
 
 // buildMessages converts a provider request into OpenAI chat messages.
@@ -801,7 +514,7 @@ func parseArgs(name, arguments string) (map[string]any, error) {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(arguments), &parsed); err != nil {
 		return nil, fmt.Errorf("openai: tool %q arguments are not valid JSON (%d bytes): %w",
-			name, len(arguments), &invalidToolArgsError{err: err})
+			name, len(arguments), &provider.InvalidToolArgsError{Err: err})
 	}
 	if parsed == nil {
 		parsed = map[string]any{}
@@ -842,8 +555,6 @@ func (t *streamToolCall) finalize(sink provider.EventSink) error {
 // watchdog forward. The second result reports whether any chunk carried a
 // usage object.
 func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.EventSink, resetIdle func()) (*provider.Response, bool, error) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxEventBytes)
 
 	resp := &provider.Response{}
 	var text strings.Builder
@@ -887,38 +598,18 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 
 	var lastCall *streamToolCall
 
-	for scanner.Scan() {
-		if resetIdle != nil {
-			resetIdle()
-		}
-		select {
-		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-				return nil, false, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
-			}
-			return nil, false, ctx.Err()
-		default:
-		}
-
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
+	err := provider.ScanSSE(ctx, body, "openai", resetIdle, func(data string) (bool, error) {
 		if data == "[DONE]" {
 			done = true
-			break
+			return true, nil
 		}
 
 		var chunk wireChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return nil, false, fmt.Errorf("openai: decode stream chunk: %w", err)
+			return false, fmt.Errorf("openai: decode stream chunk: %w", err)
 		}
 		if chunk.Error != nil {
-			return nil, false, fmt.Errorf("openai: stream failed: %s", chunk.Error.Message)
+			return false, fmt.Errorf("openai: stream failed: %s", chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
 			sawUsage = true
@@ -991,17 +682,15 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				// fragment, so the calls are complete now.
 				for _, index := range order {
 					if err := calls[index].finalize(sink); err != nil {
-						return nil, false, err
+						return false, err
 					}
 				}
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-			return nil, false, fmt.Errorf("openai: %w", provider.ErrStreamIdleTimeout)
-		}
-		return nil, false, fmt.Errorf("openai: read stream: %w", err)
+		return false, nil
+	})
+	if err != nil {
+		return nil, false, err
 	}
 	if !done && stopReason == "" {
 		return nil, false, fmt.Errorf("openai: the stream ended without a completion signal")

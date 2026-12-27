@@ -8,20 +8,14 @@
 package anthropic
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
-	"unicode/utf8"
 
-	"github.com/eddyszucs/benett-harness/internal/httpguard"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -34,23 +28,6 @@ const (
 	// none. The Anthropic API rejects a request without max_tokens, so
 	// the value is never left out.
 	defaultMaxTokens = 8192
-
-	// completeTimeout bounds a non-streaming call. A stream has no overall
-	// bound: it may legitimately run for minutes, and the caller's context
-	// or the stream idle timeout ends it.
-	completeTimeout = 120 * time.Second
-
-	// errorSnippetLimit caps the echoed error body so a gateway that
-	// answers with an HTML page cannot flood the terminal.
-	errorSnippetLimit = 512
-
-	// maxEventBytes is the largest single SSE event accepted. Tool
-	// arguments can be large and the default scanner limit (64 KiB) is
-	// not enough.
-	maxEventBytes = 1 << 20
-
-	// maxResponseBytes bounds a non-streaming response.
-	maxResponseBytes = 16 << 20
 
 	// serverWebSearchToolType is the type of the web search of the
 	// provider.
@@ -84,30 +61,12 @@ const (
 
 // Client calls the Anthropic Messages API.
 type Client struct {
-	apiKey       string
-	baseURL      string
-	providerName string // routing name of the provider served; defaults to "anthropic"
-
-	// capabilitiesOverride returns the capability override declared in the
-	// configuration for a model, or false when there is none. Nil means
-	// the embedded snapshot and the heuristic fallback alone decide.
-	capabilitiesOverride func(model string) (provider.CapabilityOverride, bool)
+	// Core is the state every wire format shares.
+	provider.Core
 
 	// cachePolicy resolves the prompt-cache policy of a model. Nil means
 	// the default: enabled with the default five-minute lifetime.
 	cachePolicy func(model string) CachePolicy
-
-	// completeClient has an overall timeout; streamClient does not.
-	completeClient *http.Client
-	streamClient   *http.Client
-
-	// retryPolicy bounds the retries of one call. It is a field so tests
-	// need not wait the production backoff.
-	retryPolicy provider.RetryPolicy
-
-	// streamIdleTimeout aborts a stream attempt that stays silent for too
-	// long, including while waiting for the response headers.
-	streamIdleTimeout time.Duration
 
 	// serverWebSearch says that the provider offers the web search on its
 	// own servers.
@@ -126,7 +85,7 @@ type Option func(*Client)
 // choices of the wire (Z.ai's forced thinking), are keyed off it.
 func WithProviderName(name string) Option {
 	return func(c *Client) {
-		c.providerName = name
+		c.ProviderName = name
 	}
 }
 
@@ -136,7 +95,7 @@ func WithProviderName(name string) Option {
 // charge.
 func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
 	return func(c *Client) {
-		c.capabilitiesOverride = resolver
+		c.CapabilitiesOverride = resolver
 	}
 }
 
@@ -174,39 +133,14 @@ func (c *Client) cachePolicyFor(model string) CachePolicy {
 // "https://api.minimax.io/anthropic" for MiniMax, which serves the same
 // format under an /anthropic prefix.
 func New(apiKey, baseURL string, opts ...Option) *Client {
-	c := &Client{
-		apiKey:         apiKey,
-		baseURL:        baseURL,
-		providerName:   "anthropic",
-		completeClient: &http.Client{Timeout: completeTimeout, CheckRedirect: httpguard.CheckRedirect},
-		streamClient:   &http.Client{CheckRedirect: httpguard.CheckRedirect},
-		retryPolicy: provider.RetryPolicy{
-			MaxAttempts: provider.DefaultMaxAttempts,
-			BaseDelay:   provider.DefaultBaseDelay,
-			MaxDelay:    provider.DefaultMaxDelay,
-			MaxElapsed:  provider.DefaultMaxElapsed,
-		},
-		streamIdleTimeout: provider.DefaultStreamIdleTimeout,
-	}
+	c := &Client{Core: provider.NewCore(apiKey, baseURL)}
+	c.ProviderName = "anthropic"
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
 		}
 	}
 	return c
-}
-
-// overrideFor returns the configuration override to apply to a model, or
-// nil when no resolver is installed or the model has no override.
-func (c *Client) overrideFor(model string) *provider.CapabilityOverride {
-	if c.capabilitiesOverride == nil {
-		return nil
-	}
-	override, ok := c.capabilitiesOverride(model)
-	if !ok {
-		return nil
-	}
-	return &override
 }
 
 // Name returns the provider's routing name.
@@ -267,18 +201,18 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 	var wire wireResponse
 	err = c.post(ctx, payload, false, extendedTTL, nil, func(_ context.Context, _ func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
-			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
+			raw, err := io.ReadAll(io.LimitReader(body, provider.ErrorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("anthropic: read response: %w", err)
 			}
-			return c.statusError(status, raw, header)
+			return provider.StatusError("anthropic", c.APIKey, status, raw, header)
 		}
-		raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+		raw, err := io.ReadAll(io.LimitReader(body, provider.MaxResponseBytes+1))
 		if err != nil {
-			return fmt.Errorf("anthropic: read response: %w", &responseReadError{err: err})
+			return fmt.Errorf("anthropic: read response: %w", &provider.ResponseReadError{Err: err})
 		}
-		if len(raw) > maxResponseBytes {
-			return fmt.Errorf("anthropic: the response is larger than the %d-byte limit", maxResponseBytes)
+		if len(raw) > provider.MaxResponseBytes {
+			return fmt.Errorf("anthropic: the response is larger than the %d-byte limit", provider.MaxResponseBytes)
 		}
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			return fmt.Errorf("anthropic: decode response: %w", err)
@@ -303,15 +237,15 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 		return nil, err
 	}
 
-	tracker := &emitTracker{sink: sink}
+	tracker := provider.NewEmitTracker(sink)
 	var streamed *provider.Response
 	err = c.post(ctx, payload, true, extendedTTL, tracker, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error {
 		if status < 200 || status >= 300 {
-			raw, err := io.ReadAll(io.LimitReader(body, errorSnippetLimit))
+			raw, err := io.ReadAll(io.LimitReader(body, provider.ErrorSnippetLimit))
 			if err != nil {
 				return fmt.Errorf("anthropic: read response: %w", err)
 			}
-			return c.statusError(status, raw, header)
+			return provider.StatusError("anthropic", c.APIKey, status, raw, header)
 		}
 		resp, err := c.readStreamWithReset(attemptCtx, body, tracker, resetIdle)
 		if err != nil {
@@ -364,8 +298,8 @@ func (c *Client) buildRequestFor(req provider.Request, stream bool) ([]byte, boo
 	// through a qualified model id.
 	var thinking *wireThinking
 	var outputConfig *wireOutputConfig
-	if c.providerName != "ollama" {
-		record, found := provider.ResolveCapabilities(c.providerName, req.Model, c.overrideFor(req.Model))
+	if c.ProviderName != "ollama" {
+		record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
 		if found || record.Configured {
 			thinking, outputConfig = c.applySnapshotReasoning(record, req.Effort, &maxTokens)
 		} else if record.ReasoningKind != "none" {
@@ -433,7 +367,7 @@ func (c *Client) applySnapshotReasoning(record provider.CatalogModel, requested 
 		var thinking *wireThinking
 		// Z.ai (GLM) forces thinking on, and GLM-5.3 and later reject a
 		// disabled block, so it receives the enabled type with no budget.
-		if c.providerName == "zai" {
+		if c.ProviderName == "zai" {
 			thinking = &wireThinking{Type: "enabled"}
 		}
 		return thinking, &wireOutputConfig{Effort: level}
@@ -443,7 +377,7 @@ func (c *Client) applySnapshotReasoning(record provider.CatalogModel, requested 
 		// reasoning at all) turns the block on; every other provider
 		// (MiniMax M3, ...) has no request knob for it and gets nothing.
 		level := provider.CanonicalEffortLevel(requested)
-		if c.providerName == "zai" && level != "" && level != "none" {
+		if c.ProviderName == "zai" && level != "" && level != "none" {
 			return &wireThinking{Type: "enabled"}, nil
 		}
 		return nil, nil
@@ -622,189 +556,30 @@ func buildSystemWithCache(req provider.Request, cache cacheSettings) any {
 // extendedCacheTTL adds the anthropic-beta header of the one-hour cache;
 // it is a parameter and not client state because one client is shared by
 // concurrent requests.
-func (c *Client) post(ctx context.Context, payload []byte, streaming, extendedCacheTTL bool, tracker *emitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error) error {
-	url := messagesURL(c.baseURL)
-
-	return provider.Do(ctx, c.retryPolicy, func(attemptCtx context.Context, cancelIdle func()) (bool, error) {
-		resetIdle := func() {}
-		if streaming && c.streamIdleTimeout > 0 {
-			timer := time.AfterFunc(c.streamIdleTimeout, cancelIdle)
-			defer timer.Stop()
-			resetIdle = func() { timer.Reset(c.streamIdleTimeout) }
-		}
-
-		httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, url, bytes.NewReader(payload))
-		if err != nil {
-			return false, fmt.Errorf("anthropic: build request: %w", err)
-		}
-		httpReq.Header.Set("content-type", "application/json")
-		if c.apiKey != "" {
-			httpReq.Header.Set("x-api-key", c.apiKey)
-		}
-		httpReq.Header.Set("anthropic-version", apiVersion)
-		if extendedCacheTTL {
-			httpReq.Header.Set(extendedCacheTTLHeader, extendedCacheTTLValue)
-		}
-
-		client := c.completeClient
-		if streaming {
-			client = c.streamClient
-		}
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			if errors.Is(context.Cause(attemptCtx), provider.ErrStreamIdleTimeout) {
-				return true, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
+func (c *Client) post(ctx context.Context, payload []byte, streaming, extendedCacheTTL bool, tracker *provider.EmitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader) error) error {
+	return provider.Post(ctx, provider.PostConfig{
+		Format:            "anthropic",
+		URL:               messagesURL(c.BaseURL),
+		APIKey:            c.APIKey,
+		Payload:           payload,
+		Streaming:         streaming,
+		CompleteClient:    c.CompleteClient,
+		StreamClient:      c.StreamClient,
+		RetryPolicy:       c.RetryPolicy,
+		StreamIdleTimeout: c.StreamIdleTimeout,
+		Tracker:           tracker,
+		Headers: func(httpReq *http.Request) {
+			if c.APIKey != "" {
+				httpReq.Header.Set("x-api-key", c.APIKey)
 			}
-			if ctx.Err() != nil {
-				return false, ctx.Err()
+			httpReq.Header.Set("anthropic-version", apiVersion)
+			if extendedCacheTTL {
+				httpReq.Header.Set(extendedCacheTTLHeader, extendedCacheTTLValue)
 			}
-			return true, fmt.Errorf("anthropic: request failed: %w", err)
-		}
-
-		if provider.IsRetryableStatus(resp.StatusCode) {
-			retryAfter, hasRetryAfter := provider.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-			snippet := c.snippet(resp.Body)
-			resp.Body.Close()
-			return true, &provider.HTTPStatusError{
-				Provider:      "anthropic",
-				Status:        resp.StatusCode,
-				RetryAfter:    retryAfter,
-				HasRetryAfter: hasRetryAfter,
-				Body:          snippet,
-			}
-		}
-
-		err = fn(attemptCtx, resetIdle, resp.StatusCode, resp.Header, resp.Body)
-		resp.Body.Close()
-		if err == nil {
-			return false, nil
-		}
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if !streaming {
-			return errors.Is(err, errResponseRead), err
-		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			// A refused redirect is a status error, or a body-read error
-			// when its body was truncated. Neither is retried: the
-			// redirect guard refused the hop and a retry would request
-			// the origin again.
-			return false, err
-		}
-		var statusErr *provider.HTTPStatusError
-		if errors.As(err, &statusErr) {
-			return false, err
-		}
-		if tracker != nil && tracker.emitted {
-			return false, err
-		}
-		return !isStreamDeterministic(err), err
+		},
+	}, func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, _ bool) error {
+		return fn(attemptCtx, resetIdle, status, header, body)
 	})
-}
-
-// emitTracker wraps a sink and records whether anything reached it.
-//
-// A stream is only retried while nothing was emitted: replaying a partial
-// answer would duplicate text or a tool call the user already saw.
-type emitTracker struct {
-	sink    provider.EventSink
-	emitted bool
-}
-
-// TextDelta implements provider.EventSink.
-func (t *emitTracker) TextDelta(text string) {
-	t.emitted = true
-	t.sink.TextDelta(text)
-}
-
-// ToolCallStarted implements provider.EventSink.
-func (t *emitTracker) ToolCallStarted(id, name string) {
-	t.emitted = true
-	t.sink.ToolCallStarted(id, name)
-}
-
-// ToolCallDelta implements provider.EventSink.
-func (t *emitTracker) ToolCallDelta(id, argumentsFragment string) {
-	t.emitted = true
-	t.sink.ToolCallDelta(id, argumentsFragment)
-}
-
-// ToolCallCompleted implements provider.EventSink.
-func (t *emitTracker) ToolCallCompleted(id, name string, arguments map[string]any) {
-	t.emitted = true
-	t.sink.ToolCallCompleted(id, name, arguments)
-}
-
-// ToolResult implements provider.EventSink.
-func (t *emitTracker) ToolResult(id, name, output string, isError bool) {
-	t.emitted = true
-	t.sink.ToolResult(id, name, output, isError)
-}
-
-// TokenUsage implements provider.EventSink.
-func (t *emitTracker) TokenUsage(usage provider.Usage) {
-	t.emitted = true
-	t.sink.TokenUsage(usage)
-}
-
-// errInvalidToolArguments marks the deterministic failure of tool
-// arguments that are not valid JSON.
-var errInvalidToolArguments = errors.New("invalid tool arguments")
-
-// errMalformedStream marks a deterministic protocol-shape error of the SSE
-// stream, such as an argument delta for a content block that never started.
-var errMalformedStream = errors.New("malformed stream")
-
-// errResponseRead marks a broken 2xx response body: the transport failed
-// while reading it, so another attempt may succeed. A body that decoded to
-// invalid JSON is not marked.
-var errResponseRead = errors.New("response body read failed")
-
-// responseReadError keeps the wording of the underlying read error while
-// matching errResponseRead through errors.Is.
-type responseReadError struct {
-	err error
-}
-
-// Error implements error.
-func (e *responseReadError) Error() string { return e.err.Error() }
-
-// Unwrap returns the underlying read error.
-func (e *responseReadError) Unwrap() error { return e.err }
-
-// Is reports the sentinel so a non-streaming body read failure is retried.
-func (e *responseReadError) Is(target error) bool { return target == errResponseRead }
-
-// invalidToolArgsError keeps the wording of the underlying JSON error while
-// matching errInvalidToolArguments through errors.Is.
-type invalidToolArgsError struct {
-	err error
-}
-
-// Error implements error.
-func (e *invalidToolArgsError) Error() string { return e.err.Error() }
-
-// Unwrap returns the JSON error.
-func (e *invalidToolArgsError) Unwrap() error { return e.err }
-
-// Is reports the sentinel so the stream classification sees a deterministic
-// failure.
-func (e *invalidToolArgsError) Is(target error) bool { return target == errInvalidToolArguments }
-
-// isStreamDeterministic reports whether a stream error is a malformed
-// stream that another attempt would only repeat.
-func isStreamDeterministic(err error) bool {
-	if errors.Is(err, errInvalidToolArguments) || errors.Is(err, errMalformedStream) || errors.Is(err, bufio.ErrTooLong) {
-		return true
-	}
-	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
-		return true
-	}
-	var typeErr *json.UnmarshalTypeError
-	return errors.As(err, &typeErr)
 }
 
 // messagesURL builds the Messages endpoint for a base URL.
@@ -822,50 +597,6 @@ func messagesURL(baseURL string) string {
 	default:
 		return base + "/v1/messages"
 	}
-}
-
-// statusError builds the error for a non-2xx response.
-func (c *Client) statusError(status int, body []byte, header http.Header) error {
-	retryAfter, hasRetryAfter := provider.ParseRetryAfter(header.Get("Retry-After"), time.Now())
-	return &provider.HTTPStatusError{
-		Provider:      "anthropic",
-		Status:        status,
-		RetryAfter:    retryAfter,
-		HasRetryAfter: hasRetryAfter,
-		Body:          c.redact(truncate(string(body), errorSnippetLimit)),
-	}
-}
-
-// snippet reads the beginning of a body for an error message.
-func (c *Client) snippet(r io.Reader) string {
-	b, err := io.ReadAll(io.LimitReader(r, errorSnippetLimit))
-	if err != nil {
-		return ""
-	}
-	return c.redact(truncate(string(b), errorSnippetLimit))
-}
-
-// redact removes the API key from a string.
-//
-// A gateway that echoes the request back must not be able to leak the key
-// through an error message.
-func (c *Client) redact(s string) string {
-	if c.apiKey == "" {
-		return s
-	}
-	return strings.ReplaceAll(s, c.apiKey, "[redacted]")
-}
-
-// truncate cuts a string to at most max bytes without splitting a rune.
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	cut := s[:max]
-	for len(cut) > 0 && !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
-	}
-	return cut
 }
 
 // buildMessages converts provider messages into the Anthropic wire format.
@@ -1449,7 +1180,7 @@ func finalizeTool(t *streamTool, sink provider.EventSink) error {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		return fmt.Errorf("anthropic: tool %q arguments are not valid JSON (%d bytes): %w",
-			t.name, len(raw), &invalidToolArgsError{err: err})
+			t.name, len(raw), &provider.InvalidToolArgsError{Err: err})
 	}
 	if parsed == nil {
 		parsed = map[string]any{}
@@ -1496,8 +1227,6 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 // readStreamWithReset is readStream with the idle-watchdog reset called
 // after every line read. resetIdle may be nil.
 func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink provider.EventSink, resetIdle func()) (*provider.Response, error) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxEventBytes)
 
 	resp := &provider.Response{}
 	blocks := map[int]*streamBlock{}
@@ -1516,39 +1245,22 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 		return b
 	}
 
-	for scanner.Scan() {
-		if resetIdle != nil {
-			resetIdle()
-		}
-		select {
-		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-				return nil, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
-			}
-			return nil, ctx.Err()
-		default:
-		}
-
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
+	err := provider.ScanSSE(ctx, body, "anthropic", resetIdle, func(data string) (bool, error) {
+		if data == "[DONE]" {
+			return false, nil
 		}
 
 		var ev wireEvent
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			return nil, fmt.Errorf("anthropic: decode stream event: %w", err)
+			return false, fmt.Errorf("anthropic: decode stream event: %w", err)
 		}
 
 		switch ev.Type {
 		case "error":
 			if ev.Error != nil && ev.Error.Message != "" {
-				return nil, fmt.Errorf("anthropic: stream failed: %s", ev.Error.Message)
+				return false, fmt.Errorf("anthropic: stream failed: %s", ev.Error.Message)
 			}
-			return nil, fmt.Errorf("anthropic: stream failed")
+			return false, fmt.Errorf("anthropic: stream failed")
 		case "message_stop":
 			messageStop = true
 		case "message_start":
@@ -1607,7 +1319,7 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 				sink.TextDelta(ev.Delta.Text)
 			case "input_json_delta":
 				if b.tool == nil {
-					return nil, fmt.Errorf("anthropic: input_json_delta for content block %d without a tool_use start: %w", ev.Index, errMalformedStream)
+					return false, fmt.Errorf("anthropic: input_json_delta for content block %d without a tool_use start: %w", ev.Index, provider.ErrMalformedStream)
 				}
 				b.tool.args.WriteString(ev.Delta.PartialJSON)
 				sink.ToolCallDelta(b.tool.id, ev.Delta.PartialJSON)
@@ -1623,7 +1335,7 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 				break
 			}
 			if err := finalizeTool(b.tool, sink); err != nil {
-				return nil, err
+				return false, err
 			}
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
@@ -1640,12 +1352,10 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 				usage = mergeUsage(usage, usageOf(*ev.Usage))
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		if errors.Is(context.Cause(ctx), provider.ErrStreamIdleTimeout) {
-			return nil, fmt.Errorf("anthropic: %w", provider.ErrStreamIdleTimeout)
-		}
-		return nil, fmt.Errorf("anthropic: read stream: %w", err)
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if !messageStop && stopReason == "" {
 		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
