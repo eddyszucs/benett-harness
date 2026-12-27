@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -389,10 +388,7 @@ func (l *Loop) tryVerifyCommand(ctx context.Context, command string) verifyAttem
 		"command":    command,
 		"timeout_ms": verifyTimeoutMS,
 	})
-	if canceled := ctx.Err(); canceled != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		if canceled == nil {
-			canceled = err
-		}
+	if canceled := runCancellation(ctx, err); canceled != nil {
 		l.notice("verification command skipped: the run was canceled: " + canceled.Error())
 		return verifyAttempt{}
 	}

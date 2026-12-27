@@ -16,6 +16,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -85,8 +86,9 @@ func (m *model) runUndo() (tea.Model, tea.Cmd) {
 
 	m.applyRewindResult(t, res, rewindNote("undid last turn", res.Scope))
 	if res.Prompt != "" {
-		m.input.ta.SetValue(res.Prompt)
-		m.input.moveCursorToStart()
+		// The restored prompt is ready to edit: put the cursor at its end
+		// so typing appends instead of prepending.
+		m.input.setValueWithCursor(res.Prompt, utf8.RuneCountInString(res.Prompt))
 	}
 	return m, nil
 }
@@ -137,7 +139,7 @@ func rewindNote(action, scope string) string {
 	if scope == session.ScopeConversation {
 		return action + " — conversation only; files left as they are"
 	}
-	return action + " — files restored (only files benett's edit tools changed; shell edits are not)"
+	return action + " — files restored (only files benett's edit tools changed; shell edits are not restored)"
 }
 
 // rewindChoice is one entry of the rewind picker.
@@ -395,7 +397,7 @@ func (m *model) rewindBox(width int) []string {
 	content = append(content, m.footerStyle(truncateEnd(
 		"[enter] both  [c] code only  [v] conversation only  [esc] close", contentWidth)))
 	content = append(content, m.footerStyle(truncateEnd(
-		"[up/down] choose", contentWidth)))
+		"[up/down] choose   [pgup/pgdn] page", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)
 }

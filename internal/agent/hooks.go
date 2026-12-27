@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -193,10 +194,49 @@ func blockRefusal(outcomes []hooks.Outcome) *hooks.Outcome {
 	return nil
 }
 
-// pluginOutcome returns the refusal of a plugin, if there is one.
+// runCancellation returns the cancellation of the run, if there is one.
+//
+// A context that has ended is the first word, even when a hook finished on
+// its own with a non-zero status while the cancellation landed: the hook
+// did not refuse the operation, the run was canceled. An error that wraps
+// context.Canceled or context.DeadlineExceeded is the second word, for a
+// caller that holds only the outcome of an operation.
+func runCancellation(ctx context.Context, err error) error {
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
+	if isCancellation(err) {
+		return err
+	}
+	return nil
+}
+
+// isCancellation reports whether an error carries the end of a context.
+func isCancellation(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// blockRefusalOrCancel separates a refusal that blocks from the cancellation
+// of the run. A hook killed because the run was canceled did not refuse the
+// operation: the cancellation is the failure, and no refusal or plugin notice
+// may be recorded or shown for it.
+func blockRefusalOrCancel(ctx context.Context, outcomes []hooks.Outcome) (*hooks.Outcome, error) {
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+	for i := range outcomes {
+		if canceled := runCancellation(ctx, outcomes[i].Err); canceled != nil {
+			return nil, canceled
+		}
+	}
+	return blockRefusal(outcomes), nil
+}
+
+// pluginOutcome returns the refusal of a plugin, if there is one. A plugin
+// hook killed because the run was canceled did not refuse anything.
 func pluginOutcome(outcomes []hooks.Outcome) *hooks.Outcome {
 	for i := range outcomes {
-		if outcomes[i].Refused() && !outcomes[i].Blocking() {
+		if outcomes[i].Refused() && !outcomes[i].Blocking() && !isCancellation(outcomes[i].Err) {
 			return &outcomes[i]
 		}
 	}

@@ -27,6 +27,9 @@ func TestCompactCommandSuccessReportsThroughTheSink(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("sending /compact produced no command")
 	}
+	if view := m.View(); !strings.Contains(view, "compacting…") {
+		t.Errorf("the conversation does not say that the compaction started:\n%s", view)
+	}
 	msg, ok := cmd().(compactResultMsg)
 	if !ok {
 		t.Fatalf("the command returned %T, want compactResultMsg", msg)

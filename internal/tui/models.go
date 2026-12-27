@@ -10,6 +10,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -815,6 +816,40 @@ func (m *model) handleContextKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// parseContextTokens parses the token count of /context: a positive integer
+// with an optional k (thousand) or m (million) suffix, matching the labels of
+// the picker.
+func parseContextTokens(text string) (int, bool) {
+	if text == "" {
+		return 0, false
+	}
+	multiplier := 1
+	switch text[len(text)-1] {
+	case 'k', 'K':
+		multiplier = 1_000
+		text = text[:len(text)-1]
+	case 'm', 'M':
+		multiplier = 1_000_000
+		text = text[:len(text)-1]
+	}
+	if text == "" {
+		return 0, false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	value, err := strconv.Atoi(text)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	if value > math.MaxInt/multiplier {
+		return 0, false
+	}
+	return value * multiplier, true
+}
+
 // setContextDirect handles /context <tokens> and /context auto.
 func (m *model) setContextDirect(arg string) (tea.Model, tea.Cmd) {
 	if m.running || m.loopBusy() {
@@ -829,9 +864,9 @@ func (m *model) setContextDirect(arg string) (tea.Model, tea.Cmd) {
 	switch normalized {
 	case "auto", "off":
 	default:
-		value, err := strconv.Atoi(normalized)
-		if err != nil || value <= 0 {
-			m.conv.addNote("usage: /context [auto|<tokens>]")
+		value, ok := parseContextTokens(normalized)
+		if !ok {
+			m.conv.addNote("usage: /context [auto|<tokens>[k|m]]")
 			m.scroll = 0
 			return m, nil
 		}
@@ -1125,7 +1160,7 @@ func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
 	}
 	suffix := ""
 	if !entry.Configured {
-		suffix = "  not configured — run /connect"
+		suffix = "  not configured"
 	}
 	row := truncateEnd(fmt.Sprintf("%s%s  [%s %s]%s%s",
 		marker, label, source, formatModelWindow(window), effort, suffix), width)
@@ -1135,7 +1170,7 @@ func (m *model) modelsRow(index int, entry ModelInfo, width int) string {
 	if !entry.Configured {
 		return m.theme.dim.Render(row)
 	}
-	return row
+	return m.theme.text.Render(row)
 }
 
 // effortBox renders the modal of the effort picker.

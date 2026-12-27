@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
@@ -393,6 +394,58 @@ func TestTheSideModalScrollsAndShowsHowMuchIsBelow(t *testing.T) {
 			m.Update(tc.key)
 			if m.side.scroll != tc.want {
 				t.Fatalf("scroll = %d, want %d", m.side.scroll, tc.want)
+			}
+		})
+	}
+}
+
+// The modal of a side question uses the same content width as the other
+// modals: at a narrow terminal the copy status and the copy error are
+// truncated instead of wrapping into extra rows, and no row overflows.
+func TestTheSideModalFitsNarrowWidths(t *testing.T) {
+	for _, size := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"80x24", 80, 24},
+		{"24x20", 24, 20},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			m.conv.addUser("hello")
+			m.side = newSideState("which file was that and why does it wrap at narrow widths?", 3)
+			m.side.setAnswer("the answer", 76)
+			m.side.copyErr = "copy failed: " + strings.Repeat("a clipboard failure that is far too long ", 3)
+
+			view := m.View()
+			plain := stripControlSequences(view)
+			if !strings.Contains(plain, "Side question") {
+				t.Errorf("the title of the side modal is missing:\n%s", plain)
+			}
+			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
+				t.Errorf("the bottom border of the side modal is missing:\n%s", plain)
+			}
+			lines := strings.Split(view, "\n")
+			if len(lines) > size.height {
+				t.Errorf("the view is %d lines tall, want at most %d", len(lines), size.height)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > size.width {
+					t.Errorf("line %d is %d columns wide, want at most %d: %q", i+1, w, size.width, line)
+				}
+			}
+
+			box := m.sideBox(size.width - 2)
+			for i, line := range box {
+				if w := lipgloss.Width(line); w > size.width-2 {
+					t.Errorf("box line %d is %d columns wide, want at most %d: %q", i+1, w, size.width-2, line)
+				}
+			}
+			if size.width == 24 && len(box) != 12 {
+				t.Errorf("the narrow side modal is %d rows tall, want 12:\n%s",
+					len(box), strings.Join(box, "\n"))
 			}
 		})
 	}

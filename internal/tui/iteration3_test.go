@@ -416,7 +416,7 @@ func TestHelpWrapsDescriptionsAndModalSuppressesTasks(t *testing.T) {
 	if !strings.Contains(plainView, "╰") {
 		t.Errorf("the bottom border of the help box is missing:\n%s", plainView)
 	}
-	if !strings.Contains(plainView, "[esc] close · [pgup/pgdn] scroll") {
+	if !strings.Contains(plainView, "[esc/?] close · [up/down/pgup/pgdn] scroll") {
 		t.Errorf("the pinned help footer is missing:\n%s", plainView)
 	}
 	for _, line := range lines {

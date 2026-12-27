@@ -536,6 +536,9 @@ func TestMCPUsageErrors(t *testing.T) {
 			if !errors.Is(err, ErrMCPUsage) {
 				t.Errorf("RunMCPCommand(%v) = %v, want a usage error", args, err)
 			}
+			if got := strings.Count(err.Error(), "usage:"); got != 1 {
+				t.Errorf("RunMCPCommand(%v) = %q, want one usage: prefix, got %d", args, err, got)
+			}
 		})
 	}
 

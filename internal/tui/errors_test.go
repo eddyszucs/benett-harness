@@ -180,6 +180,26 @@ func TestAFailedRunIsReported(t *testing.T) {
 	}
 }
 
+func TestACanceledRunDoesNotAddAnErrorEntry(t *testing.T) {
+	m := newTestModel(t)
+	m.running = true
+	m.conv.addNote("the request was canceled")
+
+	m.Update(errorMsg{err: context.Canceled})
+
+	if m.running {
+		t.Error("the session still runs after the cancellation")
+	}
+	for _, entry := range m.conv.entries {
+		if entry.kind == entryError {
+			t.Errorf("a canceled run added an error entry: %q", entry.text)
+		}
+	}
+	if view := m.View(); strings.Contains(view, "context canceled") {
+		t.Errorf("the view shows the bare cancellation error:\n%s", view)
+	}
+}
+
 // A run that fails closes the modal: the question is moot when the run
 // is over.
 func TestAFailedRunClosesTheApprovalModal(t *testing.T) {

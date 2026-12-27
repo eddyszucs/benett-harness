@@ -185,7 +185,9 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	// user or of the project leaves the conversation uncompacted. A
 	// plugin may not refuse it.
 	pre := l.fireRequest(ctx, hooks.Request{Event: hooks.EventPreCompact, Trigger: trigger})
-	if refusal := blockRefusal(pre); refusal != nil {
+	if refusal, canceled := blockRefusalOrCancel(ctx, pre); canceled != nil {
+		return 0, len(l.messages), canceled
+	} else if refusal != nil {
 		return 0, len(l.messages), fmt.Errorf("%w: the PreCompact hook of %s refused it: %s",
 			errCompactionSkipped, refusal.Hook.Describe(), reason(*refusal))
 	}

@@ -155,7 +155,7 @@ func (m *model) hooksBox(width int) []string {
 			line = truncateEnd(stripControlSequences(line), contentWidth)
 			style := m.theme.dim
 			if i == state.selected {
-				style = m.theme.assistant
+				style = m.theme.accent
 			}
 			content = append(content, style.Render(line))
 		}
@@ -177,7 +177,8 @@ func (m *model) hooksBox(width int) []string {
 	}
 
 	content = append(content, "")
-	content = append(content, m.footerStyle("[a] approve selected project hook   [up/down] select   [esc] close"))
+	content = append(content, m.footerStyle(truncateEnd(
+		"[a] approve   [up/down] select   [pgup/pgdn] page   [esc] close", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)
 }

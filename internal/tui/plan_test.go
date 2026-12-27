@@ -239,7 +239,7 @@ func TestPlanModalFooterAndRowsFitTheScreen(t *testing.T) {
 
 			view := m.View()
 			plain := stripControlSequences(view)
-			if !strings.Contains(plain, "[y] approve   [n] refuse   [pgup/pgdn] scroll") {
+			if !strings.Contains(plain, "[y] approve   [n/esc] refuse   [up/down/pgup/pgdn] scroll") {
 				t.Errorf("the plan footer is missing:\n%s", plain)
 			}
 			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {
@@ -271,7 +271,7 @@ func TestPlanModalKeepsTheDecisionKeysAtVeryShortHeights(t *testing.T) {
 		height int
 		want   []string
 	}{
-		{"24x8 keeps both decisions", 24, 8, []string{"[y] approve", "[n] refuse"}},
+		{"24x8 keeps both decisions", 24, 8, []string{"[y] approve", "[n/esc] refuse"}},
 		{"24x7 keeps the approve key", 24, 7, []string{"[y] approve"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -327,7 +327,7 @@ func TestPlanModalFooterWrapsAtNarrowWidths(t *testing.T) {
 
 			view := m.View()
 			plain := stripControlSequences(view)
-			if !strings.Contains(plain, "[n] refuse") {
+			if !strings.Contains(plain, "[n/esc] refuse") {
 				t.Errorf("the plan footer lost the refuse key:\n%s", plain)
 			}
 			if !strings.Contains(plain, "╰") || !strings.Contains(plain, "╯") {

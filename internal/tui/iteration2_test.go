@@ -829,7 +829,7 @@ func TestHelpFixedColumnsFooterAndPin(t *testing.T) {
 	if len(interior) == 0 {
 		t.Fatal("the help box is empty")
 	}
-	if !strings.Contains(interior[len(interior)-1], "[esc] close · [pgup/pgdn] scroll") {
+	if !strings.Contains(interior[len(interior)-1], "[esc/?] close · [up/down/pgup/pgdn] scroll") {
 		t.Errorf("the footer is not the last line of the help: %q", interior[len(interior)-1])
 	}
 	for i, line := range lines {
@@ -899,7 +899,7 @@ func TestHelpFixedColumnsFooterAndPin(t *testing.T) {
 	if len(scrolled) > 10 {
 		t.Fatalf("scrolledHelp returned %d lines, want at most 10", len(scrolled))
 	}
-	if !strings.Contains(stripControlSequences(scrolled[len(scrolled)-2]), "[esc] close · [pgup/pgdn] scroll") {
+	if !strings.Contains(stripControlSequences(scrolled[len(scrolled)-2]), "[esc/?] close · [up/down/pgup/pgdn] scroll") {
 		t.Errorf("the footer is not pinned in the scrolled help: %q", stripControlSequences(scrolled[len(scrolled)-2]))
 	}
 	if !strings.Contains(scrolled[len(scrolled)-1], "╰") {

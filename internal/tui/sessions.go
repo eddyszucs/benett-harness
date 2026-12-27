@@ -495,6 +495,20 @@ func (m *model) sessionsBoxFor(width, available int) []string {
 		"",
 	}
 
+	if available < 1 {
+		available = 1
+	}
+	// The rest of the box is fixed: border (2), the three header lines, the
+	// blank line before the footer, the status line when there is one and
+	// the two footer lines; the list takes the rows that are left.
+	rows := available - 2 - len(head) - 3
+	if state.status != "" {
+		rows--
+	}
+	if rows < 1 {
+		rows = 1
+	}
+
 	tail := []string{""}
 	if state.status != "" {
 		style := m.theme.success
@@ -524,16 +538,12 @@ func (m *model) sessionsBoxFor(width, available int) []string {
 		tail = append(tail, m.footerStyle(truncateEnd("[y] yes  [n] no  [esc] cancel", contentWidth)))
 
 	default:
-		tail = append(tail, m.footerStyle(truncateEnd("[enter] resume  [ctrl+r] rename  [esc] close", contentWidth)))
+		footer := "[enter] resume  [ctrl+r] rename  [esc] close"
+		if len(state.summaries) > rows {
+			footer = fmt.Sprintf("%s · %d/%d", footer, state.selected+1, len(state.summaries))
+		}
+		tail = append(tail, m.footerStyle(truncateEnd(footer, contentWidth)))
 		tail = append(tail, m.footerStyle(truncateEnd("[ctrl+a] archive  [ctrl+p] pin  [ctrl+d] delete", contentWidth)))
-	}
-
-	if available < 1 {
-		available = 1
-	}
-	rows := available - 2 - len(head) - len(tail)
-	if rows < 1 {
-		rows = 1
 	}
 
 	content := append([]string{}, head...)
@@ -663,7 +673,16 @@ func (m *model) sessionsRow(index int, summary session.Summary, width int) strin
 	titleWidth := avail
 	projectWidth := 0
 	if avail >= 60 {
+		// The project column starts at its base width and grows with the
+		// room beyond the threshold; the title column stays flexible and
+		// is truncated first.
 		projectWidth = 18
+		if extra := avail - 60; extra > 0 {
+			projectWidth += extra / 2
+		}
+		if projectWidth > 40 {
+			projectWidth = 40
+		}
 		titleWidth = avail - gap - projectWidth
 	}
 	if titleWidth < 1 {

@@ -326,6 +326,60 @@ func TestSessionsPickerArchivesAndPins(t *testing.T) {
 	}
 }
 
+// TestSessionsPickerIgnoresTheStrayNulOfAControlKey pins the Windows
+// key sequence of a ctrl+letter: a rune key carrying a NUL arrives first
+// and must not enter the filter, or the query matches nothing and the
+// action that follows has no selected session to act on.
+func TestSessionsPickerIgnoresTheStrayNulOfAControlKey(t *testing.T) {
+	store := tuiSessionStore(t)
+	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	seedTUISession(t, store, "20261122-153000-a3f1", "tour1 fix the flaky test", base)
+	seedTUISession(t, store, "20261122-153001-b2c2", "tour1 build the orders grid", base.Add(time.Minute))
+
+	m := newSessionsTestModel(t, store)
+	openSessionsModal(t, m, "/sessions tour1")
+	if len(m.sessions.summaries) != 2 {
+		t.Fatalf("the picker holds %d summaries, want 2", len(m.sessions.summaries))
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{0}})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+
+	if got := m.sessions.query; got != "tour1" {
+		t.Errorf("query = %q, want tour1", got)
+	}
+	if len(m.sessions.summaries) != 2 {
+		t.Fatalf("the picker holds %d summaries after ctrl+p, want 2", len(m.sessions.summaries))
+	}
+	summary, err := store.GetSummary("20261122-153001-b2c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Pinned {
+		t.Error("ctrl+p did not pin the session after the NUL rune")
+	}
+	if !strings.Contains(strings.Join(m.sessionsBox(80), "\n"), "pinned") {
+		t.Errorf("the picker does not report the pin:\n%s", strings.Join(m.sessionsBox(80), "\n"))
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{0}})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlA})
+
+	if got := m.sessions.query; got != "tour1" {
+		t.Errorf("query = %q after ctrl+a, want tour1", got)
+	}
+	if len(m.sessions.summaries) != 2 {
+		t.Fatalf("the picker holds %d summaries after ctrl+a, want 2", len(m.sessions.summaries))
+	}
+	summary, err = store.GetSummary("20261122-153001-b2c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Archived {
+		t.Error("ctrl+a did not archive the session after the NUL rune")
+	}
+}
+
 func TestSessionsPickerDeletesInTwoSteps(t *testing.T) {
 	store := tuiSessionStore(t)
 	seedTUISession(t, store, "20261122-153000-a3f1", "debug the flaky test", time.Now())
@@ -581,6 +635,66 @@ func TestSessionsPickerRowsStayOnOneLine(t *testing.T) {
 				t.Errorf("the picker does not show the current marker at width %d:\n%s", width, strings.Join(box, "\n"))
 			}
 		})
+	}
+}
+
+// TestSessionsPickerFooterShowsPositionWhenTheListScrolls checks the
+// selected/total affordance: it appears only when the filtered list is longer
+// than the visible rows and follows the selection.
+func TestSessionsPickerFooterShowsPositionWhenTheListScrolls(t *testing.T) {
+	store := tuiSessionStore(t)
+	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 20; i++ {
+		id := "20261122-1530" + string(rune('0'+i/10)) + string(rune('0'+i%10)) + "-a3f1"
+		seedTUISession(t, store, id, "a prompt", base.Add(time.Duration(i)*time.Minute))
+	}
+
+	m := newSessionsTestModel(t, store)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	openSessionsModal(t, m, "/sessions")
+
+	// Twenty sessions do not fit in a 12-row area: the footer says 1/20.
+	scrolling := strings.Join(m.sessionsBoxFor(100, 12), "\n")
+	if !strings.Contains(scrolling, " · 1/20") {
+		t.Errorf("the footer does not show the position 1/20:\n%s", scrolling)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if box := strings.Join(m.sessionsBoxFor(100, 12), "\n"); !strings.Contains(box, " · 2/20") {
+		t.Errorf("the footer does not follow the selection:\n%s", box)
+	}
+
+	// When everything fits there is no position suffix.
+	all := strings.Join(m.sessionsBoxFor(100, 40), "\n")
+	if strings.Contains(all, "/20") {
+		t.Errorf("the footer shows a position although every row fits:\n%s", all)
+	}
+}
+
+// TestSessionsProjectColumnWidensWithTheTerminal checks that the project
+// column grows when the row is rendered wider, while the title column stays
+// flexible and the row keeps the exact available width.
+func TestSessionsProjectColumnWidensWithTheTerminal(t *testing.T) {
+	store := tuiSessionStore(t)
+	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	const project = "benett-harness-test-project"
+	seedTUISessionWith(t, store, "20261122-153000-a3f1", "short prompt", "/work/"+project, base)
+
+	m := newSessionsTestModel(t, store)
+	openSessionsModal(t, m, "/sessions")
+	summary := m.sessions.summaries[0]
+
+	// At 120 columns the inner width is 114: the project column is wider
+	// than its base 18 columns, so a 28-column name fits whole.
+	wide := m.sessionsRow(0, summary, 114)
+	if !strings.Contains(stripControlSequences(wide), project) {
+		t.Errorf("the project column is still cut at 120 columns:\n%s", stripControlSequences(wide))
+	}
+	for _, width := range []int{20, 30, 40, 60, 80, 100, 120} {
+		inner := width - 6
+		row := m.sessionsRow(0, summary, inner)
+		if got := lipgloss.Width(row); got != inner {
+			t.Errorf("row width at %d columns = %d, want the exact inner width %d", width, got, inner)
+		}
 	}
 }
 

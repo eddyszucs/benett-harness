@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/agent"
@@ -45,6 +46,55 @@ func newTestModel(t *testing.T) *model {
 	})
 }
 
+// blockingProvider blocks every completion until the run is canceled, so a
+// test can push sink events without the agent loop producing its own.
+type blockingProvider struct{}
+
+// Name implements provider.Provider.
+func (p *blockingProvider) Name() string { return "blocking" }
+
+// Complete implements provider.Provider.
+func (p *blockingProvider) Complete(ctx context.Context, _ provider.Request) (*provider.Response, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// ContextWindow implements provider.Provider.
+func (p *blockingProvider) ContextWindow(string) int { return 1000 }
+
+// newBlockingTestModel returns a model whose runs never emit events on their
+// own, so the test controls everything that reaches the sink.
+func newBlockingTestModel(t *testing.T) *model {
+	t.Helper()
+
+	loop := agent.New(agent.Options{Provider: &blockingProvider{}})
+	return newModel(context.Background(), Options{
+		Loop:    loop,
+		Model:   "blocking/model",
+		WorkDir: "/tmp/project",
+		Branch:  "feat/test",
+	})
+}
+
+// launchRuntime runs a command the way the Bubble Tea runtime does: a Batch
+// is split into its children, each run in its own goroutine, and every result
+// lands on deliver.
+func launchRuntime(deliver chan<- tea.Msg, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, child := range batch {
+				launchRuntime(deliver, child)
+			}
+			return
+		}
+		deliver <- msg
+	}()
+}
+
 // isQuit reports whether a message asks the program to quit.
 func isQuit(msg tea.Msg) bool {
 	return msg != nil && reflect.TypeOf(msg).String() == "tea.QuitMsg"
@@ -59,6 +109,34 @@ func TestCtrlCQuits(t *testing.T) {
 	}
 	if msg := cmd(); !isQuit(msg) {
 		t.Fatalf("ctrl+c produced %T, want a quit message", msg)
+	}
+}
+
+func TestCtrlCQuitsFromTheHelpModal(t *testing.T) {
+	m := newTestModel(t)
+	m.help = true
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatal("ctrl+c in the help modal produced no command")
+	}
+	if msg := cmd(); !isQuit(msg) {
+		t.Fatalf("ctrl+c in the help modal produced %T, want a quit message", msg)
+	}
+}
+
+func TestPromptWhileARunIsActiveIsNoted(t *testing.T) {
+	m := newTestModel(t)
+	m.running = true
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("another request")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if view := m.View(); !strings.Contains(view, "the prompt was not sent: a request is running") {
+		t.Errorf("the running guard note is missing:\n%s", view)
+	}
+	if got := m.input.value(); got != "another request" {
+		t.Errorf("input = %q, want the prompt kept for a later send", got)
 	}
 }
 
@@ -286,6 +364,117 @@ func TestTheEventReaderQuitsWhenTheSessionEnds(t *testing.T) {
 		t.Fatal("the reader returned nothing when the session ended")
 	} else if _, ok := msg.(tabClosedMsg); !ok {
 		t.Fatalf("the reader returned %#v, want a closed-tab message", msg)
+	}
+}
+
+// armInitAndSend starts the commands returned by Init and by a prompt send
+// the way the Bubble Tea runtime does, delivering every result to a fresh
+// channel. The model's run is blocked in the provider so the sink carries
+// only what the test pushes.
+func armInitAndSend(t *testing.T) (*model, chan tea.Msg) {
+	t.Helper()
+
+	m := newBlockingTestModel(t)
+	deliver := make(chan tea.Msg, 64)
+	launchRuntime(deliver, m.Init())
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
+	_, sendCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	launchRuntime(deliver, sendCmd)
+
+	// Let both commands start and their readers block on the sink before the
+	// test pushes events.
+	time.Sleep(2 * time.Millisecond)
+	return m, deliver
+}
+
+// send used to return a batch that armed a second event reader on a tab whose
+// reader was already armed by Init. Two readers let consecutive deltas race to
+// Update, which concatenated streamed text out of order. A single reader per
+// tab must preserve strict FIFO delivery.
+func TestSinkEventsArriveInPushOrderAcrossTrials(t *testing.T) {
+	const trials = 30
+	const (
+		first  = "done — appr1.txt now conta"
+		second = "ins two."
+	)
+
+	for trial := 0; trial < trials; trial++ {
+		m, deliver := armInitAndSend(t)
+
+		m.sink.TextDelta(first)
+		m.sink.TextDelta(second)
+
+		got := make([]string, 0, 2)
+		deadline := time.After(5 * time.Second)
+		for len(got) < 2 {
+			select {
+			case msg := <-deliver:
+				event, ok := msg.(tabEventMsg)
+				if !ok {
+					continue
+				}
+				delta, ok := event.msg.(textDeltaMsg)
+				if !ok {
+					m.stop()
+					t.Fatalf("trial %d: event is %#v, want a text delta", trial, event.msg)
+				}
+				got = append(got, delta.text)
+				// Feed the event back like the runtime so the model re-arms
+				// the next reader.
+				_, next := m.Update(event)
+				launchRuntime(deliver, next)
+			case <-deadline:
+				m.stop()
+				t.Fatalf("trial %d: only %d of 2 tab events arrived", trial, len(got))
+			}
+		}
+		m.stop()
+		if got[0] != first || got[1] != second {
+			t.Fatalf("trial %d: deltas arrived as %q, %q; want push order", trial, got[0], got[1])
+		}
+	}
+}
+
+// A send must not arm a second reader: after Init and send, pushing two
+// deltas without re-arming delivers exactly one event, because only the
+// Init-armed reader exists. A second reader would consume the other delta.
+func TestSendDoesNotArmASecondSinkReader(t *testing.T) {
+	m, deliver := armInitAndSend(t)
+	defer m.stop()
+
+	m.sink.TextDelta("one")
+	m.sink.TextDelta("two")
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case msg := <-deliver:
+			event, ok := msg.(tabEventMsg)
+			if !ok {
+				continue
+			}
+			delta, ok := event.msg.(textDeltaMsg)
+			if !ok || delta.text != "one" {
+				t.Fatalf("first event is %#v, want the first delta", event.msg)
+			}
+			// Do not re-arm. Wait briefly for a second reader to deliver the
+			// other delta.
+			timer := time.NewTimer(200 * time.Millisecond)
+			defer timer.Stop()
+			for {
+				select {
+				case msg := <-deliver:
+					if extra, ok := msg.(tabEventMsg); ok {
+						t.Fatalf("send armed a second reader, which delivered %#v", extra.msg)
+					}
+				case <-timer.C:
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("the Init-armed reader never delivered a tab event")
+		}
 	}
 }
 

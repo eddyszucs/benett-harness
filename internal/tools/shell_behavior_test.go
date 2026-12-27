@@ -77,6 +77,15 @@ func TestShellReportsACanceledRun(t *testing.T) {
 	if !strings.Contains(err.Error(), "canceled") {
 		t.Fatalf("the error %q does not report the cancellation", err)
 	}
+	if strings.HasPrefix(err.Error(), "shell: ") {
+		t.Errorf("the error %q repeats the tool name the caller prefixes", err)
+	}
+	if strings.Contains(err.Error(), "30000ms") {
+		t.Errorf("the error %q reports the timeout budget instead of the elapsed time", err)
+	}
+	if !strings.Contains(err.Error(), "canceled after") {
+		t.Errorf("the error %q does not report when the command was canceled", err)
+	}
 }
 
 // TestShellTimeoutNamesTheTime checks that the timeout says how long the
@@ -92,6 +101,9 @@ func TestShellTimeoutNamesTheTime(t *testing.T) {
 	if !strings.Contains(err.Error(), "timed out after 300ms") {
 		t.Fatalf("the error %q does not name the timeout", err)
 	}
+	if strings.HasPrefix(err.Error(), "shell: ") {
+		t.Errorf("the error %q repeats the tool name the caller prefixes", err)
+	}
 }
 
 // TestShellRefusesACallWithoutACommand checks the arguments of the tool.
@@ -102,6 +114,9 @@ func TestShellRefusesACallWithoutACommand(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "missing required argument") {
 		t.Fatalf("the error %q does not name the missing argument", err)
+	}
+	if strings.HasPrefix(err.Error(), "shell: ") {
+		t.Errorf("the error %q repeats the tool name the caller prefixes", err)
 	}
 }
 

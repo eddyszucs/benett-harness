@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -60,6 +61,56 @@ func TestStatusBarStartsFromTheSpendOfAResumedSession(t *testing.T) {
 
 	if !strings.Contains(line, "521.1k tok") {
 		t.Errorf("the status bar is %q, want the spend of the session and of the resumed part", line)
+	}
+}
+
+// TestStatusBarKeepsAGapBeforeTheHint pins the minimum gap between the
+// left segments and the right-aligned hint: the hint never sits one space
+// from a segment. When the line would collide, the left segments are
+// dropped per their ranks instead of the gap collapsing.
+func TestStatusBarKeepsAGapBeforeTheHint(t *testing.T) {
+	hints := []string{
+		"Ctrl+O tools · Ctrl+P plan · /factory · /help",
+		"Ctrl+O tools · /help",
+		"/help",
+	}
+	for width := 60; width <= 140; width++ {
+		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
+			m := newTestModel(t)
+			m.model = "minimax/MiniMax-M3.1-Flash"
+			m.branch = "feat/grid-query"
+			m.workDir = ""
+			m.contextWindow = 1_000_000
+			m.contextTokens = 918_000
+			m.usage.InputTokens = 91_800
+			m.usage.CacheReadTokens = 80_000
+			m.sessionCostFn = func() (float64, bool) { return 0.0042, true }
+			m.modeFn = func() string { return "bypass" }
+
+			line := m.statusLine(width)
+			if got := lipgloss.Width(line); got > width {
+				t.Fatalf("the status bar is %d columns wide, want at most %d", got, width)
+			}
+			plain := stripControlSequences(line)
+			hint := ""
+			for _, candidate := range hints {
+				if strings.HasSuffix(plain, candidate) {
+					hint = candidate
+					break
+				}
+			}
+			if hint == "" {
+				return
+			}
+			start := len(plain) - len(hint)
+			gap := 0
+			for i := start - 1; i >= 0 && plain[i] == ' '; i-- {
+				gap++
+			}
+			if gap < 2 {
+				t.Errorf("the status bar %q has %d spaces before the hint, want at least 2", plain, gap)
+			}
+		})
 	}
 }
 

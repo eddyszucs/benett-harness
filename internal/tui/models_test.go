@@ -71,7 +71,7 @@ func TestModelsPickerSwitchesTheModel(t *testing.T) {
 		t.Fatal("/models did not open the picker")
 	}
 	box := strings.Join(m.modelsBox(120), "\n")
-	for _, want := range []string{"minimax/MiniMax-M3.1-Flash", "(current)", "1M", "200k", "not configured — run /connect"} {
+	for _, want := range []string{"minimax/MiniMax-M3.1-Flash", "(current)", "1M", "200k", "not configured"} {
 		if !strings.Contains(box, want) {
 			t.Errorf("the picker box does not contain %q:\n%s", want, box)
 		}
@@ -99,6 +99,26 @@ func TestModelsPickerSwitchesTheModel(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "model switched to anthropic/claude-sonnet-4-5 (context 200k)") {
 		t.Errorf("the view does not show the switch:\n%s", view)
+	}
+}
+
+// Configured rows take the normal text style; the catalog rows of an
+// unconfigured provider stay dim.
+func TestModelsRowStylesConfiguredAndUnconfigured(t *testing.T) {
+	forceColor(t)
+	m := featureModel(t, Options{ModelList: sampleModels})
+	enterCommand(t, m, "/models")
+	if m.models == nil {
+		t.Fatal("/models did not open the picker")
+	}
+
+	configured := m.modelsRow(1, m.models.entries[1], 160)
+	if want := m.theme.text.Render("  anthropic/claude-sonnet-4-5  [config 200k]"); configured != want {
+		t.Errorf("configured row = %q, want the normal text style %q", configured, want)
+	}
+	unconfigured := m.modelsRow(2, m.models.entries[2], 160)
+	if want := m.theme.dim.Render("  openai/gpt-5  [catalogue 200k]  not configured"); unconfigured != want { //nolint:misspell // the feature contract names this tag "catalogue"
+		t.Errorf("unconfigured row = %q, want the dim style %q", unconfigured, want)
 	}
 }
 

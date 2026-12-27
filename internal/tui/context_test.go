@@ -125,6 +125,44 @@ func TestContextDirectSetsTokens(t *testing.T) {
 	}
 }
 
+func TestContextDirectAcceptsSuffixes(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want int
+	}{
+		{"128k", 128_000},
+		{"512K", 512_000},
+		{"1M", 1_000_000},
+		{"1m", 1_000_000},
+		{"131072", 131_072},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			var calls []int
+			m := featureModel(t, Options{
+				SetContextWindow: func(tokens int) (int, int, error) {
+					calls = append(calls, tokens)
+					return tokens, tokens, nil
+				},
+				ContextOverride: func() int { return 0 },
+			})
+
+			enterCommand(t, m, "/context "+tc.arg)
+			if len(calls) != 1 || calls[0] != tc.want {
+				t.Fatalf("SetContextWindow calls = %v, want [%d]", calls, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseContextTokensRejectsOverflow(t *testing.T) {
+	huge := strings.Repeat("9", 30)
+	for _, text := range []string{huge, huge + "k", huge + "m"} {
+		if got, ok := parseContextTokens(text); ok {
+			t.Errorf("parseContextTokens(%q) = %d, want rejected as invalid", text, got)
+		}
+	}
+}
+
 func TestContextInvalidArgumentsShowUsage(t *testing.T) {
 	called := false
 	m := featureModel(t, Options{
@@ -135,7 +173,7 @@ func TestContextInvalidArgumentsShowUsage(t *testing.T) {
 		ContextOverride: func() int { return 0 },
 	})
 
-	for _, command := range []string{"/context banana", "/context 0", "/context -5"} {
+	for _, command := range []string{"/context banana", "/context 0", "/context -5", "/context k", "/context 1.5M"} {
 		t.Run(command, func(t *testing.T) {
 			m.input.reset()
 			enterCommand(t, m, command)
@@ -143,7 +181,7 @@ func TestContextInvalidArgumentsShowUsage(t *testing.T) {
 				t.Fatal("SetContextWindow was called for an invalid argument")
 			}
 			view := m.View()
-			if !strings.Contains(view, "usage: /context [auto|<tokens>]") {
+			if !strings.Contains(view, "usage: /context [auto|<tokens>[k|m]]") {
 				t.Errorf("the view does not carry the usage note:\n%s", view)
 			}
 		})

@@ -55,6 +55,10 @@ func (m *model) runCompact(args string) (tea.Model, tea.Cmd) {
 
 	m.input.pushHistory(m.input.value())
 	m.input.reset()
+	// The compaction can take a while, so the conversation says at once
+	// that the work started.
+	m.conv.addNote("compacting…")
+	m.scroll = 0
 
 	fn := t.compactFn
 	ctx := m.ctx

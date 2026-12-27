@@ -597,14 +597,15 @@ func (c *conversation) renderAssistant(text string, width, proseWidth int) []str
 }
 
 // renderInline renders one line of prose with its inline code spans in the
-// code color and the backticks removed. An unmatched backtick stays
-// literal.
+// code color and its bold spans in bold, with the markers removed. An
+// unmatched backtick or bold marker stays literal.
 func (c *conversation) renderInline(line string) string {
 	return renderInlineSpans(c.theme, c.theme.assistant, line)
 }
 
 // renderInlineSpans styles one line with its inline code spans in the code
-// color and the backticks removed, the rest in base.
+// color, its bold spans in bold, and the markers removed, the rest in base.
+// An unmatched backtick or bold marker stays literal.
 func renderInlineSpans(th theme, base lipgloss.Style, line string) string {
 	if line == "" {
 		return base.Render("")
@@ -612,22 +613,44 @@ func renderInlineSpans(th theme, base lipgloss.Style, line string) string {
 	var b strings.Builder
 	rest := line
 	for len(rest) > 0 {
-		start := strings.IndexByte(rest, '`')
-		if start < 0 {
+		code := strings.IndexByte(rest, '`')
+		bold := strings.Index(rest, "**")
+		if code < 0 && bold < 0 {
 			b.WriteString(base.Render(rest))
 			break
 		}
-		if start > 0 {
-			b.WriteString(base.Render(rest[:start]))
+		if bold < 0 || (code >= 0 && code < bold) {
+			if code > 0 {
+				b.WriteString(base.Render(rest[:code]))
+			}
+			after := rest[code+1:]
+			end := strings.IndexByte(after, '`')
+			if end < 0 {
+				b.WriteString(base.Render(rest[code:]))
+				break
+			}
+			b.WriteString(th.code.Render(after[:end]))
+			rest = after[end+1:]
+			continue
 		}
-		after := rest[start+1:]
-		end := strings.IndexByte(after, '`')
+		if bold > 0 {
+			b.WriteString(base.Render(rest[:bold]))
+		}
+		after := rest[bold+2:]
+		end := strings.Index(after, "**")
 		if end < 0 {
-			b.WriteString(base.Render(rest[start:]))
+			b.WriteString(base.Render(rest[bold:]))
 			break
 		}
-		b.WriteString(th.code.Render(after[:end]))
-		rest = after[end+1:]
+		inner := after[:end]
+		if inner == "" {
+			// "****" carries no emphatic text: it stays literal.
+			b.WriteString(base.Render("****"))
+			rest = after[end+2:]
+			continue
+		}
+		b.WriteString(th.bold.Render(inner))
+		rest = after[end+2:]
 	}
 	return b.String()
 }

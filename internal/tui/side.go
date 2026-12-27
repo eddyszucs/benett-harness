@@ -179,17 +179,18 @@ func (m *model) sideBox(width int) []string {
 		return nil
 	}
 
-	content := []string{m.theme.boxTitle.Render("Side question")}
-	for _, line := range wrapText(stripControlSequences(state.question), max(1, width-4)) {
+	contentWidth := boxContentWidth(width)
+	content := []string{m.theme.boxTitle.Render(truncateEnd("Side question", contentWidth))}
+	for _, line := range wrapText(stripControlSequences(state.question), contentWidth) {
 		content = append(content, m.theme.dim.Render(line))
 	}
 	content = append(content, "")
 
 	switch {
 	case state.loading:
-		content = append(content, m.theme.dim.Render("… asking"))
+		content = append(content, m.theme.dim.Render(truncateEnd("… asking", contentWidth)))
 	case state.err != "":
-		for _, line := range wrapText(stripControlSequences(state.err), max(1, width-4)) {
+		for _, line := range wrapText(stripControlSequences(state.err), contentWidth) {
 			content = append(content, m.theme.errText.Render(line))
 		}
 	default:
@@ -201,20 +202,21 @@ func (m *model) sideBox(width int) []string {
 			if remaining < 0 {
 				remaining = 0
 			}
-			content = append(content, m.theme.dim.Render(fmt.Sprintf("… %d more lines", remaining)))
+			content = append(content, m.theme.dim.Render(truncateEnd(fmt.Sprintf("… %d more lines", remaining), contentWidth)))
 		}
 	}
 
 	if state.copied {
-		content = append(content, m.theme.success.Render("copied to clipboard"))
+		content = append(content, m.theme.success.Render(truncateEnd("copied to clipboard", contentWidth)))
 	}
 	if state.copyErr != "" {
-		content = append(content, m.theme.errText.Render(stripControlSequences(state.copyErr)))
+		content = append(content, m.theme.errText.Render(truncateEnd(stripControlSequences(state.copyErr), contentWidth)))
 	}
 
 	content = append(content, "")
 	content = append(content,
-		m.footerStyle("[esc] dismiss   [c] copy   [pgup/pgdn] scroll"))
+		m.footerStyle(truncateEnd(
+			"[esc/enter/q] dismiss   [c] copy   [up/down/pgup/pgdn] scroll", contentWidth)))
 
 	return boxLines(m.theme.box, content, width)
 }

@@ -334,8 +334,10 @@ func TestEditorCommandOpensTheEditor(t *testing.T) {
 	}
 	msg := cmd()
 	m.Update(msg)
-	if got := m.input.ta.Value(); got != " appended" {
-		t.Fatalf("value = %q, want the editor text", got)
+	// Like ctrl+e, /editor hands the prompt to the editor before it is
+	// touched: the draft is in the file, so the editor appends to it.
+	if got := m.input.ta.Value(); got != "/editor appended" {
+		t.Fatalf("value = %q, want the prompt text handed to the editor", got)
 	}
 }
 

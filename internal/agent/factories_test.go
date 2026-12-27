@@ -128,6 +128,61 @@ func TestAnIntentMatchPutsThePlaybookOnTheFirstRequest(t *testing.T) {
 	}
 }
 
+func TestARunWithFactoryOriginSkipsIntentAndAttachments(t *testing.T) {
+	workDir := t.TempDir()
+	writeAttachmentFile(t, workDir, "notes.txt", []byte("the attachment body"))
+	engine := newFactoryEngine(t, workDir, "attest-job", intentAttestFactory)
+
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+		WorkDir:    workDir,
+		Factories:  engine,
+	})
+
+	prompt := "please start the attest job and read @notes.txt"
+	if _, err := loop.RunWithOrigin(context.Background(), prompt, "factory"); err != nil {
+		t.Fatalf("RunWithOrigin: %v", err)
+	}
+	if engine.HasActive() {
+		t.Fatal("a factory-origin prompt was intent-matched and started a factory")
+	}
+	if len(prov.requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(prov.requests))
+	}
+	if strings.Contains(lastBlock(prov.requests[0]), "<factory") {
+		t.Errorf("the factory playbook reached the request:\n%s", lastBlock(prov.requests[0]))
+	}
+	content := prov.requests[0].Messages[0].Content
+	if len(content) != 1 || content[0].Type != provider.BlockText || content[0].Text != prompt {
+		t.Errorf("the user message = %+v, want the plain prompt without attachments", content)
+	}
+
+	tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+	if _, err := engine.ExportTrace(tracePath); err != nil {
+		t.Fatalf("ExportTrace: %v", err)
+	}
+	data, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("read the trace: %v", err)
+	}
+	events, errs := factories.ParseTraceJSONL(string(data))
+	if len(errs) > 0 {
+		t.Fatalf("parse the trace: %v", errs)
+	}
+	origin := ""
+	for _, event := range events {
+		if event.Kind == factories.KindPrompt {
+			origin, _ = event.Data["origin"].(string)
+		}
+	}
+	if origin != "factory" {
+		t.Errorf("recorded origin = %q, want factory", origin)
+	}
+}
+
 func TestAFactoryCommandAnswersWithoutAModelCall(t *testing.T) {
 	prov := &fakeProvider{}
 	engine := newFactoryEngine(t, t.TempDir(), "attest-job", intentAttestFactory)
