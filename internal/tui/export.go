@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
@@ -277,8 +278,15 @@ func (m *model) exportBox(width int) []string {
 	if state.dest == exportFile {
 		destLabel = "file"
 	}
-	content = append(content, truncateEnd(
-		fmt.Sprintf("format: %s   tools: %s   to: %s", formatLabel, toolsLabel, destLabel), contentWidth))
+	plainChoices := fmt.Sprintf("format: %s   tools: %s   to: %s", formatLabel, toolsLabel, destLabel)
+	if lipgloss.Width(plainChoices) > contentWidth {
+		content = append(content, truncateEnd(plainChoices, contentWidth))
+	} else {
+		content = append(content,
+			"format: "+m.theme.accent.Render(formatLabel)+
+				"   tools: "+m.theme.accent.Render(toolsLabel)+
+				"   to: "+m.theme.accent.Render(destLabel))
+	}
 
 	if state.dest == exportFile {
 		path := stripControlSequences(state.pathBuf)

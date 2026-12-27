@@ -129,7 +129,7 @@ func TestDiffViewerOpensAndRenders(t *testing.T) {
 		"Diff", "uncommitted", "3 files", "0 reviewed", "unified",
 		"1/3 [ ] a.txt (modified)",
 		"@@ -1,3 +1,3 @@", "-old", "+new",
-		"[s] scope", "[v] split/unified", "[r] reviewed", "[esc] close",
+		"[s/1-5] scope", "[v] split/unified", "[r/space] reviewed", "[esc] close",
 	} {
 		if !strings.Contains(box, want) {
 			t.Errorf("the viewer does not show %q:\n%s", want, box)

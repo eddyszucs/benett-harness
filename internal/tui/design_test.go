@@ -52,6 +52,55 @@ func TestAssistantUnmatchedBacktickStaysLiteral(t *testing.T) {
 	}
 }
 
+func TestAssistantBoldIsStyledWithoutAsterisks(t *testing.T) {
+	forceColor(t)
+
+	th := newTheme()
+	conv := newConversation(th)
+	conv.appendAssistant("wrote **10 bytes** to `config.json`")
+	rendered := strings.Join(conv.render(80, ""), "\n")
+
+	if !strings.Contains(rendered, "10 bytes") {
+		t.Errorf("the bold text was lost:\n%q", rendered)
+	}
+	if strings.Contains(rendered, "**") {
+		t.Errorf("the bold text kept its asterisks:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, th.bold.Render("10 bytes")) {
+		t.Errorf("the bold text is not rendered with the bold style:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, th.code.Render("config.json")) {
+		t.Errorf("the inline code is not rendered with the code style:\n%q", rendered)
+	}
+}
+
+func TestAssistantUnmatchedBoldStaysLiteral(t *testing.T) {
+	conv := newConversation(newTheme())
+	conv.appendAssistant("a ** stray bold")
+	rendered := strings.Join(conv.render(80, ""), "\n")
+
+	if !strings.Contains(rendered, "** stray bold") {
+		t.Errorf("an unmatched bold marker is not literal:\n%s", rendered)
+	}
+}
+
+func TestPlanModalStylesBoldWithoutAsterisks(t *testing.T) {
+	forceColor(t)
+	m := newTestModel(t)
+	m.height = 40
+	m.plan = newPlanState("**Step 1**: run `go test ./...`", 5)
+	box := strings.Join(m.planBox(80), "\n")
+	if strings.Contains(box, "**") {
+		t.Errorf("the plan kept its bold asterisks:\n%s", box)
+	}
+	if !strings.Contains(box, "Step 1") || !strings.Contains(box, m.theme.code.Render("go test ./...")) {
+		t.Errorf("the plan lost its bold or code text:\n%s", box)
+	}
+	if !strings.Contains(box, m.theme.bold.Render("Step 1")) {
+		t.Errorf("the plan does not render the bold text with the bold style:\n%s", box)
+	}
+}
+
 func TestAssistantHeadingsAndHorizontalRules(t *testing.T) {
 	conv := newConversation(newTheme())
 	conv.appendAssistant("# Title\n## Section\n---\nbody")

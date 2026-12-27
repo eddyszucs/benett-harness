@@ -94,6 +94,8 @@ type theme struct {
 	text      lipgloss.Style
 	quote     lipgloss.Style
 	code      lipgloss.Style
+	// bold colors the text of an emphatic span of assistant prose.
+	bold lipgloss.Style
 	// cursorBlock is the style of the composer cursor: lipgloss reverses
 	// it when drawing, so the accent becomes the background and the
 	// background becomes the glyph.
@@ -331,6 +333,7 @@ func themeFromPalette(p Palette) theme {
 		text:        lipgloss.NewStyle().Foreground(text).Background(background),
 		quote:       lipgloss.NewStyle().Foreground(quote).Background(background),
 		code:        lipgloss.NewStyle().Foreground(code).Background(background),
+		bold:        lipgloss.NewStyle().Foreground(text).Background(background).Bold(true),
 		cursorBlock: lipgloss.NewStyle().Foreground(accent).Background(background),
 	}
 }

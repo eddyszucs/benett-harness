@@ -9,6 +9,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -269,6 +270,12 @@ type Options struct {
 	// session cannot compact.
 	CompactNow func(ctx context.Context) (replaced, kept int, err error)
 
+	// FactoryCommand answers a /factory command of the session: it returns
+	// the text to show and, when the command asks the model to work, the
+	// prompt to run. It is implemented by the composition root and may be
+	// nil, and then /factory says it is not available.
+	FactoryCommand func(text string) (output, runPrompt string, err error)
+
 	// ApproveLast overrides the last auto-review denial: the call is
 	// approved for this session and the tool it names is returned, so
 	// the user can ask benett to retry it. It may be nil, and then
@@ -510,6 +517,9 @@ type OpenedSession struct {
 
 	// CompactNow summarizes the head of the conversation now for /compact.
 	CompactNow func(ctx context.Context) (replaced, kept int, err error)
+
+	// FactoryCommand answers a /factory command of the session.
+	FactoryCommand func(text string) (output, runPrompt string, err error)
 
 	// ApproveLast overrides the last auto-review denial of the session.
 	ApproveLast func(ctx context.Context) (string, error)
@@ -1092,6 +1102,11 @@ func (m *model) waitForRuntimeNotice(t *tab) tea.Cmd {
 //
 // It tags the event with the tab that produced it, so a background tab's
 // event lands in the conversation of that tab and not in the active one.
+//
+// Exactly one reader is armed per tab at any time: Init arms the first,
+// appendOpenedTab arms one for an opened session, and applySinkEvent arms the
+// next one after it consumes an event. A second armed reader would race the
+// first to deliver consecutive events out of order.
 func (m *model) waitForEvent(t *tab) tea.Cmd {
 	return func() tea.Msg {
 		select {
@@ -1346,7 +1361,11 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 	case errorMsg:
 		t.running = false
 		drainApprovals(t)
-		t.conv.addError(msg.err)
+		// A canceled run already has its note from the cancel action: the
+		// bare context error would be a second line for one event.
+		if !errors.Is(msg.err, context.Canceled) {
+			t.conv.addError(msg.err)
+		}
 		if t != m.tab {
 			t.unread = true
 			if t.hookNotifyFn != nil {
@@ -1551,8 +1570,38 @@ func (m *model) loopBusy() bool {
 	return m.loop != nil && m.loop.Busy()
 }
 
+// printableKeyRunes drops the control runes from a rune key message: the
+// newline and the tab of a paste stay, and every rune from 0x20 on is text
+// except DEL and the C1 controls. The predicate mirrors the one of
+// stripControlSequences.
+func printableKeyRunes(runes []rune) []rune {
+	out := make([]rune, 0, len(runes))
+	for _, r := range runes {
+		if r == '\n' || r == '\t' {
+			out = append(out, r)
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // handleKey handles one key press.
 func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// On Windows a Ctrl+letter arrives first as a rune key carrying a NUL
+	// (the control keydown) and then as the real key: no handler may
+	// ingest that NUL as text, so it is filtered out before the dispatch.
+	if msg.Type == tea.KeyRunes {
+		runes := printableKeyRunes(msg.Runes)
+		if len(runes) == 0 {
+			return m, nil
+		}
+		msg.Runes = runes
+	}
+
 	// The keybindings file is checked on every keypress: one stat is far
 	// cheaper than a render, and a change takes effect without a restart.
 	if notice := m.km.refresh(); notice != "" {
@@ -1691,6 +1740,11 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "pgdown":
 			m.helpScroll += max(1, m.availableHeight())
+		case "ctrl+c":
+			// Like every other modal: the run is stopped and the program
+			// quits.
+			m.stop()
+			return m, tea.Quit
 		}
 		return m, nil
 	}
@@ -1733,6 +1787,14 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if inVimCommand {
 		if r, ok := keyRune(msg); ok {
+			// An empty prompt has nothing to search: the question mark
+			// opens the help as it does outside vim. A prompt with text
+			// keeps it as the vim motion.
+			if r == '?' && m.input.empty() {
+				m.help = true
+				m.helpScroll = 0
+				return m, nil
+			}
 			switch m.input.vimKey(r) {
 			case vimHistoryPrevious:
 				m.recallPrevious()
@@ -1912,6 +1974,11 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	if args, ok := parseCompactCommand(text); ok {
 		return m.runCompact(args)
 	}
+	// A /factory prompt answers a factory command of the session: it shows
+	// the answer, or turns an explicit load into a run of the model.
+	if parseFactoryCommand(text) {
+		return m.runFactory(text)
+	}
 	// A /sessions prompt opens the session picker: it browses, searches
 	// and resumes past sessions and never becomes a turn either.
 	if query, ok := parseSessionsCommand(text); ok {
@@ -2057,17 +2124,30 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if _, ok := parseNamedCommand(text, "editor"); ok {
-		m.input.reset()
+		// Like Ctrl+E: the prompt is left in place so the editor opens
+		// with the draft instead of an empty file.
 		return m.openEditor()
 	}
 	if m.running {
 		// One request at a time: the loop keeps a single conversation.
+		// The prompt stays in the input so the user can send it after.
+		m.conv.addNote("the prompt was not sent: a request is running")
+		m.scroll = 0
 		return m, nil
 	}
 
 	m.input.pushHistory(text)
 	m.input.reset()
-	m.conv.addUser(text)
+	return m.startRun(text, text, "user")
+}
+
+// startRun begins a run of the active tab with the origin of the prompt: the
+// conversation shows display as the user's message and the loop receives
+// prompt. A command that expands into a prompt shows what the user typed and
+// sends the expanded text; a factory command sends a generated prompt with
+// the "factory" origin so its guards hold.
+func (m *model) startRun(display, prompt, origin string) (tea.Model, tea.Cmd) {
+	m.conv.addUser(display)
 	m.running = true
 	m.scroll = 0
 
@@ -2080,11 +2160,18 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	t.cancel = cancel
 
-	prompt := text
 	t.runWG.Add(1)
 	go func() {
 		defer t.runWG.Done()
-		resp, err := t.loop.Run(ctx, prompt)
+		var (
+			resp *provider.Response
+			err  error
+		)
+		if origin != "" && origin != "user" {
+			resp, err = t.loop.RunWithOrigin(ctx, prompt, origin)
+		} else {
+			resp, err = t.loop.Run(ctx, prompt)
+		}
 		if err != nil {
 			t.sink.Error(err)
 			return
@@ -2092,7 +2179,10 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		t.sink.finish(resp)
 	}()
 
-	return m, tea.Batch(m.waitForEvent(t), m.spin.Tick)
+	// The tab already has one armed event reader (from Init, appendOpenedTab
+	// or the last applySinkEvent). Arming another reader here would let two
+	// goroutines race to deliver consecutive sink events out of order.
+	return m, m.spin.Tick
 }
 
 // toggleThinking flips the display of the reasoning blocks of the active
@@ -2505,7 +2595,7 @@ func (m *model) modalOpen() bool {
 // suggests. A skill or a custom command of the same name is shadowed by the
 // built-in.
 func builtinCommandNames() []string {
-	return []string{"btw", "compact", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "context", "theme", "keybindings", "help", "thinking", "vim", "editor"}
+	return []string{"btw", "compact", "factory", "sessions", "fork", "export", "undo", "redo", "rewind", "diff", "memory", "permissions", "mcp", "usage", "cost", "stats", "doctor", "hooks", "approve-last", "agents", "agent", "loop", "loops", "connect", "models", "model", "effort", "context", "theme", "keybindings", "help", "thinking", "vim", "editor"}
 }
 
 // isBuiltinCommand reports whether name is a built-in slash command.
@@ -2678,6 +2768,11 @@ const (
 	dropModel      = 19
 )
 
+// statusHintGap is the minimum gap of the status bar between the left
+// segments and the right-aligned hint: one space reads as a missing
+// separator when a segment sits right next to the hint.
+const statusHintGap = 2
+
 // statusSegmentsWidth is the width of segments joined by " · ".
 func statusSegmentsWidth(segments []statusSegment) int {
 	if len(segments) == 0 {
@@ -2812,11 +2907,11 @@ func (m *model) statusLine(width int) string {
 	}
 	hintIdx := 0
 	// The fit uses the exact plain widths: the segments with their
-	// separators, at least one fill column, and the hint variant.
+	// separators, the minimum gap and the hint variant.
 	fits := func(segs []statusSegment, hint string) bool {
 		w := statusSegmentsWidth(segs)
 		if hint != "" {
-			w += 1 + lipgloss.Width(hint)
+			w += statusHintGap + lipgloss.Width(hint)
 		}
 		return w <= width
 	}
@@ -2846,16 +2941,16 @@ func (m *model) statusLine(width int) string {
 	}
 
 	// The hint is never cut mid-word. The fit loop above guarantees the
-	// chosen variant leaves at least one fill column; should that ever
-	// fail (a styled segment wider than its plain text), all hints are
-	// dropped instead of letting the ellipsis fallback cut one.
+	// chosen variant leaves the minimum gap; should that ever fail (a
+	// styled segment wider than its plain text), all hints are dropped
+	// instead of letting the ellipsis fallback cut one.
 	hint := hints[hintIdx]
 	left := ""
 	if len(segments) > 0 {
 		left = m.renderStatusSegments(segments)
 	}
 	leftWidth := lipgloss.Width(left)
-	if hint != "" && leftWidth+1+lipgloss.Width(hint) > width {
+	if hint != "" && leftWidth+statusHintGap+lipgloss.Width(hint) > width {
 		hint = ""
 	}
 	if hint == "" {
@@ -3096,6 +3191,7 @@ func (m *model) helpBox(width int) []string {
 	}
 	addCommand("/btw <question>", "side question answered from context, not kept in the thread")
 	addCommand("/compact", "summarize the conversation now and keep the recent tail")
+	addCommand("/factory [list|status|why|<id>|new|mine]", "manage factory playbooks: list, show, status, why, pause, resume, skip, off, check, approve, revoke, new, mine, report, export or forget; /factory <id> loads one")
 	addCommand("/sessions [query]", "browse, search and resume past sessions")
 	addCommand("/fork", "branch the conversation here; files on disk are not rolled back")
 	addCommand("/undo", "undo the last turn (conversation and files benett's edit tools changed; shell edits are not restored)")
@@ -3201,7 +3297,7 @@ func (m *model) helpBox(width int) []string {
 		}
 	}
 
-	content = append(content, m.footerStyle(truncateEnd("[esc] close · [pgup/pgdn] scroll", inner)))
+	content = append(content, m.footerStyle(truncateEnd("[esc/?] close · [up/down/pgup/pgdn] scroll", inner)))
 	return boxLines(m.theme.box, content, width)
 }
 

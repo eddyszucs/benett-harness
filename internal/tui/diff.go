@@ -874,9 +874,9 @@ func (m *model) diffBox(width int) []string {
 
 	content = append(content, "")
 	content = append(content, m.footerStyle(truncateEnd(
-		"[s] scope  [v] split/unified  [[/]] prev/next file  [n/N] hunk", contentWidth)))
+		"[s/1-5] scope  [v] split/unified  [[/]] prev/next file  [n/N] hunk", contentWidth)))
 	content = append(content, m.footerStyle(truncateEnd(
-		"[up/down] scroll  [pgup/pgdn] page  [r] reviewed  [esc] close", contentWidth)))
+		"[up/down] scroll  [pgup/pgdn] page  [r/space] reviewed  [esc] close", contentWidth)))
 	content = append(content, m.diffNoteLine(contentWidth))
 
 	return boxLines(m.theme.box, content, width)

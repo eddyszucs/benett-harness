@@ -562,8 +562,8 @@ func TestRunningGuardIsPerTab(t *testing.T) {
 	if got := two.input.value(); got != "third" {
 		t.Errorf("the prompt = %q, want the refused request kept", got)
 	}
-	if len(two.conv.entries) != 1 {
-		t.Errorf("the refused request added an entry: %d entries", len(two.conv.entries))
+	if len(two.conv.entries) != 2 || two.conv.entries[1].kind != entryNote || !strings.Contains(two.conv.entries[1].text, "a request is running") {
+		t.Errorf("the refused request did not leave the running guard note: %+v", two.conv.entries)
 	}
 }
 
@@ -663,6 +663,35 @@ func TestPickerSwitchesToAnOpenTab(t *testing.T) {
 	}
 }
 
+// The initial tab takes its title from the first prompt of its conversation,
+// like a resumed or forked tab, and falls back to the session ID only while
+// there is no prompt yet.
+func TestInitialTabTitleFollowsTheFirstPrompt(t *testing.T) {
+	m := newModel(context.Background(), Options{
+		Loop:      newTestLoop(),
+		Model:     "stub/model",
+		SessionID: "20261122-153000-a3f1",
+	})
+	t.Cleanup(func() {
+		m.stop()
+		m.waitForAllRuns(2 * time.Second)
+	})
+	if got := tabTitle(m.tab); got != "20261122-153000-a3f1" {
+		t.Fatalf("title without a prompt = %q, want the session ID", got)
+	}
+
+	m.conv.addUser("debug the flaky test")
+	if got := tabTitle(m.tab); got != "debug the flaky test" {
+		t.Fatalf("title after the first prompt = %q, want the first prompt", got)
+	}
+
+	addTestTab(m, "two", "two")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if view := m.View(); !strings.Contains(view, "1 debug the flaky test") {
+		t.Errorf("the tab bar does not show the prompt title of the first tab:\n%s", view)
+	}
+}
+
 func TestTabBarFitsTheWidthAndFollowsTheActiveTab(t *testing.T) {
 	m := newTabsModel(t)
 	for i := 2; i <= 8; i++ {
@@ -701,6 +730,38 @@ func TestTabBarFitsTheWidthAndFollowsTheActiveTab(t *testing.T) {
 			t.Errorf("line %d is %d columns wide: %q", i, got, line)
 		}
 	}
+}
+
+// Long titles are capped per tab so that several tabs still fit side by
+// side, and the unread marker survives the cut.
+func TestTabBarCapsLongTitlesSoSeveralTabsFit(t *testing.T) {
+	m := newTabsModel(t)
+	long := strings.Repeat("a prompt that is far too long for a tab ", 3)
+	m.title = long
+	m.tabs[0].title = long
+	addTestTab(m, "two", strings.Repeat("another very long prompt title ", 4))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+
+	bar := m.tabBar(120)
+	if len(bar) != 1 {
+		t.Fatalf("the tab bar is %v, want one line", bar)
+	}
+	if !strings.Contains(bar[0], "1 ") || !strings.Contains(bar[0], "2 ") {
+		t.Errorf("the tab bar drops a tab at width 120: %q", bar[0])
+	}
+	if got := lipgloss.Width(bar[0]); got > 120 {
+		t.Errorf("the tab bar is %d columns wide, want at most 120", got)
+	}
+
+	m.tabs[1].unread = true
+	bar = m.tabBar(120)
+	if len(bar) != 1 || !strings.Contains(bar[0], symUnread) {
+		t.Errorf("the unread marker did not survive the title cap: %v", bar)
+	}
+	if !strings.Contains(bar[0], "2 ") {
+		t.Errorf("the capped tab lost its number: %q", bar[0])
+	}
+	m.stop()
 }
 
 func TestRuntimeNoticesLandInTheirTab(t *testing.T) {

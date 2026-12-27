@@ -189,7 +189,7 @@ func (m *model) planBoxFor(width, available int) []string {
 
 	title := m.theme.boxTitle.Render(truncateEnd("Plan", contentWidth))
 	var footer []string
-	for _, line := range wrapFooterChoices("[y] approve   [n] refuse   [pgup/pgdn] scroll", contentWidth) {
+	for _, line := range wrapFooterChoices("[y] approve   [n/esc] refuse   [up/down/pgup/pgdn] scroll", contentWidth) {
 		footer = append(footer, m.footerStyle(line))
 	}
 

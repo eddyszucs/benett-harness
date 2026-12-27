@@ -214,7 +214,8 @@ func (m *model) sideBox(width int) []string {
 
 	content = append(content, "")
 	content = append(content,
-		m.footerStyle("[esc] dismiss   [c] copy   [pgup/pgdn] scroll"))
+		m.footerStyle(truncateEnd(
+			"[esc/enter/q] dismiss   [c] copy   [up/down/pgup/pgdn] scroll", max(1, width-4))))
 
 	return boxLines(m.theme.box, content, width)
 }

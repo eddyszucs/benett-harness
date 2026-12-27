@@ -59,8 +59,14 @@ func TestUndoPrefillsTheInputAndRestoresTheConversation(t *testing.T) {
 	if got := m.input.value(); got != "the undone prompt" {
 		t.Errorf("input = %q, want the undone prompt prefilled", got)
 	}
+	if got, want := m.input.cursorOffset(), len([]rune("the undone prompt")); got != want {
+		t.Errorf("cursor offset = %d, want %d at the end of the restored prompt", got, want)
+	}
 	view := m.View()
-	for _, want := range []string{"first prompt", "first answer", "undid last turn", "files restored"} {
+	for _, want := range []string{
+		"first prompt", "first answer", "undid last turn", "files restored",
+		"shell edits are not restored)",
+	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("the view does not contain %q:\n%s", want, view)
 		}
@@ -130,7 +136,10 @@ func TestRedoRestoresTheRolledBackTurn(t *testing.T) {
 		t.Fatal("the redo function was not called")
 	}
 	view := m.View()
-	for _, want := range []string{"second prompt", "second answer", "redid last turn", "files restored"} {
+	for _, want := range []string{
+		"second prompt", "second answer", "redid last turn", "files restored",
+		"shell edits are not restored)",
+	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("the view does not contain %q:\n%s", want, view)
 		}

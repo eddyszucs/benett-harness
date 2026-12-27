@@ -216,7 +216,7 @@ func (m *model) approvalBoxFor(width, available int) []string {
 func (m *model) approvalFooter(contentWidth int) []string {
 	groups := []string{
 		"[y] allow once  [s] allow for this session",
-		"[a] allow always  [n] deny",
+		"[a] allow always  [n] deny (this session)",
 	}
 	var out []string
 	for _, group := range groups {

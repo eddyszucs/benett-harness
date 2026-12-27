@@ -105,3 +105,83 @@ func TestTheHelpDoesNotOpenWhileThePromptHasText(t *testing.T) {
 		t.Fatal("the help opened while the prompt had text")
 	}
 }
+
+func TestTheHelpOpensWithAQuestionMarkInVimNormalMode(t *testing.T) {
+	m := newTestModel(t)
+	m.input.setVim(true)
+	m.input.mode = vimNormal
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m = updated.(*model)
+
+	if !m.help {
+		t.Fatal("the help did not open in vim normal mode with an empty prompt")
+	}
+	if m.helpScroll != 0 {
+		t.Errorf("helpScroll = %d, want 0", m.helpScroll)
+	}
+}
+
+func TestTheQuestionMarkStaysAVimMotionWithText(t *testing.T) {
+	m := newTestModel(t)
+	m.input.setVim(true)
+	m.input.mode = vimNormal
+	m.input.setValueWithCursor("one two", 6)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+
+	if m.help {
+		t.Fatal("the help opened in vim normal mode while the prompt had text")
+	}
+	if got := m.input.ta.Value(); got != "one two" {
+		t.Errorf("value = %q, want the prompt unchanged", got)
+	}
+}
+
+func TestTheQuestionMarkIsTypedInVimInsertMode(t *testing.T) {
+	m := newTestModel(t)
+	m.input.setVim(true)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("what")})
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+
+	if m.help {
+		t.Fatal("the help opened on a question mark typed in insert mode")
+	}
+	if got := m.input.ta.Value(); got != "what?" {
+		t.Errorf("value = %q, want the question mark typed into the prompt", got)
+	}
+}
+
+func TestPrintableKeyRunesKeepsTextAndDropsControls(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []rune
+		want string
+	}{
+		{name: "newline and tab stay", in: []rune("a\nb\tc"), want: "a\nb\tc"},
+		{name: "DEL is dropped", in: []rune{'a', 0x7f, 'b'}, want: "ab"},
+		{name: "C1 controls are dropped", in: []rune{'a', 0x80, 0x9f, 'b'}, want: "ab"},
+		{name: "pure NUL is empty", in: []rune{0}, want: ""},
+		{name: "ordinary control is dropped", in: []rune{'a', 0x1b, 'b'}, want: "ab"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(printableKeyRunes(tc.in)); got != tc.want {
+				t.Errorf("printableKeyRunes(%q) = %q, want %q", string(tc.in), got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheNewlineHelpMentionsAltEnterOnWindows(t *testing.T) {
+	for _, binding := range bindings {
+		if len(binding.Keys) > 0 && binding.Keys[0] == "alt+enter" {
+			if !strings.Contains(binding.Help, "alt+enter") || !strings.Contains(binding.Help, "newline") {
+				t.Errorf("newline help = %q, want alt+enter named as the reliable key", binding.Help)
+			}
+			return
+		}
+	}
+	t.Fatal("the newline binding is not in the table")
+}

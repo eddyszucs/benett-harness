@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
@@ -53,6 +54,14 @@ func TestHooksModalOpensAndRenders(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "Hooks") {
 		t.Errorf("the screen does not draw the hooks modal:\n%s", view)
+	}
+
+	for _, width := range []int{80, 60} {
+		for i, line := range m.hooksBox(width) {
+			if got := lipgloss.Width(line); got > width {
+				t.Errorf("width %d: line %d is %d columns wide, want at most %d: %q", width, i, got, width, line)
+			}
+		}
 	}
 
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})

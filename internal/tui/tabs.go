@@ -50,6 +50,8 @@ type tab struct {
 	diffFn func(scope DiffScope) (*DiffView, error)
 	// compactFn summarizes the head of the conversation now for /compact.
 	compactFn func(ctx context.Context) (replaced, kept int, err error)
+	// factoryFn answers a /factory command of the session.
+	factoryFn func(text string) (output, runPrompt string, err error)
 	// approveLastFn overrides the last auto-review denial of the tab.
 	approveLastFn func(ctx context.Context) (string, error)
 	// memoryFn reads the long-term memory of the session for /memory;
@@ -213,6 +215,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		rewindToFn:         opts.RewindTo,
 		diffFn:             opts.Diff,
 		compactFn:          opts.CompactNow,
+		factoryFn:          opts.FactoryCommand,
 		approveLastFn:      opts.ApproveLast,
 		memoryFn:           opts.Memory,
 		toggleMemoryFn:     opts.ToggleMemory,
@@ -305,6 +308,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		rewindToFn:         opened.RewindTo,
 		diffFn:             opened.Diff,
 		compactFn:          opened.CompactNow,
+		factoryFn:          opened.FactoryCommand,
 		approveLastFn:      opened.ApproveLast,
 		memoryFn:           opened.Memory,
 		toggleMemoryFn:     opened.ToggleMemory,
@@ -527,10 +531,14 @@ func (m *model) tabIndexBySessionID(id string) int {
 	return -1
 }
 
-// tabTitle is the label of a tab: its title, or the session identifier when
-// the session has no title yet, or a generic label for an unnamed session.
+// tabTitle is the label of a tab: its title, or the first prompt of its
+// conversation when the session has no title yet, or the session identifier
+// when there is no prompt yet, or a generic label for an unnamed session.
 func tabTitle(t *tab) string {
 	label := strings.Join(strings.Fields(stripControlSequences(t.title)), " ")
+	if label == "" {
+		label = tabPromptTitle(t.conv)
+	}
 	if label == "" {
 		label = strings.Join(strings.Fields(stripControlSequences(t.sessionID)), " ")
 	}
@@ -540,9 +548,37 @@ func tabTitle(t *tab) string {
 	return label
 }
 
+// tabPromptTitle derives the title of a tab from the first prompt of its
+// conversation, the same way a session summary does: the first user message,
+// cut to the summary length with an ellipsis.
+func tabPromptTitle(c *conversation) string {
+	if c == nil {
+		return ""
+	}
+	for _, e := range c.entries {
+		if e.kind != entryUser {
+			continue
+		}
+		label := strings.Join(strings.Fields(stripControlSequences(e.text)), " ")
+		if label == "" {
+			return ""
+		}
+		const limit = 80
+		if runes := []rune(label); len(runes) > limit {
+			return string(runes[:limit-1]) + "…"
+		}
+		return label
+	}
+	return ""
+}
+
+// tabSegmentBudget is the widest a tab segment (number prefix and title) is
+// allowed to be before the windowing math, so several tabs fit side by side.
+const tabSegmentBudget = 44
+
 // tabBar renders the row of tabs above the status bar.
 //
-// The active tab is drawn in the accent color, the others dim; a tab that
+// The active tab is drawn in the accent color and bold, the others dim; a tab that
 // finished a run while it was not on screen carries the unread marker and a
 // tab whose run waits for an answer carries the attention marker. When the
 // tabs do not fit the terminal width, the window starts at the first tab
@@ -560,9 +596,21 @@ func (m *model) tabBar(width int) []string {
 		width = defaultWidth
 	}
 
+	// The bar is inset like the conversation, prompt and status lines: the
+	// budget for the segments shrinks by the gutter so the line still fits.
+	inset := conversationInset
+	budget := width - lipgloss.Width(inset)
+	if budget < 1 {
+		inset = ""
+		budget = width
+	}
+
 	plain := make([]string, len(m.tabs))
 	for i, t := range m.tabs {
-		segment := strconv.Itoa(i+1) + " " + tabTitle(t)
+		// A long title is cut before the windowing math so several tabs
+		// still fit side by side; the marker is appended after the cut so
+		// it is never lost.
+		segment := truncateEnd(strconv.Itoa(i+1)+" "+tabTitle(t), tabSegmentBudget)
 		switch {
 		case t.needsInput:
 			segment += " " + symAttention
@@ -574,14 +622,14 @@ func (m *model) tabBar(width int) []string {
 
 	const sep = "  "
 	start := 0
-	for start < m.active && lineWidth(plain[start:m.active+1], sep) > width {
+	for start < m.active && lineWidth(plain[start:m.active+1], sep) > budget {
 		start++
 	}
 
 	// The active segment may be wider than the whole terminal: it is cut
 	// at the end and stays visible rather than being dropped.
-	if start == m.active && lipgloss.Width(plain[start]) > width {
-		plain[start] = truncateEnd(plain[start], width)
+	if start == m.active && lipgloss.Width(plain[start]) > budget {
+		plain[start] = truncateEnd(plain[start], budget)
 	}
 
 	end := start
@@ -591,7 +639,7 @@ func (m *model) tabBar(width int) []string {
 		if end > start {
 			cost += lipgloss.Width(sep)
 		}
-		if used+cost > width {
+		if used+cost > budget {
 			break
 		}
 		used += cost
@@ -604,12 +652,12 @@ func (m *model) tabBar(width int) []string {
 	parts := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		if i == m.active {
-			parts = append(parts, m.theme.accent.Render(plain[i]))
+			parts = append(parts, m.theme.accent.Bold(true).Render(plain[i]))
 			continue
 		}
 		parts = append(parts, m.theme.dim.Render(plain[i]))
 	}
-	return []string{strings.Join(parts, m.theme.screen.Render(sep))}
+	return []string{inset + strings.Join(parts, m.theme.screen.Render(sep))}
 }
 
 // lineWidth is the rendered width of segments joined by a separator.

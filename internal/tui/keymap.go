@@ -99,7 +99,7 @@ type Binding struct {
 // comes first.
 var bindings = []Binding{
 	{Keys: []string{"enter"}, Action: ActionSend, Help: "send the prompt"},
-	{Keys: []string{"alt+enter", "ctrl+j"}, Help: "insert a newline"},
+	{Keys: []string{"alt+enter", "ctrl+j"}, Help: "insert a newline (use alt+enter on Windows)"},
 	{Keys: []string{"tab"}, Help: "accept the selected @ file reference"},
 	{Keys: []string{"up"}, Action: ActionHistoryPrevious, Help: "recall the previous prompt"},
 	{Keys: []string{"down"}, Action: ActionHistoryNext, Help: "recall the next prompt"},
