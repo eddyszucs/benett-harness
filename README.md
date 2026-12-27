@@ -1391,7 +1391,19 @@ additional write roots, session retention, hooks, MCP servers, plugins,
 skills and agents are disabled until the user runs `benett --trust-project`
 once. The project may still tighten the permission mode to `plan`. The
 trust decision is stored in the user's `~/.benett` directory, keyed by the
-canonical project path.
+canonical project path. Trust never covers credential routing: even a
+trusted project cannot set `providers.<name>.base_url`,
+`providers.<name>.api_key_env`, `providers.<name>.auth`,
+`web.search.base_url` or `web.search.api_key_env`; those are ignored with a
+warning and belong in `~/.benett/config.json` or a user profile. Only two
+environment overrides exist, and only for the provider endpoint and key
+value: `BENNETT_<PROVIDER>_BASE_URL` and `BENNETT_<PROVIDER>_API_KEY` (the
+latter supplies the key value, not the `api_key_env` field). There is no
+environment override for `providers.<name>.auth`, `web.search.base_url` or
+`web.search.api_key_env`. A project may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`, `max_results` and
+`timeout_ms`.
 
 The web search of the harness needs a key too, and it comes from the
 environment the same way:
@@ -1407,6 +1419,14 @@ do not need one. Which search a session uses is a setting of the provider:
 The rest of the configuration lives in `~/.benett/config.json`
 (git-ignored), outside the checkout entirely. A trusted project can override
 the non-secret settings in `.benett/config.json`; an untrusted project cannot.
+Credential routing is not among them: `providers.<name>.base_url`,
+`api_key_env` and `auth`, and `web.search.base_url` and `api_key_env`, are
+ignored in a project configuration, trusted or not. Move them to
+`~/.benett/config.json` or a user profile. The provider endpoint may
+instead come from `BENNETT_<PROVIDER>_BASE_URL`, and the provider key value
+from `BENNETT_<PROVIDER>_API_KEY`; `auth` and the `web.search` fields have
+no environment override (the web search key value is read from the variable
+named by the user-configured `api_key_env`, default `BRAVE_SEARCH_API_KEY`).
 The schema is documented in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Remote MCP servers with OAuth
@@ -1674,8 +1694,12 @@ any check failed. `--json` prints `{"checks":[{"status","name","detail"},…]}`.
 A named profile is a small override file in `~/.benett/profiles/<name>.json`
 layered over the user configuration. It can carry anything the user
 configuration can — model, permission mode, providers, limits, and
-credentials. Profiles live only in the user directory: a project can at
-most name one (and only when it is trusted), never supply its contents.
+credentials, including the credential-routing fields (`base_url`,
+`api_key_env`, `auth`, `web.search.base_url`, `web.search.api_key_env`).
+Profiles live only in the user directory: a project can at most name one
+(and only when it is trusted), never supply its contents. A profile is the
+migration target for credential-routing fields that used to sit in a project
+configuration.
 
 Select a profile for one run with `benett --profile <name>` or `-p <name>`.
 Profiles can also be selected by `BENNETT_PROFILE`, by a `"profile"` field
@@ -1696,10 +1720,17 @@ selected.
 Precedence, lowest to highest: defaults, user configuration, selected
 profile, project configuration, environment, flags. Flags win over the
 environment, the environment wins over the profile, and the profile wins
-over the base user configuration. A selected profile that is missing or
-not valid JSON is an error; there is no silent fallback to the base
-configuration. A `profile` field inside a profile file is ignored and
-never chains to another profile.
+over the base user configuration. The credential-routing fields
+(`providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url`, `web.search.api_key_env`)
+are the exception: a project configuration never supplies them, trusted or
+not; they come only from the user configuration or a selected profile. Only
+the provider endpoint and key value have environment overrides
+(`BENNETT_<PROVIDER>_BASE_URL`, `BENNETT_<PROVIDER>_API_KEY`);
+`providers.<name>.auth` and the `web.search` fields have none. A selected
+profile that is missing or not valid JSON is an error; there is no silent
+fallback to the base configuration. A `profile` field inside a profile file
+is ignored and never chains to another profile.
 
 A few user-only settings worth knowing:
 
@@ -1727,6 +1758,19 @@ A few user-only settings worth knowing:
 `auth: "none"` is for a local endpoint that does not require a key. The
 additional directories and sensitive-path exceptions are user decisions; a
 project cannot add them to an untrusted session.
+
+The five credential-routing fields are user-only too, trusted project or
+not: `providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url` and `web.search.api_key_env`.
+Put them in `~/.benett/config.json` or a profile. The provider endpoint may
+instead come from `BENNETT_<PROVIDER>_BASE_URL` and the provider key value
+from `BENNETT_<PROVIDER>_API_KEY`; `auth` and the two `web.search` fields
+have no environment override, and the web search key value is read from the
+variable named by the user-configured `api_key_env` (default
+`BRAVE_SEARCH_API_KEY`). A project configuration may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`,
+`web.search.max_results` and `web.search.timeout_ms`.
 
 ### Factories
 

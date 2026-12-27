@@ -97,12 +97,14 @@ func newScriptedServer(t *testing.T, responses ...string) *scriptedServer {
 	return s
 }
 
-// buildRewindSession builds a live session over a test provider.
-func buildRewindSession(t *testing.T, work string, srv *scriptedServer) *Session {
+// buildRewindSession builds a live session over a test provider. The
+// provider lives in the user configuration, outside the checkout.
+func buildRewindSession(t *testing.T, home, work string, srv *scriptedServer) *Session {
 	t.Helper()
-	writeProjectConfig(t, work, fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
 		srv.server.URL))
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 	sess, err := Build(Options{
 		Version:        "test",
 		Model:          "stub/model",
@@ -161,12 +163,12 @@ func twoTurnServer(t *testing.T) *scriptedServer {
 
 // TestLiveUndoRedoRoundTrip checks /undo and /redo on a live session.
 func TestLiveUndoRedoRoundTrip(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
 	srv := twoTurnServer(t)
-	sess := buildRewindSession(t, work, srv)
+	sess := buildRewindSession(t, home, work, srv)
 
 	runTurn(t, sess, "make a.txt")
 	afterFirst := len(sess.Loop.Messages())
@@ -288,12 +290,12 @@ func TestLiveRewindScopes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, work := appTestEnv(t)
+			home, work := appTestEnv(t)
 			t.Setenv("MINIMAX_API_KEY", "test-key")
 			restoreWorkDir(t)
 
 			srv := twoTurnServer(t)
-			sess := buildRewindSession(t, work, srv)
+			sess := buildRewindSession(t, home, work, srv)
 			runTurn(t, sess, "make a.txt")
 			runTurn(t, sess, "edit a.txt to two")
 			if got := len(sess.Loop.Messages()); got != 8 {
@@ -335,7 +337,7 @@ func TestLiveRewindScopes(t *testing.T) {
 // TestLiveRewindRefusesABusySession checks that a rewind during a running
 // turn is refused before it touches the files or the transcript.
 func TestLiveRewindRefusesABusySession(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -352,9 +354,10 @@ func TestLiveRewindRefusesABusySession(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	writeProjectConfig(t, work, fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
 		server.URL))
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 	sess, err := Build(Options{
 		Version:        "test",
 		Model:          "stub/model",
@@ -393,12 +396,12 @@ func TestLiveRewindRefusesABusySession(t *testing.T) {
 
 // TestLiveRewindRejectsUnknownPrompt checks the bounds of the prompt index.
 func TestLiveRewindRejectsUnknownPrompt(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
 	srv := twoTurnServer(t)
-	sess := buildRewindSession(t, work, srv)
+	sess := buildRewindSession(t, home, work, srv)
 	runTurn(t, sess, "make a.txt")
 
 	for _, index := range []int{0, 2, -1} {
@@ -420,7 +423,7 @@ func TestLiveRewindRejectsUnknownPrompt(t *testing.T) {
 // TestLiveRewindCapturesSubagentEdit checks that an edit of a subagent is
 // snapshotted into the parent turn and undone with it.
 func TestLiveRewindCapturesSubagentEdit(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -435,7 +438,7 @@ func TestLiveRewindCapturesSubagentEdit(t *testing.T) {
 		sseText("child done"),
 		sseText("parent done"),
 	)
-	sess := buildRewindSession(t, work, srv)
+	sess := buildRewindSession(t, home, work, srv)
 	runTurn(t, sess, "delegate the write")
 
 	xPath := filepath.Join(work, "x.txt")
@@ -483,7 +486,7 @@ func deleteCheckpointBlob(t *testing.T, snaps, sessionID string, turn int, path 
 // whose restore fails partway puts the files back to their pre-rewind
 // state and records no rewind event.
 func TestLiveRewindRollsBackFilesWhenRestoreFails(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -495,7 +498,7 @@ func TestLiveRewindRollsBackFilesWhenRestoreFails(t *testing.T) {
 		sseTool("call-4", "edit_file", map[string]any{"path": "b.txt", "old_string": "b1", "new_string": "b2"}),
 		sseText("edited a.txt and b.txt"),
 	)
-	sess := buildRewindSession(t, work, srv)
+	sess := buildRewindSession(t, home, work, srv)
 	runTurn(t, sess, "make a.txt and b.txt")
 	runTurn(t, sess, "edit a.txt and b.txt")
 

@@ -717,14 +717,13 @@ func TestRunDiff(t *testing.T) {
 func TestSessionDiffUsesItsWorkDirAndCheckpoints(t *testing.T) {
 	needGit(t)
 	home, work := appTestEnv(t)
-	_ = home
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 	initDiffRepo(t, work)
 
 	writeDiffFile(t, work, "u.txt", "untracked\n")
 	srv := twoTurnServer(t)
-	sess := buildRewindSession(t, work, srv)
+	sess := buildRewindSession(t, home, work, srv)
 
 	view, err := sess.Diff(DiffScopeUncommitted)
 	if err != nil {

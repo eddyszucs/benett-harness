@@ -271,7 +271,7 @@ func TestPrintSinkWritesNothingForTheEventsOfACall(t *testing.T) {
 // The provider of the test is a server of the test: it answers in the format
 // of the Anthropic API, and the run reaches no network.
 func TestRunWritesTheAnswerOfTheModelToStdout(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
@@ -289,9 +289,10 @@ func TestRunWritesTheAnswerOfTheModelToStdout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	writeProjectConfig(t, work, fmt.Sprintf(
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), fmt.Sprintf(
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":%q,"api_key_env":"MINIMAX_API_KEY"}}}`,
 		server.URL))
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	var out, errOut bytes.Buffer
 	if err := Run(&out, &errOut, Options{
@@ -327,16 +328,17 @@ func TestRunWritesTheAnswerOfTheModelToStdout(t *testing.T) {
 // A tool the model may ask for and that is not there is a tool the user has
 // to know about, and the warning is printed as it happens.
 func TestRunReportsTheMCPServerThatDidNotComeUp(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
 	// The provider cannot be reached: the run fails at the first request.
 	// The failure is not what this test is about, but the run has to reach
 	// the request for the server to be started.
-	writeProjectConfig(t, work,
-		`{"model":"stub/model","providers":{"stub":{"api_type":"anthropic","base_url":"://unreachable",`+
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"),
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":"://unreachable",`+
 			`"api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	// A server whose command does not exist: it cannot come up.
 	projectDir := filepath.Join(work, ".benett")
@@ -375,12 +377,13 @@ func TestRunReportsTheMCPServerThatDidNotComeUp(t *testing.T) {
 //
 // A server that did not load is a server the model cannot call.
 func TestRunReportsTheMCPServersThatCannotBeRead(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
-	writeProjectConfig(t, work, `{"model":"stub/model","providers":{"stub":{"api_type":"anthropic",`+
-		`"base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"),
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	projectDir := filepath.Join(work, ".benett")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
@@ -409,12 +412,13 @@ func TestRunReportsTheMCPServersThatCannotBeRead(t *testing.T) {
 //
 // A skill that did not load is a skill the user believes in and cannot use.
 func TestRunReportsASkillThatDidNotLoad(t *testing.T) {
-	_, work := appTestEnv(t)
+	home, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 	restoreWorkDir(t)
 
-	writeProjectConfig(t, work, `{"model":"stub/model","providers":{"stub":{"api_type":"anthropic",`+
-		`"base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"),
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeProjectConfig(t, work, `{"model":"stub/model"}`)
 
 	skillDir := filepath.Join(work, ".benett", "skills", "broken")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
@@ -457,8 +461,9 @@ func TestRunRemovesTheOldTranscripts(t *testing.T) {
 	// The session keeps one transcript, and the run opens another one.
 	// The provider cannot be reached, so the run stops at the first
 	// request: the pruning happens before it.
-	writeProjectConfig(t, work, `{"sessions":{"max_count":1},"model":"stub/model","providers":{"stub":`+
-		`{"api_type":"anthropic","base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"),
+		`{"providers":{"stub":{"api_type":"anthropic","base_url":"://unreachable","api_key_env":"MINIMAX_API_KEY"}}}`)
+	writeProjectConfig(t, work, `{"sessions":{"max_count":1},"model":"stub/model"}`)
 
 	store := session.NewStore(filepath.Join(home, config.DirName, "sessions"))
 	for i := 0; i < 2; i++ {

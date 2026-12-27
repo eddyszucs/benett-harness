@@ -67,6 +67,7 @@ benett-harness/
 │   │   ├── config.go           # Config struct, defaults, merge
 │   │   ├── paths.go            # ~/.benett, profiles, project .benett
 │   │   ├── load.go             # flags > env > trusted project > profile > user > defaults
+│   │   │                       # (provider base_url/api_key_env/auth and web.search base_url/api_key_env: user/profile/env only)
 │   │   └── errors.go
 │   ├── provider/
 │   │   ├── provider.go         # Provider, Request, Response, EventSink
@@ -751,7 +752,13 @@ catalogue defaults (`api_type`, `base_url`, `api_key_env`, existing fields
 preserved), sets `api_key`, and replaces the file atomically with mode 0600.
 The key lives in the user config only — never in project config, a transcript,
 a note or a log. `benett connect <provider>` does the same with one line from
-stdin and never echoes it.
+stdin and never echoes it. The effective auth of a provider comes from the
+catalog and the user configuration only: a catalog entry such as Ollama, or a
+user entry with `auth: "none"`, accepts an empty key and stores no key (a
+non-empty key for a user entry configured auth "none" is refused rather than
+discarded). A project configuration's `auth`, `base_url` and `api_key_env`
+are never consulted, trusted or not, so a repository cannot make `/connect`
+discard a key or copy its endpoint into the user configuration.
 
 At Build the composition root constructs the provider of the configured model
 and a `provider.Registry` of every configured provider that has a usable
@@ -1300,6 +1307,31 @@ credentials, extra write roots, session retention, project allowlist, hooks,
 MCP servers, plugins, skills or agents. The project's `AGENTS.md` files may
 remain in the prompt as labeled repository context; they do not override the
 critical rules.
+
+Trust does not extend to credential routing. Even after `--trust-project`, a
+project configuration never supplies a provider's `base_url`, `api_key_env`
+or `auth`, nor `web.search.base_url` or `web.search.api_key_env`. Those five
+fields come only from the user configuration or a selected profile. Two
+environment overrides exist, and only for the provider endpoint and key
+value: `BENNETT_<PROVIDER>_BASE_URL` and `BENNETT_<PROVIDER>_API_KEY` (the
+latter supplies the key value, not the `api_key_env` field). There is no
+environment override for `providers.<name>.auth`, `web.search.base_url` or
+`web.search.api_key_env`. The ignored project values are reported in
+`ProjectWarnings`. A project may still set `model`,
+`providers.<name>.api_type`, `providers.<name>.models`,
+`providers.<name>.web_search`, and `web.search.provider`, `max_results` and
+`timeout_ms`.
+
+**Migration.** Move `providers.<name>.base_url`, `providers.<name>.api_key_env`
+and `providers.<name>.auth`, and `web.search.base_url` and
+`web.search.api_key_env`, out of `.benett/config.json` into
+`~/.benett/config.json` or a user profile under `~/.benett/profiles/`. The
+provider `base_url` can alternatively come from `BENNETT_<PROVIDER>_BASE_URL`,
+and the provider key value (not the `api_key_env` field) from
+`BENNETT_<PROVIDER>_API_KEY`; `auth` and the `web.search` fields have no
+environment override. The web search key value is still read from the
+environment variable named by the user-configured `web.search.api_key_env`
+(default `BRAVE_SEARCH_API_KEY`).
 
 ### Path confinement
 
@@ -2093,6 +2125,14 @@ The web tools have their own section:
   search engine. The key itself is never stored in the configuration file,
   the way the keys of the providers are not.
 - `provider` names the search engine. `brave` is the only one today.
+- `api_key_env` and `base_url` are user settings: a project configuration
+  never supplies them, trusted or not, so a repository cannot point the
+  harness search at an endpoint of its choosing or choose the variable its
+  key is read from. `provider`, `max_results` and `timeout_ms` still merge
+  from a trusted project. Move a project's `base_url`/`api_key_env` to
+  `~/.benett/config.json` or a user profile; neither has an environment
+  override, and the key value is read from the environment variable named by
+  the user-configured `api_key_env` (default `BRAVE_SEARCH_API_KEY`).
 
 Which search a session uses is decided per provider:
 
@@ -2284,16 +2324,28 @@ Precedence, lowest to highest: defaults, user configuration, selected
 profile, project configuration, environment, flags. In other words flags
 win over the environment, the environment wins over the profile, the
 profile wins over the base user configuration, and a trusted project keeps
-its slot above the profile.
+its slot above the profile. The credential-routing settings are the
+exception: `providers.<name>.base_url`, `providers.<name>.api_key_env`,
+`providers.<name>.auth`, `web.search.base_url` and `web.search.api_key_env`
+never come from a project configuration, trusted or not. They come only from
+the user configuration or a selected profile, and a project value is ignored
+with a `ProjectWarnings` entry. Only the provider endpoint and key value
+have environment overrides (`BENNETT_<PROVIDER>_BASE_URL` and
+`BENNETT_<PROVIDER>_API_KEY`); `providers.<name>.auth` and the two
+`web.search` fields have none. To migrate a project that set them, move the
+fields to `~/.benett/config.json` or a profile; the provider endpoint can
+alternatively use `BENNETT_<PROVIDER>_BASE_URL` and the provider key value
+`BENNETT_<PROVIDER>_API_KEY`.
 
 A named profile is a complete override file in
 `~/.benett/profiles/<name>.json` applied over `~/.benett/config.json` with
 the user scope. It can carry any setting the user configuration can,
-including provider credentials, because profiles live only in the user
-directory and can never be contributed by a project. A project can at most
-name one profile in its `profile` field, and only when it is trusted; while
-the project is untrusted that field is ignored and reported in
-`ProjectWarnings`.
+including provider credentials and the credential-routing fields, because
+profiles live only in the user directory and can never be contributed by a
+project; a profile is the migration target for those fields. A project can
+at most name one profile in its `profile` field, and only when it is
+trusted; while the project is untrusted that field is ignored and reported
+in `ProjectWarnings`.
 
 Profile selection order, highest first: `--profile` / `-p`, then
 `BENNETT_PROFILE`, then the `profile` field of the user configuration, then

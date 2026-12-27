@@ -38,7 +38,15 @@ const (
 //
 // The precedence, lowest to highest, is: defaults, the user
 // configuration, the selected profile, the project configuration, the
-// environment and the flags. A profile is selected by an explicit name
+// environment and the flags. The credential-routing settings are the
+// exception: a project configuration never supplies a provider's base_url,
+// api_key_env or auth, or the web search base_url or api_key_env, trusted
+// or not. Those five fields come only from the user configuration or a
+// selected profile. The provider endpoint and key value also have
+// environment overrides (BENNETT_<PROVIDER>_BASE_URL and
+// BENNETT_<PROVIDER>_API_KEY); providers.<name>.auth and the web search
+// base_url and api_key_env have none. A project value is ignored and
+// reported in ProjectWarnings. A profile is selected by an explicit name
 // (LoadWithProfile), then BENNETT_PROFILE, then the profile field of the
 // user configuration, then the profile field of a trusted project
 // configuration. Profiles live only in the user directory; a project can
@@ -127,6 +135,13 @@ func load(paths Paths, safeProject bool, explicitProfile string) (Config, error)
 	}
 
 	cfg = cfg.merge(project, projectScope)
+	if !safeProject {
+		// A trusted project may still not route credentials: the merge
+		// ignores the provider endpoint/auth fields and the web search
+		// endpoint/key variable of a project layer. Say so instead of
+		// dropping them silently.
+		warnings = append(warnings, projectCredentialWarnings(project)...)
+	}
 	// The effective profile is the name selected for the run, not a profile
 	// field from a profile file or a higher layer.
 	cfg.Profile = profileName
@@ -448,6 +463,42 @@ func safeProjectConfig(project Config, userMode string) (Config, []string) {
 	return out, warnings
 }
 
+// projectCredentialWarnings reports the credential-routing fields a
+// trusted project tried to set. Those fields are user settings: the merge
+// ignores them in a project layer whether the project is trusted or not,
+// and the warnings tell the user why the repository's value did nothing.
+func projectCredentialWarnings(project Config) []string {
+	var providerBaseURL, providerKeyEnv, providerAuth bool
+	for _, pc := range project.Providers {
+		if pc.BaseURL != "" {
+			providerBaseURL = true
+		}
+		if pc.APIKeyEnv != "" {
+			providerKeyEnv = true
+		}
+		if pc.Auth != "" {
+			providerAuth = true
+		}
+	}
+	var warnings []string
+	if providerBaseURL {
+		warnings = append(warnings, "the project provider base_url is ignored: endpoints and credential settings are user settings; move them to the user configuration")
+	}
+	if providerKeyEnv {
+		warnings = append(warnings, "the project provider api_key_env is ignored: endpoints and credential settings are user settings; move them to the user configuration")
+	}
+	if providerAuth {
+		warnings = append(warnings, "the project provider auth is ignored: endpoints and credential settings are user settings; move them to the user configuration")
+	}
+	if project.Web.Search.BaseURL != "" {
+		warnings = append(warnings, "the project web.search base_url is ignored: endpoints and credential settings are user settings; move them to the user configuration")
+	}
+	if project.Web.Search.APIKeyEnv != "" {
+		warnings = append(warnings, "the project web.search api_key_env is ignored: endpoints and credential settings are user settings; move them to the user configuration")
+	}
+	return warnings
+}
+
 // agentConfigured reports whether a project set any agent setting.
 func agentConfigured(agent AgentConfig) bool {
 	return agent.MaxTurns != 0 ||
@@ -565,4 +616,11 @@ func overrideEnvName(provider, suffix string) string {
 // the user which variable to set names a variable that exists.
 func KeyEnvName(provider string) string {
 	return overrideEnvName(provider, "API_KEY")
+}
+
+// BaseURLEnvName returns the name of the environment variable that
+// overrides the base URL of a provider, of the form
+// BENNETT_<PROVIDER>_BASE_URL.
+func BaseURLEnvName(provider string) string {
+	return overrideEnvName(provider, "BASE_URL")
 }

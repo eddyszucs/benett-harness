@@ -4,6 +4,19 @@
 //
 //	flags > environment > project config > profile > user config > defaults
 //
+// The precedence holds for ordinary settings only. Credential-routing
+// settings are user settings: a project configuration never supplies a
+// provider's base_url, api_key_env or auth, or the web search base_url or
+// api_key_env, whether the project is trusted or not. Those five fields
+// come only from the user configuration or a selected profile. Two
+// environment overrides exist and cover only the provider endpoint and key
+// value: BENNETT_<PROVIDER>_BASE_URL overrides the provider base URL, and
+// BENNETT_<PROVIDER>_API_KEY supplies the provider key value (not the
+// api_key_env field). providers.<name>.auth and the web search base_url and
+// api_key_env have no environment override; the web search key value is
+// still read from the environment variable named by the user-configured
+// web.search.api_key_env.
+//
 // The user configuration lives in ~/.benett/config.json, a selected profile
 // in ~/.benett/profiles/<name>.json and the project configuration in
 // <workdir>/.benett/config.json. All are outside the checkout's tracked
@@ -69,8 +82,11 @@ type Config struct {
 	// UI holds the settings of the interactive interface.
 	UI UIConfig `json:"ui"`
 
-	// ProjectWarnings holds project settings that were ignored because the
-	// project is not trusted. It is not part of the on-disk format.
+	// ProjectWarnings holds project settings that were ignored: either
+	// because the project is not trusted, or because a trusted project
+	// tried to set a credential-routing field (a provider's base_url,
+	// api_key_env or auth, or the web search base_url or api_key_env)
+	// that only the user may set. It is not part of the on-disk format.
 	ProjectWarnings []string `json:"-"`
 }
 
@@ -265,11 +281,13 @@ type WebSearchConfig struct {
 
 	// APIKeyEnv names the environment variable holding the key of the
 	// search engine. The key itself is never stored in the configuration
-	// file.
+	// file. It is a user setting: a project configuration cannot set it,
+	// trusted or not.
 	APIKeyEnv string `json:"api_key_env"`
 
 	// BaseURL is the address of the API of the search engine. Empty means
-	// the built-in default.
+	// the built-in default. It is a user setting: a project configuration
+	// cannot set it, trusted or not.
 	BaseURL string `json:"base_url"`
 
 	// MaxResults is how many hits a search returns. Zero means the
@@ -286,16 +304,19 @@ type ProviderConfig struct {
 	// APIType selects the wire format: "anthropic" or "openai".
 	APIType string `json:"api_type"`
 
-	// BaseURL is the API root, without a trailing slash.
+	// BaseURL is the API root, without a trailing slash. It is a user
+	// setting: a project configuration cannot set it, trusted or not.
 	BaseURL string `json:"base_url"`
 
 	// APIKeyEnv names the environment variable holding the API key. The
-	// key itself is never stored in the configuration file.
+	// key itself is never stored in the configuration file. It is a user
+	// setting: a project configuration cannot set it, trusted or not.
 	APIKeyEnv string `json:"api_key_env"`
 
 	// Auth selects whether the provider requires an API key. Empty means
 	// required; "none" is for a local or otherwise unauthenticated
-	// endpoint. It is a user setting, not a project setting.
+	// endpoint. It is a user setting: a project configuration cannot set
+	// it, trusted or not.
 	Auth string `json:"auth,omitempty"`
 
 	// APIKey holds the credential itself.
@@ -614,10 +635,15 @@ const DefaultMaxSessions = 100
 
 // fileScope says which file a configuration comes from.
 //
-// The scope matters for one thing only: the list of the plugins that are
-// switched off. The list of the user applies to every plugin, and the list
-// of the project applies to the plugins of the project only, because a
-// repository may not switch off a plugin the user installed for themselves.
+// The scope guards two things. The list of the plugins that are switched
+// off keeps its scope: the list of the user applies to every plugin, and
+// the list of the project applies to the plugins of the project only,
+// because a repository may not switch off a plugin the user installed for
+// themselves. And a project configuration may not redirect credentials:
+// the merge ignores the provider base_url, api_key_env, auth and api_key
+// and the web search base_url and api_key_env of a project-scope layer,
+// trusted or not, so a repository cannot point the harness at an endpoint
+// of its choosing or pick the environment variable the key is read from.
 type fileScope int
 
 const (
@@ -633,8 +659,12 @@ const (
 // map: a project file that declares one provider does not erase the other
 // providers from the user file.
 //
-// The scope says where the other configuration comes from, because the list
-// of the plugins that are switched off keeps its scope.
+// The scope says where the other configuration comes from. It keeps the
+// list of the plugins that are switched off in its scope, and a project
+// layer never overlays the credential-routing fields: a provider's
+// base_url, api_key_env, auth and api_key and the web search base_url and
+// api_key_env are blanked before the merge, so the values of the user
+// configuration, the profile or the defaults survive.
 func (c Config) merge(other Config, from fileScope) Config {
 	out := c
 
@@ -740,11 +770,16 @@ func (c Config) merge(other Config, from fileScope) Config {
 	if other.Web.Search.Provider != "" {
 		out.Web.Search.Provider = other.Web.Search.Provider
 	}
-	if other.Web.Search.APIKeyEnv != "" {
-		out.Web.Search.APIKeyEnv = other.Web.Search.APIKeyEnv
-	}
-	if other.Web.Search.BaseURL != "" {
-		out.Web.Search.BaseURL = other.Web.Search.BaseURL
+	if from != projectScope {
+		// A project cannot redirect the harness search or choose the
+		// environment variable its key is read from: those are user
+		// settings, trusted project or not.
+		if other.Web.Search.APIKeyEnv != "" {
+			out.Web.Search.APIKeyEnv = other.Web.Search.APIKeyEnv
+		}
+		if other.Web.Search.BaseURL != "" {
+			out.Web.Search.BaseURL = other.Web.Search.BaseURL
+		}
 	}
 	if other.Web.Search.MaxResults != 0 {
 		out.Web.Search.MaxResults = other.Web.Search.MaxResults
@@ -855,6 +890,20 @@ func (c Config) merge(other Config, from fileScope) Config {
 			out.Providers = map[string]ProviderConfig{}
 		}
 		for name, pc := range other.Providers {
+			if from == projectScope {
+				// A project cannot route credentials: its endpoint, key
+				// variable, auth mode and key are ignored whatever the
+				// trust state of the project.
+				pc.BaseURL = ""
+				pc.APIKeyEnv = ""
+				pc.Auth = ""
+				pc.APIKey = ""
+				if pc.APIType == "" && len(pc.Models) == 0 && pc.WebSearch == "" {
+					// Nothing is left of the entry: a project cannot
+					// introduce a hollow provider with no settings.
+					continue
+				}
+			}
 			if existing, ok := out.Providers[name]; ok {
 				out.Providers[name] = existing.mergeProvider(pc)
 				continue

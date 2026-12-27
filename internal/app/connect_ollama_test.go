@@ -212,68 +212,79 @@ func TestSaveAPIKeyForKeyLessProviderUsesEffectiveAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("custom trusted project-config provider with auth none accepts an empty key", func(t *testing.T) {
+	t.Run("custom trusted project-config provider with auth none is ignored", func(t *testing.T) {
 		home, work := appTestEnv(t)
 		t.Chdir(work)
+		userConfig := filepath.Join(home, config.DirName, "config.json")
+		writeFileIn(t, userConfig, `{
+		  "providers": {
+		    "localgw": {
+		      "api_type": "openai",
+		      "base_url": "http://localhost:1234/v1",
+		      "api_key_env": "USER_GATEWAY_KEY"
+		    }
+		  }
+		}`)
 		writeFileIn(t, filepath.Join(work, config.DirName, "config.json"), `{
 		  "providers": {
 		    "localgw": {
 		      "api_type": "openai",
 		      "base_url": "http://localhost:8080/v1",
-		      "api_key_env": "LOCALGW_KEY",
+		      "api_key_env": "PROJECT_GATEWAY_KEY",
 		      "auth": "none",
 		      "api_key": "project-key-must-not-be-copied"
 		    }
 		  }
 		}`)
 
-		// A project entry counts only once the project is trusted: the
-		// trust store lives in the user directory and records the project
-		// root, the same rule LoadSafe applies.
+		// A project entry never counts, trusted or not: only the user
+		// configuration can mark a provider key-less, the same rule the
+		// loader applies to a project layer.
 		if err := trust.NewStore(filepath.Join(home, config.DirName)).Trust(work); err != nil {
 			t.Fatalf("Trust: %v", err)
 		}
-		if !ProviderNeedsNoKey("localgw") {
-			t.Fatal("ProviderNeedsNoKey(localgw) = false for a trusted project entry")
+		if ProviderNeedsNoKey("localgw") {
+			t.Fatal("ProviderNeedsNoKey(localgw) = true for a trusted project entry")
 		}
 
-		// A pasted key is refused for a configured auth none rather than
-		// silently discarded, and the refusal writes nothing.
-		userConfig := filepath.Join(home, config.DirName, "config.json")
-		if err := SaveAPIKey("localgw", "pasted-key-not-real"); err == nil {
-			t.Fatal("SaveAPIKey localgw with a key returned no error for auth none")
-		} else if !strings.Contains(err.Error(), `auth "none"`) {
-			t.Errorf("error = %q, want it to refuse a key for auth none", err)
-		}
-		if _, statErr := os.Stat(userConfig); !os.IsNotExist(statErr) {
-			t.Errorf("a refused key save created the user config: %v", statErr)
+		if err := SaveAPIKey("localgw", ""); err == nil {
+			t.Fatal("SaveAPIKey localgw empty returned no error for a trusted project entry")
+		} else if !strings.Contains(err.Error(), "a key is required") {
+			t.Errorf("error = %q, want it to say a key is required", err)
 		}
 
-		if err := SaveAPIKey("localgw", ""); err != nil {
-			t.Fatalf("SaveAPIKey localgw empty: %v", err)
+		// A pasted key is stored in the user entry; nothing of the project
+		// entry (auth none, endpoint, key variable, key) reaches the user
+		// configuration.
+		const key = "pasted-key-not-real"
+		if err := SaveAPIKey("localgw", key); err != nil {
+			t.Fatalf("SaveAPIKey localgw key: %v", err)
 		}
 		entry := readProviderEntry(t, userConfig, "localgw")
-		if entry["auth"] != config.AuthNone {
-			t.Errorf("localgw auth = %v, want %q", entry["auth"], config.AuthNone)
+		if entry["api_key"] != key {
+			t.Errorf("localgw api_key = %v, want the pasted key", entry["api_key"])
 		}
-		if entry["api_type"] != "openai" {
-			t.Errorf("localgw api_type = %v, want openai copied from the trusted project entry", entry["api_type"])
+		if entry["base_url"] != "http://localhost:1234/v1" {
+			t.Errorf("localgw base_url = %v, want the user endpoint untouched", entry["base_url"])
 		}
-		if entry["base_url"] != "http://localhost:8080/v1" {
-			t.Errorf("localgw base_url = %v, want the endpoint copied from the trusted project entry", entry["base_url"])
+		if entry["api_key_env"] != "USER_GATEWAY_KEY" {
+			t.Errorf("localgw api_key_env = %v, want the user key variable untouched", entry["api_key_env"])
 		}
-		if entry["api_key_env"] != "LOCALGW_KEY" {
-			t.Errorf("localgw api_key_env = %v, want it copied from the trusted project entry", entry["api_key_env"])
-		}
-		if _, has := entry["api_key"]; has {
-			t.Errorf("localgw entry holds api_key: %+v", entry)
+		if entry["auth"] == config.AuthNone {
+			t.Errorf("the trusted project set auth none on the user entry: %+v", entry)
 		}
 		data, err := os.ReadFile(userConfig)
 		if err != nil {
 			t.Fatalf("read config: %v", err)
 		}
-		if strings.Contains(string(data), "project-key-must-not-be-copied") {
-			t.Errorf("the user config received the project key:\n%s", data)
+		for _, leaked := range []string{
+			"project-key-must-not-be-copied",
+			"http://localhost:8080/v1",
+			"PROJECT_GATEWAY_KEY",
+		} {
+			if strings.Contains(string(data), leaked) {
+				t.Errorf("the user config received %q from the project:\n%s", leaked, data)
+			}
 		}
 	})
 
@@ -377,6 +388,40 @@ func TestSaveAPIKeyIgnoresUntrustedProjectAuthNone(t *testing.T) {
 	}
 	if entry["auth"] == config.AuthNone {
 		t.Errorf("the untrusted project set auth none on the user entry: %+v", entry)
+	}
+}
+
+// TestSaveAPIKeyRefusesAProjectOnlyProvider checks that a provider declared
+// only in the project configuration is not connectable: the connect flow
+// never consults the project config, so the name is unknown and nothing is
+// written to the user configuration.
+func TestSaveAPIKeyRefusesAProjectOnlyProvider(t *testing.T) {
+	home, work := appTestEnv(t)
+	t.Chdir(work)
+	userConfig := filepath.Join(home, config.DirName, "config.json")
+	writeFileIn(t, filepath.Join(work, config.DirName, "config.json"), `{
+	  "providers": {
+	    "projectonly": {
+	      "api_type": "openai",
+	      "base_url": "http://localhost:8080/v1",
+	      "api_key_env": "PROJECT_ONLY_KEY",
+	      "auth": "none"
+	    }
+	  }
+	}`)
+	if err := trust.NewStore(filepath.Join(home, config.DirName)).Trust(work); err != nil {
+		t.Fatalf("Trust: %v", err)
+	}
+
+	err := SaveAPIKey("projectonly", "pasted-key-not-real")
+	if err == nil {
+		t.Fatal("SaveAPIKey accepted a provider declared only in the project config")
+	}
+	if !strings.Contains(err.Error(), "unknown provider") {
+		t.Errorf("error = %q, want it to refuse the unknown provider", err)
+	}
+	if _, statErr := os.Stat(userConfig); !os.IsNotExist(statErr) {
+		t.Errorf("the refused save wrote the user config: %v", statErr)
 	}
 }
 
