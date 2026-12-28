@@ -24,7 +24,7 @@ import (
 // This struct stays flat on purpose (2026-12-28): it is a wiring
 // literal — the composition root and every TUI test build it
 // field by field — and grouping its callbacks into sub-structs
-// would break every one of those literals for no behaviour gain.
+// would break every one of those literals for no behavior gain.
 // Revisit only together with a migration of the literals.
 type Options struct {
 	// Loop is the agent loop the session drives. The TUI installs its
@@ -406,7 +406,7 @@ type Options struct {
 //
 // Like Options it stays flat on purpose (2026-12-28): the tests'
 // literals build it field by field, and grouping it would break them
-// for no behaviour gain. Revisit only together with a migration of
+// for no behavior gain. Revisit only together with a migration of
 // the literals.
 type OpenedSession struct {
 	// Loop is the agent loop of the session.
