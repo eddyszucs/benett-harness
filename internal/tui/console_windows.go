@@ -38,9 +38,7 @@ func newConsoleSession() *consoleSession {
 	if err := windows.GetConsoleMode(h, &mode); err != nil {
 		return s
 	}
-	raw := mode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_PROCESSED_INPUT |
-		windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_OUTPUT)
-	raw |= windows.ENABLE_VIRTUAL_TERMINAL_INPUT
+	raw := rawConsoleMode(mode)
 	if err := windows.SetConsoleMode(h, raw); err != nil {
 		return s
 	}
@@ -48,6 +46,17 @@ func newConsoleSession() *consoleSession {
 	s.originalMode = mode
 	s.rawMode = raw
 	return s
+}
+
+// rawConsoleMode returns the console input mode of the session: echo, line
+// input, processed input/output and QuickEdit are cleared and VT input is
+// enabled. ENABLE_EXTENDED_FLAGS is set because changing the QuickEdit bit is
+// only honoured when the extended flags are in use.
+func rawConsoleMode(mode uint32) uint32 {
+	raw := mode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_PROCESSED_INPUT |
+		windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_OUTPUT |
+		windows.ENABLE_QUICK_EDIT_MODE)
+	return raw | windows.ENABLE_VIRTUAL_TERMINAL_INPUT | windows.ENABLE_EXTENDED_FLAGS
 }
 
 // programOptions tells Bubble Tea to read stdin through a plain reader, so
