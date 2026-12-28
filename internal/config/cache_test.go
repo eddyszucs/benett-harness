@@ -149,6 +149,35 @@ func TestCacheSettingsSurviveLoadLayers(t *testing.T) {
 	}
 }
 
+// TestProjectCacheControlOnlyOverlayMerges checks that a project layer
+// carrying only cache_control for an existing provider is not dropped
+// as a hollow entry: the higher layer that sets it wins. A project-only
+// provider whose only setting is cache_control counts as a setting and
+// is inserted; one with nothing at all is still skipped.
+func TestProjectCacheControlOnlyOverlayMerges(t *testing.T) {
+	off := false
+	base := Default()
+	project := Config{
+		Providers: map[string]ProviderConfig{
+			"minimax":    {CacheControl: &off},
+			"cacheonly":  {CacheControl: &off},
+			"completely": {},
+		},
+	}
+
+	got := base.merge(project, projectScope)
+
+	if cc := got.Providers["minimax"].CacheControl; cc == nil || *cc != false {
+		t.Errorf("minimax cache_control = %v, want false from the project overlay", cc)
+	}
+	if cc := got.Providers["cacheonly"].CacheControl; cc == nil || *cc != false {
+		t.Errorf("cacheonly cache_control = %v, want false inserted", cc)
+	}
+	if _, ok := got.Providers["completely"]; ok {
+		t.Errorf("the empty project provider completely was inserted")
+	}
+}
+
 // TestCacheTTLForResolvesCapabilityCandidates checks that the TTL lookup
 // walks the same candidate keys as the capability override, including a
 // slash-bearing model id declared under the provider-qualified key.

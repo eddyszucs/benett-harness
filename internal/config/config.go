@@ -411,14 +411,14 @@ type PermissionConfig struct {
 	Mode string `json:"mode"`
 
 	// AdditionalDirs are directories outside the working directory in
-	// which writes are allowed after an explicit user decision. They are
-	// a user setting: a project must not be able to widen the area in
-	// which the agent may write.
+	// which writes are allowed after an explicit user decision. An
+	// untrusted project may not widen the area in which the agent may
+	// write; a trusted project may.
 	AdditionalDirs []string `json:"additional_dirs,omitempty"`
 
-	// SensitivePathsAllow are explicit user exceptions to the default
+	// SensitivePathsAllow are explicit exceptions to the default
 	// sensitive read paths (credential stores and similar directories).
-	// They are user-only; a project cannot add one.
+	// An untrusted project cannot add one; a trusted project may.
 	SensitivePathsAllow []string `json:"sensitive_paths_allow,omitempty"`
 
 	// Rules are the global ordered permission rules, in the DSL
@@ -493,12 +493,13 @@ type AgentConfig struct {
 	ShellTimeoutMS int `json:"shell_timeout_ms"`
 
 	// ShellEnvAllow names additional process variables the shell may
-	// inherit. The default allowlist lives in internal/env. This is a
-	// user setting; a project cannot add to it.
+	// inherit. The default allowlist lives in internal/env. An
+	// untrusted project cannot add to it; a trusted project may.
 	ShellEnvAllow []string `json:"shell_env_allow,omitempty"`
 
-	// ShellEnv holds values added to the shell environment. It is a user
-	// setting and is never read from an untrusted project.
+	// ShellEnv holds values added to the shell environment. It is
+	// never read from an untrusted project; a trusted project may set
+	// it.
 	ShellEnv map[string]string `json:"shell_env,omitempty"`
 
 	// CompactionThreshold is the fraction of the context window that

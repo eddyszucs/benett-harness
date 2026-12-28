@@ -66,6 +66,39 @@ func TestSafeProjectMayTightenTheMode(t *testing.T) {
 	}
 }
 
+// TestTrustedProjectMaySetWideningFields pins the trustTrusted class of
+// the widening fields: an untrusted project loses them (see
+// TestSafeProjectCannotWidenOrRedirect), a trusted project supplies
+// them, exactly as the field-spec table declares.
+func TestTrustedProjectMaySetWideningFields(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	paths := writeConfig(t, filepath.Join(home, DirName), filepath.Join(work, DirName),
+		`{"permissions":{"mode":"default"}}`,
+		`{
+		  "permissions":{"additional_dirs":["/tmp/elsewhere"],"sensitive_paths_allow":["/tmp/vault"]},
+		  "agent":{"shell_env_allow":["EXAMPLE_TOKEN"],"shell_env":{"EXAMPLE_TOKEN":"project-value"}}
+		}`,
+	)
+
+	cfg, err := Load(paths)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Permissions.AdditionalDirs) != 1 || cfg.Permissions.AdditionalDirs[0] != "/tmp/elsewhere" {
+		t.Errorf("additional_dirs = %v, want the trusted project list", cfg.Permissions.AdditionalDirs)
+	}
+	if len(cfg.Permissions.SensitivePathsAllow) != 1 || cfg.Permissions.SensitivePathsAllow[0] != "/tmp/vault" {
+		t.Errorf("sensitive_paths_allow = %v, want the trusted project list", cfg.Permissions.SensitivePathsAllow)
+	}
+	if len(cfg.Agent.ShellEnvAllow) != 1 || cfg.Agent.ShellEnvAllow[0] != "EXAMPLE_TOKEN" {
+		t.Errorf("shell_env_allow = %v, want the trusted project list", cfg.Agent.ShellEnvAllow)
+	}
+	if got := cfg.Agent.ShellEnv["EXAMPLE_TOKEN"]; got != "project-value" {
+		t.Errorf("shell_env[EXAMPLE_TOKEN] = %q, want the trusted project value", got)
+	}
+}
+
 func TestSafeProjectCannotLoosenPlanMode(t *testing.T) {
 	home := t.TempDir()
 	work := t.TempDir()

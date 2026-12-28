@@ -176,7 +176,8 @@ resolves the working directory and approved extra directories, resolves the
 deepest existing ancestor of a write target, refuses a symlink or Windows
 reparse point as the final component, and checks containment after
 resolution. A write through a junction or symlink cannot escape the area.
-`permissions.additional_dirs` is a user setting; a project cannot widen it.
+`permissions.additional_dirs` is ignored from an untrusted project; a
+trusted project may widen it.
 On Windows, an existing path component carrying an 8.3 short-name suffix is
 expanded to its long form where paths are compared for the same location
 — sensitive-path canonicalization, protected-path checks and the project-trust
@@ -223,8 +224,9 @@ Model read tools are unrestricted inside the project but refuse a short list
 of credential stores by default: `~/.benett`, SSH and cloud configuration,
 keyrings, netrc and package-manager credentials, and on Linux the `/proc`
 filesystem, which exposes process environments and memory (the resolver
-follows `/proc/self` to `/proc/<pid>`). An explicit user-only
-`permissions.sensitive_paths_allow` names exceptions to the list. This is a
+follows `/proc/self` to `/proc/<pid>`). An explicit
+`permissions.sensitive_paths_allow` names exceptions to the list; it is
+ignored from an untrusted project and a trusted project may set it. This is a
 defence against a prompt-injected read, not a claim that the shell or a child
 process cannot read the same files. On Windows the comparison layer trims a
 single trailing dot from intermediate components (two trailing dots or more

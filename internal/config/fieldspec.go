@@ -300,6 +300,9 @@ func applyPluginsDisabled(out *Config, other Config, from fileScope) {
 // mergeProviders merges a provider map additively. A project-scope layer
 // never supplies the user-only credential-routing fields, and a project-only
 // provider with nothing left after those fields are stripped is not inserted.
+// A provider that already exists merges whatever trusted settings the
+// overlay carries — a cache_control-only overlay is a setting, not a
+// hollow entry, and the higher layer that sets it wins.
 func mergeProviderMap(base, overlay map[string]ProviderConfig, from fileScope) map[string]ProviderConfig {
 	if len(overlay) == 0 {
 		return base
@@ -311,7 +314,8 @@ func mergeProviderMap(base, overlay map[string]ProviderConfig, from fileScope) m
 	for name, pc := range overlay {
 		if from == projectScope {
 			stripProjectProviderFields(&pc)
-			if pc.APIType == "" && len(pc.Models) == 0 && pc.WebSearch == "" {
+			_, exists := merged[name]
+			if !exists && pc.APIType == "" && len(pc.Models) == 0 && pc.WebSearch == "" && pc.CacheControl == nil {
 				continue
 			}
 		}
