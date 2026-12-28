@@ -3,10 +3,12 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
@@ -230,6 +232,58 @@ func acpBytes(runes []rune) []byte {
 		return nil
 	}
 	return out[:written]
+}
+
+// resizePollInterval is how often the session polls the console size while
+// the program runs: once the input reader is the ANSI byte stream instead of
+// coninput, Bubble Tea receives no window-size events of its own on Windows.
+const resizePollInterval = 250 * time.Millisecond
+
+// watchResize polls the size of the stdout console window and sends a
+// WindowSizeMsg to the program when it changes. It returns the stop function
+// that ends the watcher and waits for it; when stdout is not a console the
+// watcher is a no-op.
+func (s *consoleSession) watchResize(p *tea.Program) func() {
+	handle := windows.Handle(os.Stdout.Fd())
+	width, height, err := consoleSize(handle)
+	if err != nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lastWidth, lastHeight := width, height
+		ticker := time.NewTicker(resizePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				w, h, err := consoleSize(handle)
+				if err != nil || (w == lastWidth && h == lastHeight) {
+					continue
+				}
+				lastWidth, lastHeight = w, h
+				p.Send(tea.WindowSizeMsg{Width: w, Height: h})
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// consoleSize returns the visible window size of a console screen buffer.
+func consoleSize(handle windows.Handle) (width, height int, err error) {
+	var info windows.ConsoleScreenBufferInfo
+	if err := windows.GetConsoleScreenBufferInfo(handle, &info); err != nil {
+		return 0, 0, err
+	}
+	return int(info.Window.Right - info.Window.Left + 1),
+		int(info.Window.Bottom - info.Window.Top + 1), nil
 }
 
 // editorExec runs an external editor with the console handed back to it.

@@ -67,7 +67,12 @@ func Run(ctx context.Context, opts Options) error {
 	m.programSend = p.Send
 	m.wireTab(m.tab)
 
+	// On Windows Bubble Tea has no resize event source once the input
+	// reader is the ANSI byte stream, so the session polls the console size
+	// and feeds the program the WindowSizeMsg itself.
+	stopResizeWatch := console.watchResize(p)
 	_, runErr := p.Run()
+	stopResizeWatch()
 	console.restore()
 	m.stop()
 	if !m.waitForAllRuns(5 * time.Second) {

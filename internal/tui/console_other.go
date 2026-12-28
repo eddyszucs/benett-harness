@@ -21,6 +21,9 @@ func (s *consoleSession) programOptions() []tea.ProgramOption { return nil }
 // restore does nothing: Bubble Tea restores the terminal on exit.
 func (s *consoleSession) restore() {}
 
+// watchResize does nothing: Bubble Tea listens for SIGWINCH on its own.
+func (s *consoleSession) watchResize(*tea.Program) func() { return func() {} }
+
 // editorExec hands the editor to Bubble Tea's own ExecProcess.
 func (s *consoleSession) editorExec(cmd *exec.Cmd, fn tea.ExecCallback) tea.Cmd {
 	return tea.ExecProcess(cmd, fn)
