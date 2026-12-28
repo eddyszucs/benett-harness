@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // /factory check lints a library and replays the fixtures of every factory.
@@ -55,7 +56,10 @@ func CheckLibrary(root string, layer Layer, projectRoot string) CheckResult {
 	// repository, so it applies the same rule as the loader: no link on
 	// the final component, nothing outside the library, nothing that is
 	// too large to be a playbook.
-	resolvedRoot, resolveErr := filepath.EvalSymlinks(root)
+	// ResolveLinks, not filepath.EvalSymlinks: the latter does not
+	// resolve Windows junctions, and the guard resolves each file
+	// through junction-aware resolution.
+	resolvedRoot, resolveErr := workspace.ResolveLinks(root)
 	if resolveErr != nil {
 		result.Findings = append(result.Findings, CheckFinding{
 			LintFinding: LintFinding{Level: LevelError, Rule: "library", Message: "cannot resolve " + root + ": " + resolveErr.Error()},

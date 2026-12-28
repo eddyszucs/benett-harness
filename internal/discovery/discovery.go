@@ -309,11 +309,18 @@ func SafeFile(root, path string) error {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
 
+	// The root is resolved the same way: a caller that computed it
+	// with filepath.EvalSymlinks hands over a junction spelling the
+	// candidate's junction-aware resolution would miss.
+	resolvedRoot, err := workspace.ResolveLinks(root)
+	if err != nil {
+		return err
+	}
 	resolved, err := workspace.ResolveLinks(path)
 	if err != nil {
 		return err
 	}
-	if !workspace.Within(root, resolved) {
+	if !workspace.Within(resolvedRoot, resolved) {
 		return fmt.Errorf("%s resolves outside %s", path, root)
 	}
 	return nil

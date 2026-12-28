@@ -11,6 +11,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/discovery"
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The registry reads the three libraries and decides which factories a
@@ -182,7 +183,10 @@ func readProjectConfig(projectDir string) (RepoConfig, map[string]any, []error) 
 	// library, or a file too large to be a configuration, is refused
 	// before it is read. A library that cannot be resolved is not read at
 	// all: a check that cannot run is not a check that passed.
-	root, rootErr := filepath.EvalSymlinks(projectDir)
+	// ResolveLinks, not filepath.EvalSymlinks: the latter does not
+	// resolve Windows junctions, and the guard resolves the file
+	// through junction-aware resolution.
+	root, rootErr := workspace.ResolveLinks(projectDir)
 	if rootErr != nil {
 		warnings = append(warnings, fmt.Errorf("the factory configuration %s is not read: the library cannot be resolved: %w", path, rootErr))
 		return RepoConfig{}, empty, warnings

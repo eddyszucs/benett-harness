@@ -3,6 +3,7 @@
 package discovery
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -42,5 +43,28 @@ func TestScanConfineToRefusesAJunctionOutsideIt(t *testing.T) {
 	}
 	if len(visited) != 0 {
 		t.Errorf("visited = %v, want nothing from outside the parent", visited)
+	}
+}
+
+// TestSafeFileRefusesARootRelativeSymlinkTarget checks the guard-bypass
+// shape a root-relative symlink target (\outside\dir) used to open: the
+// resolved path was joined under the link's directory and compared
+// inside the root, while the read followed the link out of it.
+func TestSafeFileRefusesARootRelativeSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	writeFile(t, filepath.Join(outsideDir, "SKILL.md"), "outside")
+	target := strings.TrimPrefix(outsideDir, filepath.VolumeName(outsideDir))
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	err := SafeFile(root, filepath.Join(link, "SKILL.md"))
+	if err == nil {
+		t.Fatal("SafeFile accepted a file behind a root-relative symlink to outside the root")
+	}
+	if !strings.Contains(err.Error(), "resolves outside") {
+		t.Errorf("error = %q, want the confinement refusal named", err)
 	}
 }
