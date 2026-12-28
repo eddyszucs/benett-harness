@@ -12,7 +12,21 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 )
+
+// testToolFlags wires the model's edit/patch classification from the
+// built-in declarations, the way the composition root does.
+func testToolFlags() (isEdit, isPatch func(string) bool) {
+	policies := tools.BuiltinPolicies()
+	return func(name string) bool {
+			pol, ok := policies[name]
+			return ok && pol.Edit
+		}, func(name string) bool {
+			pol, ok := policies[name]
+			return ok && pol.Scope.Patch
+		}
+}
 
 // stubProvider answers every request with the same reply.
 type stubProvider struct {
@@ -37,12 +51,15 @@ func (p *stubProvider) ContextWindow(string) int { return 1000 }
 func newTestModel(t *testing.T) *model {
 	t.Helper()
 
+	isEdit, isPatch := testToolFlags()
 	loop := agent.New(agent.Options{Provider: &stubProvider{reply: "the answer"}})
 	return newModel(context.Background(), Options{
-		Loop:    loop,
-		Model:   "stub/model",
-		WorkDir: "/tmp/project",
-		Branch:  "feat/test",
+		Loop:        loop,
+		Model:       "stub/model",
+		WorkDir:     "/tmp/project",
+		Branch:      "feat/test",
+		IsEditTool:  isEdit,
+		IsPatchTool: isPatch,
 	})
 }
 
@@ -67,12 +84,15 @@ func (p *blockingProvider) ContextWindow(string) int { return 1000 }
 func newBlockingTestModel(t *testing.T) *model {
 	t.Helper()
 
+	isEdit, isPatch := testToolFlags()
 	loop := agent.New(agent.Options{Provider: &blockingProvider{}})
 	return newModel(context.Background(), Options{
-		Loop:    loop,
-		Model:   "blocking/model",
-		WorkDir: "/tmp/project",
-		Branch:  "feat/test",
+		Loop:        loop,
+		Model:       "blocking/model",
+		WorkDir:     "/tmp/project",
+		Branch:      "feat/test",
+		IsEditTool:  isEdit,
+		IsPatchTool: isPatch,
 	})
 }
 

@@ -5,44 +5,10 @@ import (
 	"testing"
 )
 
-// builtinRosterForTest builds every built-in tool with stub
-// dependencies. Only Name and Policy are exercised, so the stubs are
-// never called.
+// builtinRosterForTest is the production roster (builtinRoster), so
+// the test and every name-only consumer enumerate the same built-ins.
 func builtinRosterForTest() []Tool {
-	shell := NewShell(0)
-	return []Tool{
-		NewReadFile(),
-		NewReadFiles(),
-		NewWriteFile(),
-		NewEditFile(),
-		NewApplyPatch(),
-		NewLs(),
-		NewGlob(),
-		NewGrep(),
-		shell,
-		NewShellOutput(shell),
-		NewShellStop(shell),
-		NewWebFetch(0, 0, 0),
-		NewWebSearch(nil, 0),
-		NewTodo(nil),
-		NewPlan(nil, nil),
-		NewMemoryWrite(),
-		NewMemoryRead(),
-		NewFactoryStep(nil),
-		NewFactoryShow(nil),
-		NewFactoryBrief(nil),
-		NewSearchTools(nil, nil, nil),
-		NewTask(nil),
-		NewAgentSpawn(nil),
-		NewAgentSteer(nil),
-		NewAgentWait(nil),
-		NewAgentClose(nil),
-		NewAgentList(nil),
-		NewLoopCreate(nil, nil),
-		NewLoopList(nil),
-		NewLoopDelete(nil),
-		NewLoopMarkDone(nil),
-	}
+	return builtinRoster()
 }
 
 // TestEveryBuiltinDeclaresACompletePolicy is the anti-drift contract:

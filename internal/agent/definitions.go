@@ -31,8 +31,14 @@ func (l *Loop) toolDefinitions(serverSearch bool) []provider.ToolDefinition {
 		if l.hiddenTools[t.Name()] {
 			continue
 		}
-		if serverSearch && t.Name() == "web_search" {
-			continue
+		// With the provider's own search on, the harness search tool
+		// (the one declaring an unscoped approval: it has no target
+		// a rule could scope) is hidden — offering both would pay
+		// for the same search twice.
+		if serverSearch {
+			if pol, declared := l.toolPolicy(t.Name()); declared && pol.UnscopedApproval {
+				continue
+			}
 		}
 		// A deferred tool is offered only after its schema was loaded.
 		if tools.IsDeferred(t) && !l.loadedTools.has(t.Name()) {

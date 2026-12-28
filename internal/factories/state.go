@@ -57,30 +57,27 @@ type PredicateMatch struct {
 	Detail string
 }
 
-// sourceTools are the tools that change a file, as the fallback when
-// no SourceTool is supplied: the built-in edit tools plus the
-// spellings other harnesses use in a trace. A tool predicate that
-// names one of them classifies the path even without a path spec,
-// because the point of "the first edit" is the file, not the tool.
-var sourceTools = map[string]bool{
-	"edit": true, "write": true, "patch": true, "multiedit": true,
-	"apply_patch": true, "str_replace": true,
-	"edit_file": true, "write_file": true,
-}
-
-// externalSourceTools are the source spellings no tool of this harness
-// declares: they keep classifying paths when a SourceTool answers for
-// the built-in names.
+// externalSourceTools are the source spellings no tool of this
+// harness declares — the names other harnesses give their edit tools
+// in a trace. They keep classifying paths alongside whatever the
+// supplied SourceTool answers for this harness's own tools, because
+// a predicate over an imported trace names tools by those spellings
+// and no declaration exists to ask. (A trace's spellings are data,
+// not this harness's tool names; there is no capability to query.)
 var externalSourceTools = map[string]bool{
 	"edit": true, "write": true, "patch": true, "multiedit": true, "str_replace": true,
 }
 
-// isSourceTool reports whether a lower-cased tool name changes a file.
+// isSourceTool reports whether a lower-cased tool name changes a
+// file. This harness's own tools are answered by the supplied
+// SourceTool (wired by the composition root from the tools'
+// declarations); with none supplied, only the external spellings
+// classify.
 func isSourceTool(ctx PredicateContext, lowerName string) bool {
 	if ctx.SourceTool != nil {
 		return ctx.SourceTool(lowerName) || externalSourceTools[lowerName]
 	}
-	return sourceTools[lowerName]
+	return externalSourceTools[lowerName]
 }
 
 // EvaluatePredicate answers whether an event matches a predicate.

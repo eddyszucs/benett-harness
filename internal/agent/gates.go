@@ -443,8 +443,9 @@ func (l *Loop) reportPending(ctx context.Context, pending []pendingCall, outputs
 		// A call of the todo tool that changed the list is a task created
 		// or completed. The payload carries the raw input and output: the
 		// list replaces the whole list, so the exact shape is the input
-		// itself.
-		if hookCall.Name == "todo" {
+		// itself. The tool is identified by instance, not name: the
+		// events are read only from the todo tool's own output shape.
+		if l.isTodoTool(hookCall.Name) || l.isTodoTool(call.Name) {
 			for _, event := range todoTaskEvents(output) {
 				l.fireRequest(ctx, hooks.Request{
 					Event:      event,

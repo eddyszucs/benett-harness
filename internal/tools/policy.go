@@ -150,3 +150,61 @@ func PolicyOf(t Tool) (ToolPolicy, bool) {
 	}
 	return ToolPolicy{}, false
 }
+
+// builtinRoster builds every built-in tool with stub dependencies.
+// Only Name and Policy are exercised by the consumers of the roster,
+// so the stubs are never called.
+func builtinRoster() []Tool {
+	shell := NewShell(0)
+	return []Tool{
+		NewReadFile(),
+		NewReadFiles(),
+		NewWriteFile(),
+		NewEditFile(),
+		NewApplyPatch(),
+		NewLs(),
+		NewGlob(),
+		NewGrep(),
+		shell,
+		NewShellOutput(shell),
+		NewShellStop(shell),
+		NewWebFetch(0, 0, 0),
+		NewWebSearch(nil, 0),
+		NewTodo(nil),
+		NewPlan(nil, nil),
+		NewMemoryWrite(),
+		NewMemoryRead(),
+		NewFactoryStep(nil),
+		NewFactoryShow(nil),
+		NewFactoryBrief(nil),
+		NewSearchTools(nil, nil, nil),
+		NewTask(nil),
+		NewAgentSpawn(nil),
+		NewAgentSteer(nil),
+		NewAgentWait(nil),
+		NewAgentClose(nil),
+		NewAgentList(nil),
+		NewLoopCreate(nil, nil),
+		NewLoopList(nil),
+		NewLoopDelete(nil),
+		NewLoopMarkDone(nil),
+	}
+}
+
+// BuiltinPolicies returns the declared policy of every built-in tool
+// by name, read off the roster instances. It is the single source a
+// name-only consumer (one without a registry holding the tool — a
+// conditionally registered built-in asked about by name, a loop over a
+// restored transcript) consults, so no consumer keeps its own name
+// lists. The returned map is fresh on every call; callers may retain
+// or mutate it.
+func BuiltinPolicies() map[string]ToolPolicy {
+	roster := builtinRoster()
+	out := make(map[string]ToolPolicy, len(roster))
+	for _, tool := range roster {
+		if pol, declared := PolicyOf(tool); declared {
+			out[tool.Name()] = pol
+		}
+	}
+	return out
+}

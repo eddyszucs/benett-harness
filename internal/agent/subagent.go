@@ -20,8 +20,17 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
-// taskToolName is the name of the tool that spawns a subagent.
+// taskToolName is the name of the tool that spawns a subagent. The
+// refused task tool a child receives must answer to the same name
+// the parent's tool carries, and the child's definition allows or
+// denies it by that name — the constant is the identity both sides
+// share.
 const taskToolName = "task"
+
+// searchToolName is the name of the deferred-schema search tool. A
+// child receives its own instance, built by the runner and bound to
+// the child's registry; the definition allows or denies it by name.
+const searchToolName = "search_tools"
 
 // maxSubagentResultBytes caps the result of a subagent.
 //
@@ -677,20 +686,6 @@ func (r *SubagentRunner) childBlocks(def subagent.Agent) []provider.SystemBlock 
 	return blocks
 }
 
-// undeclaredChildExcluded are the tool names a subagent never
-// inherits when the tool declares no policy: the session's factory,
-// background-agent and schedule tools, its search tool, and the
-// memory tools of the parent. Declared tools carry this in their
-// policy instead; the names remain the posture for stubs and any
-// tool that declares nothing.
-var undeclaredChildExcluded = map[string]bool{
-	"factory_step": true, "factory_show": true, "factory_brief": true,
-	"memory_write": true, "memory_read": true,
-	"agent_spawn": true, "agent_steer": true, "agent_wait": true, "agent_close": true, "agent_list": true,
-	"loop_create": true, "loop_list": true, "loop_delete": true, "loop_mark_done": true,
-	"search_tools": true,
-}
-
 // childTools builds the tool registry of a subagent.
 //
 // The allowlist and the denylist of the definition decide what the child
@@ -738,19 +733,17 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool,
 	// own state belongs to the parent), and the task, search and
 	// memory tools are replaced (the child gets a refused task tool,
 	// its own search tool and, when it opts in, its own memory tools
-	// — never the parent's instances). A tool that declares nothing
-	// falls back to the exclusion by name: the depth limit is one,
-	// and a delegating or session-state tool that declares nothing
-	// must still not be inherited by accident.
+	// — never the parent's instances). An instance that declares
+	// nothing is asked by name against the built-in roster, so a
+	// stub standing in for a built-in gets the built-in's posture;
+	// a name nothing declares (an MCP tool) is inherited subject to
+	// the definition's own allowlist and denylist.
 	for _, tool := range source {
-		if tool.Name() == taskToolName {
-			continue
+		pol, declared := tools.PolicyOf(tool)
+		if !declared {
+			pol, declared = rosterPolicy(tool.Name())
 		}
-		if pol, declared := tools.PolicyOf(tool); declared {
-			if pol.Subagent == tools.SubagentExcluded || pol.Subagent == tools.SubagentReplaced {
-				continue
-			}
-		} else if undeclaredChildExcluded[tool.Name()] {
+		if declared && (pol.Subagent == tools.SubagentExcluded || pol.Subagent == tools.SubagentReplaced) {
 			continue
 		}
 		if !def.Allows(tool.Name()) {
@@ -773,7 +766,7 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool,
 	}
 
 	reg := tools.NewRegistry(list...)
-	if ls != nil && def.Allows("search_tools") && slices.ContainsFunc(list, func(tool tools.Tool) bool {
+	if ls != nil && def.Allows(searchToolName) && slices.ContainsFunc(list, func(tool tools.Tool) bool {
 		return tools.IsDeferred(tool) && tools.Offered(tool)
 	}) {
 		_ = reg.Register(tools.NewSearchTools(func() []tools.Tool { return reg.List() }, ls.markLoaded, ls.has))

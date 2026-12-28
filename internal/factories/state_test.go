@@ -7,7 +7,16 @@ import (
 )
 
 func TestEvaluatePredicateMatchesAToolCall(t *testing.T) {
-	ctx := PredicateContext{ProjectRoot: "/project"}
+	// The SourceTool is the composition root's wiring in miniature:
+	// it answers from this harness's edit tools by declaration.
+	ctx := PredicateContext{ProjectRoot: "/project", SourceTool: func(name string) bool {
+		switch name {
+		case "write_file", "edit_file", "apply_patch":
+			return true
+		default:
+			return false
+		}
+	}}
 	predicate := Predicate{On: "tool", Tools: []string{"write_file"}}
 
 	event := Observed{Kind: KindTool, Phase: "before", Tool: "write_file", CallID: "call-1", Input: map[string]any{"path": "notes.txt"}}

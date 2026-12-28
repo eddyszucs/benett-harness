@@ -3,18 +3,65 @@ package app
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
+// undeclaredBuiltinNames lists the registered tools that carry no
+// declaration and are not namespaced server tools: a built-in (its
+// name holds no slash; an MCP tool is exposed as server/tool) that
+// declares no policy. The contract fails on any of these, so a new
+// built-in without a declaration cannot slip in by registration.
+func undeclaredBuiltinNames(registry *tools.Registry) []string {
+	var out []string
+	for _, tool := range registry.List() {
+		if _, declared := tools.PolicyOf(tool); declared {
+			continue
+		}
+		if strings.Contains(tool.Name(), "/") {
+			continue
+		}
+		out = append(out, tool.Name())
+	}
+	return out
+}
+
+// undeclaredStub is a tool that declares no policy, for the
+// enumeration-hole test.
+type undeclaredStub struct{ name string }
+
+func (s undeclaredStub) Name() string           { return s.name }
+func (s undeclaredStub) Description() string    { return "stub" }
+func (s undeclaredStub) Schema() map[string]any { return map[string]any{} }
+func (s undeclaredStub) Run(context.Context, map[string]any) (string, error) {
+	return "", nil
+}
+
+// TestUndeclaredBuiltinEnumeration demonstrates the hole is closed: a
+// registered, unnamespaced tool without a declaration is reported,
+// while a server-namespaced one (an MCP tool, undeclared by design)
+// is not.
+func TestUndeclaredBuiltinEnumeration(t *testing.T) {
+	registry := tools.NewRegistry(
+		undeclaredStub{name: "stub_undeclared"},
+		undeclaredStub{name: "broken/stub_mcp"},
+	)
+	got := undeclaredBuiltinNames(registry)
+	if len(got) != 1 || got[0] != "stub_undeclared" {
+		t.Errorf("undeclaredBuiltinNames = %v, want [stub_undeclared]", got)
+	}
+}
+
 // TestDerivedTablesMatchTheBuiltinDefaults is the second half of the
 // anti-drift contract: the declarations of the registered tools agree,
 // tool for tool, with the built-in defaults a name-only consumer falls
-// back to, and the derived tables (seeded with those defaults) agree
+// back to, and the tables derived purely from the declarations agree
 // with them in full. A tool that declares a policy the defaults do
-// not carry — or the reverse — fails here.
+// not carry — or the reverse — fails here, as does a registered
+// built-in that declares nothing at all.
 func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
 	_, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
@@ -32,14 +79,15 @@ func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
 		t.Errorf("derived tables differ from the built-in defaults:\nderived:  %+v\ndefaults: %+v", derived, defaults)
 	}
 
+	if missing := undeclaredBuiltinNames(session.Tools); len(missing) > 0 {
+		t.Errorf("registered built-ins without a policy declaration: %v", missing)
+	}
+
 	checked := 0
 	for _, tool := range session.Tools.List() {
 		name := tool.Name()
 		pol, declared := tools.PolicyOf(tool)
 		if !declared {
-			// A conditionally registered tool of a server carries
-			// no declaration by design; the roster test in the
-			// tools package pins the built-ins.
 			continue
 		}
 		checked++
@@ -82,17 +130,23 @@ func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
 	}
 }
 
-// TestDerivedTablesSeedAbsentBuiltins pins the seeding: a registry
-// that lacks a conditionally registered built-in still derives the
-// classification that built-in carries by name. The server-side web
-// search is asked about as `web_search` without the tool being
-// registered (no harness-search key, provider searches itself), and
-// its "allow always" approval must persist like any unscoped tool.
-func TestDerivedTablesSeedAbsentBuiltins(t *testing.T) {
+// TestDerivedTablesCoverAbsentBuiltins pins the roster base: a
+// registry that lacks a conditionally registered built-in still
+// derives the classification that built-in's declaration states. The
+// server-side web search is asked about as `web_search` without the
+// tool being registered (no harness-search key, provider searches
+// itself), and its "allow always" approval must persist like any
+// unscoped tool.
+func TestDerivedTablesCoverAbsentBuiltins(t *testing.T) {
 	empty := deriveToolTables(tools.NewRegistry())
-	defaults := permission.DefaultToolTables()
-	if !reflect.DeepEqual(empty, defaults) {
-		t.Errorf("an empty registry derived %+v, want the defaults %+v", empty, defaults)
+	if !empty.UnscopedApproval["web_search"] {
+		t.Errorf("an empty registry did not classify web_search unscoped: %+v", empty)
+	}
+	if !empty.MemoryWrite["memory_write"] {
+		t.Errorf("an empty registry did not classify memory_write: %+v", empty)
+	}
+	if !empty.ReadOnly["shell_output"] || !empty.Edit["apply_patch"] {
+		t.Errorf("an empty registry lost roster classifications: %+v", empty)
 	}
 
 	_, work := appTestEnv(t)

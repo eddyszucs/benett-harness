@@ -106,26 +106,23 @@ type conversation struct {
 	isPatchTool func(name string) bool
 }
 
-// isEdit reports whether the named tool changes files.
+// isEdit reports whether the named tool changes files, by the
+// declaration the composition root wired in. Without a wiring no
+// tool is an edit tool: the conversation never guesses by name.
 func (c *conversation) isEdit(name string) bool {
 	if c != nil && c.isEditTool != nil {
 		return c.isEditTool(name)
 	}
-	switch name {
-	case "write_file", "edit_file", "apply_patch":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 // isPatch reports whether the named tool's patch argument names the
-// files it touches.
+// files it touches, by the same wiring.
 func (c *conversation) isPatch(name string) bool {
 	if c != nil && c.isPatchTool != nil {
 		return c.isPatchTool(name)
 	}
-	return name == "apply_patch"
+	return false
 }
 
 // touch marks the rendered view as stale.

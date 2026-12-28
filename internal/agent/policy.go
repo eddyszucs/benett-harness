@@ -5,42 +5,56 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
-// toolPolicy returns the declared policy of the named tool in the
-// loop's registry. The second value is false when the loop has no
-// registry, the name is not registered, or the tool declares no
-// policy — an MCP tool, or a name from a restored transcript. Callers
-// fall back to their legacy name checks in that case only.
+// rosterPolicy returns the declared policy of a built-in by name,
+// from the tools roster — the declaration source for a name the loop
+// has no registered instance for (a registry-less helper, a stub
+// standing in for a built-in, a name from a restored transcript).
+// The second value is false for a name no built-in declaration
+// covers — an MCP tool's namespaced name.
+func rosterPolicy(name string) (tools.ToolPolicy, bool) {
+	pol, ok := tools.BuiltinPolicies()[name]
+	return pol, ok
+}
+
+// toolPolicy returns the declared policy of the named tool: from the
+// loop's registry when the tool is registered and declares one,
+// otherwise from the built-in roster by name. The second value is
+// false only when neither source declares the name — an MCP tool,
+// or a name nothing declares. Consumers ask the declaration; there
+// is no name-based fallback behind it.
 func (l *Loop) toolPolicy(name string) (tools.ToolPolicy, bool) {
-	if l == nil || l.tools == nil {
-		return tools.ToolPolicy{}, false
+	if l != nil && l.tools != nil {
+		if tool, ok := l.tools.Get(name); ok {
+			if pol, declared := tools.PolicyOf(tool); declared {
+				return pol, true
+			}
+		}
 	}
-	tool, ok := l.tools.Get(name)
-	if !ok {
-		return tools.ToolPolicy{}, false
-	}
-	return tools.PolicyOf(tool)
+	return rosterPolicy(name)
 }
 
 // policyOf is the lookup shape the free helpers of the loop (pruning,
 // state tracking) take, so they stay testable without a Loop.
 type policyOf func(name string) (tools.ToolPolicy, bool)
 
-// lookupPolicy resolves a name through a possibly nil lookup.
+// lookupPolicy resolves a name through a possibly nil lookup, then
+// the built-in roster.
 func lookupPolicy(lookup policyOf, name string) (tools.ToolPolicy, bool) {
-	if lookup == nil {
-		return tools.ToolPolicy{}, false
+	if lookup != nil {
+		if pol, declared := lookup(name); declared {
+			return pol, true
+		}
 	}
-	return lookup(name)
+	return rosterPolicy(name)
 }
 
 // factsOf returns the declared classification of the named tool in
-// the shape the permission categorisation consumes. A tool that
-// declares no policy — an MCP tool, a test stub — falls back to the
-// built-in defaults by name, which for an MCP name is the zero facts.
+// the shape the permission categorisation consumes. A tool no
+// declaration covers — an MCP tool name — gets the zero facts.
 func (l *Loop) factsOf(name string) permission.ToolFacts {
 	pol, ok := l.toolPolicy(name)
 	if !ok {
-		return permission.BuiltinFacts(name)
+		return permission.ToolFacts{}
 	}
 	return permission.ToolFacts{
 		Edit:        pol.Edit,
@@ -77,13 +91,25 @@ func permissionScopeKind(kind tools.ScopeKind) permission.ScopeKind {
 }
 
 // isCheckTool reports whether the named tool's successful call counts
-// as the verification of an edit. With no declaration it falls back
-// to the shell tool's name, the behavior before declarations.
+// as the verification of an edit, by its declaration.
 func (l *Loop) isCheckTool(name string) bool {
-	if pol, ok := l.toolPolicy(name); ok {
-		return pol.Check
+	pol, ok := l.toolPolicy(name)
+	return ok && pol.Check
+}
+
+// checkTool returns the registered tool that declares itself a check
+// tool, by identity: the one tool a verification command runs
+// through, whatever name it is registered under.
+func (l *Loop) checkTool() (tools.Tool, string, bool) {
+	if l == nil || l.tools == nil {
+		return nil, "", false
 	}
-	return name == "shell"
+	for _, tool := range l.tools.List() {
+		if pol, declared := l.toolPolicy(tool.Name()); declared && pol.Check {
+			return tool, tool.Name(), true
+		}
+	}
+	return nil, "", false
 }
 
 // shellExitFor returns the exit status read from the raw output of a
@@ -98,11 +124,23 @@ func (l *Loop) shellExitFor(name, rawText string) int {
 }
 
 // isPollingTool reports whether repeated calls of the named tool are
-// expected polling. With no declaration it falls back to the two
-// polling built-ins by name.
+// expected polling, by its declaration.
 func (l *Loop) isPollingTool(name string) bool {
-	if pol, ok := l.toolPolicy(name); ok {
-		return pol.Polling
+	pol, ok := l.toolPolicy(name)
+	return ok && pol.Polling
+}
+
+// isTodoTool reports whether the named registered tool is the todo
+// tool instance. The todo-task hook events are defined over that
+// tool's output shape, so they fire only for its calls.
+func (l *Loop) isTodoTool(name string) bool {
+	if l == nil || l.tools == nil {
+		return false
 	}
-	return stuckExempt(name)
+	tool, ok := l.tools.Get(name)
+	if !ok || tool == nil {
+		return false
+	}
+	_, isTodo := tool.(*tools.Todo)
+	return isTodo
 }

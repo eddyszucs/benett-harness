@@ -235,8 +235,8 @@ func (l *Loop) trackOutcome(name string, call provider.Content, output string, i
 	}
 
 	pol, declared := l.toolPolicy(name)
-	if isEditToolWith(pol, declared, name) {
-		for _, path := range editToolPathsWith(pol, declared, name, call.Input) {
+	if isEditToolWith(pol, declared) {
+		for _, path := range editToolPathsWith(pol, declared, call.Input) {
 			l.state.recordFile(path)
 		}
 	}

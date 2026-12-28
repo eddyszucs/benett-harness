@@ -213,7 +213,7 @@ func pruneArgSummary(name string, input map[string]any, lookup policyOf) string 
 		return ""
 	}
 	pol, declared := lookupPolicy(lookup, name)
-	isPatch := declared && pol.Scope.Patch || !declared && name == "apply_patch"
+	isPatch := declared && pol.Scope.Patch
 	if isPatch {
 		if paths := patchPaths(stringArgument(input, "patch")); len(paths) > 0 {
 			redacted := make([]string, len(paths))
@@ -309,46 +309,25 @@ func normalizePrunePath(path string) string {
 	return cleaned
 }
 
-// isEditToolWith reports whether a tool changes files: from its
-// declaration when it has one, from the built-in edit names when the
-// registry-less posture applies.
-func isEditToolWith(pol tools.ToolPolicy, declared bool, name string) bool {
-	if declared {
-		return pol.Edit
-	}
-	switch name {
-	case "write_file", "edit_file", "apply_patch":
-		return true
-	default:
-		return false
-	}
+// isEditToolWith reports whether a tool changes files, from its
+// declaration.
+func isEditToolWith(pol tools.ToolPolicy, declared bool) bool {
+	return declared && pol.Edit
 }
 
 // editToolPathsWith returns the paths a file-changing tool call
-// touches, as the call names them: from the declared scope when the
-// tool declares one, from the built-in edit names otherwise.
-func editToolPathsWith(pol tools.ToolPolicy, declared bool, name string, input map[string]any) []string {
-	if declared {
-		if !pol.Edit {
-			return nil
-		}
-		if pol.Scope.Patch {
-			return patchPaths(stringArgument(input, "patch"))
-		}
-		for _, arg := range pol.Scope.Args {
-			if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
-				return []string{path}
-			}
-		}
+// touches, as the call names them from its declared scope.
+func editToolPathsWith(pol tools.ToolPolicy, declared bool, input map[string]any) []string {
+	if !declared || !pol.Edit {
 		return nil
 	}
-	switch name {
-	case "write_file", "edit_file":
-		if path := strings.TrimSpace(stringArgument(input, "path")); path != "" {
+	if pol.Scope.Patch {
+		return patchPaths(stringArgument(input, "patch"))
+	}
+	for _, arg := range pol.Scope.Args {
+		if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
 			return []string{path}
 		}
-	case "apply_patch":
-		return patchPaths(stringArgument(input, "patch"))
 	}
 	return nil
 }
@@ -359,32 +338,21 @@ func editToolPathsWith(pol tools.ToolPolicy, declared bool, name string, input m
 // tools whose path argument defaults to the working directory are
 // directory reads, matched by directory in useReadsKeptPath instead.
 // grep is matched by directory in useReadsKeptPath.
-func readToolPathsWith(pol tools.ToolPolicy, declared bool, name string, input map[string]any) []string {
-	if declared {
-		if !pol.ReadOnly || pol.Edit || pol.Scope.Kind != tools.ScopePath || len(pol.Scope.Defaults) > 0 {
-			return nil
-		}
-		var out []string
-		for _, arg := range pol.Scope.Args {
-			if list := stringSliceArgument(input, arg); len(list) > 0 {
-				out = append(out, list...)
-				continue
-			}
-			if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
-				out = append(out, path)
-			}
-		}
-		return out
+func readToolPathsWith(pol tools.ToolPolicy, declared bool, input map[string]any) []string {
+	if !declared || !pol.ReadOnly || pol.Edit || pol.Scope.Kind != tools.ScopePath || len(pol.Scope.Defaults) > 0 {
+		return nil
 	}
-	switch name {
-	case "read_file":
-		if path := strings.TrimSpace(stringArgument(input, "path")); path != "" {
-			return []string{path}
+	var out []string
+	for _, arg := range pol.Scope.Args {
+		if list := stringSliceArgument(input, arg); len(list) > 0 {
+			out = append(out, list...)
+			continue
 		}
-	case "read_files":
-		return stringSliceArgument(input, "paths")
+		if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
+			out = append(out, path)
+		}
 	}
-	return nil
+	return out
 }
 
 // patchPaths reads the file paths out of an apply_patch patch text, capped
@@ -434,7 +402,7 @@ func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir strin
 		return false
 	}
 	pol, declared := lookupPolicy(lookup, use.name)
-	isDirectoryRead := declared && pol.ReadsDirectory || !declared && use.name == "grep"
+	isDirectoryRead := declared && pol.ReadsDirectory
 	if isDirectoryRead {
 		raw := strings.TrimSpace(stringArgument(use.input, "path"))
 		if raw == "" {
@@ -448,7 +416,7 @@ func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir strin
 		}
 		return false
 	}
-	for _, path := range readToolPathsWith(pol, declared, use.name, use.input) {
+	for _, path := range readToolPathsWith(pol, declared, use.input) {
 		if path == "" {
 			continue
 		}
@@ -525,7 +493,7 @@ func inFlightPathsWithPolicy(messages []provider.Message, workDir string, lookup
 			switch block.Type {
 			case provider.BlockToolUse:
 				pol, declared := lookupPolicy(lookup, block.Name)
-				if block.ID != "" && isEditToolWith(pol, declared, block.Name) {
+				if block.ID != "" && isEditToolWith(pol, declared) {
 					uses[block.ID] = pruneToolUse{name: block.Name, input: block.Input}
 				}
 			case provider.BlockToolResult:
@@ -543,7 +511,7 @@ func inFlightPathsWithPolicy(messages []provider.Message, workDir string, lookup
 			continue
 		}
 		pol, declared := lookupPolicy(lookup, use.name)
-		for _, path := range editToolPathsWith(pol, declared, use.name, use.input) {
+		for _, path := range editToolPathsWith(pol, declared, use.input) {
 			if path == "" {
 				continue
 			}
