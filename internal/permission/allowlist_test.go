@@ -215,9 +215,11 @@ func TestSaveAllowlistWritesTheFilePrivate(t *testing.T) {
 	}
 }
 
-// TestSaveAllowlistKeepsTheModeOfAnExistingFile checks that the save leaves
-// the mode of a file the user made alone.
-func TestSaveAllowlistKeepsTheModeOfAnExistingFile(t *testing.T) {
+// TestSaveAllowlistTightensTheModeOfAnExistingFile checks that the
+// atomic save replaces an existing file with the private mode: the
+// rename installs the temporary file, so a looser mode the user made
+// is tightened to owner-only on save.
+func TestSaveAllowlistTightensTheModeOfAnExistingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "permissions.json")
 
 	if err := os.WriteFile(path, []byte(`{"allow":[]}`), 0o640); err != nil {
@@ -240,8 +242,8 @@ func TestSaveAllowlistKeepsTheModeOfAnExistingFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	if got := info.Mode().Perm(); got != 0o640 {
-		t.Errorf("the mode of the allowlist = %v, want %v: an existing file keeps its mode", got, os.FileMode(0o640))
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("the mode of the allowlist = %v, want %v: an existing file is replaced with the private mode", got, os.FileMode(0o600))
 	}
 }
 
