@@ -28,31 +28,63 @@ import (
 
 // sessionBuilder carries the state of one Build from stage to
 // stage, so each subsystem builder reads and fills its own part
-// without a parameter list that grows with the session.
+// without a parameter list that grows with the session. The state
+// is grouped by build stage into embedded sub-structs, one per
+// stage's workspace; field access through the builder is unchanged
+// (the embedded fields promote).
 type sessionBuilder struct {
 	opts Options
 
+	sbConfig
+	sbProviders
+	sbWorkspace
+	sbTools
+	sbShared
+	sbProjectDirs
+	sbRegistries
+	sbStore
+	sbMCP
+	sbPrompt
+	sbLoop
+}
+
+// sbConfig is the loadConfiguration stage's state.
+type sbConfig struct {
 	paths           config.Paths
 	cfg             config.Config
 	effort          string
 	contextOverride int
 	mode            permission.Mode
+}
 
+// sbProviders is the provider half of buildProvidersAndTools.
+type sbProviders struct {
 	prov         provider.Provider
 	providers    *provider.Registry
 	modelName    string
 	providerName string
+}
 
+// sbWorkspace is the resolver/worktree state buildProvidersAndTools
+// establishes for every later stage.
+type sbWorkspace struct {
 	resolver        *workspace.Resolver
 	worktreeManager *WorktreeManager
 	isolator        agent.Isolator
 	snapshotHook    func([]string) error
+}
 
+// sbTools is the tool registry and permission policy state.
+type sbTools struct {
 	registry   *tools.Registry
 	shellTool  *tools.Shell
 	sandboxEnv *sandbox.Sandbox
 	policy     *permission.Policy
+}
 
+// sbShared is the session-wide glue several stages fill and read:
+// the task list, the memory store, warnings and UI customs.
+type sbShared struct {
 	taskList      *todo.List
 	memoryStore   *memory.Store
 	memoryKey     string
@@ -60,21 +92,32 @@ type sessionBuilder struct {
 	warnings      []error
 	themeCustoms  map[string]tui.ThemeSpec
 	planApprover  *tui.PlanApprover
+}
 
+// sbProjectDirs are the per-kind project directories loadRegistries
+// resolves.
+type sbProjectDirs struct {
 	projectSkillsDir    string
 	projectCommandsDir  string
 	projectAgentsDir    string
 	projectPluginsDir   string
 	projectFactoriesDir string
 	projectThemesDir    string
+}
 
+// sbRegistries is the loaded-registries state: instructions,
+// plugins, skills, commands, agents and the prompt environment.
+type sbRegistries struct {
 	instructionFiles []prompt.InstructionFile
 	pluginSet        *plugins.Set
 	skillRegistry    *skills.Registry
 	commandRegistry  *commands.Registry
 	agentRegistry    *subagent.Registry
 	environment      prompt.Environment
+}
 
+// sbStore is the openTranscript stage's state.
+type sbStore struct {
 	store          *session.Store
 	transcript     *session.Transcript
 	writer         *session.Writer
@@ -82,13 +125,19 @@ type sessionBuilder struct {
 	checkpointer   *session.Checkpointer
 	templatePath   string
 	compactionPath string
+}
 
+// sbMCP is the loadMCPServers stage's state.
+type sbMCP struct {
 	mcpServers    []mcp.Server
 	mcpWarnings   []error
 	mcpManager    *mcp.Manager
 	resumedSkills []string
 	mcpNames      []string
+}
 
+// sbPrompt is the buildPrompts stage's state.
+type sbPrompt struct {
 	systemPrompt   prompt.Prompt
 	systemBlocks   []provider.SystemBlock
 	subagentBlocks []provider.SystemBlock
@@ -96,7 +145,10 @@ type sessionBuilder struct {
 	resolvedWindow int
 	inputWindows   func(model string) int
 	contextWindow  int
+}
 
+// sbLoop is the buildHooksAndFactories and buildLoop stages' state.
+type sbLoop struct {
 	hookTrust     *hooks.TrustStore
 	hookWarnings  []error
 	hookExecutor  *hooks.Executor
