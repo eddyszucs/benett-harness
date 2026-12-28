@@ -27,6 +27,7 @@ type preparedPrompt struct {
 	window       int
 	endTurn      func()
 	completed    bool
+	emptyRetries int
 }
 
 // turnResult is the outcome of one turn iteration: done carries
@@ -580,6 +581,43 @@ func (l *Loop) finishTurn(ctx context.Context, resp *provider.Response, model st
 		return turnResult{}, nil, fmt.Errorf("agent: gave up after %d turns without a final answer", l.maxTurns)
 	}
 
+	calls := resp.ToolCalls()
+	// A response with neither usable text nor a tool call is empty:
+	// whitespace-only text, an empty text block, reasoning alone and the
+	// blocks of a provider-run search do not answer the user. On a
+	// non-final turn the model gets one retry with a synthetic user
+	// message; the empty assistant response is not appended or recorded.
+	// A pause_turn is the provider asking to continue, not an empty
+	// answer, and is handled below.
+	if !hasUsableText(content) && len(calls) == 0 && resp.StopReason != stopReasonPauseTurn {
+		if prepared.emptyRetries > 0 {
+			return turnResult{}, nil, fmt.Errorf("the provider returned an empty response")
+		}
+		prepared.emptyRetries++
+		l.notice("the model returned an empty response; retrying once")
+		nudge := "Your previous response was empty. Please answer now."
+		if l.tools != nil && len(l.tools.List()) > 0 {
+			nudge += " Tools are available to you if the task requires them."
+		}
+		l.messages = append(l.messages, provider.Message{
+			Role:    provider.RoleUser,
+			Content: []provider.Content{{Type: provider.BlockText, Text: nudge}},
+		})
+		if !l.delegated {
+			l.userTurns++
+			if l.checkpointer != nil {
+				l.checkpointer.BeginTurn(l.userTurns)
+			}
+		}
+		if err := l.record(session.Event{
+			Type:    session.EventUserMessage,
+			Message: &session.MessageInfo{Blocks: []string{nudge}},
+		}); err != nil {
+			return turnResult{}, nil, err
+		}
+		return turnResult{}, nil, nil
+	}
+
 	if len(content) > 0 {
 		l.messages = append(l.messages, provider.Message{
 			Role:    provider.RoleAssistant,
@@ -620,10 +658,6 @@ func (l *Loop) finishTurn(ctx context.Context, resp *provider.Response, model st
 		return turnResult{resp: resp, done: true}, nil, nil
 	}
 
-	calls := resp.ToolCalls()
-	if len(content) == 0 && len(calls) == 0 && resp.StopReason != stopReasonPauseTurn {
-		return turnResult{}, nil, fmt.Errorf("the provider returned an empty response")
-	}
 	if len(calls) == 0 {
 		if resp.StopReason == stopReasonPauseTurn {
 			// The provider paused its own loop: it used up

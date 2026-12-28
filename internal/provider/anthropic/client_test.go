@@ -808,6 +808,10 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 		``,
 		`data: {"type":"content_block_stop","index":0}`,
 		``,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+		``,
+		`data: {"type":"message_stop"}`,
+		``,
 	}
 
 	var calls atomic.Int64
@@ -839,6 +843,36 @@ func TestStreamRejectsInvalidToolArguments(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Errorf("server was called %d times, want 1: invalid tool arguments are deterministic", calls.Load())
+	}
+}
+
+func TestStreamCutMidArgsWithoutCompletionSignalReportsStreamEnded(t *testing.T) {
+	events := []string{
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"read_file","input":{}}}`,
+		``,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a"}}`,
+		``,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		for _, line := range events {
+			fmt.Fprintln(w, line)
+		}
+	}))
+	defer srv.Close()
+
+	sink := &recordingSink{}
+	client := testClient("secret-key", srv.URL)
+	_, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
+	if err == nil {
+		t.Fatal("Stream returned no error")
+	}
+	if !strings.Contains(err.Error(), "without a completion signal") {
+		t.Errorf("error = %q, want the missing completion signal", err)
+	}
+	if strings.Contains(err.Error(), "not valid JSON") {
+		t.Errorf("error = %q, want the stream-ended error before invalid JSON", err)
 	}
 }
 

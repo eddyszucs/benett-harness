@@ -45,14 +45,35 @@ func Run(ctx context.Context, opts Options) error {
 
 	m := newModel(ctx, opts)
 
+	// On Windows the session switches the console input to raw ANSI bytes
+	// itself; the external editor has to hand the console back and forth
+	// through the same session.
+	console := newConsoleSession()
+	defer console.restore()
+	if m.editorExec == nil {
+		m.editorExec = console.editorExec
+	}
+
 	// The program has to exist before the approver can reach it.
 	// Focus reporting makes the terminal tell the session when it is
 	// blurred, so notifications fire only while the user looks away.
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithReportFocus())
+	programOpts := []tea.ProgramOption{
+		tea.WithAltScreen(),
+		tea.WithContext(ctx),
+		tea.WithReportFocus(),
+	}
+	programOpts = append(programOpts, console.programOptions()...)
+	p := tea.NewProgram(m, programOpts...)
 	m.programSend = p.Send
 	m.wireTab(m.tab)
 
+	// On Windows Bubble Tea has no resize event source once the input
+	// reader is the ANSI byte stream, so the session polls the console size
+	// and feeds the program the WindowSizeMsg itself.
+	stopResizeWatch := console.watchResize(p)
 	_, runErr := p.Run()
+	stopResizeWatch()
+	console.restore()
 	m.stop()
 	if !m.waitForAllRuns(5 * time.Second) {
 		return fmt.Errorf("tui: the run did not stop after the session ended")

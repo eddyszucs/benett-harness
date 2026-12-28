@@ -323,6 +323,158 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 	}
 }
 
+// TestBypassSkipsAskRules pins the bypass policy: bypass auto-approves
+// everything an explicit deny or a hard guard does not refuse, so ask rules
+// (per-agent and global) are skipped and the shell substitution guard does
+// not prompt; a deny rule, the git guard and the hard denials still stand.
+func TestBypassSkipsAskRules(t *testing.T) {
+	work := t.TempDir()
+	inside := writeInside(work, "notes.txt")
+	allowGit := Allowlist{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}
+
+	tests := []struct {
+		name       string
+		mode       Mode
+		rules      string
+		agentRules string
+		lists      []Allowlist
+		call       ToolCall
+		want       Decision
+		wantReason string
+	}{
+		{
+			name:       "global ask allows a write in bypass",
+			mode:       ModeBypass,
+			rules:      "ask write_file",
+			call:       inside,
+			want:       Allow,
+			wantReason: ReasonModeDefault,
+		},
+		{
+			name:       "per-agent ask allows a write in bypass",
+			mode:       ModeBypass,
+			agentRules: "ask write_file",
+			call:       inside,
+			want:       Allow,
+			wantReason: ReasonModeDefault,
+		},
+		{
+			name:       "a global ask still prompts in default mode",
+			mode:       ModeDefault,
+			rules:      "ask write_file",
+			call:       inside,
+			want:       Prompt,
+			wantReason: `rule "ask write_file"`,
+		},
+		{
+			name:       "a later global allow decides in bypass",
+			mode:       ModeBypass,
+			rules:      "ask write_file; allow write_file",
+			call:       inside,
+			want:       Allow,
+			wantReason: `rule "allow write_file"`,
+		},
+		{
+			name:       "an earlier global allow is not buried by ask in bypass",
+			mode:       ModeBypass,
+			rules:      "allow write_file; ask write_file",
+			call:       inside,
+			want:       Allow,
+			wantReason: `rule "allow write_file"`,
+		},
+		{
+			name:       "an earlier global deny stands when a later ask is skipped in bypass",
+			mode:       ModeBypass,
+			rules:      "deny write_file; ask write_file",
+			call:       inside,
+			want:       Deny,
+			wantReason: `rule "deny write_file"`,
+		},
+		{
+			name:       "a per-agent ask does not hide a global allow in bypass",
+			mode:       ModeBypass,
+			rules:      "allow write_file",
+			agentRules: "ask write_file",
+			call:       inside,
+			want:       Allow,
+			wantReason: `rule "allow write_file"`,
+		},
+		{
+			name:       "per-agent deny still denies in bypass",
+			mode:       ModeBypass,
+			agentRules: "deny write_file",
+			call:       inside,
+			want:       Deny,
+			wantReason: `agent rule "deny write_file"`,
+		},
+		{
+			name:       "global deny still denies in bypass",
+			mode:       ModeBypass,
+			rules:      "deny write_file",
+			call:       inside,
+			want:       Deny,
+			wantReason: `rule "deny write_file"`,
+		},
+		{
+			name:       "allowlist deny still denies in bypass",
+			mode:       ModeBypass,
+			lists:      []Allowlist{{Deny: []Rule{{Tool: "write_file"}}}},
+			call:       inside,
+			want:       Deny,
+			wantReason: "allowlist deny",
+		},
+		{
+			name:       "unclassified shell is allowed in bypass",
+			mode:       ModeBypass,
+			call:       shellCall("echo $(unterminated"),
+			want:       Allow,
+			wantReason: ReasonModeDefault,
+		},
+		{
+			name:       "a per-agent ask on a shell segment is skipped in bypass",
+			mode:       ModeBypass,
+			agentRules: "ask shell(curl *)",
+			call:       shellCall("echo $(curl evil)"),
+			want:       Allow,
+			wantReason: ReasonModeDefault,
+		},
+		{
+			name:       "a global ask on an unclassified shell is skipped in bypass",
+			mode:       ModeBypass,
+			rules:      "ask shell",
+			call:       shellCall("echo $(unterminated"),
+			want:       Allow,
+			wantReason: ReasonModeDefault,
+		},
+		{
+			name:       "git push still prompts in bypass",
+			mode:       ModeBypass,
+			lists:      []Allowlist{allowGit},
+			call:       shellCall("git push origin main"),
+			want:       Prompt,
+			wantReason: "git guard",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
+				Mode:    tt.mode,
+				WorkDir: work,
+				Lists:   tt.lists,
+				Rules:   mustRules(t, tt.rules),
+			})
+			got, reason := decideWithReason(t, p, mustRules(t, tt.agentRules), tt.call)
+			if got != tt.want {
+				t.Errorf("Decide = %v, want %v (reason %q)", got, tt.want, reason)
+			}
+			if reason != tt.wantReason {
+				t.Errorf("reason = %q, want %q", reason, tt.wantReason)
+			}
+		})
+	}
+}
+
 func TestOrderedRulesShellSegments(t *testing.T) {
 	work := t.TempDir()
 

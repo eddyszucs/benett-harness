@@ -79,3 +79,43 @@ func TestBuildMessagesKeepsTextOnlyUserMessagesAsStrings(t *testing.T) {
 		t.Errorf("the message carries %d parts, want none", len(msgs[0].Parts))
 	}
 }
+
+// TestBuildMessagesMergesConsecutiveUserMessagesWithParts checks that a user
+// message that carries an image merges with the preceding user message into
+// one parts array, keeping the earlier text first.
+func TestBuildMessagesMergesConsecutiveUserMessagesWithParts(t *testing.T) {
+	data := []byte{0x89, 'P', 'N', 'G'}
+	msgs, err := buildMessages(provider.Request{Messages: []provider.Message{
+		{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "first"}}},
+		{Role: provider.RoleUser, Content: []provider.Content{
+			{Type: provider.BlockText, Text: "look"},
+			{Type: provider.BlockImage, MediaType: "image/png", Data: data, Text: "shot.png"},
+		}},
+		{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "last"}}},
+	}})
+	if err != nil {
+		t.Fatalf("buildMessages: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages, want 1 merged user message", len(msgs))
+	}
+	if msgs[0].Content != nil {
+		t.Errorf("the merged message carries string content %q, want parts only", *msgs[0].Content)
+	}
+	parts := msgs[0].Parts
+	if len(parts) != 4 {
+		t.Fatalf("got %d parts, want 4: %+v", len(parts), parts)
+	}
+	if parts[0].Type != "text" || parts[0].Text != "first" {
+		t.Errorf("part 0 = %+v, want the first user text", parts[0])
+	}
+	if parts[1].Type != "text" || parts[1].Text != "look" {
+		t.Errorf("part 1 = %+v, want the image message text", parts[1])
+	}
+	if parts[2].Type != "image_url" || parts[2].ImageURL == nil {
+		t.Errorf("part 2 = %+v, want the image part", parts[2])
+	}
+	if parts[3].Type != "text" || parts[3].Text != "last" {
+		t.Errorf("part 3 = %+v, want the trailing text", parts[3])
+	}
+}

@@ -721,6 +721,9 @@ func TestSubagentWithoutAResultIsReportedToTheParent(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{
 		taskToolResponse("call-1", "reviewer", "review the code"),
 		{Content: []provider.Content{}},
+		// The child gets one retry for an empty response before the
+		// empty response is reported as the failure.
+		{Content: []provider.Content{}},
 		textResponse("the answer of the parent"),
 	}}
 

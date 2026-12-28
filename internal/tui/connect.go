@@ -9,6 +9,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -207,12 +208,14 @@ func (m *model) handleConnectKeyInput(state *connectState, msg tea.KeyMsg) (tea.
 		return m, nil
 	default:
 		if msg.Type == tea.KeyRunes {
-			state.key = append(state.key, msg.Runes...)
-			return m, nil
-		}
-		if msg.String() == " " {
-			state.key = append(state.key, ' ')
-			return m, nil
+			// A key is a single token: a pasted newline or space is not
+			// part of it and must not reach the saved credential.
+			for _, r := range singleLineRunes(msg.Runes) {
+				if unicode.IsSpace(r) {
+					continue
+				}
+				state.key = append(state.key, r)
+			}
 		}
 		return m, nil
 	}

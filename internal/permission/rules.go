@@ -392,8 +392,9 @@ func evalOrderedSegmentFold(rules []OrderedRule, tool string, candidates []strin
 //
 // When the scanner cannot classify the command, only unscoped rules are
 // consulted: a scoped pattern cannot be trusted against segments that were
-// not understood, and an unscoped allow does not approve the command (the
-// shell substitution guard of Decide prompts it instead).
+// not understood, and an unscoped allow does not approve the command (in
+// the modes that ask the shell substitution guard of Decide prompts it
+// instead; bypass mode approves it through the mode default).
 func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external bool) (Effect, *OrderedRule) {
 	if len(rules) == 0 {
 		return "", nil
@@ -428,7 +429,9 @@ func evalOrdered(rules []OrderedRule, call ToolCall, scope callScope, external b
 			effect, rule := evalOrderedShellSegment(rules, call.Name, segmentCandidates(segment), scan.Unclassified)
 			if scan.Unclassified && effect == EffectAllow {
 				// An unscoped allow does not approve a command the
-				// scanner could not classify: the gate prompts it.
+				// scanner could not classify: in the modes that ask the
+				// gate prompts it, and bypass mode lets the mode
+				// default approve it.
 				effect, rule = "", nil
 			}
 			results = append(results, segmentResult{effect: effect, rule: rule})

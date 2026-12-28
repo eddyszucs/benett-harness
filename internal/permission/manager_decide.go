@@ -139,7 +139,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	// The ordered rules of the active agent come first: a subagent
 	// carries its own guardrails, and a per-agent rule is appended after
 	// the global rules.
-	if effect, rule := p.evaluateOrdered(agentRulesFrom(ctx), call, scope); effect != "" {
+	if effect, rule := p.evaluateOrdered(agentRulesFrom(ctx), call, scope, mode); effect != "" {
 		if decision, reason, decided := p.applyOrdered(effect, rule, call, true); decided {
 			return decision, reason
 		}
@@ -150,7 +150,7 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	}
 
 	// The global ordered rules of the configuration.
-	if effect, rule := p.evaluateOrdered(p.rules, call, scope); effect != "" {
+	if effect, rule := p.evaluateOrdered(p.rules, call, scope, mode); effect != "" {
 		if decision, reason, decided := p.applyOrdered(effect, rule, call, false); decided {
 			return decision, reason
 		}
@@ -161,9 +161,10 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	}
 
 	// A shell command whose substitutions cannot be classified is not
-	// approved by the mode or a rule: it prompts like the git write guard,
-	// even in bypass mode, and auto-review never sees it.
-	if p.shellUnclassified(call) {
+	// approved by the mode or a rule: in the modes that ask it prompts
+	// like the git write guard, and auto-review never sees it. Bypass
+	// mode approves it, with the git guard still standing above.
+	if mode != ModeBypass && p.shellUnclassified(call) {
 		return Prompt, ReasonShellSubstitution
 	}
 
@@ -186,9 +187,25 @@ func (p *Policy) AllowlistCounts() (allow, deny int) {
 }
 
 // evaluateOrdered evaluates a list of ordered rules against the call.
-func (p *Policy) evaluateOrdered(rules []OrderedRule, call ToolCall, scope callScope) (Effect, *OrderedRule) {
+//
+// In bypass mode the ask rules are dropped before the last-match-wins
+// selection: bypass approves everything an explicit rule does not deny, so
+// an ask rule has no effect and the allow and deny rules around it decide.
+func (p *Policy) evaluateOrdered(rules []OrderedRule, call ToolCall, scope callScope, mode Mode) (Effect, *OrderedRule) {
 	if len(rules) == 0 {
 		return "", nil
+	}
+	if mode == ModeBypass {
+		filtered := make([]OrderedRule, 0, len(rules))
+		for _, rule := range rules {
+			if rule.Effect != EffectAsk {
+				filtered = append(filtered, rule)
+			}
+		}
+		if len(filtered) == 0 {
+			return "", nil
+		}
+		rules = filtered
 	}
 	return evalOrdered(rules, call, scope, p.externalTarget(scope))
 }
@@ -198,7 +215,7 @@ func (p *Policy) evaluateOrdered(rules []OrderedRule, call ToolCall, scope callS
 // The last bool reports whether the rule decided: an allow rule is
 // declined when it would approve a write outside the allowed area or a
 // memory write, the same guard the allowlist obeys. A deny or an ask is
-// always honored.
+// always honored; the caller has already dropped ask rules in bypass mode.
 func (p *Policy) applyOrdered(effect Effect, rule *OrderedRule, call ToolCall, agent bool) (Decision, string, bool) {
 	if rule == nil {
 		return Allow, "", false

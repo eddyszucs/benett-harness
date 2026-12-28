@@ -308,6 +308,70 @@ func (e *InvalidToolArgsError) Unwrap() error { return e.Err }
 // deterministic failure.
 func (e *InvalidToolArgsError) Is(target error) bool { return target == ErrInvalidToolArguments }
 
+// IsTruncatedJSONError reports whether err is the JSON decoder reporting
+// that raw ended before a complete value, the shape a response cut by the
+// output-token limit leaves behind.
+//
+// The Go scanner signals a cut at the end of the input either as "unexpected
+// end of JSON input" or, because it feeds a synthetic space at EOF, as
+// "invalid character ' ' ..." in a string escape, a \u escape, a number or a
+// partial literal. Both carry an offset at or past the raw length. A real bad
+// byte that happens to sit last has the same offset but names itself in the
+// message, an error whose offset is before the end is an interior corruption,
+// and a real trailing space can produce the same "invalid character ' '"
+// message with an end offset (a string cut right after a backslash, a number
+// cut after its exponent marker); those are rejected too. "unexpected end of
+// JSON input" stays a cut even when the input ends in a space, because that
+// is an unterminated string or value whose content ends in a real space.
+func IsTruncatedJSONError(err error, raw []byte) bool {
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) {
+		return false
+	}
+	if syntaxErr.Offset < int64(len(raw)) {
+		return false
+	}
+	msg := syntaxErr.Error()
+	if msg == "unexpected end of JSON input" {
+		return true
+	}
+	if !strings.HasPrefix(msg, "invalid character ' ' ") {
+		return false
+	}
+	return len(raw) > 0 && raw[len(raw)-1] != ' '
+}
+
+// TruncatedToolArgumentsMessage renders the InputError of a tool call whose
+// arguments the provider cut at its output-token cap. The provider knows the
+// tool name, the number of bytes received and the stop reason, so the
+// message is rendered once at the wire.
+func TruncatedToolArgumentsMessage(tool string, bytes int, stopReason string) string {
+	return fmt.Sprintf("%s: arguments were truncated by the provider after %d bytes (stop reason %s)",
+		tool, bytes, stopReason)
+}
+
+// maxDefaultMaxTokens caps the default response cap a provider sends when a
+// request sets no MaxTokens. A cataloged output limit above it is clamped
+// down so a large published limit does not turn into an unverified request;
+// a smaller published limit is used as it is, because a model cannot be
+// asked for more output than it publishes.
+const maxDefaultMaxTokens = 32768
+
+// DefaultMaxTokensFor returns the response cap to use when a request sets
+// none: the catalog output limit capped at 32768, never raised above a
+// smaller published limit, or 0 when the limit is unknown so the caller can
+// choose its own fallback.
+func DefaultMaxTokensFor(record CatalogModel) int {
+	if record.OutputTokens <= 0 {
+		return 0
+	}
+	limit := record.OutputTokens
+	if limit > maxDefaultMaxTokens {
+		limit = maxDefaultMaxTokens
+	}
+	return limit
+}
+
 // IsStreamDeterministic reports whether a stream error is malformed
 // in a way another attempt would only repeat.
 func IsStreamDeterministic(err error) bool {

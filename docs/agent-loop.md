@@ -89,6 +89,22 @@ cutting it off:
   turn-limit notice) is forwarded to the session's notice sink through the
   runner's notice path.
 
+### Empty response retry
+
+A non-final turn that returns neither usable text (a text block with
+non-whitespace content) nor a tool call is not accepted as an answer:
+whitespace-only text, an empty text block, reasoning/opaque-only content and
+server-tool-only content all count as empty. `pause_turn` is not an empty
+answer and continues the loop as before; a final wrap-up turn still fails
+with `gave up after N turns`. The first empty response of a run emits the
+notice `the model returned an empty response; retrying once`, appends a
+synthetic user message (`Your previous response was empty. Please answer
+now.`, plus a tool hint when tools are registered), records it as a
+`user_message` event, advances `userTurns`/`BeginTurn` like a verification or
+factory reminder, and continues the loop without appending or recording an
+empty assistant message; the retry consumes one turn of `MaxTurns`. A second
+empty response fails the run with `the provider returned an empty response`.
+
 ### Stuck-loop detection and recovery
 
 A model that repeats a failing call unchanged burns its turn budget without

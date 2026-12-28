@@ -274,7 +274,7 @@ func (m *model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if summary, ok := state.selectedSummary(); ok {
 				keepID = summary.ID
 			}
-			state.query += string(msg.Runes)
+			state.query += string(singleLineRunes(msg.Runes))
 			_ = m.reloadSessions(state, keepID)
 		}
 		return m, nil
@@ -318,7 +318,7 @@ func (m *model) handleSessionsRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	default:
 		if msg.Type == tea.KeyRunes {
-			state.renameBuf += string(msg.Runes)
+			state.renameBuf += string(singleLineRunes(msg.Runes))
 		}
 		return m, nil
 	}

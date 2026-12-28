@@ -48,6 +48,12 @@ func (l *Loop) callWithSink(ctx context.Context, req provider.Request, sink prov
 		}
 		for _, call := range resp.ToolCalls() {
 			sink.ToolCallStarted(call.ID, call.Name)
+			// A call whose arguments were truncated never completed its
+			// argument stream: the streamed path also starts it and skips
+			// the completed event.
+			if call.InputError != "" {
+				continue
+			}
 			sink.ToolCallCompleted(call.ID, call.Name, call.Input)
 		}
 		sink.TokenUsage(resp.Usage)
@@ -141,4 +147,10 @@ type pendingCall struct {
 	// already failed twice. The report phase leaves the stuck streak alone
 	// for it, so a refusal never feeds the streak that caused it.
 	duplicateRefusal bool
+
+	// skipStuckObserve marks a refusal that must not feed the stuck-loop
+	// streak either: a call whose arguments the provider truncated has
+	// to be retried in smaller pieces, and that retry is not a repeated
+	// failure of the same input.
+	skipStuckObserve bool
 }

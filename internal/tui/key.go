@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/agent"
@@ -14,18 +15,41 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
-// printableKeyRunes drops the control runes from a rune key message: the
+// printableKeyRunes normalizes and filters the runes of a rune key message:
+// a CRLF pair and a lone CR become the newline the prompt understands, the
 // newline and the tab of a paste stay, and every rune from 0x20 on is text
 // except DEL and the C1 controls. The predicate mirrors the one of
 // stripControlSequences.
 func printableKeyRunes(runes []rune) []rune {
 	out := make([]rune, 0, len(runes))
-	for _, r := range runes {
-		if r == '\n' || r == '\t' {
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == '\r':
+			// A pasted line break is CRLF or a lone CR on Windows; both
+			// are one newline.
+			if i+1 < len(runes) && runes[i+1] == '\n' {
+				i++
+			}
+			out = append(out, '\n')
+		case r == '\n' || r == '\t':
 			out = append(out, r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
 			continue
+		default:
+			out = append(out, r)
 		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+	}
+	return out
+}
+
+// singleLineRunes removes the line breaks and control runes from the text a
+// single-line field ingests: a pasted newline has no place in a filter, a
+// path, a name or a key, and could otherwise be read as a command.
+func singleLineRunes(runes []rune) []rune {
+	out := make([]rune, 0, len(runes))
+	for _, r := range runes {
+		if r == '\n' || r == '\r' || unicode.IsControl(r) {
 			continue
 		}
 		out = append(out, r)
@@ -58,7 +82,24 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// open; the shared keys (ctrl+c, and escape for a modal that simply
 	// closes) are handled once in dispatchModalKey.
 	if md := m.activeModal(); md != nil {
+		// Bubble Tea reports a typed space as KeySpace, not as a rune
+		// key: the single-line fields of the modals read KeyRunes, so
+		// normalize it before the modal sees the key. The composer and
+		// vim keep KeySpace (the textarea handles it and in vim normal
+		// mode space is a motion).
+		if msg.Type == tea.KeySpace {
+			msg.Type = tea.KeyRunes
+			msg.Runes = []rune{' '}
+		}
 		return m.dispatchModalKey(md, msg)
+	}
+
+	// A paste inserts its text literally: no binding, completion or vim
+	// command sees it, and a newline inside it never sends. The modal check
+	// above runs first, so the keys of an open modal keep their meaning and
+	// a pasted "y" does not answer an approval.
+	if msg.Paste {
+		return m.handlePaste(msg)
 	}
 
 	if m.handleCompletionKey(msg) {
@@ -84,6 +125,22 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.update(msg)
+	m.refreshCompletion()
+	return m, cmd
+}
+
+// handlePaste inserts a bracketed paste into the prompt literally, without
+// the keymap, the completion accept, or the vim motions seeing it. Vim
+// command modes own the keyboard and drop the paste, like they drop every
+// key that is not a command.
+func (m *model) handlePaste(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type != tea.KeyRunes || len(msg.Runes) == 0 {
+		return m, nil
+	}
+	if !m.input.insertMode() {
+		return m, nil
+	}
+	cmd := m.input.paste(msg.Runes)
 	m.refreshCompletion()
 	return m, cmd
 }

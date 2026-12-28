@@ -139,7 +139,7 @@ func (m *model) handleExportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		default:
 			if msg.Type == tea.KeyRunes {
-				state.pathBuf += string(msg.Runes)
+				state.pathBuf += string(singleLineRunes(msg.Runes))
 			}
 			return m, nil
 		}

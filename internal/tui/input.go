@@ -323,6 +323,23 @@ func (i inputArea) update(msg tea.Msg) (inputArea, tea.Cmd) {
 	return i, cmd
 }
 
+// paste inserts pasted text literally at the cursor. The text area inserts
+// the runes as user text (control runes dropped, tabs kept, newlines split
+// into rows) without matching any of its bindings, and the vim jj watcher is
+// bypassed and reset, because a pasted j is text, not a command. A paste may
+// add more rows than the composer shows: the viewport is sized to the new
+// line count and refreshed before a no-op update lets it follow the cursor,
+// so the end of the paste stays on screen.
+func (i *inputArea) paste(runes []rune) tea.Cmd {
+	i.ta.InsertString(string(runes))
+	i.lastRune = 0
+	i.ta.SetHeight(i.height())
+	_ = i.ta.View()
+	var cmd tea.Cmd
+	i.ta, cmd = i.ta.Update(nil)
+	return cmd
+}
+
 // keyRune returns the single printable rune of a key press.
 func keyRune(key tea.KeyMsg) (rune, bool) {
 	if key.Alt {
