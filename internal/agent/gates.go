@@ -299,6 +299,18 @@ func (l *Loop) preCheckCall(slot callSlot, hookCall provider.Content) *pendingCa
 		return refusedCall(slot, hookCall, errText, true, false)
 	}
 
+	// A call whose arguments the provider cut at its output-token cap
+	// did not carry the arguments the model meant to send. It is refused
+	// before validation so the model is told to split the content and
+	// retry, and it is exempt from the stuck-loop streak like a duplicate
+	// refusal so the retry is not mistaken for a repeated failure.
+	if call.InputError != "" {
+		errText := call.InputError + "; the call did not run. Split large content into smaller writes or edits and retry."
+		refusal := refusedCall(slot, hookCall, errText, true, false)
+		refusal.skipStuckObserve = true
+		return refusal
+	}
+
 	// The arguments are validated before the hooks and the
 	// permission layer see the call: a malformed call is refused
 	// without asking the user about it.
@@ -403,7 +415,7 @@ func (l *Loop) reportPending(ctx context.Context, pending []pendingCall, outputs
 			}
 			l.trackToolOutcome(call, p.immediate, true)
 			result := l.result(call, p.immediate, true)
-			if !p.duplicateRefusal && len(result.Content) > 0 {
+			if !p.duplicateRefusal && !p.skipStuckObserve && len(result.Content) > 0 {
 				l.stuck.observe(hookCall.Name, call.Input, result.Content[0].Text, result.Content[0].IsError,
 					l.shellExitFor(hookCall.Name, p.immediate), l.isPollingTool(hookCall.Name))
 			}

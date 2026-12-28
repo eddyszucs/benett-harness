@@ -141,4 +141,10 @@ type pendingCall struct {
 	// already failed twice. The report phase leaves the stuck streak alone
 	// for it, so a refusal never feeds the streak that caused it.
 	duplicateRefusal bool
+
+	// skipStuckObserve marks a refusal that must not feed the stuck-loop
+	// streak either: a call whose arguments the provider truncated has
+	// to be retried in smaller pieces, and that retry is not a repeated
+	// failure of the same input.
+	skipStuckObserve bool
 }
