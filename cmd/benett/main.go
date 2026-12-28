@@ -69,6 +69,107 @@ func (o *optionalString) IsBoolFlag() bool { return true }
 // recent one.
 func (o *optionalString) TakesOptionalValue() bool { return true }
 
+// cliFlags holds the parsed flag values of the command line. The
+// subcommand handlers below take it instead of a parameter list
+// that grows with every flag.
+type cliFlags struct {
+	showVersion      *bool
+	printMode        *optionalString
+	resumeMode       *optionalString
+	forkMode         *optionalString
+	worktreeMode     *optionalString
+	factoryCheck     *optionalString
+	factoryCheckJSON *bool
+	model            *string
+	effort           *string
+	profile          *string
+	format           *string
+	agentName        *string
+	workDir          *string
+	permissionMode   *string
+	sandboxLevel     *string
+	promptFile       *string
+	mcpEager         *bool
+	trustProject     *bool
+	quiet            *bool
+	sessionsAll      *bool
+	sessionsJSON     *bool
+	statsDays        *int
+	statsProject     *bool
+	sessionsOut      *string
+	sessionsNoTools  *bool
+	sessionsCodeOnly *bool
+	sessionsConvOnly *bool
+	diffScope        *string
+}
+
+// defineFlags registers every flag of the command line on fs and
+// returns their values.
+func defineFlags(fs *flag.FlagSet) *cliFlags {
+	f := &cliFlags{
+		showVersion:      fs.Bool("version", false, "print the version and exit"),
+		printMode:        &optionalString{},
+		resumeMode:       &optionalString{},
+		forkMode:         &optionalString{},
+		worktreeMode:     &optionalString{},
+		model:            fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash"),
+		effort:           fs.String("effort", "", "reasoning effort: off, none, minimal, low, medium, high, xhigh or max"),
+		profile:          fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)"),
+		format:           fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)"),
+		agentName:        fs.String("agent", "", "with --print, run this subagent on the task as its brief and print its result"),
+		workDir:          fs.String("workdir", "", "working directory (defaults to the current directory)"),
+		permissionMode:   fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass"),
+		sandboxLevel:     fs.String("sandbox", "", "OS sandbox for shell commands: readonly, workspace-write or full (default workspace-write)"),
+		promptFile:       fs.String("prompt", "", "file that replaces the built-in system prompt"),
+		mcpEager:         fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed"),
+		trustProject:     fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents"),
+		quiet:            fs.Bool("quiet", false, "with --print, write only the model's answer to stdout"),
+		factoryCheck:     &optionalString{},
+		factoryCheckJSON: fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON"),
+		sessionsAll:      fs.Bool("all", false, "with the sessions command, include archived sessions"),
+		sessionsJSON:     fs.Bool("json", false, "with the sessions, mcp, stats or doctor command, print the result as JSON (with export, write JSON instead of Markdown)"),
+		statsDays:        fs.Int("days", 30, "with the stats command, how many days back to count (0 = all time)"),
+		statsProject:     fs.Bool("project", false, "with the stats command, count only the sessions of the working directory"),
+		sessionsOut:      fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout"),
+		sessionsNoTools:  fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results"),
+		sessionsCodeOnly: fs.Bool("code-only", false, "with the sessions rewind command, restore the files and leave the conversation as it is"),
+		sessionsConvOnly: fs.Bool("conversation-only", false, "with the sessions rewind command, roll back the conversation and leave the files as they are"),
+		diffScope:        fs.String("scope", "", "with the diff command, what to compare: uncommitted, committed, base, all or last-turn (default uncommitted)"),
+	}
+	fs.Var(f.printMode, "print", "run one task non-interactively and print the reply")
+	fs.Var(f.resumeMode, "resume", "resume a session by id; without an id, the most recent one")
+	fs.Var(f.forkMode, "fork", "fork a session by id (copies the conversation only, not files on disk); without an id, the most recent one")
+	fs.Var(f.worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
+	fs.StringVar(f.profile, "p", "", "alias for --profile")
+	fs.Var(f.factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
+	return f
+}
+
+// exitUsage prints a usage error to stderr and exits 2.
+func exitUsage(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "%s: %s\n", appName, fmt.Sprintf(format, args...))
+	os.Exit(2)
+}
+
+// exitError prints an error to stderr and exits 1.
+func exitError(err error) {
+	fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+	os.Exit(1)
+}
+
+// resolveWorkDir returns the flag's workdir, or the current
+// directory when the flag is empty.
+func resolveWorkDir(value string) string {
+	if value != "" {
+		return value
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		exitError(err)
+	}
+	return cwd
+}
+
 func main() {
 	// The Linux sandbox launcher is a hidden subcommand of this binary:
 	// it applies the Landlock ruleset and replaces itself with the shell
@@ -84,40 +185,7 @@ func main() {
 		fs.PrintDefaults()
 	}
 
-	showVersion := fs.Bool("version", false, "print the version and exit")
-	printMode := &optionalString{}
-	fs.Var(printMode, "print", "run one task non-interactively and print the reply")
-	resumeMode := &optionalString{}
-	fs.Var(resumeMode, "resume", "resume a session by id; without an id, the most recent one")
-	forkMode := &optionalString{}
-	fs.Var(forkMode, "fork", "fork a session by id (copies the conversation only, not files on disk); without an id, the most recent one")
-	worktreeMode := &optionalString{}
-	fs.Var(worktreeMode, "worktree", "run in a new git worktree on a branch of its own; optional label (git-only; untracked files follow only when included)")
-	model := fs.String("model", "", "model to use, e.g. minimax/MiniMax-M3.1-Flash")
-	effort := fs.String("effort", "", "reasoning effort: off, none, minimal, low, medium, high, xhigh or max")
-	profile := fs.String("profile", "", "configuration profile to layer over the user config (~/.benett/profiles/<name>.json)")
-	fs.StringVar(profile, "p", "", "alias for --profile")
-	format := fs.String("format", "text", "with --print, the output format: text or json (one JSON event per line)")
-	agentName := fs.String("agent", "", "with --print, run this subagent on the task as its brief and print its result")
-	workDir := fs.String("workdir", "", "working directory (defaults to the current directory)")
-	permissionMode := fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass")
-	sandboxLevel := fs.String("sandbox", "", "OS sandbox for shell commands: readonly, workspace-write or full (default workspace-write)")
-	promptFile := fs.String("prompt", "", "file that replaces the built-in system prompt")
-	mcpEager := fs.Bool("mcp-eager", false, "start the MCP servers at startup instead of when they are needed")
-	trustProject := fs.Bool("trust-project", false, "trust this project's configuration, hooks, MCP servers, plugins, skills and agents")
-	quiet := fs.Bool("quiet", false, "with --print, write only the model's answer to stdout")
-	factoryCheck := &optionalString{}
-	fs.Var(factoryCheck, "factory-check", "lint a factory library and replay its fixtures, then exit; without a path, the library of the project")
-	factoryCheckJSON := fs.Bool("factory-check-json", false, "with --factory-check, print the result as JSON")
-	sessionsAll := fs.Bool("all", false, "with the sessions command, include archived sessions")
-	sessionsJSON := fs.Bool("json", false, "with the sessions, mcp, stats or doctor command, print the result as JSON (with export, write JSON instead of Markdown)")
-	statsDays := fs.Int("days", 30, "with the stats command, how many days back to count (0 = all time)")
-	statsProject := fs.Bool("project", false, "with the stats command, count only the sessions of the working directory")
-	sessionsOut := fs.String("out", "", "with the sessions export command, write the export to this file instead of stdout")
-	sessionsNoTools := fs.Bool("no-tools", false, "with the sessions export command, leave out tool calls and results")
-	sessionsCodeOnly := fs.Bool("code-only", false, "with the sessions rewind command, restore the files and leave the conversation as it is")
-	sessionsConversationOnly := fs.Bool("conversation-only", false, "with the sessions rewind command, roll back the conversation and leave the files as they are")
-	diffScope := fs.String("scope", "", "with the diff command, what to compare: uncommitted, committed, base, all or last-turn (default uncommitted)")
+	flags := defineFlags(fs)
 
 	flagArgs, positional := splitArgs(fs, os.Args[1:])
 
@@ -125,7 +193,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	if *showVersion {
+	if *flags.showVersion {
 		fmt.Printf("%s %s\n", appName, version)
 		return
 	}
@@ -134,193 +202,38 @@ func main() {
 	// session: it reads files, lints them and replays the fixtures, and
 	// it needs no model and no key. It exits non-zero when a factory has
 	// an error, so CI can refuse the change.
-	if factoryCheck.set {
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		if err := app.CheckFactories(os.Stdout, factoryCheck.value, workDir, *factoryCheckJSON); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			os.Exit(1)
-		}
+	if flags.factoryCheck.set {
+		factoryCheckRun(flags)
 		return
 	}
 
 	// The sessions command is a subcommand only when the first positional
 	// argument is "sessions" and --print is not set: `--print "sessions
 	// list"` is a task for the model, and so is `benett "sessions"`.
-	if isSessionsCommand(positional, printMode.set) {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the sessions command\n", appName)
-			os.Exit(2)
-		}
-		// --out and --no-tools are options of the export verb alone.
-		isExport := len(positional) >= 2 && positional[1] == "export"
-		if *sessionsOut != "" && !isExport {
-			fmt.Fprintf(os.Stderr, "%s: --out is only for the sessions export command\n", appName)
-			os.Exit(2)
-		}
-		if *sessionsNoTools && !isExport {
-			fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
-			os.Exit(2)
-		}
-		isRewind := len(positional) >= 2 && positional[1] == "rewind"
-		if *sessionsCodeOnly && !isRewind {
-			fmt.Fprintf(os.Stderr, "%s: --code-only is only for the sessions rewind command\n", appName)
-			os.Exit(2)
-		}
-		if *sessionsConversationOnly && !isRewind {
-			fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
-			os.Exit(2)
-		}
-		if *sessionsCodeOnly && *sessionsConversationOnly {
-			fmt.Fprintf(os.Stderr, "%s: --code-only and --conversation-only cannot be used together\n", appName)
-			os.Exit(2)
-		}
-		if *diffScope != "" {
-			fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
-			os.Exit(2)
-		}
-		if flagWasSet(fs, "days") {
-			fmt.Fprintf(os.Stderr, "%s: --days is only for the stats command\n", appName)
-			os.Exit(2)
-		}
-		if *statsProject {
-			fmt.Fprintf(os.Stderr, "%s: --project is only for the stats command\n", appName)
-			os.Exit(2)
-		}
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		if err := cli.RunSessions(os.Stdout, workDir, positional[1:], cli.SessionsOptions{
-			IncludeArchived:  *sessionsAll,
-			JSON:             *sessionsJSON,
-			Out:              *sessionsOut,
-			NoTools:          *sessionsNoTools,
-			CodeOnly:         *sessionsCodeOnly,
-			ConversationOnly: *sessionsConversationOnly,
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, cli.ErrSessionsUsage) {
-				os.Exit(2)
-			}
-			os.Exit(1)
-		}
+	if isSessionsCommand(positional, flags.printMode.set) {
+		sessionsCommand(fs, flags, positional)
 		return
 	}
-	isStatsCmd := isStatsCommand(positional, printMode.set)
-	isDoctorCmd := isDoctorCommand(positional, printMode.set)
-	isDiffCmd := isDiffCommand(positional, printMode.set)
-	isMCPCmd := isMCPCommand(positional, printMode.set)
+	isStatsCmd := isStatsCommand(positional, flags.printMode.set)
+	isDoctorCmd := isDoctorCommand(positional, flags.printMode.set)
+	isDiffCmd := isDiffCommand(positional, flags.printMode.set)
+	isMCPCmd := isMCPCommand(positional, flags.printMode.set)
 
 	// The mcp command is a subcommand only when the first positional
 	// argument is "mcp" and --print is not set, the same rule as sessions:
 	// `--print "mcp list"` is a task for the model.
 	if isMCPCmd {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the mcp list command\n", appName)
-			os.Exit(2)
-		}
-		if *sessionsAll || *sessionsOut != "" || *sessionsNoTools || *sessionsCodeOnly || *sessionsConversationOnly || flagWasSet(fs, "days") || *statsProject || *diffScope != "" {
-			fmt.Fprintf(os.Stderr, "%s: the flags of the sessions, stats and diff commands are not for the mcp command\n", appName)
-			os.Exit(2)
-		}
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		if err := cli.RunMCPCommand(os.Stdout, os.Stdin, workDir, positional[1:], *sessionsJSON); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, cli.ErrMCPUsage) {
-				os.Exit(2)
-			}
-			os.Exit(1)
-		}
+		mcpCommand(fs, flags, positional)
 		return
 	}
 
-	if *sessionsAll {
-		fmt.Fprintf(os.Stderr, "%s: --all is only for the sessions command\n", appName)
-		os.Exit(2)
-	}
-	if *sessionsJSON && !isStatsCmd && !isDoctorCmd {
-		fmt.Fprintf(os.Stderr, "%s: --json is only for the sessions, stats and doctor commands\n", appName)
-		os.Exit(2)
-	}
-	if *sessionsOut != "" {
-		fmt.Fprintf(os.Stderr, "%s: --out is only for the sessions export command\n", appName)
-		os.Exit(2)
-	}
-	if *sessionsNoTools {
-		fmt.Fprintf(os.Stderr, "%s: --no-tools is only for the sessions export command\n", appName)
-		os.Exit(2)
-	}
-	if *sessionsCodeOnly {
-		fmt.Fprintf(os.Stderr, "%s: --code-only is only for the sessions rewind command\n", appName)
-		os.Exit(2)
-	}
-	if *sessionsConversationOnly {
-		fmt.Fprintf(os.Stderr, "%s: --conversation-only is only for the sessions rewind command\n", appName)
-		os.Exit(2)
-	}
-	if flagWasSet(fs, "days") && !isStatsCmd {
-		fmt.Fprintf(os.Stderr, "%s: --days is only for the stats command\n", appName)
-		os.Exit(2)
-	}
-	if *statsProject && !isStatsCmd {
-		fmt.Fprintf(os.Stderr, "%s: --project is only for the stats command\n", appName)
-		os.Exit(2)
-	}
-	if *diffScope != "" && !isDiffCmd {
-		fmt.Fprintf(os.Stderr, "%s: --scope is only for the diff command\n", appName)
-		os.Exit(2)
-	}
+	sharedFlagChecks(fs, flags, isStatsCmd, isDoctorCmd, isDiffCmd)
 
 	// The stats command is a subcommand only when the first positional
 	// argument is "stats" and --print is not set, the same rule as
 	// sessions: `--print "stats"` is a task for the model.
 	if isStatsCmd {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the stats command\n", appName)
-			os.Exit(2)
-		}
-		if len(positional) > 1 {
-			fmt.Fprintf(os.Stderr, "%s: stats takes no arguments (use --days and --project)\n", appName)
-			os.Exit(2)
-		}
-		if *statsDays < 0 {
-			fmt.Fprintf(os.Stderr, "%s: --days must be zero or more\n", appName)
-			os.Exit(2)
-		}
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		if err := cli.RunStats(os.Stdout, workDir, *statsDays, *sessionsJSON, *statsProject); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			os.Exit(1)
-		}
+		statsCommand(flags, positional)
 		return
 	}
 
@@ -328,31 +241,7 @@ func main() {
 	// argument is "doctor" and --print is not set, the same rule as
 	// sessions.
 	if isDoctorCmd {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --json with the doctor command\n", appName)
-			os.Exit(2)
-		}
-		if len(positional) > 1 {
-			fmt.Fprintf(os.Stderr, "%s: doctor takes no arguments\n", appName)
-			os.Exit(2)
-		}
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		code, err := cli.RunDoctor(os.Stdout, workDir, version, *sessionsJSON)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			os.Exit(1)
-		}
-		if code != 0 {
-			os.Exit(code)
-		}
+		doctorCommand(flags, positional)
 		return
 	}
 
@@ -360,30 +249,7 @@ func main() {
 	// argument is "diff" and --print is not set, the same rule as
 	// sessions: `--print "diff"` is a task for the model.
 	if isDiffCmd {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; use --scope with the diff command\n", appName)
-			os.Exit(2)
-		}
-		if len(positional) > 1 {
-			fmt.Fprintf(os.Stderr, "%s: diff takes no arguments (use --scope)\n", appName)
-			os.Exit(2)
-		}
-		workDir := *workDir
-		if workDir == "" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-				os.Exit(1)
-			}
-			workDir = cwd
-		}
-		if _, err := cli.RunDiff(os.Stdout, workDir, *diffScope); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, cli.ErrDiffUsage) {
-				os.Exit(2)
-			}
-			os.Exit(1)
-		}
+		diffCommand(flags, positional)
 		return
 	}
 
@@ -391,90 +257,251 @@ func main() {
 	// argument is "connect" and --print is not set, the same rule as
 	// sessions and diff. It reads one line with the key from stdin and
 	// never echoes it.
-	if isConnectCommand(positional, printMode.set) {
-		if *format != "text" {
-			fmt.Fprintf(os.Stderr, "%s: --format is only for --print; the connect command writes the key to the user config\n", appName)
-			os.Exit(2)
-		}
-		if len(positional) != 2 {
-			fmt.Fprintf(os.Stderr, "%s: usage: benett connect <provider>\n", appName)
-			os.Exit(2)
-		}
-		providerName := positional[1]
-		key, err := readConnectKey(os.Stdin, providerName)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			os.Exit(1)
-		}
-		if err := cli.SaveAPIKey(providerName, key); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			os.Exit(1)
-		}
-		fmt.Printf("%s: key saved to user config (restart benett to use it)\n", providerName)
+	if isConnectCommand(positional, flags.printMode.set) {
+		connectCommand(flags, positional)
 		return
 	}
 
+	runTask(flags, positional)
+}
+
+// factoryCheckRun is the --factory-check command.
+func factoryCheckRun(flags *cliFlags) {
+	workDir := resolveWorkDir(*flags.workDir)
+	if err := app.CheckFactories(os.Stdout, flags.factoryCheck.value, workDir, *flags.factoryCheckJSON); err != nil {
+		exitError(err)
+	}
+}
+
+// sessionsCommand is the sessions subcommand.
+func sessionsCommand(fs *flag.FlagSet, flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; use --json with the sessions command")
+	}
+	// --out and --no-tools are options of the export verb alone.
+	isExport := len(positional) >= 2 && positional[1] == "export"
+	if *flags.sessionsOut != "" && !isExport {
+		exitUsage("--out is only for the sessions export command")
+	}
+	if *flags.sessionsNoTools && !isExport {
+		exitUsage("--no-tools is only for the sessions export command")
+	}
+	isRewind := len(positional) >= 2 && positional[1] == "rewind"
+	if *flags.sessionsCodeOnly && !isRewind {
+		exitUsage("--code-only is only for the sessions rewind command")
+	}
+	if *flags.sessionsConvOnly && !isRewind {
+		exitUsage("--conversation-only is only for the sessions rewind command")
+	}
+	if *flags.sessionsCodeOnly && *flags.sessionsConvOnly {
+		exitUsage("--code-only and --conversation-only cannot be used together")
+	}
+	if *flags.diffScope != "" {
+		exitUsage("--scope is only for the diff command")
+	}
+	if flagWasSet(fs, "days") {
+		exitUsage("--days is only for the stats command")
+	}
+	if *flags.statsProject {
+		exitUsage("--project is only for the stats command")
+	}
+	workDir := resolveWorkDir(*flags.workDir)
+	if err := cli.RunSessions(os.Stdout, workDir, positional[1:], cli.SessionsOptions{
+		IncludeArchived:  *flags.sessionsAll,
+		JSON:             *flags.sessionsJSON,
+		Out:              *flags.sessionsOut,
+		NoTools:          *flags.sessionsNoTools,
+		CodeOnly:         *flags.sessionsCodeOnly,
+		ConversationOnly: *flags.sessionsConvOnly,
+	}); err != nil {
+		if errors.Is(err, cli.ErrSessionsUsage) {
+			exitUsage("%v", err)
+		}
+		exitError(err)
+	}
+}
+
+// mcpCommand is the mcp subcommand.
+func mcpCommand(fs *flag.FlagSet, flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; use --json with the mcp list command")
+	}
+	if *flags.sessionsAll || *flags.sessionsOut != "" || *flags.sessionsNoTools || *flags.sessionsCodeOnly || *flags.sessionsConvOnly || flagWasSet(fs, "days") || *flags.statsProject || *flags.diffScope != "" {
+		exitUsage("the flags of the sessions, stats and diff commands are not for the mcp command")
+	}
+	workDir := resolveWorkDir(*flags.workDir)
+	if err := cli.RunMCPCommand(os.Stdout, os.Stdin, workDir, positional[1:], *flags.sessionsJSON); err != nil {
+		if errors.Is(err, cli.ErrMCPUsage) {
+			exitUsage("%v", err)
+		}
+		exitError(err)
+	}
+}
+
+// sharedFlagChecks refuses the subcommand flags outside their
+// commands, for every command that reaches the task path.
+func sharedFlagChecks(fs *flag.FlagSet, flags *cliFlags, isStatsCmd, isDoctorCmd, isDiffCmd bool) {
+	if *flags.sessionsAll {
+		exitUsage("--all is only for the sessions command")
+	}
+	if *flags.sessionsJSON && !isStatsCmd && !isDoctorCmd {
+		exitUsage("--json is only for the sessions, stats and doctor commands")
+	}
+	if *flags.sessionsOut != "" {
+		exitUsage("--out is only for the sessions export command")
+	}
+	if *flags.sessionsNoTools {
+		exitUsage("--no-tools is only for the sessions export command")
+	}
+	if *flags.sessionsCodeOnly {
+		exitUsage("--code-only is only for the sessions rewind command")
+	}
+	if *flags.sessionsConvOnly {
+		exitUsage("--conversation-only is only for the sessions rewind command")
+	}
+	if flagWasSet(fs, "days") && !isStatsCmd {
+		exitUsage("--days is only for the stats command")
+	}
+	if *flags.statsProject && !isStatsCmd {
+		exitUsage("--project is only for the stats command")
+	}
+	if *flags.diffScope != "" && !isDiffCmd {
+		exitUsage("--scope is only for the diff command")
+	}
+}
+
+// statsCommand is the stats subcommand.
+func statsCommand(flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; use --json with the stats command")
+	}
 	if len(positional) > 1 {
-		fmt.Fprintf(os.Stderr, "%s: only one task can be given\n", appName)
-		os.Exit(2)
+		exitUsage("stats takes no arguments (use --days and --project)")
+	}
+	if *flags.statsDays < 0 {
+		exitUsage("--days must be zero or more")
+	}
+	workDir := resolveWorkDir(*flags.workDir)
+	if err := cli.RunStats(os.Stdout, workDir, *flags.statsDays, *flags.sessionsJSON, *flags.statsProject); err != nil {
+		exitError(err)
+	}
+}
+
+// doctorCommand is the doctor subcommand.
+func doctorCommand(flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; use --json with the doctor command")
+	}
+	if len(positional) > 1 {
+		exitUsage("doctor takes no arguments")
+	}
+	workDir := resolveWorkDir(*flags.workDir)
+	code, err := cli.RunDoctor(os.Stdout, workDir, version, *flags.sessionsJSON)
+	if err != nil {
+		exitError(err)
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+}
+
+// diffCommand is the diff subcommand.
+func diffCommand(flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; use --scope with the diff command")
+	}
+	if len(positional) > 1 {
+		exitUsage("diff takes no arguments (use --scope)")
+	}
+	workDir := resolveWorkDir(*flags.workDir)
+	if _, err := cli.RunDiff(os.Stdout, workDir, *flags.diffScope); err != nil {
+		if errors.Is(err, cli.ErrDiffUsage) {
+			exitUsage("%v", err)
+		}
+		exitError(err)
+	}
+}
+
+// connectCommand is the connect subcommand.
+func connectCommand(flags *cliFlags, positional []string) {
+	if *flags.format != "text" {
+		exitUsage("--format is only for --print; the connect command writes the key to the user config")
+	}
+	if len(positional) != 2 {
+		exitUsage("usage: benett connect <provider>")
+	}
+	providerName := positional[1]
+	key, err := readConnectKey(os.Stdin, providerName)
+	if err != nil {
+		exitError(err)
+	}
+	if err := cli.SaveAPIKey(providerName, key); err != nil {
+		exitError(err)
+	}
+	fmt.Printf("%s: key saved to user config (restart benett to use it)\n", providerName)
+}
+
+// runTask is the task path: the positional argument or --print,
+// validated and handed to the composition root.
+func runTask(flags *cliFlags, positional []string) {
+	if len(positional) > 1 {
+		exitUsage("only one task can be given")
 	}
 
 	// The task comes from the positional argument or from --print. The
 	// positional form wins, because it is the more explicit of the two.
-	task := printMode.value
+	task := flags.printMode.value
 	if len(positional) == 1 {
 		task = positional[0]
 	}
 
 	opts := app.Options{
 		Version:        version,
-		Model:          *model,
-		Effort:         *effort,
-		Profile:        *profile,
-		WorkDir:        *workDir,
+		Model:          *flags.model,
+		Effort:         *flags.effort,
+		Profile:        *flags.profile,
+		WorkDir:        *flags.workDir,
 		Print:          task,
-		PrintMode:      printMode.set,
-		Agent:          *agentName,
-		Format:         *format,
-		PermissionMode: *permissionMode,
-		Sandbox:        *sandboxLevel,
-		Prompt:         *promptFile,
-		MCPEager:       *mcpEager,
-		TrustProject:   *trustProject,
-		Quiet:          *quiet,
+		PrintMode:      flags.printMode.set,
+		Agent:          *flags.agentName,
+		Format:         *flags.format,
+		PermissionMode: *flags.permissionMode,
+		Sandbox:        *flags.sandboxLevel,
+		Prompt:         *flags.promptFile,
+		MCPEager:       *flags.mcpEager,
+		TrustProject:   *flags.trustProject,
+		Quiet:          *flags.quiet,
 	}
 
 	// The resume is optional: without the flag a new session is started,
 	// with an id the named session continues, and without an id the most
 	// recent one continues.
-	if resumeMode.set {
-		id := resumeMode.value
+	if flags.resumeMode.set {
+		id := flags.resumeMode.value
 		opts.Resume = &id
 	}
 
 	// The fork is optional too: a value names the source session, and
 	// without one the most recent session is forked. The fork always
 	// copies the whole conversation up to the end.
-	if forkMode.set {
-		id := forkMode.value
+	if flags.forkMode.set {
+		id := flags.forkMode.value
 		opts.Fork = &id
 	}
 
 	// The worktree is optional too: without a value the worktree is
 	// labeled "session", and with one the label names its branch.
-	if worktreeMode.set {
-		label := worktreeMode.value
+	if flags.worktreeMode.set {
+		label := flags.worktreeMode.value
 		opts.Worktree = &label
 	}
 
 	if err := app.ValidateOptions(opts); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-		os.Exit(2)
+		exitUsage("%v", err)
 	}
 
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-		os.Exit(1)
+		exitError(err)
 	}
 }
 
