@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // The bounds of a scheduled loop.
@@ -397,7 +399,7 @@ func (t *LoopList) Run(ctx context.Context, _ map[string]any) (string, error) {
 			info.Kind,
 			"next=" + info.Next.UTC().Format(time.RFC3339),
 			fmt.Sprintf("runs=%d/%d", info.Runs, info.MaxRuns),
-			firstLineOf(info.Prompt),
+			limit.FirstLine(info.Prompt),
 		}, " "))
 	}
 	return strings.Join(lines, "\n"), nil
@@ -527,14 +529,4 @@ func (t *LoopMarkDone) Run(ctx context.Context, args map[string]any) (string, er
 		return "", fmt.Errorf("loop_mark_done: %w", err)
 	}
 	return fmt.Sprintf("loop %s marked done", strings.TrimSpace(id)), nil
-}
-
-// firstLineOf returns the first non-empty line of a text, trimmed.
-func firstLineOf(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

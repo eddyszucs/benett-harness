@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
@@ -174,7 +175,7 @@ func RunStats(out io.Writer, workDir string, days int, jsonOut, thisProject bool
 		for _, row := range rows {
 			est := "unpriced"
 			if row.CostUSD != nil {
-				est = formatUSD(*row.CostUSD)
+				est = provider.FormatUSD(*row.CostUSD)
 			}
 			if _, err := fmt.Fprintf(w, "%s\t%d\t%d\t%s\n",
 				singleLine(row.Model), row.InputTokens, row.OutputTokens, est); err != nil {
@@ -213,7 +214,7 @@ func RunStats(out io.Writer, workDir string, days int, jsonOut, thisProject bool
 	}
 	costText := "unpriced"
 	if pricedCount > 0 {
-		costText = formatUSD(pricedTotal)
+		costText = provider.FormatUSD(pricedTotal)
 	}
 	if len(unpriced) > 0 {
 		costText += fmt.Sprintf(" (+ unpriced: %s)", strings.Join(unpriced, ", "))

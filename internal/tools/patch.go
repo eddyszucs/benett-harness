@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -122,17 +123,17 @@ func (a *ApplyPatch) CheckReadBeforeWrite(args map[string]any) error {
 	}
 	for i := range ops {
 		op := &ops[i]
-		if op.kind == opAdd {
+		if op.Kind == patchparse.OpAdd {
 			continue
 		}
-		resolved, ok := resolveForCheck(a.resolver, a.workDir, op.path)
+		resolved, ok := resolveForCheck(a.resolver, a.workDir, op.Path)
 		if !ok {
 			// An unresolvable target is rejected by Run; keep checking
 			// the remaining targets so an unread file still refuses the
 			// whole patch before any hook or prompt.
 			continue
 		}
-		if err := checkReadTarget(a.reads, a.resolver, "apply_patch", op.path, resolved); err != nil {
+		if err := checkReadTarget(a.reads, a.resolver, "apply_patch", op.Path, resolved); err != nil {
 			return err
 		}
 	}
@@ -141,8 +142,8 @@ func (a *ApplyPatch) CheckReadBeforeWrite(args map[string]any) error {
 
 // parsePatchForCheck parses a patch for the precondition check. A malformed
 // patch reports false and is left for Run to report with its own error.
-func parsePatchForCheck(patch string) ([]patchOp, bool) {
-	ops, err := parsePatch(patch)
+func parsePatchForCheck(patch string) ([]patchparse.Op, bool) {
+	ops, err := patchparse.Parse(patch)
 	if err != nil {
 		return nil, false
 	}
@@ -156,7 +157,7 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 		return "", fmt.Errorf("apply_patch: missing patch argument")
 	}
 
-	ops, err := parsePatch(patch)
+	ops, err := patchparse.Parse(patch)
 	if err != nil {
 		return "", err
 	}
@@ -167,56 +168,56 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 
 	for i := range ops {
 		op := &ops[i]
-		displayPath := op.path
+		displayPath := op.Path
 		if a.resolver != nil {
-			target, err := a.resolver.ResolveForWrite(op.path)
+			target, err := a.resolver.ResolveForWrite(op.Path)
 			if err != nil {
 				return "", fmt.Errorf("apply_patch: %s: %w", displayPath, err)
 			}
-			op.path = target
+			op.Path = target
 		} else {
-			op.path = resolveIn(a.workDir, op.path)
+			op.Path = resolveIn(a.workDir, op.Path)
 		}
-		if seen[op.path] {
+		if seen[op.Path] {
 			return "", fmt.Errorf("apply_patch: %s appears more than once", displayPath)
 		}
-		seen[op.path] = true
+		seen[op.Path] = true
 
 		// The read-before-write precondition is checked again here as a
 		// defense for direct callers; the loop gates normally refuse
 		// earlier. Add is a new file and needs no prior read.
-		if op.kind != opAdd {
-			if err := checkReadTarget(a.reads, a.resolver, "apply_patch", displayPath, op.path); err != nil {
+		if op.Kind != patchparse.OpAdd {
+			if err := checkReadTarget(a.reads, a.resolver, "apply_patch", displayPath, op.Path); err != nil {
 				return "", err
 			}
 		}
 
 		mutation := patchMutation{
-			path:      op.path,
+			path:      op.Path,
 			display:   displayPath,
-			kind:      op.kind,
+			kind:      op.Kind,
 			mode:      0o644,
-			sensitive: isSensitiveRoot(a.sensitiveRootPath, a.sensitivePath, op.path),
+			sensitive: isSensitiveRoot(a.sensitiveRootPath, a.sensitivePath, op.Path),
 		}
-		if info, statErr := os.Stat(op.path); statErr == nil {
+		if info, statErr := os.Stat(op.Path); statErr == nil {
 			mutation.existed = true
 			mutation.mode = info.Mode().Perm()
 		} else if !os.IsNotExist(statErr) {
 			return "", fmt.Errorf("apply_patch: %s: %w", displayPath, statErr)
 		}
 
-		switch op.kind {
-		case opAdd:
+		switch op.Kind {
+		case patchparse.OpAdd:
 			if mutation.existed {
 				return "", fmt.Errorf("apply_patch: add %s: the file already exists", displayPath)
 			}
-			mutation.data = addedContent(op.lines)
+			mutation.data = addedContent(op.Lines)
 			summary = append(summary, fmt.Sprintf("A %s", displayPath))
-		case opDelete:
+		case patchparse.OpDelete:
 			if !mutation.existed {
 				return "", fmt.Errorf("apply_patch: delete %s: the file does not exist", displayPath)
 			}
-			data, truncated, readErr := readRawFile(op.path, maxReadBytes)
+			data, truncated, readErr := readRawFile(op.Path, maxReadBytes)
 			if readErr != nil {
 				return "", fmt.Errorf("apply_patch: read %s: %w", displayPath, readErr)
 			}
@@ -226,18 +227,18 @@ func (a *ApplyPatch) Run(_ context.Context, args map[string]any) (string, error)
 			mutation.original = data
 			mutation.remove = true
 			summary = append(summary, fmt.Sprintf("D %s", displayPath))
-		case opUpdate:
+		case patchparse.OpUpdate:
 			if !mutation.existed {
 				return "", fmt.Errorf("apply_patch: read %s: no such file or directory", displayPath)
 			}
-			data, truncated, readErr := readRawFile(op.path, maxReadBytes)
+			data, truncated, readErr := readRawFile(op.Path, maxReadBytes)
 			if readErr != nil {
 				return "", fmt.Errorf("apply_patch: read %s: %w", displayPath, readErr)
 			}
 			if truncated {
 				return "", fmt.Errorf("apply_patch: %s: the file is larger than the %d-byte edit limit", displayPath, maxReadBytes)
 			}
-			updated, changed, applyErr := applyPatchContent(displayPath, data, op.lines)
+			updated, changed, applyErr := applyPatchContent(displayPath, data, op.Lines)
 			if applyErr != nil {
 				return "", applyErr
 			}
@@ -351,76 +352,6 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
-}
-
-// patch operation kinds.
-const (
-	opAdd    = "add"
-	opDelete = "delete"
-	opUpdate = "update"
-)
-
-// patchOp is one operation of a patch.
-type patchOp struct {
-	kind  string
-	path  string
-	lines []string
-}
-
-// parsePatch parses the patch text into operations.
-func parsePatch(text string) ([]patchOp, error) {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-
-	start, end := -1, -1
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if start < 0 && trimmed == "*** Begin Patch" {
-			start = i
-			continue
-		}
-		if trimmed == "*** End Patch" {
-			end = i
-			break
-		}
-	}
-	if start < 0 {
-		return nil, fmt.Errorf("apply_patch: the patch must start with *** Begin Patch")
-	}
-	if end < 0 {
-		return nil, fmt.Errorf("apply_patch: the patch must end with *** End Patch")
-	}
-
-	var ops []patchOp
-	var current *patchOp
-
-	for _, line := range lines[start+1 : end] {
-		trimmed := strings.TrimSpace(line)
-
-		switch {
-		case strings.HasPrefix(trimmed, "*** Add File:"):
-			ops = append(ops, patchOp{kind: opAdd, path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Add File:"))})
-			current = &ops[len(ops)-1]
-
-		case strings.HasPrefix(trimmed, "*** Delete File:"):
-			ops = append(ops, patchOp{kind: opDelete, path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Delete File:"))})
-			current = nil
-
-		case strings.HasPrefix(trimmed, "*** Update File:"):
-			ops = append(ops, patchOp{kind: opUpdate, path: strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Update File:"))})
-			current = &ops[len(ops)-1]
-
-		default:
-			if current == nil {
-				continue
-			}
-			current.lines = append(current.lines, line)
-		}
-	}
-
-	if len(ops) == 0 {
-		return nil, fmt.Errorf("apply_patch: the patch contains no file operations")
-	}
-	return ops, nil
 }
 
 // addedContent builds the content of an added file.

@@ -84,8 +84,9 @@ type Option func(*Client)
 // serves. The capability record of a model, and the provider-specific
 // choices of the wire (Z.ai's forced thinking), are keyed off it.
 func WithProviderName(name string) Option {
+	core := provider.WithProviderName(name)
 	return func(c *Client) {
-		c.ProviderName = name
+		core(&c.Core)
 	}
 }
 
@@ -94,8 +95,9 @@ func WithProviderName(name string) Option {
 // answer, leaves the embedded snapshot and the heuristic fallback in
 // charge.
 func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
+	core := provider.WithCapabilityOverride(resolver)
 	return func(c *Client) {
-		c.CapabilitiesOverride = resolver
+		core(&c.Core)
 	}
 }
 
@@ -133,8 +135,8 @@ func (c *Client) cachePolicyFor(model string) CachePolicy {
 // "https://api.minimax.io/anthropic" for MiniMax, which serves the same
 // format under an /anthropic prefix.
 func New(apiKey, baseURL string, opts ...Option) *Client {
-	c := &Client{Core: provider.NewCore(apiKey, baseURL)}
-	c.ProviderName = "anthropic"
+	c := &Client{Core: provider.NewCoreWith(apiKey, baseURL, "anthropic")}
+	c.WindowOf = contextWindow
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
@@ -164,15 +166,11 @@ func (c *Client) ServerWebSearch() bool {
 	return c.serverWebSearch
 }
 
-// ContextWindow returns the context window of a model in tokens.
-//
-// The table is deliberately small: an unknown model gets the conservative
-// default rather than a guess that would overflow the real window.
-func (c *Client) ContextWindow(model string) int {
-	return contextWindow(model)
-}
-
-// contextWindow maps a model id to its context window.
+// contextWindow maps a model id to its context window. It is the
+// Anthropic-format table Core.ContextWindow reads through WindowOf.
+// The table is deliberately small: an unknown model gets the
+// conservative default rather than a guess that would overflow the
+// real window.
 //
 // The lookup is by substring because model ids are qualified
 // ("minimax/MiniMax-M3"), and because the same client serves several

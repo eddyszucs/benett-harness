@@ -1,12 +1,14 @@
-// Package patchparse extracts the file paths of an apply_patch patch.
+// Package patchparse reads apply_patch patches: the operations
+// they declare (Parse) and the file paths they touch (Paths).
 //
 // The patch format fences its operations between a Begin Patch line and
 // an End Patch line, and only the file headers inside the fence name
 // files the patch touches: header-shaped text in the content of an
 // operation, or outside the fence entirely, is content, not a target.
-// One parser serves every consumer — the permission scope, the
-// verification gate, the pruning of old results and the TUI summary —
-// so they cannot disagree about which files a patch touches.
+// One parser serves every consumer — the applying tool, the permission
+// scope, the verification gate, the pruning of old results and the TUI
+// summary — so they cannot disagree about which files a patch touches
+// or what it does to them.
 package patchparse
 
 import "strings"
@@ -18,7 +20,7 @@ func Paths(patch string) []string {
 	if patch == "" {
 		return nil
 	}
-	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(patch), "\n")
+	lines := strings.Split(normalizeLines(patch), "\n")
 
 	// The first End line anywhere closes the search, the way the patch
 	// parser reads it: a fence pair is the first Begin line and the

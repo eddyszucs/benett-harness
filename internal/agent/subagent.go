@@ -1234,7 +1234,7 @@ func (r *SubagentRunner) Steer(handleID, message string) error {
 	}
 
 	child.EnqueueSteer(message)
-	h.addActivity("steer: " + firstLine(message))
+	h.addActivity("steer: " + limit.FirstLine(message))
 	return nil
 }
 
@@ -1315,7 +1315,7 @@ func (r *SubagentRunner) List() []HandleView {
 		view := HandleView{
 			ID:         h.id,
 			Agent:      h.agent,
-			Brief:      firstLine(h.brief),
+			Brief:      limit.FirstLine(h.brief),
 			State:      h.stateLocked(),
 			StartedAt:  h.startedAt,
 			Result:     h.result,
@@ -1356,16 +1356,6 @@ func (r *SubagentRunner) CloseAll() {
 	// promptly; waiting here guarantees no child emits a sink event after
 	// the session has closed its transcript and its sink.
 	r.bgWg.Wait()
-}
-
-// firstLine returns the first non-empty line of a text, trimmed.
-func firstLine(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 // handleSink reports what a background agent does to its handle as well as

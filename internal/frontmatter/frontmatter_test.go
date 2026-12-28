@@ -199,4 +199,11 @@ func TestTrimByteOrderMark(t *testing.T) {
 	if got := TrimByteOrderMark(without); string(got) != string(without) {
 		t.Errorf("TrimByteOrderMark = %q, want it unchanged", got)
 	}
+
+	if got := TrimByteOrderMarkString("\ufeff---\nname: x\n---\n"); got[:3] != "---" {
+		t.Errorf("TrimByteOrderMarkString = %q, want the mark gone", got)
+	}
+	if got := TrimByteOrderMarkString("---\nname: x\n---\n"); got != "---\nname: x\n---\n" {
+		t.Errorf("TrimByteOrderMarkString = %q, want it unchanged", got)
+	}
 }

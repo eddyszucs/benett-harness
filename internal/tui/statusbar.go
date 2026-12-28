@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
 // statusSegment is one part of the status bar: its plain text, the style
@@ -129,7 +131,7 @@ func (m *model) statusLine(width int) string {
 			add(cache, m.theme.dim, dropCache)
 		}
 		if cost, priced := m.sessionCost(); priced {
-			add(formatUSD(cost), m.theme.dim, dropCost)
+			add(provider.FormatUSD(cost), m.theme.dim, dropCost)
 		}
 	}
 	if effort := m.effort(); effort != "" {

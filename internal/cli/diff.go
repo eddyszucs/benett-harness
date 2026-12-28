@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/limit"
@@ -272,14 +273,15 @@ func RunGit(ctx context.Context, dir string, allowDiffExit bool, args ...string)
 	return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), gitErrorText(stderr.String(), err))
 }
 
-// gitErrorText is the trimmed stderr of a failed git call, capped.
+// gitErrorText is the trimmed stderr of a failed git call, capped
+// in runes.
 func gitErrorText(stderr string, err error) string {
 	text := strings.TrimSpace(stderr)
 	if text == "" {
 		text = err.Error()
 	}
-	if runes := []rune(text); len(runes) > maxDiffStderrChars {
-		text = string(runes[:maxDiffStderrChars]) + "…"
+	if utf8.RuneCountInString(text) > maxDiffStderrChars {
+		text = limit.RunePrefix(text, maxDiffStderrChars) + "…"
 	}
 	return text
 }

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -362,12 +362,9 @@ func parseReviewDecision(text string) (decision, reason string, err error) {
 	return decision, reason, nil
 }
 
-// capReviewReason folds a reason to one line and caps its length.
+// capReviewReason folds a reason to one line and caps its length
+// in runes.
 func capReviewReason(reason string) string {
 	reason = strings.Join(strings.Fields(reason), " ")
-	if utf8.RuneCountInString(reason) <= autoReviewMaxReasonRunes {
-		return reason
-	}
-	runes := []rune(reason)
-	return string(runes[:autoReviewMaxReasonRunes])
+	return limit.RunePrefix(reason, autoReviewMaxReasonRunes)
 }

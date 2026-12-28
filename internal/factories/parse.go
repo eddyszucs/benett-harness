@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
 // This file reads one factory file: the frontmatter, the body, the steps
@@ -45,7 +47,7 @@ var secretAssignmentPattern = regexp.MustCompile(`(?i)(?:api[_-]?key|secret|pass
 // one. It is read with the YAML subset of this package, because the fields
 // of a factory nest: metadata, triggers, intent, state, closing.
 func SplitFrontmatter(fileText string) (fields map[string]any, body string, hasFrontmatter bool, err error) {
-	text := strings.TrimPrefix(fileText, "\ufeff")
+	text := frontmatter.TrimByteOrderMarkString(fileText)
 	lines := strings.Split(text, "\n")
 
 	if len(lines) == 0 || strings.TrimSpace(strings.TrimSuffix(lines[0], "\r")) != "---" {

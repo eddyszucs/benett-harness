@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
@@ -142,7 +143,7 @@ func (m *model) usageBox(width int) []string {
 			}
 			if row.Priced {
 				pricedCost += row.CostUSD
-				line += "  est " + formatUSD(row.CostUSD)
+				line += "  est " + provider.FormatUSD(row.CostUSD)
 			} else {
 				allPriced = false
 				unpriced = append(unpriced, stripControlSequences(row.Model))
@@ -158,11 +159,11 @@ func (m *model) usageBox(width int) []string {
 
 	totalCost := "unpriced"
 	if len(state.models) == 0 {
-		totalCost = formatUSD(0)
+		totalCost = provider.FormatUSD(0)
 	} else if allPriced {
-		totalCost = formatUSD(pricedCost)
+		totalCost = provider.FormatUSD(pricedCost)
 	} else if pricedCost > 0 {
-		totalCost = fmt.Sprintf("%s (+ unpriced: %s)", formatUSD(pricedCost), strings.Join(unpriced, ", "))
+		totalCost = fmt.Sprintf("%s (+ unpriced: %s)", provider.FormatUSD(pricedCost), strings.Join(unpriced, ", "))
 	}
 	body = append(body, m.theme.dim.Render(truncateEnd("total est cost: "+totalCost, contentWidth)))
 

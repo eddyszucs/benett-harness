@@ -69,6 +69,12 @@ type Core struct {
 	// StreamIdleTimeout aborts a stream attempt that stays silent
 	// for too long, including while waiting for the response headers.
 	StreamIdleTimeout time.Duration
+
+	// WindowOf resolves the context window of a model for this wire
+	// format. Each format client installs its own table at
+	// construction; the tables stay per-format by design. Nil means
+	// no window is known (ContextWindow returns 0).
+	WindowOf func(model string) int
 }
 
 // NewCore returns the shared state of a client for the endpoint,
@@ -83,6 +89,53 @@ func NewCore(apiKey, baseURL string) Core {
 		RetryPolicy:       RetryPolicy{MaxAttempts: DefaultMaxAttempts, BaseDelay: DefaultBaseDelay, MaxDelay: DefaultMaxDelay, MaxElapsed: DefaultMaxElapsed},
 		StreamIdleTimeout: DefaultStreamIdleTimeout,
 	}
+}
+
+// CoreOption configures a Core at construction. The format clients
+// expose it (directly or through an adapter) so the shared options
+// are declared once, here.
+type CoreOption func(*Core)
+
+// WithProviderName records the routing name of the provider the
+// client serves.
+func WithProviderName(name string) CoreOption {
+	return func(c *Core) {
+		c.ProviderName = name
+	}
+}
+
+// WithCapabilityOverride installs the resolver that returns the
+// capability override declared in the configuration for a model.
+func WithCapabilityOverride(resolver func(model string) (CapabilityOverride, bool)) CoreOption {
+	return func(c *Core) {
+		c.CapabilitiesOverride = resolver
+	}
+}
+
+// NewCoreWith returns the shared state of a client for the endpoint,
+// with the routing name recorded and the options applied in order.
+// It is the constructor scaffolding every format client's New wraps:
+// the format supplies its default name ("" when it has none) and its
+// options.
+func NewCoreWith(apiKey, baseURL, name string, opts ...CoreOption) Core {
+	core := NewCore(apiKey, baseURL)
+	core.ProviderName = name
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&core)
+		}
+	}
+	return core
+}
+
+// ContextWindow returns the context window of a model in tokens, by
+// the wire format's own table (WindowOf, installed by the format
+// client). Unknown without a table: 0.
+func (c *Core) ContextWindow(model string) int {
+	if c == nil || c.WindowOf == nil {
+		return 0
+	}
+	return c.WindowOf(model)
 }
 
 // OverrideFor returns the configuration override to apply to a model,

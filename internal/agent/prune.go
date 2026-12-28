@@ -299,11 +299,18 @@ func oneLine(text string) string {
 }
 
 // normalizePrunePath normalizes a path for comparison between the path of a
-// write and the path of a read. On Windows the comparison is case-insensitive,
-// the same way paths are compared elsewhere in the repository.
+// write and the path of a read. The comparison is case-insensitive on
+// the operating systems whose filesystems are — Windows and macOS —
+// the same rule the workspace package applies to path identity.
 func normalizePrunePath(path string) string {
+	return normalizePrunePathOn(path, runtime.GOOS)
+}
+
+// normalizePrunePathOn is normalizePrunePath for a named operating
+// system, so the case-folding rule is testable off its home platform.
+func normalizePrunePathOn(path, goos string) string {
 	cleaned := filepath.Clean(strings.TrimSpace(path))
-	if runtime.GOOS == "windows" {
+	if goos == "windows" || goos == "darwin" {
 		cleaned = strings.ToLower(cleaned)
 	}
 	return cleaned

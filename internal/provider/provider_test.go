@@ -244,3 +244,35 @@ func TestResponseToolCalls(t *testing.T) {
 		})
 	}
 }
+
+// NewCoreWith records the name and applies the shared options in
+// order; a nil option is skipped.
+func TestNewCoreWithAppliesNameAndOptions(t *testing.T) {
+	resolver := func(model string) (CapabilityOverride, bool) { return CapabilityOverride{}, true }
+	core := NewCoreWith("key", "https://example.invalid", "anthropic",
+		WithProviderName("minimax"), nil, WithCapabilityOverride(resolver))
+	if core.ProviderName != "minimax" {
+		t.Errorf("ProviderName = %q, want minimax (later option wins)", core.ProviderName)
+	}
+	if core.APIKey != "key" || core.BaseURL != "https://example.invalid" {
+		t.Errorf("endpoint lost: %+v", core)
+	}
+	if _, ok := core.CapabilitiesOverride("m"); !ok {
+		t.Error("capability override not installed")
+	}
+	if core.CompleteClient == nil || core.StreamClient == nil {
+		t.Error("http clients not installed")
+	}
+}
+
+// ContextWindow reads through the format table a client installs.
+func TestCoreContextWindowUsesTheInstalledTable(t *testing.T) {
+	core := NewCore("key", "https://example.invalid")
+	if got := core.ContextWindow("m"); got != 0 {
+		t.Errorf("no table: ContextWindow = %d, want 0", got)
+	}
+	core.WindowOf = func(model string) int { return 42 }
+	if got := core.ContextWindow("m"); got != 42 {
+		t.Errorf("with table: ContextWindow = %d, want 42", got)
+	}
+}

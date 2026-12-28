@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -358,7 +359,7 @@ func (s *Scheduler) tick() {
 				ctx = context.Background()
 			}
 			notices = append(notices, fmt.Sprintf(
-				"scheduled %s running: %s", fire.ID, firstLine(fire.Prompt)))
+				"scheduled %s running: %s", fire.ID, limit.FirstLine(fire.Prompt)))
 			s.wg.Add(1)
 			dirty = true
 		}

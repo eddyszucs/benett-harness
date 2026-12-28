@@ -43,3 +43,25 @@ func TestCatalogPrice(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatUSD(t *testing.T) {
+	tests := []struct {
+		amount float64
+		want   string
+	}{
+		{amount: 0, want: "$0"},
+		{amount: -1, want: "$0"},
+		{amount: 0.0001, want: "$0.0001"},
+		{amount: 0.0042, want: "$0.0042"},
+		{amount: 0.005, want: "$0.005"},
+		{amount: 0.0099, want: "$0.0099"},
+		{amount: 0.01, want: "$0.01"},
+		{amount: 1.234, want: "$1.23"},
+		{amount: 12.5, want: "$12.50"},
+	}
+	for _, tt := range tests {
+		if got := FormatUSD(tt.amount); got != tt.want {
+			t.Errorf("formatUSD(%v) = %q, want %q", tt.amount, got, tt.want)
+		}
+	}
+}

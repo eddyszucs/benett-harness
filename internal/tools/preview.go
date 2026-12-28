@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 )
 
 const (
@@ -120,27 +122,27 @@ func (t *ApplyPatch) Preview(args map[string]any) (string, error) {
 		return "", fmt.Errorf("apply_patch: missing patch argument")
 	}
 
-	ops, err := parsePatch(patch)
+	ops, err := patchparse.Parse(patch)
 	if err != nil {
 		return "", err
 	}
 
 	var b strings.Builder
 	for _, op := range ops {
-		switch op.kind {
-		case opAdd:
-			fmt.Fprintf(&b, "--- /dev/null\n+++ %s\n", op.path)
-			for _, line := range op.lines {
+		switch op.Kind {
+		case patchparse.OpAdd:
+			fmt.Fprintf(&b, "--- /dev/null\n+++ %s\n", op.Path)
+			for _, line := range op.Lines {
 				b.WriteString("+" + strings.TrimPrefix(line, "+") + "\n")
 			}
-		case opDelete:
-			fmt.Fprintf(&b, "--- %s\n+++ /dev/null\n", op.path)
-		case opUpdate:
-			hunks, err := parseHunks(op.lines)
+		case patchparse.OpDelete:
+			fmt.Fprintf(&b, "--- %s\n+++ /dev/null\n", op.Path)
+		case patchparse.OpUpdate:
+			hunks, err := parseHunks(op.Lines)
 			if err != nil {
-				return "", fmt.Errorf("apply_patch: %s: %w", op.path, err)
+				return "", fmt.Errorf("apply_patch: %s: %w", op.Path, err)
 			}
-			fmt.Fprintf(&b, "--- %s\n+++ %s\n", op.path, op.path)
+			fmt.Fprintf(&b, "--- %s\n+++ %s\n", op.Path, op.Path)
 			for _, h := range hunks {
 				if h.hint != "" {
 					fmt.Fprintf(&b, "@@ %s\n", h.hint)

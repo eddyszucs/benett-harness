@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
@@ -121,21 +120,4 @@ func CostForCallUsage(cfg config.Config, model string, usage provider.Usage) (fl
 		return 0, false
 	}
 	return CostForModelUsage(cfg, model, usage)
-}
-
-// formatUSD renders a dollar amount: below one cent four decimals with
-// trailing zeros trimmed, otherwise two decimals.
-func formatUSD(amount float64) string {
-	if amount < 0 {
-		amount = 0
-	}
-	if amount < 0.01 {
-		text := strings.TrimRight(fmt.Sprintf("%.4f", amount), "0")
-		text = strings.TrimRight(text, ".")
-		if text == "" {
-			text = "0"
-		}
-		return "$" + text
-	}
-	return fmt.Sprintf("$%.2f", amount)
 }
