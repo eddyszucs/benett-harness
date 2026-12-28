@@ -3,6 +3,7 @@ package permission
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/tools"
@@ -110,8 +111,11 @@ func TestCanonicalPathFailsClosedOnResolutionError(t *testing.T) {
 	if canon == "" {
 		t.Fatal("canonicalPath(symlink loop) = empty, want the lexical form (fail closed)")
 	}
-	if canon != filepath.Clean(target) {
-		t.Errorf("canonicalPath(symlink loop) = %q, want lexical %q", canon, filepath.Clean(target))
+	// The lexical form keeps the loop name; short-name expansion of
+	// the temp path may differ, so compare the tail, not the bytes.
+	if suffix := filepath.Join("loop-a", "file.txt"); canon != filepath.Clean(target) &&
+		!strings.HasSuffix(canon, suffix) {
+		t.Errorf("canonicalPath(symlink loop) = %q, want lexical tail %q", canon, suffix)
 	}
 	if !p.SensitiveReadPath(target) {
 		t.Error("SensitiveReadPath(symlink loop under a sensitive root) = false, want true")
