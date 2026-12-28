@@ -82,6 +82,15 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// open; the shared keys (ctrl+c, and escape for a modal that simply
 	// closes) are handled once in dispatchModalKey.
 	if md := m.activeModal(); md != nil {
+		// Bubble Tea reports a typed space as KeySpace, not as a rune
+		// key: the single-line fields of the modals read KeyRunes, so
+		// normalize it before the modal sees the key. The composer and
+		// vim keep KeySpace (the textarea handles it and in vim normal
+		// mode space is a motion).
+		if msg.Type == tea.KeySpace {
+			msg.Type = tea.KeyRunes
+			msg.Runes = []rune{' '}
+		}
 		return m.dispatchModalKey(md, msg)
 	}
 
