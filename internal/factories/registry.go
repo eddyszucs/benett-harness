@@ -4,11 +4,14 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/discovery"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // The registry reads the three libraries and decides which factories a
@@ -180,7 +183,10 @@ func readProjectConfig(projectDir string) (RepoConfig, map[string]any, []error) 
 	// library, or a file too large to be a configuration, is refused
 	// before it is read. A library that cannot be resolved is not read at
 	// all: a check that cannot run is not a check that passed.
-	root, rootErr := filepath.EvalSymlinks(projectDir)
+	// ResolveLinks, not filepath.EvalSymlinks: the latter does not
+	// resolve Windows junctions, and the guard resolves the file
+	// through junction-aware resolution.
+	root, rootErr := workspace.ResolveLinks(projectDir)
 	if rootErr != nil {
 		warnings = append(warnings, fmt.Errorf("the factory configuration %s is not read: the library cannot be resolved: %w", path, rootErr))
 		return RepoConfig{}, empty, warnings
@@ -200,7 +206,7 @@ func readProjectConfig(projectDir string) (RepoConfig, map[string]any, []error) 
 		}
 		return RepoConfig{}, empty, warnings
 	}
-	data = trimBOM(data)
+	data = frontmatter.TrimByteOrderMark(data)
 	if strings.TrimSpace(string(data)) == "" {
 		return RepoConfig{}, empty, nil
 	}
@@ -259,7 +265,8 @@ func readProjectConfig(projectDir string) (RepoConfig, map[string]any, []error) 
 // text must not be read into the session. The bounds are generous for a
 // playbook, which is prose.
 const (
-	// maxFactoryFileBytes is the largest factory file that is read.
+	// maxFactoryFileBytes is the largest factory file that is read. It is
+	// the same cap discovery applies by default.
 	maxFactoryFileBytes = 256 * 1024
 
 	// maxConfigFileBytes is the largest library configuration that is
@@ -275,116 +282,57 @@ func scanLibrary(layer Layer, dir string, ctx parseContext, log func(level, mess
 	if layer == LayerBuiltin {
 		return readShippedLibrary(ctx, log)
 	}
-	if dir == "" {
-		return nil, nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read the factory library %s: %w", dir, err)
-	}
-
-	// The root is resolved once, so a link or a junction inside the
-	// library cannot point the reader at a file outside it.
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve the factory library %s: %w", dir, err)
-	}
-
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
 	var factories []*Factory
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || name == "node_modules" || name == "config.json" {
-			continue
-		}
-
-		var id, path, directory string
-		switch {
-		case entry.IsDir():
-			id = name
-			directory = filepath.Join(dir, name)
-			path = filepath.Join(directory, FileName)
-		case strings.HasSuffix(name, ".md") && name != FileName:
+	err := discovery.Scan(discovery.Options{
+		Root:         dir,
+		Kind:         "factory library",
+		Item:         "factory",
+		Dirs:         true,
+		Extensions:   []string{".md"},
+		File:         FileName,
+		MaxFileBytes: maxFactoryFileBytes,
+		Exclude: func(name string, isDir bool) bool {
+			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "config.json" {
+				return true
+			}
 			// A single-file factory is allowed the way a single-file
 			// skill is: <root>/<id>.md.
-			id = strings.TrimSuffix(name, ".md")
-			directory = dir
-			path = filepath.Join(dir, name)
-		default:
-			continue
-		}
-
-		if err := factoryFileIsSafe(root, path); err != nil {
+			return !isDir && name == FileName
+		},
+		Policy: discovery.PolicyWarn,
+		Warn: func(err error) {
 			if log != nil {
-				log("warn", "the factory "+path+" is not read: "+err.Error())
+				log("warn", err.Error())
 			}
-			continue
+		},
+	}, func(entry discovery.Entry) error {
+		factory := ParseFactory(entry.ID, layer, entry.Path, entry.Dir, string(frontmatter.TrimByteOrderMark(entry.Data)), ctx)
+		if !factory.Valid && log != nil {
+			log("warn", "the factory "+entry.ID+" has lint errors and is not usable")
 		}
-
-		factory, err := readFactoryFile(id, layer, path, directory, ctx, log)
-		if err != nil {
-			continue
-		}
-		factories = append(factories, factory)
+		factories = append(factories, &factory)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return factories, nil
 }
 
 // factoryFileIsSafe reports whether a file of a library may be read.
 //
-// A library that arrives inside a repository is third-party input. A link
-// whose final component is a link, and a path that resolves outside the
-// library through a linked directory or a junction, read a file that is not
-// the factory the repository says it is: the two cases are refused.
+// A library that arrives inside a repository is third-party input. The rule
+// lives in package discovery: a link whose final component is a link, and a
+// path that resolves outside the library through a linked directory or a
+// junction, are refused.
 func factoryFileIsSafe(root, path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if !withinPath(root, resolved) {
-		return fmt.Errorf("%s resolves outside the library", path)
-	}
-	return nil
-}
-
-// withinPath reports whether a resolved path is inside a resolved root.
-func withinPath(root, path string) bool {
-	relative, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+	return discovery.SafeFile(root, path)
 }
 
 // readCapped reads a file and refuses one that is larger than the limit.
 func readCapped(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
-	}
-	return data, nil
+	return discovery.ReadCapped(path, limit)
 }
 
 // readShippedLibrary reads the factories that ship inside the binary.
@@ -419,26 +367,6 @@ func readShippedLibrary(ctx parseContext, log func(level, message string)) ([]*F
 		factories = append(factories, &factory)
 	}
 	return factories, nil
-}
-
-// readFactoryFile reads one factory from disk.
-func readFactoryFile(id string, layer Layer, path, directory string, ctx parseContext, log func(level, message string)) (*Factory, error) {
-	data, err := readCapped(path, maxFactoryFileBytes)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, err
-		}
-		if log != nil {
-			log("warn", "cannot read the factory "+path+": "+err.Error())
-		}
-		return nil, err
-	}
-
-	factory := ParseFactory(id, layer, path, directory, string(trimBOM(data)), ctx)
-	if !factory.Valid && log != nil {
-		log("warn", "the factory "+id+" has lint errors and is not usable")
-	}
-	return &factory, nil
 }
 
 // All returns every factory, sorted by id.
@@ -578,9 +506,4 @@ func stringSlice(value any) ([]string, bool) {
 		out = append(out, text)
 	}
 	return out, true
-}
-
-// trimBOM removes the byte order mark a Windows editor writes.
-func trimBOM(data []byte) []byte {
-	return []byte(strings.TrimPrefix(string(data), "\ufeff"))
 }

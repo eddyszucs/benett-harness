@@ -146,8 +146,8 @@ func TestCompleteHonorsAZeroRetryAfter(t *testing.T) {
 			defer srv.Close()
 
 			client := testClient("secret-key", srv.URL)
-			client.retryPolicy.BaseDelay = 5 * time.Second
-			client.retryPolicy.MaxDelay = 30 * time.Second
+			client.RetryPolicy.BaseDelay = 5 * time.Second
+			client.RetryPolicy.MaxDelay = 30 * time.Second
 			start := time.Now()
 			resp, err := client.Complete(context.Background(), provider.Request{Model: "claude-sonnet-4-5"})
 			elapsed := time.Since(start)
@@ -351,7 +351,7 @@ func TestCompleteStopsTheBackoffWhenCancelled(t *testing.T) {
 	defer srv.Close()
 
 	client := New("secret-key", srv.URL)
-	client.retryPolicy = provider.RetryPolicy{
+	client.RetryPolicy = provider.RetryPolicy{
 		MaxAttempts: provider.DefaultMaxAttempts,
 		BaseDelay:   5 * time.Second,
 		MaxDelay:    5 * time.Second,
@@ -600,7 +600,7 @@ func TestStreamIdleTimeout(t *testing.T) {
 
 		sink := &recordingSink{}
 		client := testClient("secret-key", srv.URL)
-		client.streamIdleTimeout = 100 * time.Millisecond
+		client.StreamIdleTimeout = 100 * time.Millisecond
 
 		start := time.Now()
 		_, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
@@ -638,7 +638,7 @@ func TestStreamIdleTimeout(t *testing.T) {
 
 		sink := &recordingSink{}
 		client := testClient("secret-key", srv.URL)
-		client.streamIdleTimeout = 100 * time.Millisecond
+		client.StreamIdleTimeout = 100 * time.Millisecond
 
 		start := time.Now()
 		_, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
@@ -672,7 +672,7 @@ func TestStreamIdleTimeout(t *testing.T) {
 
 		sink := &recordingSink{}
 		client := testClient("secret-key", srv.URL)
-		client.streamIdleTimeout = 100 * time.Millisecond
+		client.StreamIdleTimeout = 100 * time.Millisecond
 
 		start := time.Now()
 		_, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
@@ -720,7 +720,7 @@ func TestStreamIdleTimeout(t *testing.T) {
 
 		sink := &recordingSink{}
 		client := testClient("secret-key", srv.URL)
-		client.streamIdleTimeout = 200 * time.Millisecond
+		client.StreamIdleTimeout = 200 * time.Millisecond
 		resp, err := client.Stream(context.Background(), provider.Request{Model: "claude-sonnet-4-5"}, sink)
 		if err != nil {
 			t.Fatalf("Stream: %v", err)

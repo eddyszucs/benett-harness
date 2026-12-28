@@ -3,16 +3,18 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
-func TestBoundObservationCapsTheEvidence(t *testing.T) {
+func TestObservedOutputCapCapsTheEvidence(t *testing.T) {
 	short := "ok"
-	if got := boundObservation(short, 16); got != short {
+	if got := limit.Truncated(short, 16, "\n… [truncated for the factory evidence]"); got != short {
 		t.Errorf("a short text was changed: %q", got)
 	}
 
 	long := strings.Repeat("a", 64)
-	got := boundObservation(long, 16)
+	got := limit.Truncated(long, 16, "\n… [truncated for the factory evidence]")
 	if len(got) < 16 {
 		t.Fatalf("the cut is too short: %q", got)
 	}

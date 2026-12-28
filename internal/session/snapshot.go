@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -612,7 +613,7 @@ func (c *Checkpointer) writeBlobLocked(hash string, data []byte) error {
 	if err := os.MkdirAll(blobDir, 0o700); err != nil {
 		return fmt.Errorf("create the blob directory: %w", err)
 	}
-	if err := writeFileAtomic(path, data, 0o600); err != nil {
+	if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write the blob %s: %w", hash, err)
 	}
 	return nil
@@ -634,7 +635,7 @@ func (c *Checkpointer) restoreEntriesLocked(files []SnapshotEntry, restored, ski
 		// The lexical confinement above is not enough: a directory on the
 		// path may have been swapped for a symlink pointing outside the
 		// working directory after the capture, and os.Remove, MkdirAll and
-		// writeFileAtomic would follow it. Resolve the deepest existing
+		// the atomic write would follow it. Resolve the deepest existing
 		// ancestor and refuse the entry when the target has left the
 		// working directory. The final component itself is not resolved:
 		// a symlink there is replaced or removed as a link, never followed.
@@ -668,7 +669,7 @@ func (c *Checkpointer) restoreEntriesLocked(files []SnapshotEntry, restored, ski
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := writeFileAtomic(abs, data, mode); err != nil {
+		if err := atomicfile.WriteFile(abs, data, mode); err != nil {
 			*errs = append(*errs, fmt.Errorf("snapshot: restore %s: %w", abs, err))
 			continue
 		}
@@ -721,15 +722,10 @@ func (c *Checkpointer) writeJSONLocked(path string, cp Checkpoint) error {
 	if cp.Files == nil {
 		cp.Files = []SnapshotEntry{}
 	}
-	data, err := json.MarshalIndent(cp, "", "  ")
-	if err != nil {
-		return fmt.Errorf("snapshot: encode the checkpoint: %w", err)
-	}
-	data = append(data, '\n')
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("snapshot: create the snapshot directory: %w", err)
 	}
-	if err := writeFileAtomic(path, data, 0o644); err != nil {
+	if err := atomicfile.WriteJSON(path, cp, 0o644); err != nil {
 		return fmt.Errorf("snapshot: write the checkpoint: %w", err)
 	}
 	return nil
@@ -875,37 +871,4 @@ func dedupeStrings(values []string) []string {
 		out = append(out, value)
 	}
 	return out
-}
-
-// writeFileAtomic writes a file through a temporary file in the same
-// directory and renames it into place, so a reader never sees a half
-// written checkpoint or blob.
-func writeFileAtomic(path string, data []byte, mode fs.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(dir, ".benett-snapshot-*")
-	if err != nil {
-		return err
-	}
-	name := temp.Name()
-	defer func() { _ = os.Remove(name) }()
-
-	if err := temp.Chmod(mode); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
 }

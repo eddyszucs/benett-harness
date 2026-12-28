@@ -5,9 +5,32 @@
 // deliberately not YAML — a file that carries a field this build does not
 // know is still a file, and a list is written as a comma-separated value.
 //
-// The skills and the subagents read the same format, so the parser lives
-// here and both of them use it. Two parsers would drift apart, and a file
-// that works for one would break for the other.
+// The skills, the subagents and the commands read the same format, so the
+// parser lives here and all of them use it. Two parsers would drift apart,
+// and a file that works for one would break for the other.
+//
+// The factories declare a YAML superset of this format
+// (internal/factories/yaml.go). The dialect deltas between the two parsers
+// are stated here once, and both parsers point at this block:
+//
+//   - Fence errors: Parse refuses a file whose first line is not "---" and
+//     a file with no closing "---". The factory splitter reports the same
+//     cases as hasFrontmatter=false with no error, and the linter turns
+//     that into a finding.
+//   - BOM: Parse does not trim a byte order mark itself; every caller runs
+//     TrimByteOrderMark first. The factory splitter trims a leading U+FEFF
+//     itself, and the factory readers also trim it before calling.
+//   - Structure and strictness: this parser is flat and permissive —
+//     "key: value" lines, keys lowercased, unknown or malformed lines
+//     ignored, duplicate keys last-wins, indented lines appended to the
+//     value above, values kept as plain strings (a comment is part of the
+//     value; bools and lists are read by Bool and List). The factory parser
+//     accepts nested mappings and sequences, flow collections, typed
+//     scalars, comments and block scalars, and refuses malformed structure,
+//     duplicate keys, tab indentation and a second document with a
+//     line-numbered error.
+//   - Body: Parse strips the newlines right after the closing fence; the
+//     factory splitter keeps them (ParseFactory trims its body).
 package frontmatter
 
 import (

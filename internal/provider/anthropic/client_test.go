@@ -62,13 +62,13 @@ func (s *recordingSink) snapshot() []string {
 // backoff and the stream idle timeout shortened so the tests stay fast.
 func testClient(apiKey, baseURL string) *Client {
 	c := New(apiKey, baseURL)
-	c.retryPolicy = provider.RetryPolicy{
+	c.RetryPolicy = provider.RetryPolicy{
 		MaxAttempts: provider.DefaultMaxAttempts,
 		BaseDelay:   time.Millisecond,
 		MaxDelay:    provider.DefaultMaxDelay,
 		MaxElapsed:  provider.DefaultMaxElapsed,
 	}
-	c.streamIdleTimeout = time.Second
+	c.StreamIdleTimeout = time.Second
 	return c
 }
 
@@ -628,8 +628,8 @@ func TestCompleteTruncatesTheErrorBody(t *testing.T) {
 	if err == nil {
 		t.Fatal("Complete returned no error")
 	}
-	if n := strings.Count(err.Error(), "x"); n != errorSnippetLimit {
-		t.Errorf("error echoes %d bytes of the body, want %d", n, errorSnippetLimit)
+	if n := strings.Count(err.Error(), "x"); n != provider.ErrorSnippetLimit {
+		t.Errorf("error echoes %d bytes of the body, want %d", n, provider.ErrorSnippetLimit)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
@@ -392,7 +393,7 @@ func TestStreamReportsAnEventThatIsTooLong(t *testing.T) {
 	lines := []string{
 		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file","input":{}}}`,
 		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"` +
-			strings.Repeat("a", maxEventBytes+1024) + `"}}`,
+			strings.Repeat("a", provider.MaxEventBytes+1024) + `"}}`,
 	}
 
 	srv := sseServer(t, lines)
@@ -620,7 +621,7 @@ func TestTruncateCutsTheString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := truncate(tt.in, tt.max); got != tt.want {
+			if got := limit.Prefix(tt.in, tt.max); got != tt.want {
 				t.Errorf("truncate(%q, %d) = %q, want %q", tt.in, tt.max, got, tt.want)
 			}
 		})
@@ -636,7 +637,7 @@ func TestRedactRemovesTheKey(t *testing.T) {
 	t.Run("a client with a key", func(t *testing.T) {
 		client := New("super-secret-key", "https://api.anthropic.com")
 
-		got := client.redact("the key is super-secret-key and it works")
+		got := client.Redact("the key is super-secret-key and it works")
 		if strings.Contains(got, "super-secret-key") {
 			t.Errorf("the text = %q, want the key to be gone", got)
 		}
@@ -648,7 +649,7 @@ func TestRedactRemovesTheKey(t *testing.T) {
 	t.Run("a client without a key", func(t *testing.T) {
 		client := New("", "https://api.anthropic.com")
 
-		if got := client.redact("there is no key here"); got != "there is no key here" {
+		if got := client.Redact("there is no key here"); got != "there is no key here" {
 			t.Errorf("the text = %q, want it to be left alone", got)
 		}
 	})

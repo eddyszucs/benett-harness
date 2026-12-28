@@ -8,19 +8,27 @@
 package trust
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
+	"sync"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/discovery"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // FileName is the name of the trust store in the user directory.
 const FileName = "trust.json"
+
+// DefaultMaxBytes is the largest trust document that is read. A corrupted or
+// enormous store must not be read into the session.
+const DefaultMaxBytes int64 = 4 * 1024 * 1024
 
 // Store is the user-owned trust store.
 type Store struct {
@@ -137,12 +145,9 @@ func (s *Store) load() ([]Entry, error) {
 	if s.path == "" {
 		return nil, fmt.Errorf("trust: no store path")
 	}
-	data, err := os.ReadFile(s.path)
+	data, err := readDocument(s.path, "trust store", DefaultMaxBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read the trust store %s: %w", s.path, err)
+		return nil, err
 	}
 	if len(data) == 0 {
 		return nil, nil
@@ -156,18 +161,203 @@ func (s *Store) load() ([]Entry, error) {
 
 // save writes the store for the owner alone.
 func (s *Store) save(entries []Entry) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("create the trust directory: %w", err)
-	}
-	data, err := json.MarshalIndent(file{Projects: entries}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the trust store: %w", err)
-	}
-	data = append(data, '\n')
-	if err := os.WriteFile(s.path, data, 0o600); err != nil {
+	if err := writeDocument(s.path, file{Projects: entries}, 0o700); err != nil {
 		return fmt.Errorf("write the trust store %s: %w", s.path, err)
 	}
 	return nil
+}
+
+// ProjectStore is a JSON trust store that maps the canonical key of a
+// project to the value kept for it: the approved hashes of its hooks, or the
+// approved factories of the project.
+//
+// The store owns the mechanics the per-project trust stores share: the file
+// is read with a byte cap, a missing or empty file is an empty store, a
+// malformed file is an error and never an empty grant, stored keys are
+// re-canonicalized on load through ProjectKey (folding case on Windows and
+// macOS), and a write is atomic and readable by the owner alone. Its document
+// keeps the shape the callers already wrote:
+//
+//	{"version": 1, "projects": {"<key>": <value>}}
+//
+// Version is omitted when it is zero, which is the shape of the factory
+// approvals; the hook approvals set version 1.
+type ProjectStore[T any] struct {
+	path     string
+	name     string
+	version  int
+	maxBytes int64
+	merge    func(existing, incoming T) T
+	mu       sync.Mutex
+}
+
+// ProjectStoreOptions configures a ProjectStore.
+type ProjectStoreOptions[T any] struct {
+	// Name is the noun that names the store in errors: "hook approvals",
+	// "factory approvals". Empty means "trust store".
+	Name string
+
+	// Version is the version field of the document. Zero omits the field.
+	Version int
+
+	// MaxBytes caps the document read. A non-positive value uses
+	// DefaultMaxBytes.
+	MaxBytes int64
+
+	// Merge combines the values of two stored keys that name the same
+	// project after canonicalization. When nil the later value wins.
+	Merge func(existing, incoming T) T
+}
+
+// projectDocument is the on-disk shape of a per-project trust store.
+type projectDocument[T any] struct {
+	Version  int          `json:"version,omitempty"`
+	Projects map[string]T `json:"projects"`
+}
+
+// NewProjectStore returns a store at path.
+func NewProjectStore[T any](path string, opts ProjectStoreOptions[T]) *ProjectStore[T] {
+	name := opts.Name
+	if name == "" {
+		name = "trust store"
+	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	return &ProjectStore[T]{
+		path:     path,
+		name:     name,
+		version:  opts.Version,
+		maxBytes: maxBytes,
+		merge:    opts.Merge,
+	}
+}
+
+// Path returns the path of the store.
+func (s *ProjectStore[T]) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// Load reads the entries of the store.
+//
+// A missing or empty file is an empty store. A malformed file is an error and
+// yields no entries: a store that cannot be read must not become an approval.
+func (s *ProjectStore[T]) Load() (map[string]T, error) {
+	if s == nil {
+		return nil, fmt.Errorf("trust: no store")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadLocked()
+}
+
+// Save writes the entries of the store.
+func (s *ProjectStore[T]) Save(entries map[string]T) error {
+	if s == nil {
+		return fmt.Errorf("trust: no store")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(entries)
+}
+
+// Update loads the store, applies change and saves the result as one locked
+// operation.
+func (s *ProjectStore[T]) Update(change func(entries map[string]T)) error {
+	if s == nil {
+		return fmt.Errorf("trust: no store")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	change(entries)
+	return s.saveLocked(entries)
+}
+
+// loadLocked reads the store under the lock.
+func (s *ProjectStore[T]) loadLocked() (map[string]T, error) {
+	if s.path == "" {
+		return nil, fmt.Errorf("trust: no store path")
+	}
+	entries := map[string]T{}
+	data, err := readDocument(s.path, s.name, s.maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return entries, nil
+	}
+
+	var document projectDocument[T]
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &document); err != nil {
+		return nil, fmt.Errorf("parse the %s %s: %w", s.name, s.path, err)
+	}
+	for project, value := range document.Projects {
+		key := ProjectKey(project)
+		if key == "" {
+			continue
+		}
+		if existing, ok := entries[key]; ok && s.merge != nil {
+			entries[key] = s.merge(existing, value)
+			continue
+		}
+		entries[key] = value
+	}
+	return entries, nil
+}
+
+// saveLocked writes the store for the owner alone, through a temporary file
+// and a rename.
+func (s *ProjectStore[T]) saveLocked(entries map[string]T) error {
+	if s.path == "" {
+		return fmt.Errorf("trust: no store path")
+	}
+	if entries == nil {
+		entries = map[string]T{}
+	}
+	document := projectDocument[T]{Version: s.version, Projects: entries}
+	if err := writeDocument(s.path, document, 0o755); err != nil {
+		return fmt.Errorf("write the %s %s: %w", s.name, s.path, err)
+	}
+	return nil
+}
+
+// ProjectKey returns the key a per-project trust store uses for workDir.
+//
+// It is the lexical identity workspace.DirectoryKey: absolute and clean, and
+// folded on the filesystems that fold case (Windows and macOS). It resolves
+// no links.
+func ProjectKey(workDir string) string {
+	return workspace.DirectoryKey(workDir)
+}
+
+// readDocument reads a trust document with a byte cap. A missing file reads
+// as no data and no error.
+func readDocument(path, name string, maxBytes int64) ([]byte, error) {
+	data, err := discovery.ReadCapped(path, maxBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the %s %s: %w", name, path, err)
+	}
+	return data, nil
+}
+
+// writeDocument writes a trust document atomically, readable by the owner
+// alone, creating its directory with dirMode.
+func writeDocument(path string, value any, dirMode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	return atomicfile.WriteJSON(path, value, 0o600)
 }
 
 // canonical returns the canonical identity of a project directory.
@@ -196,8 +386,5 @@ func sameProjectPath(stored, canonical string) bool {
 	}
 	stored = workspace.ExpandShortPath(stored)
 	canonical = workspace.ExpandShortPath(canonical)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(stored, canonical)
-	}
-	return stored == canonical
+	return workspace.SamePath(stored, canonical)
 }

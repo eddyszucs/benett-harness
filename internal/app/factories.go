@@ -10,6 +10,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // This file is the part of the composition root that knows about factories
@@ -91,7 +92,7 @@ func CheckFactories(stdout io.Writer, path, projectRoot string, asJSON bool) err
 	// library of the project is checked as the project's; any other
 	// directory is checked as a user library.
 	layer := factories.LayerGlobal
-	if factories.CanonicalKey(path) == factories.CanonicalKey(filepath.Join(projectRoot, ".benett", "factories")) {
+	if workspace.DirectoryKey(path) == workspace.DirectoryKey(filepath.Join(projectRoot, ".benett", "factories")) {
 		layer = factories.LayerProject
 	}
 

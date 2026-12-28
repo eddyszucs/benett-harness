@@ -2,11 +2,9 @@ package subagent
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
@@ -35,14 +33,26 @@ type Registry struct {
 // warnings: one broken file in the directory of the user must not stop
 // every session.
 func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry, error) {
+	return loadRoots(projectDir, userDir, skillRegistry, "")
+}
+
+// LoadWithin is Load for a project root nested inside a larger
+// third-party tree: the resolved project root must stay inside
+// confineTo, so a linked component directory inside a plugin cannot
+// escape the plugin. The user root is not confined by it.
+func LoadWithin(projectDir, userDir string, skillRegistry *skills.Registry, confineTo string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, skillRegistry, confineTo)
+}
+
+func loadRoots(projectDir, userDir string, skillRegistry *skills.Registry, confineTo string) (*Registry, error) {
 	reg := &Registry{agents: map[string]Agent{}}
 
 	// The subagents of the user are read first, so a project subagent of
 	// the same name replaces them.
-	if err := reg.load(userDir, true, skillRegistry); err != nil {
+	if err := reg.load(userDir, true, skillRegistry, ""); err != nil {
 		return nil, err
 	}
-	if err := reg.load(projectDir, false, skillRegistry); err != nil {
+	if err := reg.load(projectDir, false, skillRegistry, confineTo); err != nil {
 		return nil, err
 	}
 
@@ -55,54 +65,32 @@ func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry
 	return reg, nil
 }
 
-// load reads the subagents of one root.
-func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry) error {
-	if dir == "" {
-		// The root is optional: a plugin has no subagents of the user.
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no subagents at all.
-			return nil
-		}
-		return fmt.Errorf("read the subagents %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), FileExtension) {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-
-		data, err := os.ReadFile(path)
+// load reads the subagents of one root. confineTo, when set, bounds the
+// resolved root itself (see discovery.Options.ConfineTo).
+func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry, confineTo string) error {
+	return discovery.Scan(discovery.Options{
+		Root:           dir,
+		Kind:           "subagents",
+		Item:           "subagent",
+		Extensions:     []string{FileExtension},
+		FoldExtensions: true,
+		ConfineTo:      confineTo,
+		Policy:         discovery.PolicyWarn,
+		Warn:           r.warn,
+	}, func(entry discovery.Entry) error {
+		agent, err := Parse(entry.Path, entry.Data)
 		if err != nil {
-			r.warn(fmt.Errorf("read the subagent %s: %w", path, err))
-			continue
-		}
-
-		agent, err := Parse(path, data)
-		if err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		if err := checkSkills(agent, skillRegistry); err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		agent.User = user
 		r.agents[agent.Name] = agent
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // checkSkills refuses a subagent that preloads a skill which does not exist.

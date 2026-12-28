@@ -846,12 +846,12 @@ func TestRunRefusesAnInvalidFormat(t *testing.T) {
 		{
 			name:    "an unknown format",
 			opts:    Options{Format: "yaml", Print: "the task"},
-			wantErr: "unknown output format",
+			wantErr: "unknown --format",
 		},
 		{
 			name:    "json without a print task",
 			opts:    Options{Format: "json"},
-			wantErr: "requires a print task",
+			wantErr: "--format json requires --print",
 		},
 	}
 

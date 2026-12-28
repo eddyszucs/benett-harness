@@ -1,10 +1,9 @@
 package skills
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
+
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 )
 
 // Registry holds the skills of a session.
@@ -27,14 +26,26 @@ type Registry struct {
 // A skill that cannot be read is skipped and reported in the warnings: one
 // broken skill in the directory of the user must not stop every session.
 func Load(projectDir, userDir string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, "")
+}
+
+// LoadWithin is Load for a project root nested inside a larger
+// third-party tree: the resolved project root must stay inside
+// confineTo, so a linked component directory inside a plugin cannot
+// escape the plugin. The user root is not confined by it.
+func LoadWithin(projectDir, userDir, confineTo string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, confineTo)
+}
+
+func loadRoots(projectDir, userDir, confineTo string) (*Registry, error) {
 	reg := &Registry{skills: map[string]Skill{}}
 
 	// The skills of the user are read first, so a project skill of the
 	// same name replaces them.
-	if err := reg.load(userDir, true); err != nil {
+	if err := reg.load(userDir, true, ""); err != nil {
 		return nil, err
 	}
-	if err := reg.load(projectDir, false); err != nil {
+	if err := reg.load(projectDir, false, confineTo); err != nil {
 		return nil, err
 	}
 
@@ -47,50 +58,28 @@ func Load(projectDir, userDir string) (*Registry, error) {
 	return reg, nil
 }
 
-// load reads the skills of one root.
-func (r *Registry) load(dir string, user bool) error {
-	if dir == "" {
-		// The root is optional: a plugin has no skills of the user.
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no skills at all.
-			return nil
-		}
-		return fmt.Errorf("read the skills %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name(), FileName)
-
-		data, err := os.ReadFile(path)
+// load reads the skills of one root. confineTo, when set, bounds the
+// resolved root itself (see discovery.Options.ConfineTo).
+func (r *Registry) load(dir string, user bool, confineTo string) error {
+	return discovery.Scan(discovery.Options{
+		Root:      dir,
+		Kind:      "skills",
+		Item:      "skill",
+		Dirs:      true,
+		File:      FileName,
+		ConfineTo: confineTo,
+		Policy:    discovery.PolicyWarn,
+		Warn:      r.warn,
+	}, func(entry discovery.Entry) error {
+		skill, err := Parse(entry.Path, entry.Data)
 		if err != nil {
-			if os.IsNotExist(err) {
-				// A directory without a SKILL.md is not a skill.
-				continue
-			}
-			r.warn(fmt.Errorf("read the skill %s: %w", path, err))
-			continue
-		}
-
-		skill, err := Parse(path, data)
-		if err != nil {
-			r.warn(err)
-			continue
+			return err
 		}
 
 		skill.User = user
 		r.skills[skill.Name] = skill
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // Add adds a skill to the registry.

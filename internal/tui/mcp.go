@@ -16,7 +16,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // MCPAuthState is one MCP server as the /mcp modal shows it.
@@ -53,26 +52,29 @@ type mcpAuthDoneMsg struct {
 
 // mcpState is what the modal of the MCP servers shows.
 type mcpState struct {
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
 	// servers are the configured servers and their sign-in state.
 	servers []MCPAuthState
-
-	// selected is the index of the selected row.
-	selected int
 
 	// running is the name of the server being signed in to, empty when
 	// no sign-in is in flight.
 	running string
-
-	// status is the last outcome of an action.
-	status    string
-	statusErr bool
 }
 
-// setStatus records the outcome of an action.
-func (s *mcpState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *mcpState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleMCPKey(msg)
 }
+
+// box implements modal.
+func (s *mcpState) box(m *model, width, available int) []string {
+	return m.mcpBox(width)
+}
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *mcpState) closesOnEscape() {}
 
 // move moves the selection by delta rows, wrapping at both ends.
 func (s *mcpState) move(delta int) {
@@ -84,32 +86,12 @@ func (s *mcpState) move(delta int) {
 	s.setStatus("", false)
 }
 
-// clamp keeps the selection on an existing row.
-func (s *mcpState) clamp() {
-	if len(s.servers) == 0 {
-		s.selected = 0
-		return
-	}
-	if s.selected < 0 {
-		s.selected = 0
-	}
-	if s.selected >= len(s.servers) {
-		s.selected = len(s.servers) - 1
-	}
-}
-
 // selectedServer returns the selected server, if any.
 func (s *mcpState) selectedServer() (MCPAuthState, bool) {
 	if s == nil || len(s.servers) == 0 || s.selected < 0 || s.selected >= len(s.servers) {
 		return MCPAuthState{}, false
 	}
 	return s.servers[s.selected], true
-}
-
-// parseMCPCommand reports whether a prompt is the /mcp command.
-func parseMCPCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "mcp"
 }
 
 // openMCP opens the MCP servers modal for the active tab.
@@ -125,7 +107,7 @@ func (m *model) openMCP() (tea.Model, tea.Cmd) {
 	m.input.reset()
 
 	m.mcp = &mcpState{servers: t.mcpServersFn()}
-	m.mcp.clamp()
+	m.mcp.clamp(len(m.mcp.servers))
 	m.input.blur()
 	return m, nil
 }
@@ -139,7 +121,7 @@ func (m *model) refreshMCP() {
 	if t := m.tab; t != nil && t.mcpServersFn != nil {
 		state.servers = t.mcpServersFn()
 	}
-	state.clamp()
+	state.clamp(len(state.servers))
 }
 
 // handleMCPKey handles the keys of the MCP servers modal.
@@ -150,14 +132,6 @@ func (m *model) handleMCPKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
-	case "esc":
-		m.mcp = nil
-		return m, m.input.focus()
-
 	case "up", "k":
 		state.move(-1)
 	case "down", "j":
@@ -226,15 +200,6 @@ func (m *model) logoutSelectedMCP(state *mcpState) {
 	m.refreshMCP()
 }
 
-// mcpBodyHeight is how many rows the modal may use.
-func (m *model) mcpBodyHeight() int {
-	height := m.availableHeight() - 10
-	if height < 1 {
-		height = 1
-	}
-	return height
-}
-
 // mcpAuthLabel renders the sign-in state of a row.
 func mcpAuthLabel(server MCPAuthState) string {
 	switch server.Status {
@@ -298,7 +263,7 @@ func (m *model) mcpBox(width int) []string {
 			lines[i] = style.Render(truncateEnd(line, contentWidth))
 		}
 
-		height := m.mcpBodyHeight()
+		height := state.bodyHeight(m.availableHeight(), 10)
 		if len(lines) > height {
 			start := 0
 			if selectedLine >= height {

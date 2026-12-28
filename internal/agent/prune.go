@@ -7,8 +7,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
 const (
@@ -84,7 +87,14 @@ type pruneToolUse struct {
 // when it is old and large: the file changed this turn and the model may
 // need what it just read from it. The keys of keepPaths are normalized with
 // pruneMatchPath against workDir; the read side is resolved the same way.
+// pruneToolResults prunes without a policy lookup: the registry-less
+// posture of the tests, where the name checks stand in for the
+// declarations.
 func pruneToolResults(messages []provider.Message, keepPaths map[string]bool, workDir string) []provider.Message {
+	return pruneToolResultsWithPolicy(messages, keepPaths, workDir, nil)
+}
+
+func pruneToolResultsWithPolicy(messages []provider.Message, keepPaths map[string]bool, workDir string, lookup policyOf) []provider.Message {
 	out := make([]provider.Message, len(messages))
 	copy(out, messages)
 
@@ -144,7 +154,7 @@ func pruneToolResults(messages []provider.Message, keepPaths map[string]bool, wo
 		if name == "" {
 			name = "a tool"
 		}
-		if use.name != "" && useReadsKeptPath(use, keepPaths, workDir) {
+		if use.name != "" && useReadsKeptPath(use, keepPaths, workDir, lookup) {
 			continue
 		}
 
@@ -154,7 +164,7 @@ func pruneToolResults(messages []provider.Message, keepPaths map[string]bool, wo
 			out[pos.msg].Content = content
 			copied[pos.msg] = true
 		}
-		out[pos.msg].Content[pos.block].Text = prunePlaceholderText(name, use.input, block.Text)
+		out[pos.msg].Content[pos.block].Text = prunePlaceholderTextWithPolicy(name, use.input, block.Text, lookup)
 	}
 
 	return out
@@ -166,11 +176,17 @@ func pruneToolResults(messages []provider.Message, keepPaths map[string]bool, wo
 // rather than cut into a fragment the redactor no longer recognizes; the
 // final placeholder is redacted once more as defense in depth. The size in
 // the marker is the size of the original result, before redaction.
+// prunePlaceholderText is the registry-less posture of
+// prunePlaceholderTextWithPolicy.
 func prunePlaceholderText(name string, input map[string]any, text string) string {
+	return prunePlaceholderTextWithPolicy(name, input, text, nil)
+}
+
+func prunePlaceholderTextWithPolicy(name string, input map[string]any, text string, lookup policyOf) string {
 	var b strings.Builder
-	tool := truncatePruneText(session.Redact(name), toolNameMaxBytes)
+	tool := limit.Ellipsis(session.Redact(name), toolNameMaxBytes)
 	fmt.Fprintf(&b, "[tool result from %s pruned (%d bytes", tool, len(text))
-	if args := pruneArgSummary(name, input); args != "" {
+	if args := pruneArgSummary(name, input, lookup); args != "" {
 		fmt.Fprintf(&b, "; %s", args)
 	}
 	b.WriteString("); call it again if needed]")
@@ -192,17 +208,19 @@ func prunePlaceholderText(name string, input map[string]any, text string) string
 // rendered — never a file body or a patch — the values are redacted before
 // they are truncated, and the keys are visited in sorted order so the
 // placeholder is deterministic.
-func pruneArgSummary(name string, input map[string]any) string {
+func pruneArgSummary(name string, input map[string]any, lookup policyOf) string {
 	if len(input) == 0 {
 		return ""
 	}
-	if name == "apply_patch" {
+	pol, declared := lookupPolicy(lookup, name)
+	isPatch := declared && pol.Scope.Patch || !declared && name == "apply_patch"
+	if isPatch {
 		if paths := patchPaths(stringArgument(input, "patch")); len(paths) > 0 {
 			redacted := make([]string, len(paths))
 			for i, path := range paths {
 				redacted[i] = session.Redact(path)
 			}
-			return truncatePruneText("paths: "+strings.Join(redacted, ", "), pruneArgBytes)
+			return limit.Ellipsis("paths: "+strings.Join(redacted, ", "), pruneArgBytes)
 		}
 	}
 
@@ -230,7 +248,7 @@ func pruneArgSummary(name string, input map[string]any) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return truncatePruneText(strings.Join(parts, "; "), pruneArgBytes)
+	return limit.Ellipsis(strings.Join(parts, "; "), pruneArgBytes)
 }
 
 // pruneArgKeys returns the sorted identifying keys present in input. Only
@@ -258,14 +276,14 @@ func resultEdges(text string) (string, string) {
 	first := ""
 	for _, line := range lines {
 		if single := oneLine(line); single != "" {
-			first = truncatePruneText(single, pruneLineBytes)
+			first = limit.Ellipsis(single, pruneLineBytes)
 			break
 		}
 	}
 	last := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		if single := oneLine(lines[i]); single != "" {
-			last = truncatePruneText(single, pruneLineBytes)
+			last = limit.Ellipsis(single, pruneLineBytes)
 			break
 		}
 	}
@@ -280,24 +298,6 @@ func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// truncatePruneText cuts text to at most limit bytes without splitting a
-// rune and marks the cut with an ellipsis counted in the limit.
-func truncatePruneText(text string, limit int) string {
-	if limit <= 0 || len(text) <= limit {
-		return text
-	}
-	const ellipsis = "…"
-	if limit <= len(ellipsis) {
-		return strings.ToValidUTF8(text[:limit], "")
-	}
-	kept := strings.ToValidUTF8(text[:limit-len(ellipsis)], "")
-	kept = strings.TrimRight(kept, " ")
-	if kept == "" {
-		return ""
-	}
-	return kept + ellipsis
-}
-
 // normalizePrunePath normalizes a path for comparison between the path of a
 // write and the path of a read. On Windows the comparison is case-insensitive,
 // the same way paths are compared elsewhere in the repository.
@@ -309,8 +309,13 @@ func normalizePrunePath(path string) string {
 	return cleaned
 }
 
-// isEditTool reports whether a tool changes files.
-func isEditTool(name string) bool {
+// isEditToolWith reports whether a tool changes files: from its
+// declaration when it has one, from the built-in edit names when the
+// registry-less posture applies.
+func isEditToolWith(pol tools.ToolPolicy, declared bool, name string) bool {
+	if declared {
+		return pol.Edit
+	}
 	switch name {
 	case "write_file", "edit_file", "apply_patch":
 		return true
@@ -319,9 +324,24 @@ func isEditTool(name string) bool {
 	}
 }
 
-// editToolPaths returns the paths a file-changing tool call touches, as the
-// call names them.
-func editToolPaths(name string, input map[string]any) []string {
+// editToolPathsWith returns the paths a file-changing tool call
+// touches, as the call names them: from the declared scope when the
+// tool declares one, from the built-in edit names otherwise.
+func editToolPathsWith(pol tools.ToolPolicy, declared bool, name string, input map[string]any) []string {
+	if declared {
+		if !pol.Edit {
+			return nil
+		}
+		if pol.Scope.Patch {
+			return patchPaths(stringArgument(input, "patch"))
+		}
+		for _, arg := range pol.Scope.Args {
+			if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
+				return []string{path}
+			}
+		}
+		return nil
+	}
 	switch name {
 	case "write_file", "edit_file":
 		if path := strings.TrimSpace(stringArgument(input, "path")); path != "" {
@@ -333,10 +353,29 @@ func editToolPaths(name string, input map[string]any) []string {
 	return nil
 }
 
-// readToolPaths returns the file paths a read_file or read_files call looks
-// at, as the call names them. grep is matched by directory in
-// useReadsKeptPath.
-func readToolPaths(name string, input map[string]any) []string {
+// readToolPathsWith returns the file paths a read call looks at, as
+// the call names them. With a declaration, a read-only path-scoped
+// tool without argument defaults contributes its scope arguments;
+// tools whose path argument defaults to the working directory are
+// directory reads, matched by directory in useReadsKeptPath instead.
+// grep is matched by directory in useReadsKeptPath.
+func readToolPathsWith(pol tools.ToolPolicy, declared bool, name string, input map[string]any) []string {
+	if declared {
+		if !pol.ReadOnly || pol.Edit || pol.Scope.Kind != tools.ScopePath || len(pol.Scope.Defaults) > 0 {
+			return nil
+		}
+		var out []string
+		for _, arg := range pol.Scope.Args {
+			if list := stringSliceArgument(input, arg); len(list) > 0 {
+				out = append(out, list...)
+				continue
+			}
+			if path := strings.TrimSpace(stringArgument(input, arg)); path != "" {
+				out = append(out, path)
+			}
+		}
+		return out
+	}
 	switch name {
 	case "read_file":
 		if path := strings.TrimSpace(stringArgument(input, "path")); path != "" {
@@ -351,24 +390,14 @@ func readToolPaths(name string, input map[string]any) []string {
 // patchPaths reads the file paths out of an apply_patch patch text, capped
 // at pruneMaxPatchPaths distinct paths.
 func patchPaths(patch string) []string {
-	if patch == "" {
-		return nil
-	}
 	var paths []string
 	seen := make(map[string]bool)
-	for _, line := range strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(patch), "\n") {
-		trimmed := strings.TrimSpace(line)
-		for _, prefix := range []string{"*** Add File:", "*** Delete File:", "*** Update File:"} {
-			if !strings.HasPrefix(trimmed, prefix) {
-				continue
-			}
-			path := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
-			if path != "" && !seen[path] {
-				seen[path] = true
-				paths = append(paths, path)
-				if len(paths) >= pruneMaxPatchPaths {
-					return paths
-				}
+	for _, path := range patchparse.Paths(patch) {
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+			if len(paths) >= pruneMaxPatchPaths {
+				return paths
 			}
 		}
 	}
@@ -400,11 +429,13 @@ func pruneMatchPath(path, workDir string) string {
 // when its directory (the working directory when the path is empty or ".")
 // is a kept file or contains one, so a grep over the project keeps what an
 // unrelated directory does not.
-func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir string) bool {
+func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir string, lookup policyOf) bool {
 	if len(keepPaths) == 0 {
 		return false
 	}
-	if use.name == "grep" {
+	pol, declared := lookupPolicy(lookup, use.name)
+	isDirectoryRead := declared && pol.ReadsDirectory || !declared && use.name == "grep"
+	if isDirectoryRead {
 		raw := strings.TrimSpace(stringArgument(use.input, "path"))
 		if raw == "" {
 			raw = "."
@@ -417,7 +448,7 @@ func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir strin
 		}
 		return false
 	}
-	for _, path := range readToolPaths(use.name, use.input) {
+	for _, path := range readToolPathsWith(pol, declared, use.name, use.input) {
 		if path == "" {
 			continue
 		}
@@ -476,7 +507,12 @@ func stringSliceArgument(input map[string]any, key string) []string {
 // a relative write matches an absolute read of the same file and the other
 // way round. The walk is deterministic and works on restored messages too,
 // because the transcript holds the tool calls and their results.
+// inFlightPaths is the registry-less posture of inFlightPathsWithPolicy.
 func inFlightPaths(messages []provider.Message, workDir string) map[string]bool {
+	return inFlightPathsWithPolicy(messages, workDir, nil)
+}
+
+func inFlightPathsWithPolicy(messages []provider.Message, workDir string, lookup policyOf) map[string]bool {
 	start := 0
 	if len(messages) > 0 && isCompactionSummary(messages[0]) {
 		start = 1
@@ -488,7 +524,8 @@ func inFlightPaths(messages []provider.Message, workDir string) map[string]bool 
 		for _, block := range message.Content {
 			switch block.Type {
 			case provider.BlockToolUse:
-				if block.ID != "" && isEditTool(block.Name) {
+				pol, declared := lookupPolicy(lookup, block.Name)
+				if block.ID != "" && isEditToolWith(pol, declared, block.Name) {
 					uses[block.ID] = pruneToolUse{name: block.Name, input: block.Input}
 				}
 			case provider.BlockToolResult:
@@ -505,7 +542,8 @@ func inFlightPaths(messages []provider.Message, workDir string) map[string]bool 
 		if !ok || result.IsError {
 			continue
 		}
-		for _, path := range editToolPaths(use.name, use.input) {
+		pol, declared := lookupPolicy(lookup, use.name)
+		for _, path := range editToolPathsWith(pol, declared, use.name, use.input) {
 			if path == "" {
 				continue
 			}

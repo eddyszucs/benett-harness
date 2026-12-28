@@ -265,31 +265,6 @@ func assertNoticeContains(t *testing.T, sink *recordingSink, want string) {
 	t.Errorf("notices = %v, want one containing %q", sink.notices, want)
 }
 
-func TestApplyPatchPathsStopsAtEndPatch(t *testing.T) {
-	patch := "*** Add File: before.go\n" +
-		"*** Begin Patch\n" +
-		"*** Update File: src/a.go\n" +
-		"@@\n-a\n+b\n" +
-		"*** Delete File: src/b.go\n" +
-		"*** End Patch\n" +
-		"*** Update File: after.go\n" +
-		"@@\n-a\n+b\n"
-
-	paths := applyPatchPaths(patch)
-	if len(paths) != 2 || paths[0] != "src/a.go" || paths[1] != "src/b.go" {
-		t.Errorf("paths = %v, want [src/a.go src/b.go]: markers outside the patch are not edits", paths)
-	}
-
-	if got := applyPatchPaths("*** Update File: no-end.go\n@@\n-a\n+b\n"); len(got) != 0 {
-		t.Errorf("paths without an End Patch line = %v, want none", got)
-	}
-
-	crlf := "*** Begin Patch\r\n*** Add File: win.go\r\n+x\r\n*** End Patch\r\n*** Add File: out.go\r\n+y\r\n"
-	if got := applyPatchPaths(crlf); len(got) != 1 || got[0] != "win.go" {
-		t.Errorf("CRLF patch paths = %v, want [win.go]", got)
-	}
-}
-
 func TestVerifyCommandResultCountsAsFactoryEvidence(t *testing.T) {
 	workDir := t.TempDir()
 	prov := &fakeProvider{responses: []*provider.Response{

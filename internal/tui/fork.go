@@ -19,7 +19,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/session"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // forkEndLabel is the row of the end of the session: a fork from the end
@@ -38,30 +37,15 @@ type forkChoice struct {
 
 // forkState is what the modal of the fork picker shows.
 type forkState struct {
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
 	// sessionID is the session being forked.
 	sessionID string
 
 	// choices are the user prompts in chronological order, then the end
 	// entry.
 	choices []forkChoice
-
-	// selected is the index of the highlighted entry.
-	selected int
-
-	// scroll is the index of the first visible row.
-	scroll int
-
-	// status is the last failure of an action, shown above the footer.
-	status string
-
-	// statusErr reports that the status is an error.
-	statusErr bool
-}
-
-// parseForkCommand reports whether a prompt is the /fork command.
-func parseForkCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "fork"
 }
 
 // newForkState builds the picker for a session's fork points.
@@ -96,35 +80,18 @@ func (s *forkState) selectedChoice() (forkChoice, bool) {
 	return s.choices[s.selected], true
 }
 
-// clamp keeps the selection inside the list.
-func (s *forkState) clamp() {
-	if len(s.choices) == 0 {
-		s.selected = 0
-		s.scroll = 0
-		return
-	}
-	if s.selected >= len(s.choices) {
-		s.selected = len(s.choices) - 1
-	}
-	if s.selected < 0 {
-		s.selected = 0
-	}
+// handleKey implements modal.
+func (s *forkState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleForkKey(msg)
 }
 
-// move moves the selection by delta entries.
-func (s *forkState) move(delta int) {
-	if len(s.choices) == 0 {
-		return
-	}
-	s.selected += delta
-	s.clamp()
+// box implements modal.
+func (s *forkState) box(m *model, width, available int) []string {
+	return m.forkBox(width)
 }
 
-// setStatus records the failure of an action.
-func (s *forkState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
-}
+// closesOnEscape implements modalEscapeCloser.
+func (s *forkState) closesOnEscape() {}
 
 // openFork opens the fork picker for the active tab's session.
 //
@@ -178,28 +145,20 @@ func (m *model) handleForkKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.fork = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		state.move(-1)
+		state.move(-1, len(state.choices))
 		return m, nil
 
 	case "down":
-		state.move(1)
+		state.move(1, len(state.choices))
 		return m, nil
 
 	case "pgup":
-		state.move(-m.forkRows())
+		state.move(-bodyHeight(m.availableHeight(), 10), len(state.choices))
 		return m, nil
 
 	case "pgdown":
-		state.move(m.forkRows())
+		state.move(bodyHeight(m.availableHeight(), 10), len(state.choices))
 		return m, nil
 
 	case "enter":
@@ -235,19 +194,6 @@ func (m *model) handleForkKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// forkRows is how many choice rows the modal shows at once.
-//
-// The rest of the box is fixed: the border (2), title, source line, two
-// blanks, the boundary line, the keys line, plus one status line of
-// headroom, so the box fits the conversation area.
-func (m *model) forkRows() int {
-	rows := m.availableHeight() - 10
-	if rows < 1 {
-		rows = 1
-	}
-	return rows
-}
-
 // forkBox renders the modal of the fork picker.
 func (m *model) forkBox(width int) []string {
 	state := m.fork
@@ -265,8 +211,9 @@ func (m *model) forkBox(width int) []string {
 		"from "+stripControlSequences(state.sessionID), contentWidth)))
 	content = append(content, "")
 
-	rows := m.forkRows()
-	scroll := adjustForkScroll(state, rows, len(state.choices))
+	rows := state.bodyHeight(m.availableHeight(), 10)
+	state.scrollToSelection(rows, len(state.choices))
+	scroll := state.scroll
 	end := scroll + rows
 	if end > len(state.choices) {
 		end = len(state.choices)
@@ -310,23 +257,4 @@ func (m *model) forkRow(index int, choice forkChoice, width int) string {
 		return m.theme.accent.Render(row)
 	}
 	return row
-}
-
-// adjustForkScroll moves the window so the selection stays visible.
-func adjustForkScroll(state *forkState, rows, total int) int {
-	scroll := state.scroll
-	if state.selected < scroll {
-		scroll = state.selected
-	}
-	if state.selected >= scroll+rows {
-		scroll = state.selected - rows + 1
-	}
-	if maxScroll := total - rows; scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	state.scroll = scroll
-	return scroll
 }

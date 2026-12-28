@@ -1,7 +1,6 @@
 package hooks
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
 // FileName is the name of the file the hooks of a directory live in.
@@ -69,7 +70,7 @@ func Load(path string, source Source, plugin string) (Config, error) {
 	}
 
 	var parsed file
-	if err := json.Unmarshal(trimByteOrderMark(data), &parsed); err != nil {
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &parsed); err != nil {
 		return cfg, fmt.Errorf("parse hooks %s: %w", path, err)
 	}
 
@@ -142,13 +143,4 @@ func knownEvent(event Event) bool {
 		}
 	}
 	return false
-}
-
-// trimByteOrderMark removes the byte order mark of a file.
-//
-// An editor on Windows writes one without asking, and the JSON parser
-// refuses a file that starts with it. The mark says how the file is
-// encoded, not what it holds, so it is skipped.
-func trimByteOrderMark(data []byte) []byte {
-	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
+	"github.com/eddyszucs/benett-harness/internal/patchparse"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -184,7 +186,7 @@ func isVerifyDocPath(path string) bool {
 
 // verificationEnabled reports whether the gate is active for this loop.
 func (l *Loop) verificationEnabled() bool {
-	return l.verifyOpts != nil && !l.delegated && l.verify != nil
+	return l.verify.opts != nil && !l.delegated && l.verify.tracker != nil
 }
 
 // observeVerification records the outcome of one successful tool call: the
@@ -196,7 +198,7 @@ func (l *Loop) verificationEnabled() bool {
 // tracker for a subagent: a child has no gate of its own, but its work is
 // evidence for the gate of the parent that delegated it.
 func (l *Loop) observeVerification(call provider.Content, output string) {
-	tracker := l.verify
+	tracker := l.verify.tracker
 	if tracker == nil {
 		return
 	}
@@ -208,14 +210,25 @@ func (l *Loop) observeVerification(call provider.Content, output string) {
 		}
 	}
 
-	switch name {
-	case "write_file", "edit_file":
-		tracker.recordEdit(stringArgument(call.Input, "path"))
-	case "apply_patch":
-		for _, path := range applyPatchPaths(stringArgument(call.Input, "patch")) {
-			tracker.recordEdit(path)
+	pol, declared := l.toolPolicy(name)
+	isEdit := declared && pol.Edit
+	isPatch := declared && pol.Scope.Patch
+	isCheck := declared && pol.Check
+	if !declared {
+		// No declaration: the registry-less posture keeps the
+		// built-in names.
+		switch name {
+		case "write_file", "edit_file":
+			isEdit = true
+		case "apply_patch":
+			isEdit, isPatch = true, true
+		case "shell":
+			isCheck = true
 		}
-	case "shell":
+	}
+
+	switch {
+	case isCheck:
 		// A background call returns a handle and no exit status; only a
 		// foreground call that exited 0 is a successful check.
 		if shellIsBackground(call.Input) {
@@ -224,45 +237,17 @@ func (l *Loop) observeVerification(call provider.Content, output string) {
 		if shellExitStatus(output) == 0 {
 			tracker.recordCheck()
 		}
-	}
-}
-
-// applyPatchPaths extracts the paths of the operations of an apply_patch
-// call: every Add, Update and Delete marker between the Begin and End lines
-// names a file the call changed. The scan is anchored the way the patch
-// parser is, so marker text outside the patch is not an edit.
-func applyPatchPaths(patch string) []string {
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
-
-	start, end := -1, -1
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if start < 0 && trimmed == "*** Begin Patch" {
-			start = i
-			continue
+	case isEdit && isPatch:
+		for _, path := range patchparse.Paths(stringArgument(call.Input, "patch")) {
+			tracker.recordEdit(path)
 		}
-		if trimmed == "*** End Patch" {
-			end = i
-			break
+	case isEdit:
+		arg := "path"
+		if declared && len(pol.Scope.Args) > 0 {
+			arg = pol.Scope.Args[0]
 		}
+		tracker.recordEdit(stringArgument(call.Input, arg))
 	}
-	if start < 0 || end < 0 || end < start {
-		return nil
-	}
-
-	var paths []string
-	for _, line := range lines[start+1 : end] {
-		trimmed := strings.TrimSpace(line)
-		for _, prefix := range []string{"*** Add File:", "*** Update File:", "*** Delete File:"} {
-			if !strings.HasPrefix(trimmed, prefix) {
-				continue
-			}
-			if path := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)); path != "" {
-				paths = append(paths, path)
-			}
-		}
-	}
-	return paths
 }
 
 // shellIsBackground reports whether a shell call asked for background mode.
@@ -290,19 +275,19 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 	if !l.verificationEnabled() {
 		return "", false
 	}
-	edited, verified, reminders, version := l.verify.snapshot()
+	edited, verified, reminders, version := l.verify.tracker.snapshot()
 	if len(edited) == 0 || verified {
 		return "", false
 	}
-	if reminders >= l.verifyOpts.MaxReminders {
+	if reminders >= l.verify.opts.MaxReminders {
 		return "", false
 	}
 
-	if command := strings.TrimSpace(l.verifyOpts.Command); command != "" {
+	if command := strings.TrimSpace(l.verify.opts.Command); command != "" {
 		attempt := l.tryVerifyCommand(ctx, command)
 		if attempt.ran {
 			if attempt.passed {
-				if l.verify.markVerified(version) {
+				if l.verify.tracker.markVerified(version) {
 					l.notice(fmt.Sprintf("verification command passed: %s", command))
 					return "", false
 				}
@@ -311,7 +296,7 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 				// reminder.
 				l.notice("verification command passed, but an edit was recorded while it ran; asking for a check again")
 			} else {
-				l.verify.countReminder()
+				l.verify.tracker.countReminder()
 				return verifyFailureText(command, attempt.output, attempt.err), true
 			}
 		}
@@ -319,11 +304,11 @@ func (l *Loop) verificationGate(ctx context.Context) (string, bool) {
 		// through to the reminder.
 	}
 
-	l.verify.countReminder()
+	l.verify.tracker.countReminder()
 	// Re-snapshot: an edit recorded while a verification command ran is
 	// not in the snapshot the gate started from, and the reminder must
 	// name it.
-	edited, _, _, _ = l.verify.snapshot()
+	edited, _, _, _ = l.verify.tracker.snapshot()
 	return verifyReminderText(edited), true
 }
 
@@ -450,7 +435,7 @@ func verifyFailureText(command, output string, err error) string {
 			body = body + "\n" + err.Error()
 		}
 	}
-	body = capUTF8(strings.TrimSpace(session.Redact(body)), verifyOutputMaxBytes)
+	body = limit.Truncated(strings.TrimSpace(session.Redact(body)), verifyOutputMaxBytes, "\n[truncated]")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "The verification command failed: %s\n", command)

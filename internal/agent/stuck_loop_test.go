@@ -375,10 +375,10 @@ func TestStuckRecoveryDoesNotExtendTheTurnCap(t *testing.T) {
 func TestStuckRecoveryQueueKeepsAllQueuedMessages(t *testing.T) {
 	var state stuckState
 	input := map[string]any{"n": 1}
-	state.observe("first", input, "first: boom", true, -1)
-	state.observe("first", input, "first: boom", true, -1)
-	state.observe("second", input, "second: bang", true, -1)
-	state.observe("second", input, "second: bang", true, -1)
+	state.observe("first", input, "first: boom", true, -1, false)
+	state.observe("first", input, "first: boom", true, -1, false)
+	state.observe("second", input, "second: bang", true, -1, false)
+	state.observe("second", input, "second: bang", true, -1, false)
 
 	recovery := state.takeRecovery()
 	if !strings.Contains(recovery, "the call first") || !strings.Contains(recovery, "the call second") {

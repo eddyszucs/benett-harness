@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // sideResultMsg carries the answer of a side question back to the modal.
@@ -29,6 +28,9 @@ type sideResultMsg struct {
 
 // sideState is what the modal of a side question shows.
 type sideState struct {
+	// modalState is the scroll every modal shares.
+	modalState
+
 	// id is the identity of this modal, unique within the session.
 	id int
 
@@ -40,9 +42,6 @@ type sideState struct {
 
 	// lines are the wrapped lines of the answer.
 	lines []string
-
-	// scroll is the first line that is shown.
-	scroll int
 
 	// height is how many lines of the answer fit.
 	height int
@@ -61,6 +60,16 @@ type sideState struct {
 
 	// cancel cancels the call in flight.
 	cancel context.CancelFunc
+}
+
+// handleKey implements modal.
+func (s *sideState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleSideKey(msg)
+}
+
+// box implements modal.
+func (s *sideState) box(m *model, width, available int) []string {
+	return m.sideBox(width)
 }
 
 // newSideState opens the modal in the loading state for a question.
@@ -104,13 +113,7 @@ func (s *sideState) visible() []string {
 // scrollBy moves through the answer.
 func (s *sideState) scrollBy(delta int) {
 	s.scroll += delta
-
-	if s.scroll > len(s.lines)-1 {
-		s.scroll = len(s.lines) - 1
-	}
-	if s.scroll < 0 {
-		s.scroll = 0
-	}
+	s.clampScroll(1, len(s.lines))
 }
 
 // atEnd reports whether the whole answer is on the screen.
@@ -125,16 +128,6 @@ func (m *model) sideHeight() int {
 		height = 3
 	}
 	return height
-}
-
-// parseSideQuestion reports whether a prompt is a /btw command and returns
-// the question that follows it.
-func parseSideQuestion(text string) (string, bool) {
-	name, args, ok := skills.ParseCommand(text)
-	if !ok || name != "btw" {
-		return "", false
-	}
-	return args, true
 }
 
 // askSide starts a side question: the prompt is cleared, the question goes
@@ -251,10 +244,6 @@ func (m *model) handleSideKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			state.copyErr = ""
 		}
 		return m, nil
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
 
 	case "pgup":
 		state.scrollBy(-state.height)

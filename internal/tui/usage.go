@@ -42,6 +42,9 @@ type ModelUsageView struct {
 
 // usageState is what the usage modal shows.
 type usageState struct {
+	// modalState is the scroll every modal shares.
+	modalState
+
 	// models is the snapshot of the per-model usage when the modal
 	// opened.
 	models []ModelUsageView
@@ -52,10 +55,20 @@ type usageState struct {
 	contextWindow     int
 	contextOverride   int
 	contextUnmeasured bool
-
-	// scroll is the first body line that is shown.
-	scroll int
 }
+
+// handleKey implements modal.
+func (s *usageState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleUsageKey(msg)
+}
+
+// box implements modal.
+func (s *usageState) box(m *model, width, available int) []string {
+	return m.usageBox(width)
+}
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *usageState) closesOnEscape() {}
 
 // parseUsageCommand reports whether a prompt is /usage, /cost or /stats.
 func parseUsageCommand(text string) bool {
@@ -94,32 +107,6 @@ func (m *model) openUsage() (tea.Model, tea.Cmd) {
 	}
 	m.input.blur()
 	return m, nil
-}
-
-// formatUSD renders a dollar amount: an amount below one cent keeps four
-// decimals with trailing zeros trimmed, anything else two decimals.
-func formatUSD(amount float64) string {
-	if amount < 0 {
-		amount = 0
-	}
-	if amount < 0.01 {
-		text := strings.TrimRight(fmt.Sprintf("%.4f", amount), "0")
-		text = strings.TrimRight(text, ".")
-		if text == "" {
-			text = "0"
-		}
-		return "$" + text
-	}
-	return fmt.Sprintf("$%.2f", amount)
-}
-
-// usageBodyHeight is how many lines of the modal body are shown.
-func (m *model) usageBodyHeight() int {
-	height := m.availableHeight() - 10
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // usageBox renders the usage modal.
@@ -199,20 +186,11 @@ func (m *model) usageBox(width int) []string {
 	content := []string{m.theme.boxTitle.Render(truncateEnd("Usage", contentWidth))}
 	content = append(content, "")
 
-	bodyHeight := m.usageBodyHeight()
+	bodyHeight := state.bodyHeight(m.availableHeight(), 10)
 	if bodyHeight > len(body) {
 		bodyHeight = len(body)
 	}
-	maxScroll := len(body) - bodyHeight
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if state.scroll > maxScroll {
-		state.scroll = maxScroll
-	}
-	if state.scroll < 0 {
-		state.scroll = 0
-	}
+	state.clampScroll(bodyHeight, len(body))
 	end := state.scroll + bodyHeight
 	content = append(content, body[state.scroll:end]...)
 
@@ -241,30 +219,17 @@ func (m *model) handleUsageKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.usageModal = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		if state.scroll > 0 {
-			state.scroll--
-		}
+		state.scrollLines(-1)
 
 	case "down":
-		state.scroll++
+		state.scrollLines(1)
 
 	case "pgup":
-		state.scroll -= m.usageBodyHeight()
-		if state.scroll < 0 {
-			state.scroll = 0
-		}
+		state.scrollLines(-bodyHeight(m.availableHeight(), 10))
 
 	case "pgdown":
-		state.scroll += m.usageBodyHeight()
+		state.scrollLines(bodyHeight(m.availableHeight(), 10))
 	}
 	return m, nil
 }

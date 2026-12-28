@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -277,7 +278,7 @@ func (t *stdioTransport) readStderr(r io.Reader) {
 // user. Without this, a server without an env block would inherit the
 // whole environment of the harness, the API key included.
 func serverEnv(server Server) []string {
-	env := make([]string, 0, len(serverEnvNames)+len(server.Env))
+	kept := make([]string, 0, len(serverEnvNames)+len(server.Env))
 
 	for _, entry := range os.Environ() {
 		name, value, ok := strings.Cut(entry, "=")
@@ -286,14 +287,14 @@ func serverEnv(server Server) []string {
 		}
 
 		upper := strings.ToUpper(name)
-		if isCredentialName(upper) {
+		if env.IsCredentialName(upper) {
 			continue
 		}
 		if !slices.Contains(serverEnvNames, upper) {
 			continue
 		}
 
-		env = append(env, name+"="+value)
+		kept = append(kept, name+"="+value)
 	}
 
 	// The variables of the server come last, so a server may name a
@@ -304,10 +305,10 @@ func serverEnv(server Server) []string {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		env = append(env, name+"="+server.Env[name])
+		kept = append(kept, name+"="+server.Env[name])
 	}
 
-	return env
+	return kept
 }
 
 // serverEnvNames are the environment variables a stdio server may see.
@@ -330,47 +331,6 @@ var serverEnvNames = []string{
 	"LANG",
 	"LC_ALL",
 	"TERM",
-}
-
-// credentialSuffixes are the endings of the names of the variables that
-// carry a credential.
-//
-// The rule is on the name and not on the value: the harness cannot know
-// what a value holds, but a name that says "key" or "token" is a
-// credential everywhere.
-var credentialSuffixes = []string{
-	"_API_KEY",
-	"_TOKEN",
-	"_SECRET",
-	"_PASSWORD",
-	"_PASSWD",
-	"_CREDENTIALS",
-	"_CREDENTIAL",
-}
-
-// credentialNames are the names that carry a credential without an ending
-// that names them.
-var credentialNames = map[string]bool{
-	"API_KEY":               true,
-	"TOKEN":                 true,
-	"SECRET":                true,
-	"PASSWORD":              true,
-	"AWS_SECRET_ACCESS_KEY": true,
-	"AWS_SESSION_TOKEN":     true,
-}
-
-// isCredentialName reports whether the name of a variable says that it
-// carries a credential.
-func isCredentialName(name string) bool {
-	if credentialNames[name] {
-		return true
-	}
-	for _, suffix := range credentialSuffixes {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
 }
 
 // marshalMessage encodes a JSON-RPC message.

@@ -11,7 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // stuckDetailLimit bounds the first line of a failure quoted in the recovery
@@ -87,31 +88,21 @@ func stuckFailureSignature(toolName string, argsJSON, output string) string {
 	return stuckHash(toolName, argsJSON, stuckNormalizeOutput(output))
 }
 
-// stuckShellExit returns the shell exit status read from the raw output of a
-// shell call, or -1 when the call is not a shell call or the raw output
-// carries no exit-status line. The raw output is needed because the built
-// result may be bounded at a tiny cap that cuts the exit-status line off.
-func stuckShellExit(toolName, rawText string) int {
-	if toolName != "shell" {
-		return -1
-	}
-	return shellExitStatus(rawText)
-}
-
 // observe updates the failure streak with one tool result. text is the built
 // (redacted and bounded) result used for the fingerprint and the detail;
-// shellExit is the exit status read from the raw output of a shell call (-1
-// when not a shell call or unknown). A success resets the streak; a failure
-// either extends it or starts a new one. When the same failure reaches two in
-// a row, a recovery message is queued for the loop to inject as a user
-// message.
-func (s *stuckState) observe(toolName string, input map[string]any, text string, isError bool, shellExit int) {
-	if stuckExempt(toolName) {
+// shellExit is the exit status read from the raw output of a check call (-1
+// when not a check call or unknown); exempt reports whether the tool is a
+// polling tool whose repeated calls are expected. A success resets the
+// streak; a failure either extends it or starts a new one. When the same
+// failure reaches two in a row, a recovery message is queued for the loop to
+// inject as a user message.
+func (s *stuckState) observe(toolName string, input map[string]any, text string, isError bool, shellExit int, exempt bool) {
+	if exempt {
 		return
 	}
 
 	failed := isError
-	if !failed && toolName == "shell" && shellExit > 0 {
+	if !failed && shellExit > 0 {
 		failed = true
 	}
 
@@ -172,22 +163,13 @@ func (s *stuckState) takeRecovery() string {
 
 // firstLineBounded returns the first line of text, trimmed, capped at limit
 // bytes on a rune boundary, and sanitized so the result is valid UTF-8.
-func firstLineBounded(text string, limit int) string {
+func firstLineBounded(text string, maxBytes int) string {
 	line := strings.TrimSpace(text)
 	if index := strings.IndexByte(line, '\n'); index >= 0 {
 		line = strings.TrimSpace(line[:index])
 	}
-	if limit > 0 && len(line) > limit {
-		line = line[:limit]
-		// If the cut split a valid rune, walk back at most three bytes to
-		// drop the incomplete trailing sequence.
-		for i := 0; i < 3 && len(line) > 0; i++ {
-			r, size := utf8.DecodeLastRuneInString(line)
-			if r != utf8.RuneError || size != 1 {
-				break
-			}
-			line = line[:len(line)-1]
-		}
+	if maxBytes > 0 && len(line) > maxBytes {
+		line = limit.Prefix(line, maxBytes)
 	}
 	// Bytes invalid inside the line (not only at the cut) are dropped, so
 	// the quoted detail is always valid UTF-8 without losing the rest of

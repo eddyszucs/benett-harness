@@ -3,9 +3,9 @@ package agent
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
@@ -63,7 +63,7 @@ func (l *Loop) observeTool(call provider.Content, phase, output string, isError 
 
 	// A shell call is more than a tool call: the command is what a
 	// playbook watches, and its result is what a closing step proves.
-	if name != "shell" || phase != "before" {
+	if !l.isCheckTool(name) || phase != "before" {
 		return
 	}
 	command := stringArgument(call.Input, "command")
@@ -93,7 +93,7 @@ func (l *Loop) observeToolResult(call provider.Content, output string, isError b
 	if tool, ok := l.tools.Get(call.Name); ok {
 		name = tools.PermissionName(tool)
 	}
-	if name != "shell" {
+	if !l.isCheckTool(name) {
 		return
 	}
 	command := stringArgument(call.Input, "command")
@@ -110,7 +110,7 @@ func (l *Loop) observeToolResult(call provider.Content, output string, isError b
 		CallID:  call.ID,
 		Command: command,
 		Exit:    exit,
-		Output:  boundObservation(output, maxObservedOutputBytes),
+		Output:  limit.Truncated(output, maxObservedOutputBytes, "\n… [truncated for the factory evidence]"),
 	})
 }
 
@@ -122,18 +122,6 @@ func (l *Loop) observeToolResult(call provider.Content, output string, isError b
 // predicate matches a line, not a file — and the cut is made from the head,
 // because an anchored pattern is anchored at the start.
 const maxObservedOutputBytes = 16 * 1024
-
-// boundObservation caps a text and announces the cut.
-func boundObservation(text string, limit int) string {
-	if limit <= 0 || len(text) <= limit {
-		return text
-	}
-	kept := text[:limit]
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
-	return kept + "\n… [truncated for the factory evidence]"
-}
 
 // shellExitStatus reads the status the shell tool wrote at the end of its
 // output. A command that was started in the background never wrote one.

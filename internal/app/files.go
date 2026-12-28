@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/cli"
 )
 
 const (
@@ -61,7 +63,7 @@ func gitFiles(workDir string) ([]string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), fileListTimeout)
 	defer cancel()
 
-	out, err := runGit(ctx, workDir, false, "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+	out, err := cli.RunGit(ctx, workDir, false, "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, false
 	}

@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/app"
-	"github.com/eddyszucs/benett-harness/internal/config"
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
 )
 
@@ -203,7 +203,7 @@ func main() {
 			}
 			workDir = cwd
 		}
-		if err := app.RunSessions(os.Stdout, workDir, positional[1:], app.SessionsOptions{
+		if err := cli.RunSessions(os.Stdout, workDir, positional[1:], cli.SessionsOptions{
 			IncludeArchived:  *sessionsAll,
 			JSON:             *sessionsJSON,
 			Out:              *sessionsOut,
@@ -212,7 +212,7 @@ func main() {
 			ConversationOnly: *sessionsConversationOnly,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, app.ErrSessionsUsage) {
+			if errors.Is(err, cli.ErrSessionsUsage) {
 				os.Exit(2)
 			}
 			os.Exit(1)
@@ -245,9 +245,9 @@ func main() {
 			}
 			workDir = cwd
 		}
-		if err := app.RunMCPCommand(os.Stdout, os.Stdin, workDir, positional[1:], *sessionsJSON); err != nil {
+		if err := cli.RunMCPCommand(os.Stdout, os.Stdin, workDir, positional[1:], *sessionsJSON); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, app.ErrMCPUsage) {
+			if errors.Is(err, cli.ErrMCPUsage) {
 				os.Exit(2)
 			}
 			os.Exit(1)
@@ -317,7 +317,7 @@ func main() {
 			}
 			workDir = cwd
 		}
-		if err := app.RunStats(os.Stdout, workDir, *statsDays, *sessionsJSON, *statsProject); err != nil {
+		if err := cli.RunStats(os.Stdout, workDir, *statsDays, *sessionsJSON, *statsProject); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			os.Exit(1)
 		}
@@ -345,7 +345,7 @@ func main() {
 			}
 			workDir = cwd
 		}
-		code, err := app.RunDoctor(os.Stdout, workDir, version, *sessionsJSON)
+		code, err := cli.RunDoctor(os.Stdout, workDir, version, *sessionsJSON)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			os.Exit(1)
@@ -377,9 +377,9 @@ func main() {
 			}
 			workDir = cwd
 		}
-		if _, err := app.RunDiff(os.Stdout, workDir, *diffScope); err != nil {
+		if _, err := cli.RunDiff(os.Stdout, workDir, *diffScope); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
-			if errors.Is(err, app.ErrDiffUsage) {
+			if errors.Is(err, cli.ErrDiffUsage) {
 				os.Exit(2)
 			}
 			os.Exit(1)
@@ -406,7 +406,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			os.Exit(1)
 		}
-		if err := app.SaveAPIKey(providerName, key); err != nil {
+		if err := cli.SaveAPIKey(providerName, key); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
 			os.Exit(1)
 		}
@@ -419,58 +419,11 @@ func main() {
 		os.Exit(2)
 	}
 
-	// A run either resumes one session or forks one into a new session:
-	// the two flags name competing sources of the conversation.
-	if forkMode.set && resumeMode.set {
-		fmt.Fprintf(os.Stderr, "%s: --fork and --resume cannot be used together\n", appName)
-		os.Exit(2)
-	}
-
-	// A worktree is created from the working directory, so naming both the
-	// directory and the worktree would leave the root of the checkout
-	// ambiguous.
-	if worktreeMode.set && *workDir != "" {
-		fmt.Fprintf(os.Stderr, "%s: --worktree and --workdir cannot be used together: the worktree is created from the working directory\n", appName)
-		os.Exit(2)
-	}
-
 	// The task comes from the positional argument or from --print. The
 	// positional form wins, because it is the more explicit of the two.
 	task := printMode.value
 	if len(positional) == 1 {
 		task = positional[0]
-	}
-	if printMode.set && task == "" {
-		fmt.Fprintf(os.Stderr, "%s: --print needs a task\n", appName)
-		os.Exit(2)
-	}
-
-	// --agent delegates the print task to a subagent of the session: the
-	// task is the brief, and without --print there is no task to give.
-	if *agentName != "" && !printMode.set {
-		fmt.Fprintf(os.Stderr, "%s: --agent requires --print\n", appName)
-		os.Exit(2)
-	}
-
-	if *format != "text" && *format != "json" {
-		fmt.Fprintf(os.Stderr, "%s: unknown --format %q (want text or json)\n", appName, *format)
-		os.Exit(2)
-	}
-	if *sandboxLevel != "" {
-		if _, err := sandbox.ParseLevel(*sandboxLevel); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: --sandbox: %v\n", appName, err)
-			os.Exit(2)
-		}
-	}
-	if *effort != "" {
-		if _, err := config.NormalizeEffort(*effort); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: --effort: %v\n", appName, err)
-			os.Exit(2)
-		}
-	}
-	if *format == "json" && task == "" {
-		fmt.Fprintf(os.Stderr, "%s: --format %s requires --print\n", appName, *format)
-		os.Exit(2)
 	}
 
 	opts := app.Options{
@@ -480,6 +433,7 @@ func main() {
 		Profile:        *profile,
 		WorkDir:        *workDir,
 		Print:          task,
+		PrintMode:      printMode.set,
 		Agent:          *agentName,
 		Format:         *format,
 		PermissionMode: *permissionMode,
@@ -511,6 +465,11 @@ func main() {
 	if worktreeMode.set {
 		label := worktreeMode.value
 		opts.Worktree = &label
+	}
+
+	if err := app.ValidateOptions(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", appName, err)
+		os.Exit(2)
 	}
 
 	if err := app.Run(os.Stdout, os.Stderr, opts); err != nil {
@@ -583,7 +542,7 @@ func readConnectKey(r io.Reader, providerName string) (string, error) {
 	}
 	key := strings.TrimSpace(line)
 	if key == "" {
-		if app.ProviderNeedsNoKey(providerName) {
+		if cli.ProviderNeedsNoKey(providerName) {
 			return "", nil
 		}
 		return "", fmt.Errorf("no key given on stdin")

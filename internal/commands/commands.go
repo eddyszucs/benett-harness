@@ -25,12 +25,12 @@ package commands
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/discovery"
 	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
@@ -111,41 +111,23 @@ func Load(projectDir, userDir string) (*Registry, error) {
 
 // loadDir reads the commands of one root.
 func (r *Registry) loadDir(dir string, user bool) error {
-	if dir == "" {
-		// The root is optional: an untrusted project contributes none.
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read the commands %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".md") {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read the command %s: %w", path, err)
-		}
-
-		command, err := Parse(path, data)
+	return discovery.Scan(discovery.Options{
+		Root:           dir,
+		Kind:           "commands",
+		Item:           "command",
+		Extensions:     []string{".md"},
+		FoldExtensions: true,
+		Policy:         discovery.PolicyFail,
+	}, func(entry discovery.Entry) error {
+		command, err := Parse(entry.Path, entry.Data)
 		if err != nil {
 			return err
 		}
 
 		command.User = user
 		r.commands[command.Name] = command
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // Parse reads a command from the content of a file.

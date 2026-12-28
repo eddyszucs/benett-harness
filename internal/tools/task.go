@@ -36,6 +36,15 @@ func NewTask(spawner Spawner) *Task {
 // Name returns the tool name the model calls.
 func (t *Task) Name() string { return "task" }
 
+// Policy implements PolicyProvider.
+func (t *Task) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Category:     "other",
+		Subagent:     SubagentReplaced,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *Task) Description() string {
 	return "Run a subagent: an agent with its own context window, its own tools and its own result. " +

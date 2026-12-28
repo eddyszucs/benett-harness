@@ -27,9 +27,10 @@ type themeEntry struct {
 
 // themeState is the modal of the palette picker.
 type themeState struct {
-	entries  []themeEntry
-	selected int
-	scroll   int
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
+	entries []themeEntry
 
 	// mode is the candidate mode of the preview: auto, dark or light.
 	mode string
@@ -37,9 +38,23 @@ type themeState struct {
 	// originalName and originalMode are what escape restores.
 	originalName string
 	originalMode string
+}
 
-	status    string
-	statusErr bool
+// handleKey implements modal.
+func (s *themeState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleThemeKey(msg)
+}
+
+// box implements modal.
+func (s *themeState) box(m *model, width, available int) []string {
+	return m.themeBox(width)
+}
+
+// beforeQuit implements modalQuitter: a previewed palette is put back and
+// the picker closes before the program ends.
+func (s *themeState) beforeQuit(m *model) {
+	m.restoreTheme(s)
+	m.themes = nil
 }
 
 // selectedEntry returns the highlighted palette.
@@ -48,32 +63,6 @@ func (s *themeState) selectedEntry() (themeEntry, bool) {
 		return themeEntry{}, false
 	}
 	return s.entries[s.selected], true
-}
-
-// move moves the selection by delta entries.
-func (s *themeState) move(delta int) {
-	if len(s.entries) == 0 {
-		return
-	}
-	s.selected += delta
-	if s.selected >= len(s.entries) {
-		s.selected = len(s.entries) - 1
-	}
-	if s.selected < 0 {
-		s.selected = 0
-	}
-}
-
-// setStatus records the result of an action.
-func (s *themeState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
-}
-
-// parseThemeCommand reports whether a prompt is the /theme command and
-// returns its argument.
-func parseThemeCommand(text string) (string, bool) {
-	return parseNamedCommand(text, "theme")
 }
 
 // nextThemeMode cycles auto -> dark -> light -> auto.
@@ -200,27 +189,21 @@ func (m *model) handleThemeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.restoreTheme(state)
-		m.themes = nil
-		return m, m.input.focus()
-	case "ctrl+c":
-		m.restoreTheme(state)
-		m.themes = nil
-		m.stop()
-		return m, tea.Quit
+		return m.closeModal()
 	case "up":
-		state.move(-1)
+		state.move(-1, len(state.entries))
 		m.previewTheme()
 		return m, nil
 	case "down":
-		state.move(1)
+		state.move(1, len(state.entries))
 		m.previewTheme()
 		return m, nil
 	case "pgup":
-		state.move(-m.pickerRows())
+		state.move(-m.pickerRows(), len(state.entries))
 		m.previewTheme()
 		return m, nil
 	case "pgdown":
-		state.move(m.pickerRows())
+		state.move(m.pickerRows(), len(state.entries))
 		m.previewTheme()
 		return m, nil
 	case "t":
@@ -305,8 +288,8 @@ func (m *model) themeBox(width int) []string {
 	content = append(content, "")
 
 	rows := m.pickerRows()
-	scroll := adjustPickerScroll(state.selected, state.scroll, rows, len(state.entries))
-	state.scroll = scroll
+	state.scrollToSelection(rows, len(state.entries))
+	scroll := state.scroll
 	end := scroll + rows
 	if end > len(state.entries) {
 		end = len(state.entries)

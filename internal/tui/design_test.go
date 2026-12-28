@@ -145,14 +145,14 @@ func TestSummarizeArgsReturnsThePrimaryDisplay(t *testing.T) {
 		{
 			name: "apply_patch takes the File: header",
 			tool: "apply_patch",
-			args: map[string]any{"patch": "*** Begin Patch\n*** Update File: internal/tui/todo.go\n@@\n"},
+			args: map[string]any{"patch": "*** Begin Patch\n*** Update File: internal/tui/todo.go\n@@\n*** End Patch\n"},
 			want: "internal/tui/todo.go",
 		},
 		{
-			name: "apply_patch falls back to the unified diff header",
+			name: "apply_patch unified diff is not a patch",
 			tool: "apply_patch",
 			args: map[string]any{"patch": "--- a/x.go\n+++ b/x.go\n@@\n"},
-			want: "x.go",
+			want: "",
 		},
 		{
 			name: "apply_patch with no path is empty",
@@ -316,7 +316,7 @@ func TestFilesChangedAggregateAppearsOnce(t *testing.T) {
 	m.conv.finishTool("2", "edit_file", "edited b.txt", false)
 
 	m.conv.startTool("3", "apply_patch")
-	m.conv.completeTool("3", "apply_patch", map[string]any{"patch": "*** Update File: c.txt\n"})
+	m.conv.completeTool("3", "apply_patch", map[string]any{"patch": "*** Begin Patch\n*** Update File: c.txt\n*** End Patch\n"})
 	m.conv.finishTool("3", "apply_patch", "patched", false)
 
 	m.conv.appendAssistant("done")

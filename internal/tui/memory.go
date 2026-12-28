@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // MemoryState is the memory of a session as the /memory modal shows it.
@@ -39,32 +38,24 @@ type MemoryState struct {
 
 // memoryState is what the modal of the memory shows.
 type memoryState struct {
+	// modalState is the status and scroll every modal shares.
+	modalState
+
 	// state is the last reading of the memory of the tab.
 	state MemoryState
 
-	// scroll is the first line of the notes that is shown.
-	scroll int
-
 	// confirm asks the user to confirm deleting the memory file.
 	confirm bool
-
-	// status is the last remark of an action, shown above the notes.
-	status string
-
-	// statusErr reports that the status is an error.
-	statusErr bool
 }
 
-// setStatus records the last remark of the modal.
-func (s *memoryState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *memoryState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleMemoryKey(msg)
 }
 
-// parseMemoryCommand reports whether a prompt is the /memory command.
-func parseMemoryCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "memory"
+// box implements modal.
+func (s *memoryState) box(m *model, width, available int) []string {
+	return m.memoryBox(width)
 }
 
 // openMemory opens the memory modal for the active tab.
@@ -100,18 +91,6 @@ func (m *model) refreshMemory() {
 		return
 	}
 	m.memory.state = m.memoryFn()
-}
-
-// memoryBodyHeight is how many lines of the notes the modal shows.
-//
-// The rest of the box is fixed: border (2), title, path, state, a blank,
-// the scroll marker, a blank and two key lines.
-func (m *model) memoryBodyHeight() int {
-	height := m.availableHeight() - 9
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // memoryLines returns the wrapped lines of the notes.
@@ -169,20 +148,11 @@ func (m *model) memoryBox(width int) []string {
 	content = append(content, "")
 
 	body := memoryLines(state.state.Text, contentWidth)
-	bodyHeight := m.memoryBodyHeight()
+	bodyHeight := state.bodyHeight(m.availableHeight(), 9)
 	if len(body) == 0 {
 		body = []string{"(no notes yet)"}
 	}
-	maxScroll := len(body) - bodyHeight
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if state.scroll > maxScroll {
-		state.scroll = maxScroll
-	}
-	if state.scroll < 0 {
-		state.scroll = 0
-	}
+	state.clampScroll(bodyHeight, len(body))
 	end := state.scroll + bodyHeight
 	if end > len(body) {
 		end = len(body)
@@ -228,11 +198,6 @@ func (m *model) handleMemoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if msg.String() == "ctrl+c" {
-		m.stop()
-		return m, tea.Quit
-	}
-
 	if state.confirm {
 		switch msg.String() {
 		case "y":
@@ -256,8 +221,7 @@ func (m *model) handleMemoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
-		m.memory = nil
-		return m, m.input.focus()
+		return m.closeModal()
 
 	case "t":
 		if m.tab == nil || m.toggleMemoryFn == nil {
@@ -278,25 +242,19 @@ func (m *model) handleMemoryKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "d":
 		state.confirm = true
-		state.status = ""
-		state.statusErr = false
+		state.clearStatus()
 
 	case "up":
-		if state.scroll > 0 {
-			state.scroll--
-		}
+		state.scrollLines(-1)
 
 	case "down":
-		state.scroll++
+		state.scrollLines(1)
 
 	case "pgup":
-		state.scroll -= m.memoryBodyHeight()
-		if state.scroll < 0 {
-			state.scroll = 0
-		}
+		state.scrollLines(-bodyHeight(m.availableHeight(), 9))
 
 	case "pgdown":
-		state.scroll += m.memoryBodyHeight()
+		state.scrollLines(bodyHeight(m.availableHeight(), 9))
 	}
 	return m, nil
 }

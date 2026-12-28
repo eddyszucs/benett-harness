@@ -75,11 +75,11 @@ var gitOptionsWithValue = map[string]bool{
 // that writes history through an alias or a script is not detected, which is
 // why the guard always prompts rather than allowing a broad "git" rule.
 func (p *Policy) isGitWrite(call ToolCall) bool {
-	if call.Name != "shell" {
+	if !p.isCommandCall(call.Name) {
 		return false
 	}
 
-	command, _, ok := shellCommandOf(call)
+	command, _, ok := shellCommandOf(call, true)
 	if !ok {
 		// An unresolved command argument is caught by the shell
 		// substitution guard of Decide, not by the git guard.

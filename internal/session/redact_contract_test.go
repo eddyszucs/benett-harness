@@ -181,7 +181,7 @@ func TestRedactKeepsTheNumbersAndTheBooleans(t *testing.T) {
 		"nothing": nil,
 	}
 
-	got, ok := redactValue(input).(map[string]any)
+	got, ok := RedactValue(input).(map[string]any)
 	if !ok {
 		t.Fatal("redactValue did not return a map")
 	}
@@ -208,7 +208,7 @@ func TestRedactKeepsTheNumbersAndTheBooleans(t *testing.T) {
 func TestRedactValueWalksAListOfStrings(t *testing.T) {
 	secret := fakeUpperCredential("AKIA", 16)
 
-	got, ok := redactValue([]string{"harmless", secret}).([]string)
+	got, ok := RedactValue([]string{"harmless", secret}).([]string)
 	if !ok {
 		t.Fatal("redactValue did not return a list of strings")
 	}

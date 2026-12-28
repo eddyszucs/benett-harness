@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // TestTheRulesOfAnAllowlist covers the four kinds of pattern a rule can
@@ -570,8 +572,8 @@ func TestTheExtraDirectoriesAreAllowedForWrites(t *testing.T) {
 		t.Errorf("Decide = %v, want Allow for a write in an approved directory", got)
 	}
 
-	if within("", target) {
-		t.Error("within(\"\", path) = true, want false: an empty directory holds nothing")
+	if workspace.Within("", target) {
+		t.Error("Within(\"\", path) = true, want false: an empty directory holds nothing")
 	}
 }
 

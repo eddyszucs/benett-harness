@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 func TestTheStoreWritesAndReadsALedger(t *testing.T) {
@@ -67,7 +69,7 @@ func TestTheTrustStoreKeysProjectsByTheirCanonicalPath(t *testing.T) {
 	store := NewStore(dir)
 
 	project := t.TempDir()
-	key := CanonicalKey(project)
+	key := workspace.DirectoryKey(project)
 	if err := store.SaveTrust(map[string]map[string]string{
 		key: {"coding": "hash"},
 	}); err != nil {
@@ -85,8 +87,8 @@ func TestTheTrustStoreKeysProjectsByTheirCanonicalPath(t *testing.T) {
 	// The same directory spelled with a trailing separator is the same
 	// project.
 	spelled := project + string(filepath.Separator)
-	if CanonicalKey(spelled) != key {
-		t.Errorf("CanonicalKey(%q) = %q, want %q", spelled, CanonicalKey(spelled), key)
+	if workspace.DirectoryKey(spelled) != key {
+		t.Errorf("DirectoryKey(%q) = %q, want %q", spelled, workspace.DirectoryKey(spelled), key)
 	}
 }
 

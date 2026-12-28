@@ -411,14 +411,14 @@ type PermissionConfig struct {
 	Mode string `json:"mode"`
 
 	// AdditionalDirs are directories outside the working directory in
-	// which writes are allowed after an explicit user decision. They are
-	// a user setting: a project must not be able to widen the area in
-	// which the agent may write.
+	// which writes are allowed after an explicit user decision. An
+	// untrusted project may not widen the area in which the agent may
+	// write; a trusted project may.
 	AdditionalDirs []string `json:"additional_dirs,omitempty"`
 
-	// SensitivePathsAllow are explicit user exceptions to the default
+	// SensitivePathsAllow are explicit exceptions to the default
 	// sensitive read paths (credential stores and similar directories).
-	// They are user-only; a project cannot add one.
+	// An untrusted project cannot add one; a trusted project may.
 	SensitivePathsAllow []string `json:"sensitive_paths_allow,omitempty"`
 
 	// Rules are the global ordered permission rules, in the DSL
@@ -493,12 +493,13 @@ type AgentConfig struct {
 	ShellTimeoutMS int `json:"shell_timeout_ms"`
 
 	// ShellEnvAllow names additional process variables the shell may
-	// inherit. The default allowlist lives in internal/env. This is a
-	// user setting; a project cannot add to it.
+	// inherit. The default allowlist lives in internal/env. An
+	// untrusted project cannot add to it; a trusted project may.
 	ShellEnvAllow []string `json:"shell_env_allow,omitempty"`
 
-	// ShellEnv holds values added to the shell environment. It is a user
-	// setting and is never read from an untrusted project.
+	// ShellEnv holds values added to the shell environment. It is
+	// never read from an untrusted project; a trusted project may set
+	// it.
 	ShellEnv map[string]string `json:"shell_env,omitempty"`
 
 	// CompactionThreshold is the fraction of the context window that
@@ -594,51 +595,42 @@ const DefaultModel = "minimax/MiniMax-M3.1-Flash"
 // enters the configuration through /connect: it is known to the catalog and
 // selectable once a key is saved, but it is not shipped in Default().
 func Default() Config {
-	return Config{
-		Model: DefaultModel,
-		Providers: map[string]ProviderConfig{
-			"anthropic": {
-				APIType:   APITypeAnthropic,
-				BaseURL:   "https://api.anthropic.com",
-				APIKeyEnv: "ANTHROPIC_API_KEY",
-				Models:    map[string]ModelConfig{},
-			},
-			"minimax": {
-				APIType:   APITypeAnthropic,
-				BaseURL:   "https://api.minimax.io/anthropic",
-				APIKeyEnv: "MINIMAX_API_KEY",
-				Models: map[string]ModelConfig{
-					"MiniMax-M3":         {ContextWindow: 1000000},
-					"MiniMax-M3.1-Flash": {ContextWindow: 1000000},
-				},
-			},
-			"openrouter": {
-				APIType:   APITypeOpenAI,
-				BaseURL:   "https://openrouter.ai/api/v1",
-				APIKeyEnv: "OPENROUTER_API_KEY",
-				Models:    map[string]ModelConfig{},
-			},
-			// Ollama is the one catalog provider Default() ships with:
-			// its endpoint is local and needs no key, so /connect cannot
-			// be the thing that introduces it.
-			"ollama": {
-				APIType:   APITypeOpenAI,
-				BaseURL:   "http://localhost:11434/v1",
-				Auth:      AuthNone,
-				APIKeyEnv: "",
-				Models:    map[string]ModelConfig{},
+	return defaultConfigFromSpecs()
+}
+
+// defaultProviders returns a fresh provider map for Default().
+func defaultProviders() map[string]ProviderConfig {
+	return map[string]ProviderConfig{
+		"anthropic": {
+			APIType:   APITypeAnthropic,
+			BaseURL:   "https://api.anthropic.com",
+			APIKeyEnv: "ANTHROPIC_API_KEY",
+			Models:    map[string]ModelConfig{},
+		},
+		"minimax": {
+			APIType:   APITypeAnthropic,
+			BaseURL:   "https://api.minimax.io/anthropic",
+			APIKeyEnv: "MINIMAX_API_KEY",
+			Models: map[string]ModelConfig{
+				"MiniMax-M3":         {ContextWindow: 1000000},
+				"MiniMax-M3.1-Flash": {ContextWindow: 1000000},
 			},
 		},
-		Permissions: PermissionConfig{Mode: "default"},
-		Sandbox:     SandboxConfig{Level: "workspace-write"},
-		Agent:       AgentConfig{MaxTurns: 0, ShellTimeoutMS: 0},
-		Sessions:    SessionsConfig{MaxCount: DefaultMaxSessions},
-		Web: WebConfig{
-			Search: WebSearchConfig{
-				Provider:  DefaultWebSearchProvider,
-				APIKeyEnv: "BRAVE_SEARCH_API_KEY",
-				BaseURL:   "https://api.search.brave.com/res/v1/web/search",
-			},
+		"openrouter": {
+			APIType:   APITypeOpenAI,
+			BaseURL:   "https://openrouter.ai/api/v1",
+			APIKeyEnv: "OPENROUTER_API_KEY",
+			Models:    map[string]ModelConfig{},
+		},
+		// Ollama is the one catalog provider Default() ships with:
+		// its endpoint is local and needs no key, so /connect cannot
+		// be the thing that introduces it.
+		"ollama": {
+			APIType:   APITypeOpenAI,
+			BaseURL:   "http://localhost:11434/v1",
+			Auth:      AuthNone,
+			APIKeyEnv: "",
+			Models:    map[string]ModelConfig{},
 		},
 	}
 }
@@ -682,263 +674,11 @@ const (
 // base_url, api_key_env, auth and api_key and the web search base_url and
 // api_key_env are blanked before the merge, so the values of the user
 // configuration, the profile or the defaults survive.
+//
+// The per-field merge strategy and trust class of every field live in
+// configFieldSpecs.
 func (c Config) merge(other Config, from fileScope) Config {
-	out := c
-
-	if other.Model != "" {
-		out.Model = other.Model
-	}
-	if other.Effort != "" {
-		// The raw value is kept here, including "off": a higher layer may
-		// clear the effort of a lower one. Normalization happens at the
-		// end of the load.
-		out.Effort = other.Effort
-	}
-	if other.Profile != "" {
-		out.Profile = other.Profile
-	}
-	if other.Permissions.Mode != "" {
-		out.Permissions.Mode = other.Permissions.Mode
-	}
-	if len(other.Permissions.AdditionalDirs) > 0 {
-		out.Permissions.AdditionalDirs = append([]string(nil), other.Permissions.AdditionalDirs...)
-	}
-	if len(other.Permissions.SensitivePathsAllow) > 0 {
-		out.Permissions.SensitivePathsAllow = append([]string(nil), other.Permissions.SensitivePathsAllow...)
-	}
-	if len(other.Permissions.Rules) > 0 {
-		// The rules of a higher layer replace the list of a lower layer:
-		// like the list of switched-off plugins, a merge would make the
-		// order of the two lists depend on which layer spoke last.
-		out.Permissions.Rules = append([]string(nil), other.Permissions.Rules...)
-	}
-	if other.Permissions.AutoReview.Enabled != nil {
-		// The pointer is what lets an overlay switch auto-review on as
-		// well as off; a nil value leaves the lower layer's choice.
-		enabled := *other.Permissions.AutoReview.Enabled
-		out.Permissions.AutoReview.Enabled = &enabled
-	}
-	if other.Permissions.AutoReview.ReviewerModel != "" {
-		out.Permissions.AutoReview.ReviewerModel = other.Permissions.AutoReview.ReviewerModel
-	}
-	if len(other.Permissions.AutoReview.Categories) > 0 {
-		// The categories merge per key, like the provider map: a layer
-		// that names one category must not erase the others.
-		merged := make(map[string]string,
-			len(out.Permissions.AutoReview.Categories)+len(other.Permissions.AutoReview.Categories))
-		for category, policy := range out.Permissions.AutoReview.Categories {
-			merged[category] = policy
-		}
-		for category, policy := range other.Permissions.AutoReview.Categories {
-			merged[category] = policy
-		}
-		out.Permissions.AutoReview.Categories = merged
-	}
-	if other.Sandbox.Level != "" {
-		out.Sandbox.Level = other.Sandbox.Level
-	}
-	if other.Sandbox.Network != nil {
-		// The pointer lets a layer switch the network off as well as on;
-		// a nil value leaves the lower layer's choice.
-		network := *other.Sandbox.Network
-		out.Sandbox.Network = &network
-	}
-	if len(other.Sandbox.Writable) > 0 {
-		out.Sandbox.Writable = append([]string(nil), other.Sandbox.Writable...)
-	}
-	if other.Agent.MaxTurns != 0 {
-		out.Agent.MaxTurns = other.Agent.MaxTurns
-	}
-	if other.Agent.ShellTimeoutMS != 0 {
-		out.Agent.ShellTimeoutMS = other.Agent.ShellTimeoutMS
-	}
-	if len(other.Agent.ShellEnvAllow) > 0 {
-		out.Agent.ShellEnvAllow = append([]string(nil), other.Agent.ShellEnvAllow...)
-	}
-	if len(other.Agent.ShellEnv) > 0 {
-		if out.Agent.ShellEnv == nil {
-			out.Agent.ShellEnv = map[string]string{}
-		}
-		for name, value := range other.Agent.ShellEnv {
-			out.Agent.ShellEnv[name] = value
-		}
-	}
-	if other.Agent.CompactionThreshold != 0 {
-		out.Agent.CompactionThreshold = other.Agent.CompactionThreshold
-	}
-	if other.Agent.CompactionKeepTail != 0 {
-		out.Agent.CompactionKeepTail = other.Agent.CompactionKeepTail
-	}
-	if other.Agent.MaxToolResultBytes != 0 {
-		out.Agent.MaxToolResultBytes = other.Agent.MaxToolResultBytes
-	}
-	if other.Agent.VerifyCommand != "" {
-		out.Agent.VerifyCommand = other.Agent.VerifyCommand
-	}
-	if other.Agent.VerifyDisabled {
-		// A disabled gate stays disabled whatever a later file says: it
-		// takes power away, and a project that switches it off is honored
-		// without asking.
-		out.Agent.VerifyDisabled = true
-	}
-	if other.Sessions.MaxCount != 0 {
-		out.Sessions.MaxCount = other.Sessions.MaxCount
-	}
-	if other.Web.Fetch.TimeoutMS != 0 {
-		out.Web.Fetch.TimeoutMS = other.Web.Fetch.TimeoutMS
-	}
-	if other.Web.Fetch.MaxBytes != 0 {
-		out.Web.Fetch.MaxBytes = other.Web.Fetch.MaxBytes
-	}
-	if other.Web.Fetch.MaxTextBytes != 0 {
-		out.Web.Fetch.MaxTextBytes = other.Web.Fetch.MaxTextBytes
-	}
-	if other.Web.Search.Provider != "" {
-		out.Web.Search.Provider = other.Web.Search.Provider
-	}
-	if from != projectScope {
-		// A project cannot redirect the harness search or choose the
-		// environment variable its key is read from: those are user
-		// settings, trusted project or not.
-		if other.Web.Search.APIKeyEnv != "" {
-			out.Web.Search.APIKeyEnv = other.Web.Search.APIKeyEnv
-		}
-		if other.Web.Search.BaseURL != "" {
-			out.Web.Search.BaseURL = other.Web.Search.BaseURL
-		}
-	}
-	if other.Web.Search.MaxResults != 0 {
-		out.Web.Search.MaxResults = other.Web.Search.MaxResults
-	}
-	if other.Web.Search.TimeoutMS != 0 {
-		out.Web.Search.TimeoutMS = other.Web.Search.TimeoutMS
-	}
-
-	if other.Factories.Disabled {
-		// A disabled feature stays disabled whatever a later file says.
-		// It takes power away, and a project that switches the factories
-		// off is honored without asking.
-		out.Factories.Disabled = true
-	}
-	if other.Memory.Disabled {
-		// The memory is on by default, and a layer that switches it off
-		// keeps it off: whichever layer said "disabled" wins, so a
-		// project can never re-enable a memory the user switched off.
-		out.Memory.Disabled = true
-	}
-	if other.Factories.MaxBlockTokens != 0 {
-		out.Factories.MaxBlockTokens = other.Factories.MaxBlockTokens
-	}
-	if other.Factories.MaxReminders != 0 {
-		out.Factories.MaxReminders = other.Factories.MaxReminders
-	}
-	if other.Factories.MaxTraceEvents != 0 {
-		out.Factories.MaxTraceEvents = other.Factories.MaxTraceEvents
-	}
-	if len(other.Factories.SamplePrompts) > 0 {
-		out.Factories.SamplePrompts = append([]string(nil), other.Factories.SamplePrompts...)
-	}
-
-	if len(other.Worktrees.Include) > 0 {
-		out.Worktrees.Include = append([]string(nil), other.Worktrees.Include...)
-	}
-	if len(other.Worktrees.Hooks.Create) > 0 {
-		out.Worktrees.Hooks.Create = append([]string(nil), other.Worktrees.Hooks.Create...)
-	}
-	if len(other.Worktrees.Hooks.Remove) > 0 {
-		out.Worktrees.Hooks.Remove = append([]string(nil), other.Worktrees.Hooks.Remove...)
-	}
-
-	if other.UI.Theme != "" {
-		out.UI.Theme = other.UI.Theme
-	}
-	if other.UI.ThemeMode != "" {
-		out.UI.ThemeMode = other.UI.ThemeMode
-	}
-	if other.UI.ShowThinking != nil {
-		// The pointer is what lets an overlay switch thinking display on
-		// as well as off; a nil value leaves the lower layer's choice.
-		showThinking := *other.UI.ShowThinking
-		out.UI.ShowThinking = &showThinking
-	}
-	if other.UI.VimMode != nil {
-		vimMode := *other.UI.VimMode
-		out.UI.VimMode = &vimMode
-	}
-	if other.UI.StatusLine.Command != "" {
-		out.UI.StatusLine.Command = other.UI.StatusLine.Command
-	}
-	if other.UI.StatusLine.IntervalSeconds != 0 {
-		out.UI.StatusLine.IntervalSeconds = other.UI.StatusLine.IntervalSeconds
-	}
-	if other.UI.Notifications.Enabled != nil {
-		enabled := *other.UI.Notifications.Enabled
-		out.UI.Notifications.Enabled = &enabled
-	}
-	if other.UI.Notifications.Sound != nil {
-		sound := *other.UI.Notifications.Sound
-		out.UI.Notifications.Sound = &sound
-	}
-	if other.UI.Notifications.Command != "" {
-		out.UI.Notifications.Command = other.UI.Notifications.Command
-	}
-	if other.UI.Notifications.OnFinish != nil {
-		onFinish := *other.UI.Notifications.OnFinish
-		out.UI.Notifications.OnFinish = &onFinish
-	}
-	if other.UI.Notifications.OnApproval != nil {
-		onApproval := *other.UI.Notifications.OnApproval
-		out.UI.Notifications.OnApproval = &onApproval
-	}
-	if other.UI.Notifications.OnError != nil {
-		onError := *other.UI.Notifications.OnError
-		out.UI.Notifications.OnError = &onError
-	}
-	if other.UI.Notifications.OnSubagent != nil {
-		onSubagent := *other.UI.Notifications.OnSubagent
-		out.UI.Notifications.OnSubagent = &onSubagent
-	}
-
-	// The two lists of the plugins that are switched off keep their scope.
-	switch from {
-	case projectScope:
-		if len(other.Plugins.Disabled) > 0 {
-			out.Plugins.ProjectDisabled = other.Plugins.Disabled
-		}
-	default:
-		if len(other.Plugins.Disabled) > 0 {
-			out.Plugins.Disabled = other.Plugins.Disabled
-		}
-	}
-
-	if len(other.Providers) > 0 {
-		if out.Providers == nil {
-			out.Providers = map[string]ProviderConfig{}
-		}
-		for name, pc := range other.Providers {
-			if from == projectScope {
-				// A project cannot route credentials: its endpoint, key
-				// variable, auth mode and key are ignored whatever the
-				// trust state of the project.
-				pc.BaseURL = ""
-				pc.APIKeyEnv = ""
-				pc.Auth = ""
-				pc.APIKey = ""
-				if pc.APIType == "" && len(pc.Models) == 0 && pc.WebSearch == "" {
-					// Nothing is left of the entry: a project cannot
-					// introduce a hollow provider with no settings.
-					continue
-				}
-			}
-			if existing, ok := out.Providers[name]; ok {
-				out.Providers[name] = existing.mergeProvider(pc)
-				continue
-			}
-			out.Providers[name] = pc
-		}
-	}
-
-	return out
+	return mergeFromSpecs(c, other, from)
 }
 
 // mergeProvider overlays other on top of p, field by field.
@@ -947,69 +687,7 @@ func (c Config) merge(other Config, from fileScope) Config {
 // settings of that provider it does not mention: naming a key must not
 // silently drop the environment variable the key is normally read from.
 func (p ProviderConfig) mergeProvider(other ProviderConfig) ProviderConfig {
-	out := p
-
-	if other.APIType != "" {
-		out.APIType = other.APIType
-	}
-	if other.BaseURL != "" {
-		out.BaseURL = other.BaseURL
-	}
-	if other.APIKeyEnv != "" {
-		out.APIKeyEnv = other.APIKeyEnv
-	}
-	if other.Auth != "" {
-		out.Auth = other.Auth
-	}
-	if other.APIKey != "" {
-		out.APIKey = other.APIKey
-	}
-	if other.WebSearch != "" {
-		out.WebSearch = other.WebSearch
-	}
-	if other.CacheControl != nil {
-		// The pointer lets a layer switch cache control off as well as on;
-		// a nil value leaves the lower layer's choice.
-		enabled := *other.CacheControl
-		out.CacheControl = &enabled
-	}
-	if len(other.Models) > 0 {
-		if out.Models == nil {
-			out.Models = map[string]ModelConfig{}
-		}
-		for name, mc := range other.Models {
-			existing, ok := out.Models[name]
-			if ok {
-				if mc.ContextWindow == 0 {
-					mc.ContextWindow = existing.ContextWindow
-				}
-				if mc.PriceInputPerMTok <= 0 {
-					mc.PriceInputPerMTok = existing.PriceInputPerMTok
-				}
-				if mc.PriceOutputPerMTok <= 0 {
-					mc.PriceOutputPerMTok = existing.PriceOutputPerMTok
-				}
-				if mc.PriceCacheReadPerMTok <= 0 {
-					mc.PriceCacheReadPerMTok = existing.PriceCacheReadPerMTok
-				}
-				if mc.PriceCacheWritePerMTok <= 0 {
-					mc.PriceCacheWritePerMTok = existing.PriceCacheWritePerMTok
-				}
-				if mc.CacheTTL == "" {
-					mc.CacheTTL = existing.CacheTTL
-				}
-				if len(mc.EffortLevels) == 0 {
-					mc.EffortLevels = existing.EffortLevels
-				}
-				if mc.DefaultEffort == "" {
-					mc.DefaultEffort = existing.DefaultEffort
-				}
-			}
-			out.Models[name] = mc
-		}
-	}
-
-	return out
+	return mergeProviderFromSpecs(p, other)
 }
 
 // providerName returns the routing name of a model string.

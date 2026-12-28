@@ -29,6 +29,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
 
@@ -202,7 +204,7 @@ func readFile(path string) (string, bool, error) {
 	}
 	text := string(data)
 	if len(text) > MaxFileBytes {
-		text = validPrefix(text, MaxFileBytes)
+		text = limit.Prefix(text, MaxFileBytes)
 	}
 	return text, true, nil
 }
@@ -339,7 +341,13 @@ func (s *Store) writeSectionAt(path, heading, text string, replace bool) error {
 	if dir == "" {
 		dir = filepath.Dir(path)
 	}
-	return writeFileAtomic(dir, path, []byte(updated))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("memory: create the memory directory: %w", err)
+	}
+	if err := atomicfile.WriteFile(path, []byte(updated), 0o600); err != nil {
+		return fmt.Errorf("memory: save %s: %w", path, err)
+	}
+	return nil
 }
 
 // section is one "## heading" block and the lines of its body.
@@ -506,28 +514,13 @@ func Index(text string) string {
 
 	byteCut := false
 	if len(kept) > MaxIndexBytes {
-		kept = validPrefix(kept, MaxIndexBytes)
+		kept = limit.Prefix(kept, MaxIndexBytes)
 		byteCut = true
 	}
 	if lineCut || byteCut {
 		return kept + TruncatedMarker
 	}
 	return text
-}
-
-// validPrefix cuts text to at most limit bytes on a UTF-8 boundary.
-func validPrefix(text string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(text) <= limit {
-		return text
-	}
-	kept := text[:limit]
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
-	return kept
 }
 
 // Preview renders what a write would remember, for the approval modal.
@@ -555,33 +548,4 @@ func Preview(heading, text string, replace bool) (string, error) {
 		b.WriteString("+ " + line + "\n")
 	}
 	return b.String(), nil
-}
-
-// writeFileAtomic writes data to path through a temporary file in dir and
-// a rename, so a crash or a failed write never leaves half a memory file.
-func writeFileAtomic(dir, path string, data []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("memory: create the memory directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")
-	if err != nil {
-		return fmt.Errorf("memory: create a temporary file: %w", err)
-	}
-	tmpName := tmp.Name()
-	remove := func() { _ = os.Remove(tmpName) }
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		remove()
-		return fmt.Errorf("memory: write %s: %w", path, err)
-	}
-	if err := tmp.Close(); err != nil {
-		remove()
-		return fmt.Errorf("memory: write %s: %w", path, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		remove()
-		return fmt.Errorf("memory: save %s: %w", path, err)
-	}
-	return nil
 }

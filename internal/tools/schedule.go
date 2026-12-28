@@ -146,6 +146,16 @@ func NewLoopCreate(schedules ScheduleController, cron func(expr string) error) *
 // Name returns the tool name the model calls.
 func (t *LoopCreate) Name() string { return "loop_create" }
 
+// Policy implements PolicyProvider.
+func (t *LoopCreate) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *LoopCreate) Description() string {
 	return "Schedule a prompt to re-enter this session later. kind is interval (repeat every interval, at least 5s), " +
@@ -343,6 +353,16 @@ func NewLoopList(schedules ScheduleController) *LoopList {
 // Name returns the tool name the model calls.
 func (t *LoopList) Name() string { return "loop_list" }
 
+// Policy implements PolicyProvider.
+func (t *LoopList) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *LoopList) Description() string {
 	return "List the scheduled loops of this session: one line per loop with its id, kind, next run, " +
@@ -398,6 +418,16 @@ func NewLoopDelete(schedules ScheduleController) *LoopDelete {
 // Name returns the tool name the model calls.
 func (t *LoopDelete) Name() string { return "loop_delete" }
 
+// Policy implements PolicyProvider.
+func (t *LoopDelete) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *LoopDelete) Description() string {
 	return "Cancel a scheduled loop, whatever its kind. The id comes from loop_create or loop_list; " +
@@ -450,6 +480,16 @@ func NewLoopMarkDone(schedules ScheduleController) *LoopMarkDone {
 
 // Name returns the tool name the model calls.
 func (t *LoopMarkDone) Name() string { return "loop_mark_done" }
+
+// Policy implements PolicyProvider.
+func (t *LoopMarkDone) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *LoopMarkDone) Description() string {

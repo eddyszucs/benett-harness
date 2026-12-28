@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 )
@@ -94,6 +95,13 @@ type loopState struct {
 	// compaction succeeds and when a restored conversation begins with a
 	// compaction summary.
 	compacted bool
+
+	// gitReady and gitText cache the git state of the state block for
+	// one Run, so rendering the system blocks per iteration never
+	// spawns git per call. The cache is cleared at the start of every
+	// Run.
+	gitReady bool
+	gitText  string
 }
 
 // reset clears the state of the conversation.
@@ -123,7 +131,7 @@ func (s *loopState) recordFile(path string) {
 // last stateMaxChecks distinct commands. The command is redacted before it
 // is truncated, so a credential is never split by the cap.
 func (s *loopState) recordCheck(command string) {
-	command = truncatePruneText(oneLine(session.Redact(command)), stateMaxEntry)
+	command = limit.Ellipsis(oneLine(session.Redact(command)), stateMaxEntry)
 	if command == "" {
 		return
 	}
@@ -179,7 +187,7 @@ func (s *loopState) clearFailure(tool string) {
 func failureSummary(output string) string {
 	for _, line := range strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(output), "\n") {
 		if single := oneLine(line); single != "" {
-			return truncatePruneText(session.Redact(single), stateMaxEntry)
+			return limit.Ellipsis(session.Redact(single), stateMaxEntry)
 		}
 	}
 	return "failed"
@@ -207,8 +215,7 @@ func (l *Loop) trackOutcome(name string, call provider.Content, output string, i
 	}
 	l.state.clearFailure(name)
 
-	switch name {
-	case "shell":
+	if l.isCheckTool(name) {
 		background, _ := call.Input["background"].(bool)
 		if background {
 			return
@@ -222,13 +229,15 @@ func (l *Loop) trackOutcome(name string, call provider.Content, output string, i
 			if command := oneLine(session.Redact(stringArgument(call.Input, "command"))); command != "" {
 				summary += ": " + command
 			}
-			l.state.recordFailure("shell", summary)
+			l.state.recordFailure(name, summary)
 		}
-	default:
-		if isEditTool(name) {
-			for _, path := range editToolPaths(name, call.Input) {
-				l.state.recordFile(path)
-			}
+		return
+	}
+
+	pol, declared := l.toolPolicy(name)
+	if isEditToolWith(pol, declared, name) {
+		for _, path := range editToolPathsWith(pol, declared, name, call.Input) {
+			l.state.recordFile(path)
 		}
 	}
 }
@@ -298,7 +307,7 @@ func (l *Loop) stateBlock() string {
 					fmt.Fprintf(&b, "- … [%d more items]\n", len(items)-stateMaxTodos)
 					break
 				}
-				content := truncatePruneText(oneLine(session.Redact(item.Content)), stateMaxEntry)
+				content := limit.Ellipsis(oneLine(session.Redact(item.Content)), stateMaxEntry)
 				fmt.Fprintf(&b, "- [%s] %s\n", item.Status, content)
 			}
 		}
@@ -311,7 +320,7 @@ func (l *Loop) stateBlock() string {
 				fmt.Fprintf(&b, "- … and %d more\n", len(l.state.filesChanged)-stateMaxFiles)
 				break
 			}
-			entry := truncatePruneText(oneLine(session.Redact(path)), stateMaxEntry)
+			entry := limit.Ellipsis(oneLine(session.Redact(path)), stateMaxEntry)
 			fmt.Fprintf(&b, "- %s\n", entry)
 		}
 	}
@@ -326,7 +335,7 @@ func (l *Loop) stateBlock() string {
 	if len(l.state.openFailures) > 0 {
 		b.WriteString("Unresolved failures:\n")
 		for _, failure := range l.state.openFailures {
-			tool := truncatePruneText(session.Redact(failure.tool), toolNameMaxBytes)
+			tool := limit.Ellipsis(session.Redact(failure.tool), toolNameMaxBytes)
 			fmt.Fprintf(&b, "- %s: %s\n", tool, session.Redact(failure.summary))
 		}
 	}
@@ -356,14 +365,14 @@ func fitStateBlock(block string) string {
 	suffix := stateClose
 	if !strings.HasPrefix(block, prefix) || !strings.HasSuffix(block, suffix) {
 		// Not our shape: bound it like any other text.
-		return truncatePruneText(block, stateMaxBytes-1)
+		return limit.Ellipsis(block, stateMaxBytes-1)
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(block, prefix), suffix)
 	budget := stateMaxBytes - 1 - len(prefix) - len(suffix)
 	if budget < 2 {
 		return prefix + suffix
 	}
-	body = truncatePruneText(body, budget-1)
+	body = limit.Ellipsis(body, budget-1)
 	if body != "" && !strings.HasSuffix(body, "\n") {
 		body += "\n"
 	}
@@ -374,20 +383,20 @@ func fitStateBlock(block string) string {
 // calls it at the start of every turn, so a tree that changed between turns
 // is read again, and no git process is spawned per request iteration.
 func (l *Loop) resetGitCache() {
-	l.gitStatusReady = false
-	l.gitStatus = ""
+	l.state.gitReady = false
+	l.state.gitText = ""
 }
 
 // gitStatusBlock returns the git state of the working directory, computed
 // at most once per Run. A directory that is not a repository, a missing git
 // or a timeout is skipped silently.
 func (l *Loop) gitStatusBlock() string {
-	if l.gitStatusReady {
-		return l.gitStatus
+	if l.state.gitReady {
+		return l.state.gitText
 	}
-	l.gitStatusReady = true
-	l.gitStatus = l.computeGitStatus()
-	return l.gitStatus
+	l.state.gitReady = true
+	l.state.gitText = l.computeGitStatus()
+	return l.state.gitText
 }
 
 // computeGitStatus runs the two git commands that describe the working
@@ -423,7 +432,7 @@ func formatGitStatus(branch, status string, truncated bool) string {
 			// The leading columns of a porcelain status line carry the
 			// index/worktree state, so the line is capped without
 			// collapsing its spaces.
-			lines = append(lines, truncatePruneText(session.Redact(line), stateMaxEntry))
+			lines = append(lines, limit.Ellipsis(session.Redact(line), stateMaxEntry))
 		}
 	}
 
@@ -446,7 +455,7 @@ func formatGitStatus(branch, status string, truncated bool) string {
 
 	var b strings.Builder
 	b.WriteString("branch: ")
-	b.WriteString(truncatePruneText(oneLine(session.Redact(branch)), stateMaxEntry))
+	b.WriteString(limit.Ellipsis(oneLine(session.Redact(branch)), stateMaxEntry))
 	if len(lines) > 0 {
 		b.WriteString("\n")
 		b.WriteString(strings.Join(lines, "\n"))

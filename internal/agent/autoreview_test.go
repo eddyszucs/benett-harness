@@ -324,7 +324,7 @@ func TestReviewCallAccountsUsageWithoutMovingContext(t *testing.T) {
 			Categories: map[string]string{"shell": permission.AutoReviewReview},
 		},
 	})
-	loop.contextTokens = 500
+	loop.usage.contextTokens = 500
 
 	if _, _, err := loop.reviewCall(context.Background(),
 		permission.ToolCall{Name: "shell", Args: map[string]any{"command": "echo hi"}}, "shell"); err != nil {
@@ -433,8 +433,8 @@ func TestAutoReviewCategoryDeny(t *testing.T) {
 		got.Reason != "auto-review denied: category shell=deny" {
 		t.Errorf("audit = %+v, want the category denial", got)
 	}
-	if loop.lastAutoDenied == nil || loop.lastAutoDenied.Name != "shell" {
-		t.Errorf("lastAutoDenied = %+v, want the denied shell call recorded", loop.lastAutoDenied)
+	if loop.review.lastAutoDenied == nil || loop.review.lastAutoDenied.Name != "shell" {
+		t.Errorf("lastAutoDenied = %+v, want the denied shell call recorded", loop.review.lastAutoDenied)
 	}
 }
 
@@ -584,11 +584,11 @@ func TestAutoReviewReviewerVerdicts(t *testing.T) {
 				}
 			}
 			if tt.wantLastDenied {
-				if loop.lastAutoDenied == nil {
+				if loop.review.lastAutoDenied == nil {
 					t.Error("the reviewer denial was not recorded for /approve-last")
 				}
-			} else if loop.lastAutoDenied != nil {
-				t.Errorf("lastAutoDenied = %+v, want none", loop.lastAutoDenied)
+			} else if loop.review.lastAutoDenied != nil {
+				t.Errorf("lastAutoDenied = %+v, want none", loop.review.lastAutoDenied)
 			}
 
 			// The reviewer request is the second provider call: one
@@ -628,7 +628,7 @@ func TestAutoReviewReviewerTimeoutEscalates(t *testing.T) {
 		WorkDir:    work,
 		AutoReview: &AutoReviewConfig{Enabled: true},
 	})
-	loop.reviewTimeout = 20 * time.Millisecond
+	loop.review.timeout = 20 * time.Millisecond
 
 	if _, err := loop.Run(context.Background(), "say hi"); err != nil {
 		t.Fatalf("Run: %v", err)

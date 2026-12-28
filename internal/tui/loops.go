@@ -73,23 +73,29 @@ type LoopSpec struct {
 
 // loopsState is what the modal of the scheduled loops shows.
 type loopsState struct {
+	// modalState is the status every modal shares.
+	modalState
+
 	// views are the loops as they were last read.
 	views []LoopView
 
 	// selectedID is the loop of the selected row. The selection follows
 	// the loop across refreshes.
 	selectedID string
-
-	// status is the last outcome of a delete.
-	status    string
-	statusErr bool
 }
 
-// setStatus records the outcome of an action.
-func (s *loopsState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *loopsState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleLoopsKey(msg)
 }
+
+// box implements modal.
+func (s *loopsState) box(m *model, width, available int) []string {
+	return m.loopsBox(width)
+}
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *loopsState) closesOnEscape() {}
 
 // ensureSelection keeps the selection on an existing loop, or selects the
 // first row when the selected loop is gone.
@@ -137,12 +143,6 @@ type loopCommand struct {
 
 	// errMsg is what a bad form tells the user.
 	errMsg string
-}
-
-// parseLoopsCommand reports whether a prompt is the /loops command.
-func parseLoopsCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "loops"
 }
 
 // parseLoopCommand parses a /loop prompt.
@@ -348,12 +348,6 @@ func (m *model) handleLoopsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-	case "esc":
-		m.loops = nil
-		return m, m.input.focus()
 	case "up":
 		state.move(-1)
 	case "down":
@@ -384,15 +378,6 @@ func (m *model) deleteSelectedLoop(state *loopsState) {
 	}
 	state.setStatus("deleted "+id, false)
 	m.refreshLoops()
-}
-
-// loopsBodyHeight is how many rows the modal may use.
-func (m *model) loopsBodyHeight() int {
-	height := m.availableHeight() - 8
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // loopsBox renders the modal of the scheduled loops.
@@ -438,7 +423,7 @@ func (m *model) loopsBox(width int) []string {
 			lines[i] = style.Render(truncateEnd(line, contentWidth))
 		}
 
-		height := m.loopsBodyHeight()
+		height := state.bodyHeight(m.availableHeight(), 8)
 		if len(lines) > height {
 			start := 0
 			if selectedLine >= height {

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
+	"github.com/eddyszucs/benett-harness/internal/trust"
 )
 
 // The store keeps what outlives a session: the approvals of project
@@ -19,7 +21,7 @@ import (
 // where only the user writes.
 
 // approvalFile is the name of the trust store.
-const approvalFile = "trust.json"
+const approvalFile = trust.FileName
 
 // ledgerDir is the name of the directory that holds the ledgers.
 const ledgerDir = "ledger"
@@ -27,6 +29,10 @@ const ledgerDir = "ledger"
 // Store is the persistent state of the factories of the user.
 type Store struct {
 	dir string
+
+	// approvals is the trust store of project factories, keyed by the
+	// canonical directory key of the project.
+	approvals *trust.ProjectStore[map[string]string]
 
 	// redact masks the credential-shaped strings before a ledger reaches
 	// the disk. The composition root passes the redaction of the
@@ -36,7 +42,17 @@ type Store struct {
 
 // NewStore returns a store rooted in a directory.
 func NewStore(dir string) *Store {
-	return &Store{dir: dir, redact: func(text string) string { return text }}
+	return &Store{
+		dir: dir,
+		approvals: trust.NewProjectStore[map[string]string](
+			filepath.Join(dir, approvalFile),
+			trust.ProjectStoreOptions[map[string]string]{
+				Name:     "factory approvals",
+				MaxBytes: maxTrustFileBytes,
+			},
+		),
+		redact: func(text string) string { return text },
+	}
 }
 
 // SetRedact installs the redaction applied to a ledger before it is
@@ -57,17 +73,10 @@ func (s *Store) Dir() string {
 	return s.dir
 }
 
-// trustDocument is the shape of the trust store.
-type trustDocument struct {
-	// Projects maps the canonical path of a project to the approvals of
-	// that project: factory id to content hash.
-	Projects map[string]map[string]string `json:"projects"`
-}
-
 // load caps: the state files are the user's own, and a corrupted or
 // enormous file must not be read into the session.
 const (
-	maxTrustFileBytes  = 4 * 1024 * 1024
+	maxTrustFileBytes  = trust.DefaultMaxBytes
 	maxLedgerFileBytes = 16 * 1024 * 1024
 )
 
@@ -75,46 +84,16 @@ const (
 //
 // A trust file that does not parse yields no approvals and an error: a file
 // that cannot be read must not become an approval, and it must not stop the
-// session either.
+// session either. The keys are re-canonicalized on the way in, so a project
+// approved on another machine or under another spelling is the project it
+// names today.
 func (s *Store) LoadTrust() (map[string]map[string]string, error) {
-	path := filepath.Join(s.dir, approvalFile)
-	data, err := readCapped(path, maxTrustFileBytes)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]map[string]string{}, nil
-		}
-		return nil, fmt.Errorf("read the factory approvals %s: %w", path, err)
-	}
-
-	var document trustDocument
-	if err := json.Unmarshal(trimBOM(data), &document); err != nil {
-		return nil, fmt.Errorf("parse the factory approvals %s: %w", path, err)
-	}
-	if document.Projects == nil {
-		document.Projects = map[string]map[string]string{}
-	}
-
-	// The keys are re-canonicalized: a project that was approved on a
-	// machine is approved at the path it has today, and a path that was
-	// written by another platform is normalized on the way in.
-	clean := make(map[string]map[string]string, len(document.Projects))
-	for project, entries := range document.Projects {
-		clean[CanonicalKey(project)] = entries
-	}
-	return clean, nil
+	return s.approvals.Load()
 }
 
 // SaveTrust writes the approvals.
-func (s *Store) SaveTrust(trust map[string]map[string]string) error {
-	document := trustDocument{Projects: trust}
-	if document.Projects == nil {
-		document.Projects = map[string]map[string]string{}
-	}
-	data, err := json.MarshalIndent(document, "", "  ")
-	if err != nil {
-		return fmt.Errorf("render the factory approvals: %w", err)
-	}
-	return s.writeFile(approvalFile, append(data, '\n'))
+func (s *Store) SaveTrust(approvals map[string]map[string]string) error {
+	return s.approvals.Save(approvals)
 }
 
 // SaveLedger writes the ledger of a session.
@@ -223,12 +202,7 @@ func (s *Store) writeFile(relative string, data []byte) error {
 
 	// Write beside the target and rename: a session that dies while the
 	// ledger is written keeps the ledger it had, and never a half one.
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", temp, err)
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
+	if err := atomicfile.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
@@ -280,23 +254,4 @@ func redactedLedger(ledger *Ledger, redact func(string) string) *Ledger {
 	}
 
 	return &copied
-}
-
-// CanonicalKey is the identity of a directory.
-//
-// A project is the same project however its path is spelled, and on Windows
-// the same directory in another case is the same directory.
-func CanonicalKey(path string) string {
-	if path == "" {
-		return ""
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		absolute = path
-	}
-	absolute = filepath.Clean(absolute)
-	if runtime.GOOS == "windows" {
-		absolute = strings.ToLower(absolute)
-	}
-	return absolute
 }

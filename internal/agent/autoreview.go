@@ -92,19 +92,19 @@ Answer with ONLY a JSON object and nothing else:
 // autoReviewDenied records the last call the auto-review subsystem refused,
 // so /approve-last can hand the decision back to the human.
 func (l *Loop) rememberAutoDenied(call permission.ToolCall) {
-	l.deniedMu.Lock()
-	defer l.deniedMu.Unlock()
+	l.review.deniedMu.Lock()
+	defer l.review.deniedMu.Unlock()
 	remembered := call
-	l.lastAutoDenied = &remembered
+	l.review.lastAutoDenied = &remembered
 }
 
 // ApproveLast lets the human override the last auto-review denial: the call
 // is approved for this session, so asking the model to retry it runs it
 // without a second question. It returns the name of the tool it approved.
 func (l *Loop) ApproveLast(ctx context.Context) (string, error) {
-	l.deniedMu.Lock()
-	call := l.lastAutoDenied
-	l.deniedMu.Unlock()
+	l.review.deniedMu.Lock()
+	call := l.review.lastAutoDenied
+	l.review.deniedMu.Unlock()
 
 	if call == nil {
 		return "", fmt.Errorf("nothing was auto-denied")
@@ -116,9 +116,9 @@ func (l *Loop) ApproveLast(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("record the approval for %s: %w", call.Name, err)
 	}
 
-	l.deniedMu.Lock()
-	l.lastAutoDenied = nil
-	l.deniedMu.Unlock()
+	l.review.deniedMu.Lock()
+	l.review.lastAutoDenied = nil
+	l.review.deniedMu.Unlock()
 	return call.Name, nil
 }
 
@@ -127,7 +127,7 @@ func (l *Loop) ApproveLast(ctx context.Context) (string, error) {
 // is inert there by construction; the explicit check keeps it that way even
 // for a manager that is not the standard policy.
 func (l *Loop) autoReviewActive() bool {
-	return l.autoReview != nil && l.autoReview.Enabled && !l.bypass()
+	return l.review.config != nil && l.review.config.Enabled && !l.bypass()
 }
 
 // auditReview records an auto-review decision in the transcript.
@@ -156,9 +156,9 @@ func (l *Loop) auditReview(call permission.ToolCall, category, outcome, reason s
 // write always prompts a human (AGENTS.md §9), and auto-review must never
 // approve or refuse one.
 func (l *Loop) autoReviewPrompt(ctx context.Context, call provider.Content, toolCall permission.ToolCall) (verdict, bool) {
-	category := permission.CategoryOf(toolCall, l.workDir)
+	category := l.categoryOf(toolCall)
 
-	switch l.autoReview.policyFor(category) {
+	switch l.review.config.policyFor(category) {
 	case permission.AutoReviewAsk:
 		// The user asked to be asked: the human prompt stands. No audit
 		// event is written because the auto-review subsystem did not
@@ -184,7 +184,7 @@ func (l *Loop) autoReviewPrompt(ctx context.Context, call provider.Content, tool
 	}
 
 	// The default and "review": the reviewer judges the call.
-	timeout := l.reviewTimeout
+	timeout := l.review.timeout
 	if timeout <= 0 {
 		timeout = autoReviewTimeout
 	}
@@ -236,8 +236,8 @@ func (l *Loop) autoReviewPrompt(ctx context.Context, call provider.Content, tool
 // escalates the question to the human.
 func (l *Loop) reviewerModel() (string, error) {
 	configured := ""
-	if l.autoReview != nil {
-		configured = l.autoReview.ReviewerModel
+	if l.review.config != nil {
+		configured = l.review.config.ReviewerModel
 	}
 	if configured == "" {
 		return l.model, nil
@@ -317,7 +317,7 @@ func autoReviewArgs(args map[string]any) string {
 	if len(args) == 0 {
 		return "{}"
 	}
-	redacted, ok := redactReviewValue(args).(map[string]any)
+	redacted, ok := session.RedactValue(args).(map[string]any)
 	if !ok {
 		return "{}"
 	}
@@ -326,34 +326,6 @@ func autoReviewArgs(args map[string]any) string {
 		return boundToolResult(fmt.Sprintf("%v", redacted), autoReviewMaxArgsBytes)
 	}
 	return boundToolResult(string(data), autoReviewMaxArgsBytes)
-}
-
-// redactReviewValue returns a copy of a value with every string redacted.
-func redactReviewValue(value any) any {
-	switch v := value.(type) {
-	case string:
-		return session.Redact(v)
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[key] = redactReviewValue(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = redactReviewValue(item)
-		}
-		return out
-	case []string:
-		out := make([]string, len(v))
-		for i, item := range v {
-			out[i] = session.Redact(item)
-		}
-		return out
-	default:
-		return value
-	}
 }
 
 // parseReviewDecision parses the JSON verdict of the reviewer.

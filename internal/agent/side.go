@@ -110,9 +110,10 @@ func (l *Loop) sideQuestion(ctx context.Context, question string) (string, error
 	return text, nil
 }
 
-// parseSideQuestion reports whether a message is a /btw command and returns
-// the question that follows it.
-func parseSideQuestion(text string) (string, bool) {
+// ParseSideQuestion reports whether a message is a /btw command and returns
+// the question that follows it. It is shared with the interface so the
+// command is parsed in one place.
+func ParseSideQuestion(text string) (string, bool) {
 	name, args, ok := skills.ParseCommand(text)
 	if !ok || name != "btw" {
 		return "", false

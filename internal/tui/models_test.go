@@ -645,8 +645,15 @@ func TestConnectSavesKeylessProviderImmediately(t *testing.T) {
 	}
 }
 
-func TestProviderInfosCatalogFallbackCarriesAuth(t *testing.T) {
-	m := featureModel(t, Options{})
+func TestProviderInfosComeFromTheSessionCallback(t *testing.T) {
+	// The provider catalog belongs to the composition root: the interface
+	// reads the list through the Options callback and has no catalog of
+	// its own when the callback is absent.
+	m := featureModel(t, Options{
+		Providers: func() []ProviderInfo {
+			return []ProviderInfo{{Name: "ollama", Label: "Ollama", Auth: "none"}}
+		},
+	})
 	found := false
 	for _, info := range m.providerInfos() {
 		if info.Name == "ollama" {
@@ -657,7 +664,11 @@ func TestProviderInfosCatalogFallbackCarriesAuth(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("the catalog fallback does not list ollama")
+		t.Error("providerInfos does not list the provider of the callback")
+	}
+
+	if infos := featureModel(t, Options{}).providerInfos(); len(infos) != 0 {
+		t.Errorf("providerInfos without a callback = %v, want none", infos)
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 )
 
 // tokenFileMode is the mode of a token file: the credential of the user is
@@ -143,43 +145,9 @@ func (s *TokenStore) Save(server string, ts TokenSet) error {
 		return fmt.Errorf("create the token directory of the MCP servers: %w", err)
 	}
 
-	data, err := json.MarshalIndent(ts, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the sign-in of the MCP server %q: %w", server, err)
-	}
-	data = append(data, '\n')
-
-	tmp, err := os.CreateTemp(s.dir, ".oauth-*.tmp")
-	if err != nil {
+	if err := atomicfile.WriteJSON(path, ts, tokenFileMode); err != nil {
 		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
 	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if err := tmp.Chmod(tokenFileMode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("write the sign-in of the MCP server %q: %w", server, err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -79,6 +79,15 @@ func NewAgentSpawn(agents AgentController) *AgentSpawn {
 // Name returns the tool name the model calls.
 func (t *AgentSpawn) Name() string { return "agent_spawn" }
 
+// Policy implements PolicyProvider.
+func (t *AgentSpawn) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *AgentSpawn) Description() string {
 	return "Start a subagent in the background and return its handle immediately. " +
@@ -146,6 +155,15 @@ func NewAgentSteer(agents AgentController) *AgentSteer {
 // Name returns the tool name the model calls.
 func (t *AgentSteer) Name() string { return "agent_steer" }
 
+// Policy implements PolicyProvider.
+func (t *AgentSteer) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *AgentSteer) Description() string {
 	return "Send an instruction to a running background agent. The message is delivered at its next turn. " +
@@ -208,6 +226,16 @@ func NewAgentWait(agents AgentController) *AgentWait {
 // Name returns the tool name the model calls.
 func (t *AgentWait) Name() string { return "agent_wait" }
 
+// Policy implements PolicyProvider.
+func (t *AgentWait) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Polling:      true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *AgentWait) Description() string {
 	return "Wait for a background agent to finish and return its final result. " +
@@ -264,6 +292,15 @@ func NewAgentClose(agents AgentController) *AgentClose {
 // Name returns the tool name the model calls.
 func (t *AgentClose) Name() string { return "agent_close" }
 
+// Policy implements PolicyProvider.
+func (t *AgentClose) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *AgentClose) Description() string {
 	return "Close a background agent: cancel it while it is still running, or discard its finished handle " +
@@ -317,6 +354,15 @@ func NewAgentList(agents AgentController) *AgentList {
 
 // Name returns the tool name the model calls.
 func (t *AgentList) Name() string { return "agent_list" }
+
+// Policy implements PolicyProvider.
+func (t *AgentList) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		Category:     "other",
+		Subagent:     SubagentExcluded,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *AgentList) Description() string {

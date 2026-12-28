@@ -167,6 +167,16 @@ func TestWebSearchAsksForTheCountItIsGiven(t *testing.T) {
 	if searcher.count != MaxSearchResults {
 		t.Fatalf("the search asked for %d hits, want %d", searcher.count, MaxSearchResults)
 	}
+
+	// A count that is not an integer falls back to the configured
+	// count instead of failing the search.
+	searcher.count = 0
+	if _, err := search.Run(context.Background(), map[string]any{"query": "go", "count": 2.5}); err != nil {
+		t.Fatalf("a fractional count failed the search: %v", err)
+	}
+	if searcher.count != 3 {
+		t.Fatalf("a fractional count asked for %d hits, want the configured 3", searcher.count)
+	}
 }
 
 func TestBraveSearchReadsTheAnswerOfTheAPI(t *testing.T) {

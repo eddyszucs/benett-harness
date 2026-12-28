@@ -48,6 +48,88 @@ func TestResolveForWriteRejectsJunctions(t *testing.T) {
 	}
 }
 
+// TestResolveLinksFollowsAJunction checks the exported resolution the
+// discovery guards confine by: a junction component resolves to its
+// target, where filepath.EvalSymlinks leaves it in place.
+func TestResolveLinksFollowsAJunction(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := junction(link, outside); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(link, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	want := filepath.Join(outside, "file.txt")
+	if !SamePath(ExpandShortPath(resolved), ExpandShortPath(want)) {
+		t.Errorf("ResolveLinks through a junction = %q, want %q", resolved, want)
+	}
+}
+
+// TestResolveLinksExpandsShortNames checks that the result carries the
+// long spelling: Within is lexical, so a file named through an 8.3
+// alias must still compare inside its long-named root (the GitHub
+// runner's TempDir is the short form).
+func TestResolveLinksExpandsShortNames(t *testing.T) {
+	base := t.TempDir()
+	longDir := filepath.Join(base, "long-directory-name-for-short-alias")
+	if err := os.Mkdir(longDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shortDir, err := shortPathName(longDir)
+	if err != nil {
+		t.Skipf("cannot compute the short path: %v", err)
+	}
+	if shortDir == filepath.Clean(longDir) {
+		t.Skipf("the volume has no 8.3 alias for %s", longDir)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(shortDir, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	// The ancestors above longDir may themselves carry a short
+	// spelling (the runner's TempDir does), so the expected form is
+	// the expanded one too.
+	want := ExpandShortPath(filepath.Join(longDir, "file.txt"))
+	if resolved != want {
+		t.Errorf("ResolveLinks(%q) = %q, want the long form %q", shortDir, resolved, want)
+	}
+	if !Within(ExpandShortPath(longDir), resolved) {
+		t.Errorf("the resolved %q is not within its long-named root %q", resolved, longDir)
+	}
+}
+
+// TestResolveLinksAnchorsARootRelativeTargetAtTheVolume checks the
+// shape filepath.IsAbs cannot see: a symlink whose target is
+// root-relative (\outside\dir) is anchored at the volume of the link,
+// not joined under the directory holding it. Joining it there would
+// resolve a file outside the root to a lexical path inside it.
+func TestResolveLinksAnchorsARootRelativeTargetAtTheVolume(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	target := strings.TrimPrefix(outside, filepath.VolumeName(outside))
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(link, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	want := filepath.Join(outside, "file.txt")
+	if !SamePath(ExpandShortPath(resolved), ExpandShortPath(want)) {
+		t.Errorf("ResolveLinks through a root-relative target = %q, want %q", resolved, want)
+	}
+	if Within(ExpandShortPath(root), resolved) {
+		t.Errorf("the resolved %q compares inside %q, want outside", resolved, root)
+	}
+}
+
 // TestResolveFollowsAJunctionBeforeDotDot checks that a ".." after a
 // junction is resolved against the target of the junction and not against
 // the directory that contains the junction.

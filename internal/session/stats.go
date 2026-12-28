@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // ModelTotals is the token usage of one model across the scanned sessions.
@@ -69,7 +69,7 @@ func (s *Store) UsageTotals(since time.Time, workDir string) (models []ModelTota
 
 	filterDir := ""
 	if workDir != "" {
-		filterDir = canonicalDir(workDir)
+		filterDir = workspace.CanonicalAbs(workDir)
 	}
 
 	byModel := map[string]*ModelTotals{}
@@ -83,7 +83,7 @@ func (s *Store) UsageTotals(since time.Time, workDir string) (models []ModelTota
 			continue
 		}
 		if filterDir != "" {
-			if scanned.workDir == "" || !samePath(canonicalDir(scanned.workDir), filterDir) {
+			if scanned.workDir == "" || !workspace.SamePath(workspace.CanonicalAbs(scanned.workDir), filterDir) {
 				continue
 			}
 		}
@@ -286,24 +286,4 @@ func appendUsageEntry(live []usageEntry, ev Event, currentModel string, usage *U
 		cacheRead:     usage.CacheRead,
 		cacheCreation: usage.CacheCreation,
 	})
-}
-
-// canonicalDir resolves a directory to an absolute, link-free path.
-func canonicalDir(path string) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return filepath.Clean(path)
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(abs)
-}
-
-// samePath compares two canonical paths, case-insensitively on Windows.
-func samePath(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
 }

@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -696,24 +697,13 @@ func (s *Scheduler) saveLocked() error {
 			file.Jobs = append(file.Jobs, job)
 		}
 	}
-	data, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode the scheduled loops: %w", err)
-	}
-	data = append(data, '\n')
-
 	dir := filepath.Dir(s.PersistPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	// Write beside the target and rename: a session that dies while the
 	// loops are written keeps the loops it had, never half a file.
-	temp := s.PersistPath + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", temp, err)
-	}
-	if err := os.Rename(temp, s.PersistPath); err != nil {
-		_ = os.Remove(temp)
+	if err := atomicfile.WriteJSON(s.PersistPath, file, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", s.PersistPath, err)
 	}
 	return nil

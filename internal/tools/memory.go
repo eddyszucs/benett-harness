@@ -21,8 +21,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/memory"
 )
 
@@ -50,6 +50,14 @@ func NewMemoryWrite(options ...Option) *MemoryWrite {
 
 // Name returns the tool name the model calls.
 func (t *MemoryWrite) Name() string { return "memory_write" }
+
+// Policy implements PolicyProvider.
+func (t *MemoryWrite) Policy() ToolPolicy {
+	return ToolPolicy{
+		MemoryWrite: true,
+		Subagent:    SubagentReplaced,
+	}
+}
 
 // Description tells the model what the tool does.
 func (t *MemoryWrite) Description() string {
@@ -182,6 +190,15 @@ func NewMemoryRead(options ...Option) *MemoryRead {
 // Name returns the tool name the model calls.
 func (t *MemoryRead) Name() string { return "memory_read" }
 
+// Policy implements PolicyProvider.
+func (t *MemoryRead) Policy() ToolPolicy {
+	return ToolPolicy{
+		ReadOnly: true,
+		Category: "other",
+		Subagent: SubagentReplaced,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *MemoryRead) Description() string {
 	return "Read the notes in this project's long-term memory: the whole memory file, or one section when heading is given. " +
@@ -257,9 +274,6 @@ func boundMemoryRead(text string) string {
 	if len(text) <= memory.MaxReadBytes {
 		return text
 	}
-	kept := text[:memory.MaxReadBytes]
-	for len(kept) > 0 && !utf8.ValidString(kept) {
-		kept = kept[:len(kept)-1]
-	}
+	kept := limit.Prefix(text, memory.MaxReadBytes)
 	return kept + fmt.Sprintf("\n… [memory truncated: %d bytes not shown]", len(text)-len(kept))
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/env"
 	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/shell"
@@ -316,33 +317,6 @@ var hookEnvNames = []string{
 	"TERM",
 }
 
-// credentialSuffixes are the endings of the names of the variables that
-// carry a credential.
-//
-// The rule is on the name and not on the value: the harness cannot know
-// what a value holds, but a name that says "key" or "token" is a
-// credential everywhere.
-var credentialSuffixes = []string{
-	"_API_KEY",
-	"_TOKEN",
-	"_SECRET",
-	"_PASSWORD",
-	"_PASSWD",
-	"_CREDENTIALS",
-	"_CREDENTIAL",
-}
-
-// credentialNames are the names that carry a credential without an ending
-// that names them.
-var credentialNames = map[string]bool{
-	"API_KEY":               true,
-	"TOKEN":                 true,
-	"SECRET":                true,
-	"PASSWORD":              true,
-	"AWS_SECRET_ACCESS_KEY": true,
-	"AWS_SESSION_TOKEN":     true,
-}
-
 // hookEnv builds the environment of a hook process.
 //
 // The environment of the harness is not inherited: only the variables on
@@ -354,7 +328,7 @@ var credentialNames = map[string]bool{
 // a third party, and a third party does not read the credential of the
 // user.
 func hookEnv(contract ...string) []string {
-	env := make([]string, 0, len(hookEnvNames)+len(contract))
+	kept := make([]string, 0, len(hookEnvNames)+len(contract))
 
 	for _, entry := range os.Environ() {
 		name, value, ok := strings.Cut(entry, "=")
@@ -363,31 +337,17 @@ func hookEnv(contract ...string) []string {
 		}
 
 		upper := strings.ToUpper(name)
-		if isCredentialName(upper) {
+		if env.IsCredentialName(upper) {
 			continue
 		}
 		if !slices.Contains(hookEnvNames, upper) {
 			continue
 		}
 
-		env = append(env, name+"="+value)
+		kept = append(kept, name+"="+value)
 	}
 
-	return append(env, contract...)
-}
-
-// isCredentialName reports whether the name of a variable says that it
-// carries a credential.
-func isCredentialName(name string) bool {
-	if credentialNames[name] {
-		return true
-	}
-	for _, suffix := range credentialSuffixes {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	return append(kept, contract...)
 }
 
 // waitForKill waits for the killed hook to be reaped, but not forever: a
@@ -520,7 +480,7 @@ func newRequestPayload(req Request, hook Hook) requestPayload {
 // keeps the real text; only the third party sees the marker.
 func redactPayload(p requestPayload) requestPayload {
 	if p.ToolInput != nil {
-		p.ToolInput, _ = redactValue(p.ToolInput).(map[string]any)
+		p.ToolInput, _ = session.RedactValue(p.ToolInput).(map[string]any)
 	}
 	p.ToolOutput = session.Redact(p.ToolOutput)
 	p.Prompt = session.Redact(p.Prompt)
@@ -532,42 +492,6 @@ func redactPayload(p requestPayload) requestPayload {
 	p.Kind = session.Redact(p.Kind)
 	p.Result = session.Redact(p.Result)
 	return p
-}
-
-// redactValue returns a copy of a value with every string in it redacted.
-//
-// It mirrors the unexported redactValue of the session package: the
-// transcript and the payload of a third-party hook must agree on what a
-// credential is, and session.Redact is that rule.
-func redactValue(value any) any {
-	switch v := value.(type) {
-	case string:
-		return session.Redact(v)
-
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[key] = redactValue(item)
-		}
-		return out
-
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = redactValue(item)
-		}
-		return out
-
-	case []string:
-		out := make([]string, len(v))
-		for i, item := range v {
-			out[i] = session.Redact(item)
-		}
-		return out
-
-	default:
-		return value
-	}
 }
 
 // requestMap returns the payload of a hook as a map, for a handler that
@@ -615,5 +539,5 @@ func capOutput(output string) string {
 		return output
 	}
 	dropped := len(output) - maxOutput
-	return output[:maxOutput] + fmt.Sprintf("\n[truncated %d bytes]", dropped)
+	return limit.Prefix(output, maxOutput) + fmt.Sprintf("\n[truncated %d bytes]", dropped)
 }

@@ -416,49 +416,6 @@ func TestExecutorReportsACommandThatCannotRun(t *testing.T) {
 	}
 }
 
-// TestIsCredentialName checks which names say that they carry a credential.
-//
-// The rule is on the name: the harness cannot know what a value holds, but
-// a name that says "key" or "token" is a credential everywhere.
-func TestIsCredentialName(t *testing.T) {
-	tests := []struct {
-		name string
-		want bool
-	}{
-		{name: "MINIMAX_API_KEY", want: true},
-		{name: "ANTHROPIC_API_KEY", want: true},
-		{name: "OPENROUTER_API_KEY", want: true},
-		{name: "GITHUB_TOKEN", want: true},
-		{name: "MY_SECRET", want: true},
-		{name: "DB_PASSWORD", want: true},
-		{name: "DB_PASSWD", want: true},
-		{name: "APP_CREDENTIALS", want: true},
-		{name: "APP_CREDENTIAL", want: true},
-		{name: "API_KEY", want: true},
-		{name: "TOKEN", want: true},
-		{name: "SECRET", want: true},
-		{name: "PASSWORD", want: true},
-		{name: "AWS_SECRET_ACCESS_KEY", want: true},
-		{name: "AWS_SESSION_TOKEN", want: true},
-		{name: "PATH", want: false},
-		{name: "HOME", want: false},
-		{name: "TERM", want: false},
-		{name: "LANG", want: false},
-		{name: "BENNETT_SESSION_ID", want: false},
-		{name: "CLAUDE_PROJECT_DIR", want: false},
-		{name: "API_KEYSTORE", want: false},
-		{name: "TOKENIZER", want: false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isCredentialName(tc.name); got != tc.want {
-				t.Errorf("the name %q carries a credential: %v, want %v", tc.name, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestHookEnvDropsTheCredentials checks that the environment of a hook
 // carries no credential.
 //

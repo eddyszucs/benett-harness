@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/atomicfile"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -51,6 +52,15 @@ func NewApplyPatch(options ...Option) *ApplyPatch {
 
 // Name implements tools.Tool.
 func (a *ApplyPatch) Name() string { return "apply_patch" }
+
+// Policy implements PolicyProvider.
+func (a *ApplyPatch) Policy() ToolPolicy {
+	return ToolPolicy{
+		Edit:     true,
+		Scope:    ToolScope{Kind: ScopePath, Patch: true},
+		Subagent: SubagentInherited,
+	}
+}
 
 // Description implements tools.Tool.
 func (a *ApplyPatch) Description() string {
@@ -311,7 +321,7 @@ func commitMutation(mutation patchMutation) error {
 	if err := os.MkdirAll(filepath.Dir(mutation.path), 0o755); err != nil {
 		return fmt.Errorf("apply_patch: create directory for %s: %w", mutation.display, err)
 	}
-	if err := atomicWriteFile(mutation.path, mutation.data, mutation.mode); err != nil {
+	if err := atomicfile.WriteFile(mutation.path, mutation.data, mutation.mode); err != nil {
 		return fmt.Errorf("apply_patch: write %s: %w", mutation.display, err)
 	}
 	return nil
@@ -328,7 +338,7 @@ func rollbackMutations(committed []patchMutation) error {
 			}
 			continue
 		}
-		if err := atomicWriteFile(mutation.path, mutation.original, mutation.mode); err != nil && first == nil {
+		if err := atomicfile.WriteFile(mutation.path, mutation.original, mutation.mode); err != nil && first == nil {
 			first = err
 		}
 	}

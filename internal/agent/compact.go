@@ -84,10 +84,10 @@ that were already touched.
 // caller skips the pruning of the same iteration: the context measurement
 // is the one from before the compaction.
 func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (bool, error) {
-	l.usageMu.Lock()
-	contextTokens := l.contextTokens
-	lastCompaction := l.lastCompaction
-	l.usageMu.Unlock()
+	l.usage.mu.Lock()
+	contextTokens := l.usage.contextTokens
+	lastCompaction := l.usage.lastCompaction
+	l.usage.mu.Unlock()
 
 	if window <= 0 || contextTokens <= 0 {
 		return false, nil
@@ -99,9 +99,9 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (b
 	// iteration. Without this the first measured call of a resumed session
 	// above the threshold would summarize the summary.
 	if lastCompaction < 0 {
-		l.usageMu.Lock()
-		l.lastCompaction = contextTokens
-		l.usageMu.Unlock()
+		l.usage.mu.Lock()
+		l.usage.lastCompaction = contextTokens
+		l.usage.mu.Unlock()
 		return false, nil
 	}
 
@@ -206,10 +206,10 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 		return 0, len(l.messages), err
 	}
 
-	l.usageMu.Lock()
+	l.usage.mu.Lock()
 	l.addUsageLocked(usage)
 	l.addModelUsageLocked(l.qualifiedModel(model), usage)
-	l.usageMu.Unlock()
+	l.usage.mu.Unlock()
 
 	text := fmt.Sprintf(compactionFraming, summary)
 	l.messages = append([]provider.Message{{
@@ -226,15 +226,15 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	// baseline is the pre-compaction measurement, or -1 when none was
 	// measured yet: compactIfNeeded then establishes it on the first
 	// measurement instead of treating zero as a real baseline.
-	l.usageMu.Lock()
-	baseline := l.contextTokens
+	l.usage.mu.Lock()
+	baseline := l.usage.contextTokens
 	if baseline == 0 {
-		l.lastCompaction = -1
+		l.usage.lastCompaction = -1
 	} else {
-		l.lastCompaction = baseline
+		l.usage.lastCompaction = baseline
 	}
-	l.contextTokens = 0
-	l.usageMu.Unlock()
+	l.usage.contextTokens = 0
+	l.usage.mu.Unlock()
 	l.state.compacted = true
 
 	if err := l.record(session.Event{
@@ -274,9 +274,10 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	return split, kept, nil
 }
 
-// parseCompactCommand reports whether a message is a /compact command and
-// returns the arguments that follow it.
-func parseCompactCommand(text string) (string, bool) {
+// ParseCompactCommand reports whether a message is a /compact command and
+// returns the arguments that follow it. It is shared with the interface so
+// the command is parsed in one place.
+func ParseCompactCommand(text string) (string, bool) {
 	name, args, ok := skills.ParseCommand(text)
 	if !ok || name != "compact" {
 		return "", false

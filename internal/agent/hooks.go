@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/hooks"
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/permission"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
@@ -129,26 +129,9 @@ func hookContextText(event hooks.Event, hook hooks.Hook, output string) string {
 		return ""
 	}
 	if len(text) > hookContextMaxBytes {
-		cut := hookContextMaxBytes
-		for cut > 0 && !utf8.RuneStart(text[cut]) {
-			cut--
-		}
-		text = text[:cut] + "\n[truncated]"
+		text = limit.Truncated(text, hookContextMaxBytes, "\n[truncated]")
 	}
 	return fmt.Sprintf("hook context (%s, %s):\n%s", event, hookSourceLabel(hook), text)
-}
-
-// capUTF8 cuts a text to a number of bytes without splitting a rune and
-// announces the cut.
-func capUTF8(text string, max int) string {
-	if len(text) <= max {
-		return text
-	}
-	cut := max
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "\n[truncated]"
 }
 
 // todoTaskEvents classifies the changes a todo call reported.

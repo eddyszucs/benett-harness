@@ -46,6 +46,16 @@ func NewTodo(list *todo.List) *Todo {
 // Name returns the tool name the model calls.
 func (t *Todo) Name() string { return "todo" }
 
+// Policy implements PolicyProvider.
+func (t *Todo) Policy() ToolPolicy {
+	return ToolPolicy{
+		SelfApproved: true,
+		PlanAllowed:  true,
+		Category:     "other",
+		Subagent:     SubagentInherited,
+	}
+}
+
 // Description tells the model what the tool does.
 func (t *Todo) Description() string {
 	return "Write the task list of the work: the steps of a longer task and what state they are in. " +

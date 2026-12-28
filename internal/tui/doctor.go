@@ -11,7 +11,6 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // Status values of a DoctorCheck.
@@ -43,21 +42,28 @@ type doctorResultMsg struct {
 
 // doctorState is what the doctor modal shows.
 type doctorState struct {
+	// modalState is the scroll every modal shares.
+	modalState
+
 	// loading reports that the checks are still running.
 	loading bool
 
 	// checks are the results of the checks once loading is false.
 	checks []DoctorCheck
-
-	// scroll is the first body line that is shown.
-	scroll int
 }
 
-// parseDoctorCommand reports whether a prompt is the /doctor command.
-func parseDoctorCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "doctor"
+// handleKey implements modal.
+func (s *doctorState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleDoctorKey(msg)
 }
+
+// box implements modal.
+func (s *doctorState) box(m *model, width, available int) []string {
+	return m.doctorBox(width)
+}
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *doctorState) closesOnEscape() {}
 
 // openDoctor opens the doctor modal and starts the checks.
 func (m *model) openDoctor() (tea.Model, tea.Cmd) {
@@ -93,15 +99,6 @@ func doctorGlyph(status string) string {
 	default:
 		return "?"
 	}
-}
-
-// doctorBodyHeight is how many lines of the modal body are shown.
-func (m *model) doctorBodyHeight() int {
-	height := m.availableHeight() - 8
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // doctorBox renders the doctor modal.
@@ -148,20 +145,11 @@ func (m *model) doctorBox(width int) []string {
 		body = append(body, rendered)
 	}
 
-	bodyHeight := m.doctorBodyHeight()
+	bodyHeight := state.bodyHeight(m.availableHeight(), 8)
 	if bodyHeight > len(body) {
 		bodyHeight = len(body)
 	}
-	maxScroll := len(body) - bodyHeight
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if state.scroll > maxScroll {
-		state.scroll = maxScroll
-	}
-	if state.scroll < 0 {
-		state.scroll = 0
-	}
+	state.clampScroll(bodyHeight, len(body))
 	end := state.scroll + bodyHeight
 	content = append(content, body[state.scroll:end]...)
 
@@ -179,30 +167,17 @@ func (m *model) handleDoctorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.doctor = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		if state.scroll > 0 {
-			state.scroll--
-		}
+		state.scrollLines(-1)
 
 	case "down":
-		state.scroll++
+		state.scrollLines(1)
 
 	case "pgup":
-		state.scroll -= m.doctorBodyHeight()
-		if state.scroll < 0 {
-			state.scroll = 0
-		}
+		state.scrollLines(-bodyHeight(m.availableHeight(), 8))
 
 	case "pgdown":
-		state.scroll += m.doctorBodyHeight()
+		state.scrollLines(bodyHeight(m.availableHeight(), 8))
 	}
 	return m, nil
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/tui"
@@ -296,7 +297,7 @@ func TestSaveAPIKeyWritesUserConfigOnly(t *testing.T) {
 	}`)
 
 	const secret = "test-secret-key-not-real"
-	if err := SaveAPIKey("openai", "  "+secret+"  "); err != nil {
+	if err := cli.SaveAPIKey("openai", "  "+secret+"  "); err != nil {
 		t.Fatalf("SaveAPIKey: %v", err)
 	}
 
@@ -355,10 +356,10 @@ func TestSaveAPIKeyWritesUserConfigOnly(t *testing.T) {
 
 	// A provider absent from the user config is created with the catalog
 	// defaults.
-	if err := SaveAPIKey("openai2", "x"); err == nil {
+	if err := cli.SaveAPIKey("openai2", "x"); err == nil {
 		t.Error("SaveAPIKey accepted an unknown provider")
 	}
-	if err := SaveAPIKey("anthropic", "sk-test-value"); err != nil {
+	if err := cli.SaveAPIKey("anthropic", "sk-test-value"); err != nil {
 		t.Fatalf("SaveAPIKey anthropic: %v", err)
 	}
 	data, _ = os.ReadFile(userConfig)
@@ -374,13 +375,13 @@ func TestSaveAPIKeyWritesUserConfigOnly(t *testing.T) {
 	}
 
 	// Errors never carry the key.
-	if err := SaveAPIKey("", secret); err == nil {
+	if err := cli.SaveAPIKey("", secret); err == nil {
 		t.Error("SaveAPIKey accepted an empty provider")
 	}
-	if err := SaveAPIKey("openai", "   "); err == nil {
+	if err := cli.SaveAPIKey("openai", "   "); err == nil {
 		t.Error("SaveAPIKey accepted an empty key")
 	}
-	if err := SaveAPIKey("nosuch", secret); err == nil {
+	if err := cli.SaveAPIKey("nosuch", secret); err == nil {
 		t.Fatal("SaveAPIKey accepted an unknown provider")
 	} else {
 		if strings.Contains(err.Error(), secret) {

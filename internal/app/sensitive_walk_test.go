@@ -295,7 +295,7 @@ func TestBuildPolicyAtAllowsTheWorktreeCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New(worktree): %v", err)
 	}
-	wtPolicy, err := buildPolicyAt(paths, permission.ModeDefault, wtResolver, wtDir, config.PermissionConfig{}, false, "")
+	wtPolicy, err := buildPolicyAt(paths, permission.ModeDefault, wtResolver, nil, wtDir, config.PermissionConfig{}, false, "")
 	if err != nil {
 		t.Fatalf("buildPolicyAt(worktree): %v", err)
 	}
@@ -316,7 +316,7 @@ func TestBuildPolicyAtAllowsTheWorktreeCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New(work): %v", err)
 	}
-	workPolicy, err := buildPolicyAt(paths, permission.ModeDefault, workResolver, work, config.PermissionConfig{}, false, "")
+	workPolicy, err := buildPolicyAt(paths, permission.ModeDefault, workResolver, nil, work, config.PermissionConfig{}, false, "")
 	if err != nil {
 		t.Fatalf("buildPolicyAt(work): %v", err)
 	}
@@ -327,7 +327,7 @@ func TestBuildPolicyAtAllowsTheWorktreeCheckout(t *testing.T) {
 		t.Error("an ordinary session policy walked the worktree file")
 	}
 
-	nilResolverPolicy, err := buildPolicyAt(paths, permission.ModeDefault, nil, wtDir, config.PermissionConfig{}, false, "")
+	nilResolverPolicy, err := buildPolicyAt(paths, permission.ModeDefault, nil, nil, wtDir, config.PermissionConfig{}, false, "")
 	if err != nil {
 		t.Fatalf("buildPolicyAt(nil resolver): %v", err)
 	}
@@ -352,7 +352,7 @@ func TestProcIsSensitiveOnLinux(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	policy, err := buildPolicy(paths, permission.ModeDefault, resolver, config.PermissionConfig{}, false)
+	policy, err := buildPolicy(paths, permission.ModeDefault, resolver, nil, config.PermissionConfig{}, false)
 	if err != nil {
 		t.Fatalf("buildPolicy: %v", err)
 	}

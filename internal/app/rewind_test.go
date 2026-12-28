@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eddyszucs/benett-harness/internal/cli"
 	"github.com/eddyszucs/benett-harness/internal/config"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
@@ -599,7 +600,7 @@ func TestOfflineRewindRollsBackFilesWhenRestoreFails(t *testing.T) {
 	}
 	beforeCount := len(before.Events)
 
-	if _, err := offlineRewind(store, paths, id, 2, session.ScopeBoth); err == nil {
+	if _, err := cli.OfflineRewind(store, paths, id, 2, session.ScopeBoth); err == nil {
 		t.Fatal("offlineRewind returned no error although a blob is missing")
 	} else if !strings.Contains(err.Error(), b) {
 		t.Errorf("the error = %q, want it to name %s", err, b)
@@ -685,7 +686,7 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 	file := filepath.Join(work, "a.txt")
 
 	var out bytes.Buffer
-	if err := RunSessions(&out, work, []string{"undo", id}, SessionsOptions{}); err != nil {
+	if err := cli.RunSessions(&out, work, []string{"undo", id}, cli.SessionsOptions{}); err != nil {
 		t.Fatalf("sessions undo: %v", err)
 	}
 	if got := out.String(); got != "undid "+id+" to before prompt 2\n" {
@@ -696,7 +697,7 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := RunSessions(&out, work, []string{"redo", id}, SessionsOptions{}); err != nil {
+	if err := cli.RunSessions(&out, work, []string{"redo", id}, cli.SessionsOptions{}); err != nil {
 		t.Fatalf("sessions redo: %v", err)
 	}
 	if got := out.String(); got != "redid "+id+"\n" {
@@ -709,7 +710,7 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 	// A code-only rewind to before prompt 1 removes a.txt and leaves the
 	// conversation alone.
 	out.Reset()
-	if err := RunSessions(&out, work, []string{"rewind", id, "1"}, SessionsOptions{CodeOnly: true}); err != nil {
+	if err := cli.RunSessions(&out, work, []string{"rewind", id, "1"}, cli.SessionsOptions{CodeOnly: true}); err != nil {
 		t.Fatalf("sessions rewind --code-only: %v", err)
 	}
 	if got := out.String(); got != "rewound "+id+" to before prompt 1\n" {
@@ -723,7 +724,7 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 	// exchange and leaves the files as they are.
 	writeFileContent(t, work, "a.txt", "manual")
 	out.Reset()
-	if err := RunSessions(&out, work, []string{"rewind", id, "2"}, SessionsOptions{ConversationOnly: true}); err != nil {
+	if err := cli.RunSessions(&out, work, []string{"rewind", id, "2"}, cli.SessionsOptions{ConversationOnly: true}); err != nil {
 		t.Fatalf("sessions rewind --conversation-only: %v", err)
 	}
 	if got := readFileContent(t, file); got != "manual" {
@@ -751,15 +752,15 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 		defer func() { _ = writer.Close("test") }()
 
 		var buf bytes.Buffer
-		err = RunSessions(&buf, work, []string{"undo", id}, SessionsOptions{})
+		err = cli.RunSessions(&buf, work, []string{"undo", id}, cli.SessionsOptions{})
 		if err == nil || !strings.Contains(err.Error(), "live") {
 			t.Errorf("undo of a live session = %v, want a live-session error", err)
 		}
-		err = RunSessions(&buf, work, []string{"redo", id}, SessionsOptions{})
+		err = cli.RunSessions(&buf, work, []string{"redo", id}, cli.SessionsOptions{})
 		if err == nil || !strings.Contains(err.Error(), "live") {
 			t.Errorf("redo of a live session = %v, want a live-session error", err)
 		}
-		err = RunSessions(&buf, work, []string{"rewind", id, "1"}, SessionsOptions{})
+		err = cli.RunSessions(&buf, work, []string{"rewind", id, "1"}, cli.SessionsOptions{})
 		if err == nil || !strings.Contains(err.Error(), "live") {
 			t.Errorf("rewind of a live session = %v, want a live-session error", err)
 		}
@@ -769,21 +770,21 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 		var buf bytes.Buffer
 		cases := []struct {
 			args []string
-			opts SessionsOptions
+			opts cli.SessionsOptions
 		}{
-			{args: []string{"rewind", id}, opts: SessionsOptions{}},
-			{args: []string{"rewind", id, "zero"}, opts: SessionsOptions{}},
-			{args: []string{"rewind", id, "1", "extra"}, opts: SessionsOptions{}},
-			{args: []string{"undo"}, opts: SessionsOptions{}},
-			{args: []string{"redo", id, id}, opts: SessionsOptions{}},
-			{args: []string{"undo", id}, opts: SessionsOptions{CodeOnly: true}},
-			{args: []string{"undo", id}, opts: SessionsOptions{ConversationOnly: true}},
-			{args: []string{"rewind", id, "1"}, opts: SessionsOptions{CodeOnly: true, ConversationOnly: true}},
+			{args: []string{"rewind", id}, opts: cli.SessionsOptions{}},
+			{args: []string{"rewind", id, "zero"}, opts: cli.SessionsOptions{}},
+			{args: []string{"rewind", id, "1", "extra"}, opts: cli.SessionsOptions{}},
+			{args: []string{"undo"}, opts: cli.SessionsOptions{}},
+			{args: []string{"redo", id, id}, opts: cli.SessionsOptions{}},
+			{args: []string{"undo", id}, opts: cli.SessionsOptions{CodeOnly: true}},
+			{args: []string{"undo", id}, opts: cli.SessionsOptions{ConversationOnly: true}},
+			{args: []string{"rewind", id, "1"}, opts: cli.SessionsOptions{CodeOnly: true, ConversationOnly: true}},
 		}
 		for _, tc := range cases {
-			err := RunSessions(&buf, work, tc.args, tc.opts)
+			err := cli.RunSessions(&buf, work, tc.args, tc.opts)
 			if err == nil || !strings.Contains(err.Error(), "usage") {
-				t.Errorf("RunSessions(%v, %+v) = %v, want a usage error", tc.args, tc.opts, err)
+				t.Errorf("cli.RunSessions(%v, %+v) = %v, want a usage error", tc.args, tc.opts, err)
 			}
 		}
 	})
@@ -792,13 +793,13 @@ func TestOfflineSessionsUndoRedoRewind(t *testing.T) {
 		var buf bytes.Buffer
 		// The conversation-only rewind left a redo available: the first
 		// redo succeeds and the second has nothing to redo.
-		if err := RunSessions(&buf, work, []string{"redo", id}, SessionsOptions{}); err != nil {
+		if err := cli.RunSessions(&buf, work, []string{"redo", id}, cli.SessionsOptions{}); err != nil {
 			t.Fatalf("redo of the conversation-only rewind: %v", err)
 		}
-		if err := RunSessions(&buf, work, []string{"redo", id}, SessionsOptions{}); err == nil {
+		if err := cli.RunSessions(&buf, work, []string{"redo", id}, cli.SessionsOptions{}); err == nil {
 			t.Error("a second redo returned no error")
 		}
-		err := RunSessions(&buf, work, []string{"rewind", id, "99"}, SessionsOptions{})
+		err := cli.RunSessions(&buf, work, []string{"rewind", id, "99"}, cli.SessionsOptions{})
 		if err == nil || !strings.Contains(err.Error(), "no such prompt") {
 			t.Errorf("rewind past the prompts = %v, want no such prompt", err)
 		}

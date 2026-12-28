@@ -7,10 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/config"
-	"github.com/eddyszucs/benett-harness/internal/tui"
 )
 
 // writeOutsideCommand returns a shell command in the syntax of the active
@@ -113,59 +111,6 @@ func TestBuildSandboxFlagOverridesConfig(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "--sandbox") {
 			t.Errorf("error = %q, want it to name the flag", err)
-		}
-	})
-}
-
-func TestDoctorReportsTheSandboxCheck(t *testing.T) {
-	home, work := appTestEnv(t)
-	clearProviderKeys(t)
-	writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{}`)
-	paths, err := config.ResolvePaths(work)
-	if err != nil {
-		t.Fatalf("ResolvePaths: %v", err)
-	}
-	checks := RunDoctorChecks(context.Background(), paths, DoctorOptions{
-		Version: "v-test",
-		Probe:   fixedProbe(200, time.Millisecond, nil),
-		MCP:     &fakeMCPChecker{},
-	})
-	check := findCheck(t, checks, "sandbox")
-	if !strings.Contains(check.Detail, "workspace-write") {
-		t.Errorf("sandbox check detail = %q, want the default workspace-write level", check.Detail)
-	}
-	switch runtime.GOOS {
-	case "windows":
-		if check.Status != tui.DoctorOK || check.Detail != "workspace-write (windows: degraded (privilege strip only))" {
-			t.Errorf("sandbox check = %+v, want the degraded Windows line", check)
-		}
-	case "darwin":
-		if check.Status == tui.DoctorOK {
-			if !strings.Contains(check.Detail, "seatbelt") {
-				t.Errorf("sandbox check = %+v, want the Seatbelt capability", check)
-			}
-		} else if !strings.Contains(check.Detail, "sandbox-exec") {
-			t.Errorf("sandbox check = %+v, want the missing sandbox-exec failure", check)
-		}
-	case "linux":
-		if check.Status != tui.DoctorOK {
-			if !strings.Contains(check.Detail, "sandbox") && !strings.Contains(check.Detail, "Landlock") {
-				t.Errorf("sandbox check = %+v, want the Landlock failure to be named", check)
-			}
-		} else if !strings.Contains(check.Detail, "landlock abi") {
-			t.Errorf("sandbox check = %+v, want the Landlock capability", check)
-		}
-	}
-
-	t.Run("full level", func(t *testing.T) {
-		writeFileIn(t, filepath.Join(home, config.DirName, "config.json"), `{"sandbox":{"level":"full"}}`)
-		checks := RunDoctorChecks(context.Background(), paths, DoctorOptions{
-			Probe: fixedProbe(200, time.Millisecond, nil),
-			MCP:   &fakeMCPChecker{},
-		})
-		full := findCheck(t, checks, "sandbox")
-		if full.Status != tui.DoctorOK || full.Detail != "full (none (full))" {
-			t.Errorf("sandbox check = %+v, want full (none (full))", full)
 		}
 	})
 }

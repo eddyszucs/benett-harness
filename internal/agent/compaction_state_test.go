@@ -171,7 +171,7 @@ func TestTheStateBlockSitsBetweenDeferredToolsAndSkills(t *testing.T) {
 		Todos:         todos,
 		WorkDir:       t.TempDir(),
 	})
-	loop.lastCompaction = 1
+	loop.usage.lastCompaction = 1
 	loop.state.compacted = true
 
 	blocks := loop.requestBlocks("skill body")
@@ -192,7 +192,7 @@ func TestTheStateBlockSitsBetweenDeferredToolsAndSkills(t *testing.T) {
 		WorkDir:   t.TempDir(),
 		Delegated: true,
 	})
-	delegated.lastCompaction = 1
+	delegated.usage.lastCompaction = 1
 	delegated.state.compacted = true
 	for _, block := range delegated.requestBlocks("skill body") {
 		if strings.Contains(block.Text, "<session_state>") {
@@ -311,7 +311,7 @@ func TestTheStateTrackerBoundsAndRedacts(t *testing.T) {
 
 func TestTheStateBlockBindsItsSizeAndRedacts(t *testing.T) {
 	loop := New(Options{Provider: &fakeProvider{}, WorkDir: t.TempDir()})
-	loop.lastCompaction = 1
+	loop.usage.lastCompaction = 1
 	loop.state.compacted = true
 	loop.todos = todo.NewList()
 	loop.todos.Set([]todo.Item{{
@@ -357,7 +357,7 @@ func TestTheStateBlockGate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			loop := New(Options{Provider: &fakeProvider{}, WorkDir: t.TempDir()})
-			loop.lastCompaction = tc.lastCompaction
+			loop.usage.lastCompaction = tc.lastCompaction
 			loop.state.compacted = tc.compacted
 			if got := loop.stateBlock() != ""; got != tc.want {
 				t.Errorf("stateBlock present = %v, want %v", got, tc.want)
@@ -376,7 +376,7 @@ func TestTheStateBlockCapsTodosAndTruncates(t *testing.T) {
 		todos.Set(items)
 
 		loop := New(Options{Provider: &fakeProvider{}, Todos: todos, WorkDir: t.TempDir()})
-		loop.lastCompaction = 1
+		loop.usage.lastCompaction = 1
 		loop.state.compacted = true
 
 		block := loop.stateBlock()
@@ -397,7 +397,7 @@ func TestTheStateBlockCapsTodosAndTruncates(t *testing.T) {
 		todos.Set(items)
 
 		loop := New(Options{Provider: &fakeProvider{}, Todos: todos, WorkDir: t.TempDir()})
-		loop.lastCompaction = 1
+		loop.usage.lastCompaction = 1
 		loop.state.compacted = true
 		for i := 0; i < stateMaxFiles; i++ {
 			loop.state.recordFile(fmt.Sprintf("file%02d.go", i))
@@ -466,10 +466,10 @@ func TestResetAndRestoreClearCompactionState(t *testing.T) {
 	if got := loop.ContextTokens(); got != 0 {
 		t.Errorf("ContextTokens after Reset = %d, want 0", got)
 	}
-	if loop.lastCompaction != 0 {
-		t.Errorf("lastCompaction after Reset = %d, want 0", loop.lastCompaction)
+	if loop.usage.lastCompaction != 0 {
+		t.Errorf("lastCompaction after Reset = %d, want 0", loop.usage.lastCompaction)
 	}
-	if loop.gitStatusReady || loop.gitStatus != "" {
+	if loop.state.gitReady || loop.state.gitText != "" {
 		t.Error("Reset left the cached git status behind")
 	}
 
@@ -482,8 +482,8 @@ func TestResetAndRestoreClearCompactionState(t *testing.T) {
 	if block := loop.stateBlock(); block != "" {
 		t.Errorf("restoring pre-compaction messages left a state block:\n%s", block)
 	}
-	if loop.lastCompaction != 0 {
-		t.Errorf("restoring pre-compaction messages kept lastCompaction = %d, want 0", loop.lastCompaction)
+	if loop.usage.lastCompaction != 0 {
+		t.Errorf("restoring pre-compaction messages kept lastCompaction = %d, want 0", loop.usage.lastCompaction)
 	}
 	if _, err := loop.Run(context.Background(), "next task"); err != nil {
 		t.Fatalf("third Run: %v", err)
@@ -702,8 +702,8 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 			KeepTail:            1,
 		})
 		loop.Restore(History{Messages: restored, ContextTokens: 0})
-		if loop.lastCompaction != -1 {
-			t.Fatalf("restored baseline = %d, want -1 for an unknown baseline", loop.lastCompaction)
+		if loop.usage.lastCompaction != -1 {
+			t.Fatalf("restored baseline = %d, want -1 for an unknown baseline", loop.usage.lastCompaction)
 		}
 
 		if _, err := loop.Run(context.Background(), "first task"); err != nil {
@@ -719,8 +719,8 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		if got := len(summaryCalls(prov.requests)); got != 0 {
 			t.Fatalf("the first measured call re-compacted the restored summary: %d summaries", got)
 		}
-		if loop.lastCompaction != 600 {
-			t.Errorf("baseline after the first measured call = %d, want 600", loop.lastCompaction)
+		if loop.usage.lastCompaction != 600 {
+			t.Errorf("baseline after the first measured call = %d, want 600", loop.usage.lastCompaction)
 		}
 
 		// contextTokens is now 700: 700 >= 600 + minGrowth (100), so the
@@ -758,8 +758,8 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		if _, _, err := loop.Compact(context.Background()); err != nil {
 			t.Fatalf("Compact: %v", err)
 		}
-		if loop.lastCompaction != -1 {
-			t.Fatalf("manual compaction baseline = %d, want -1 for an unknown baseline", loop.lastCompaction)
+		if loop.usage.lastCompaction != -1 {
+			t.Fatalf("manual compaction baseline = %d, want -1 for an unknown baseline", loop.usage.lastCompaction)
 		}
 		if got := len(summaryCalls(prov.requests)); got != 1 {
 			t.Fatalf("manual compaction made %d summary calls, want 1", got)
@@ -782,8 +782,8 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		if got := len(summaryCalls(prov.requests)); got != 1 {
 			t.Fatalf("the first measured run after manual compaction re-compacted: %d summaries, want 1", got)
 		}
-		if loop.lastCompaction != 600 {
-			t.Errorf("baseline after the first measured call = %d, want 600", loop.lastCompaction)
+		if loop.usage.lastCompaction != 600 {
+			t.Errorf("baseline after the first measured call = %d, want 600", loop.usage.lastCompaction)
 		}
 
 		// The context grew past the baseline, so the next run compacts.
@@ -841,10 +841,10 @@ func TestTheStateBlockGitStatus(t *testing.T) {
 
 	t.Run("cached git status renders and reset clears the cache", func(t *testing.T) {
 		loop := New(Options{Provider: &fakeProvider{}, WorkDir: t.TempDir()})
-		loop.lastCompaction = 1
+		loop.usage.lastCompaction = 1
 		loop.state.compacted = true
-		loop.gitStatusReady = true
-		loop.gitStatus = "branch: main\n M a.go"
+		loop.state.gitReady = true
+		loop.state.gitText = "branch: main\n M a.go"
 
 		block := loop.stateBlock()
 		want := "Mode: default\nGit:\nbranch: main\n M a.go\n</session_state>"

@@ -1,13 +1,15 @@
 package plugins
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/eddyszucs/benett-harness/internal/discovery"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 	"github.com/eddyszucs/benett-harness/internal/hooks"
 	"github.com/eddyszucs/benett-harness/internal/mcp"
 	"github.com/eddyszucs/benett-harness/internal/skills"
@@ -57,29 +59,17 @@ func Load(projectDir, userDir string, userDisabled, projectDisabled []string) (*
 
 // load reads the plugins of one root.
 func (s *Set) load(dir string, user bool, userDisabled, projectDisabled []string) error {
-	if dir == "" {
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Most sessions have no plugin at all.
-			return nil
-		}
-		return fmt.Errorf("read the plugins %s: %w", dir, err)
-	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		path := filepath.Join(dir, entry.Name())
-		plugin, err := read(path, user)
+	return discovery.Scan(discovery.Options{
+		Root:   dir,
+		Kind:   "plugins",
+		Item:   "plugin",
+		Dirs:   true,
+		Policy: discovery.PolicyWarn,
+		Warn:   s.warn,
+	}, func(entry discovery.Entry) error {
+		plugin, err := read(entry.Root, entry.Dir, user)
 		if err != nil {
-			s.warn(err)
-			continue
+			return err
 		}
 
 		if switchedOff(plugin.Name, user, userDisabled, projectDisabled) {
@@ -96,14 +86,13 @@ func (s *Set) load(dir string, user bool, userDisabled, projectDisabled []string
 		// entirely: a plugin is a unit, and half a plugin is not a
 		// plugin.
 		s.plugins[plugin.Name] = plugin
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // read reads one plugin from its directory.
-func read(dir string, user bool) (Plugin, error) {
-	manifest, err := readManifest(filepath.Join(dir, ManifestFileName))
+func read(root, dir string, user bool) (Plugin, error) {
+	manifest, err := readManifest(root, filepath.Join(dir, ManifestFileName))
 	if err != nil {
 		return Plugin{}, err
 	}
@@ -124,8 +113,10 @@ func read(dir string, user bool) (Plugin, error) {
 	}
 
 	// The skills of the plugin are read with their own names. The
-	// namespace is applied when they are mounted.
-	skillRegistry, err := skills.Load(filepath.Join(dir, SkillsDirName), "")
+	// namespace is applied when they are mounted. The skills root is
+	// confined to this plugin directory: a linked skills/ directory
+	// must not move the boundary outside the plugin.
+	skillRegistry, err := skills.LoadWithin(filepath.Join(dir, SkillsDirName), "", dir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("read the skills of the plugin %s: %w", dir, err)
 	}
@@ -135,8 +126,9 @@ func read(dir string, user bool) (Plugin, error) {
 	// The agents of the plugin are checked against the skills of the
 	// plugin: an agent of a plugin may preload the skills of its own
 	// plugin and nothing else, because the plugin cannot know what the
-	// project has.
-	agentRegistry, err := subagent.Load(filepath.Join(dir, AgentsDirName), "", skillRegistry)
+	// project has. The agents root is confined to this plugin
+	// directory for the same reason as the skills root.
+	agentRegistry, err := subagent.LoadWithin(filepath.Join(dir, AgentsDirName), "", skillRegistry, dir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("read the agents of the plugin %s: %w", dir, err)
 	}
@@ -168,10 +160,10 @@ func read(dir string, user bool) (Plugin, error) {
 // A manifest without a name is not a manifest: the name is the namespace of
 // everything the plugin contributes, and a plugin without one cannot be
 // mounted.
-func readManifest(path string) (Manifest, error) {
-	data, err := os.ReadFile(path)
+func readManifest(root, path string) (Manifest, error) {
+	data, err := discovery.ReadFile(root, path, discovery.DefaultMaxFileBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return Manifest{}, fmt.Errorf("the directory %s is not a plugin: it has no %s",
 				filepath.Dir(path), ManifestFileName)
 		}
@@ -182,7 +174,7 @@ func readManifest(path string) (Manifest, error) {
 	}
 
 	var manifest Manifest
-	if err := json.Unmarshal(trimByteOrderMark(data), &manifest); err != nil {
+	if err := json.Unmarshal(frontmatter.TrimByteOrderMark(data), &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("parse the manifest %s: %w", path, err)
 	}
 
@@ -233,13 +225,4 @@ func contains(list []string, name string) bool {
 // warn records a problem found while the plugins were read.
 func (s *Set) warn(err error) {
 	s.warnings = append(s.warnings, err)
-}
-
-// trimByteOrderMark removes the byte order mark of a file.
-//
-// An editor on Windows writes one without asking, and the JSON parser
-// refuses a file that starts with it. The mark says how the file is
-// encoded, not what it holds, so it is skipped.
-func trimByteOrderMark(data []byte) []byte {
-	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }

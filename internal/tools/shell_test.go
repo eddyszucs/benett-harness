@@ -75,18 +75,6 @@ func TestShellDescriptionNamesTheShell(t *testing.T) {
 	}
 }
 
-// TestCapOutput checks that an oversized output is capped and says how many
-// bytes were dropped.
-func TestCapOutput(t *testing.T) {
-	out := capOutput(strings.Repeat("a", maxShellOutput+500))
-	if !strings.HasPrefix(out, strings.Repeat("a", maxShellOutput)) {
-		t.Fatalf("output does not start with the capped content")
-	}
-	if !strings.Contains(out, "[truncated 500 bytes]") {
-		t.Fatalf("output %q does not report the dropped bytes", out[len(out)-64:])
-	}
-}
-
 // failingCommand returns a command that writes to stderr and exits with 1.
 func failingCommand() string {
 	if runtime.GOOS == "windows" {

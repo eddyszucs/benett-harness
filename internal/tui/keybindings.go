@@ -22,7 +22,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/frontmatter"
 )
 
 // keybindingsFile is the shape of keybindings.json.
@@ -150,7 +150,7 @@ func (k *keymap) loadFile() string {
 		}
 		return k.setProblem(fmt.Sprintf("keybindings %s: %v", k.path, err))
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = frontmatter.TrimByteOrderMark(data)
 	if len(bytes.TrimSpace(data)) == 0 {
 		return k.apply(nil)
 	}
@@ -252,22 +252,22 @@ func buildKeymap(custom map[string][]string) (map[string]Action, []Binding, []st
 
 // keybindingsState is the modal of /keybindings.
 type keybindingsState struct {
-	status    string
-	statusErr bool
+	// modalState is the status every modal shares.
+	modalState
 }
 
-// setStatus records the result of an action.
-func (s *keybindingsState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *keybindingsState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleKeybindingsKey(msg)
 }
 
-// parseKeybindingsCommand reports whether a prompt is the /keybindings
-// command.
-func parseKeybindingsCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "keybindings"
+// box implements modal.
+func (s *keybindingsState) box(m *model, width, available int) []string {
+	return m.keybindingsBox(width)
 }
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *keybindingsState) closesOnEscape() {}
 
 // openKeybindings opens the modal of the effective keys.
 func (m *model) openKeybindings() (tea.Model, tea.Cmd) {
@@ -285,12 +285,6 @@ func (m *model) handleKeybindingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch msg.String() {
-	case "esc":
-		m.keybindings = nil
-		return m, m.input.focus()
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
 	case "r":
 		if notice := m.km.forceReload(); notice != "" {
 			state.setStatus(notice, true)

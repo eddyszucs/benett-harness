@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // compactResultMsg carries the outcome of a manual compaction back to the
@@ -23,13 +22,6 @@ type compactResultMsg struct {
 	replaced int
 	kept     int
 	err      error
-}
-
-// parseCompactCommand reports whether a prompt is a /compact command and
-// returns the arguments that follow it.
-func parseCompactCommand(text string) (string, bool) {
-	name, args, ok := skills.ParseCommand(text)
-	return args, ok && name == "compact"
 }
 
 // runCompact summarizes the conversation of the active tab now.
