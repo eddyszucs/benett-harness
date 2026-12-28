@@ -1378,6 +1378,13 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 		}
 	}
 
+	// A stream that never reported a stop reason or message_stop was cut
+	// by the network, not by the provider's output cap: report that before
+	// an unfinished argument stream is judged as invalid JSON.
+	if !messageStop && stopReason == "" {
+		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
+	}
+
 	// An argument stream cut by the output-token cap is not garbage: the
 	// provider stopped mid-call. The call is kept with an InputError so
 	// the loop can refuse it and ask the model to retry in smaller
@@ -1404,10 +1411,6 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 		if !matched {
 			return nil, toolErr
 		}
-	}
-
-	if !messageStop && stopReason == "" {
-		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
 	}
 
 	for _, index := range order {
