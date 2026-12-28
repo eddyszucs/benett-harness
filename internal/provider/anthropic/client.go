@@ -1401,7 +1401,7 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 				continue
 			}
 			matched = true
-			if b.serverTool || !provider.IsTruncatedJSONError(b.tool.err, b.tool.args.Len()) {
+			if b.serverTool || !provider.IsTruncatedJSONError(b.tool.err, []byte(b.tool.args.String())) {
 				return nil, b.tool.err
 			}
 			b.tool.parsed = map[string]any{}

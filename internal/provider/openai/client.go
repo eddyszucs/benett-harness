@@ -517,7 +517,7 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 	for _, call := range choice.Message.ToolCalls {
 		input, err := parseArgs(call.Function.Name, call.Function.Arguments)
 		if err != nil {
-			if choice.FinishReason == "length" && provider.IsTruncatedJSONError(err, len(call.Function.Arguments)) {
+			if choice.FinishReason == "length" && provider.IsTruncatedJSONError(err, []byte(call.Function.Arguments)) {
 				out.Content = append(out.Content, provider.Content{
 					Type:  provider.BlockToolUse,
 					ID:    call.ID,
@@ -774,7 +774,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 				continue
 			}
 			matched = true
-			if !provider.IsTruncatedJSONError(call.err, call.args.Len()) {
+			if !provider.IsTruncatedJSONError(call.err, []byte(call.args.String())) {
 				return nil, false, call.err
 			}
 			call.parsed = map[string]any{}

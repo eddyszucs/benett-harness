@@ -36,7 +36,8 @@ func TestDefaultMaxTokensFor(t *testing.T) {
 // TestIsTruncatedJSONError pins the truncation classification: every cut
 // shape of the JSON scanner (unterminated string, after a backslash, inside
 // a \u escape, a number or a partial literal) counts as truncated, while
-// interior corruption, a bad final byte, wrong types and trailing garbage do
+// interior corruption, a bad final byte, wrong types, trailing garbage and a
+// real trailing space the scanner reports as a synthetic-EOF-space error do
 // not.
 func TestIsTruncatedJSONError(t *testing.T) {
 	tests := []struct {
@@ -57,6 +58,9 @@ func TestIsTruncatedJSONError(t *testing.T) {
 		{name: "cut mid number dot", raw: `{"a":1.`, want: true},
 		{name: "cut mid object key", raw: `{"a":1,"b`, want: true},
 		{name: "empty input", raw: ``, want: true},
+		{name: "string content ends in space", raw: `{"a":"abc `, want: true},
+		{name: "cut after key colon with trailing space", raw: `{"a": `, want: true},
+		{name: "cut after complete value with trailing space", raw: `{"a":1 `, want: true},
 		{name: "interior bad colon", raw: `{"a";1}`, want: false},
 		{name: "interior bad comma", raw: `{"a":1x"b":2}`, want: false},
 		{name: "interior bad literal byte", raw: `{"a":truX,"b":2}`, want: false},
@@ -65,6 +69,11 @@ func TestIsTruncatedJSONError(t *testing.T) {
 		{name: "trailing garbage", raw: `{"a":1} trailing`, want: false},
 		{name: "plain garbage", raw: `not json`, want: false},
 		{name: "wrong top-level type", raw: `[1,2,3]`, want: false},
+		{name: "real space after backslash", raw: `{"a":"abc\ `, want: false},
+		{name: "real space in unicode escape", raw: `{"a":"\u00 `, want: false},
+		{name: "real space in exponent", raw: `{"a":1e `, want: false},
+		{name: "real space in true literal", raw: `{"a":tru `, want: false},
+		{name: "real space after minus", raw: `{"a":- `, want: false},
 	}
 
 	for _, tt := range tests {
@@ -75,14 +84,14 @@ func TestIsTruncatedJSONError(t *testing.T) {
 				t.Fatalf("json.Unmarshal(%q) returned no error", tt.raw)
 			}
 			wrapped := &InvalidToolArgsError{Err: err}
-			if got := IsTruncatedJSONError(wrapped, len(tt.raw)); got != tt.want {
-				t.Errorf("IsTruncatedJSONError(%v, %d) = %v, want %v",
-					err, len(tt.raw), got, tt.want)
+			if got := IsTruncatedJSONError(wrapped, []byte(tt.raw)); got != tt.want {
+				t.Errorf("IsTruncatedJSONError(%v, %q) = %v, want %v",
+					err, tt.raw, got, tt.want)
 			}
 		})
 	}
 
-	if IsTruncatedJSONError(nil, 0) {
-		t.Error("IsTruncatedJSONError(nil, 0) = true, want false")
+	if IsTruncatedJSONError(nil, nil) {
+		t.Error("IsTruncatedJSONError(nil, nil) = true, want false")
 	}
 }
