@@ -55,10 +55,11 @@ pins a session.
 
 **Paste.** The prompt runs with bracketed paste enabled. Pasted text is
 inserted literally into the composer: control runes are dropped, CRLF and a
-lone CR become newlines, tabs are kept, and a newline inside the paste never
-submits — a leading or trailing newline stays in the prompt and only Enter
-sends. The paste bypasses the key bindings, the `@`-file completion (the list
-refreshes, it does not accept a candidate), the vim motions and the `jj`
+lone CR become newlines, tabs are expanded to spaces, and a newline inside
+the paste never submits — a leading or trailing newline stays in the prompt
+and only Enter sends. The paste bypasses the key bindings, the `@`-file
+completion (the list refreshes, it does not accept a candidate), the vim
+motions and the `jj`
 escape; in vim normal or visual mode it is dropped like any other
 non-command key, and while a run is in flight it still fills the prompt.
 Pastes are not capped by the eight-row composer height: the viewport follows

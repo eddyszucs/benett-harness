@@ -328,7 +328,9 @@ func (c *consoleExecCommand) SetStderr(w io.Writer) {
 func (c *consoleExecCommand) Run() error {
 	// Bubble Tea's ReleaseTerminal could not interrupt the pending console
 	// read (the ANSI path has no cancelable reader), so cancel it here:
-	// the stale read loop must not consume the editor's keystrokes.
+	// the stale read loop must not consume the editor's keystrokes. Note
+	// ReleaseTerminal already burned its 500ms cancel timeout on that read
+	// before Run is called.
 	_ = windows.CancelIoEx(c.session.handle, nil)
 	defer c.session.setRaw()
 	_ = windows.SetConsoleMode(c.session.handle, c.session.originalMode)
