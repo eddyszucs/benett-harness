@@ -11,17 +11,19 @@ import (
 )
 
 // undeclaredBuiltinNames lists the registered tools that carry no
-// declaration and are not namespaced server tools: a built-in (its
-// name holds no slash; an MCP tool is exposed as server/tool) that
-// declares no policy. The contract fails on any of these, so a new
-// built-in without a declaration cannot slip in by registration.
+// declaration and are not server tools: a built-in candidate (its
+// permission name holds no slash; an MCP tool's wire-safe alias
+// holds none either, but its PermissionName() is the original
+// server/tool spelling) that declares no policy. The contract
+// fails on any of these, so a new built-in without a declaration
+// cannot slip in by registration.
 func undeclaredBuiltinNames(registry *tools.Registry) []string {
 	var out []string
 	for _, tool := range registry.List() {
 		if _, declared := tools.PolicyOf(tool); declared {
 			continue
 		}
-		if strings.Contains(tool.Name(), "/") {
+		if strings.Contains(tools.PermissionName(tool), "/") {
 			continue
 		}
 		out = append(out, tool.Name())
@@ -40,6 +42,14 @@ func (s undeclaredStub) Run(context.Context, map[string]any) (string, error) {
 	return "", nil
 }
 
+// mcpLikeStub is the MCP shape: a wire-safe alias Name() with no
+// slash, and the original server/tool spelling as its permission
+// name. It declares no policy and must not be reported.
+type mcpLikeStub struct{ undeclaredStub }
+
+// PermissionName implements tools.PermissionNamer.
+func (mcpLikeStub) PermissionName() string { return "server/tool" }
+
 // TestUndeclaredBuiltinEnumeration demonstrates the hole is closed: a
 // registered, unnamespaced tool without a declaration is reported,
 // while a server-namespaced one (an MCP tool, undeclared by design)
@@ -47,7 +57,7 @@ func (s undeclaredStub) Run(context.Context, map[string]any) (string, error) {
 func TestUndeclaredBuiltinEnumeration(t *testing.T) {
 	registry := tools.NewRegistry(
 		undeclaredStub{name: "stub_undeclared"},
-		undeclaredStub{name: "broken/stub_mcp"},
+		mcpLikeStub{undeclaredStub{name: "stub_alias"}},
 	)
 	got := undeclaredBuiltinNames(registry)
 	if len(got) != 1 || got[0] != "stub_undeclared" {
@@ -166,6 +176,11 @@ func TestDerivedTablesMatchThePinnedClassification(t *testing.T) {
 		if derived.Categories[name] != category {
 			t.Errorf("category of %s = %q, want %q", name, derived.Categories[name], category)
 		}
+	}
+	// The pinned table is exact: no extra or missing category entry
+	// (a declared non-built-in in the registry would add one).
+	if !reflect.DeepEqual(derived.Categories, want.Categories) {
+		t.Errorf("derived categories differ in full:\ngot  %v\nwant %v", derived.Categories, want.Categories)
 	}
 
 	if missing := undeclaredBuiltinNames(session.Tools); len(missing) > 0 {

@@ -33,8 +33,10 @@ type PredicateContext struct {
 
 	// SourceTool reports whether a tool name changes a file, for the
 	// path classification of a tool predicate. The name arrives
-	// lower-cased. When nil, the built-in source tool names below
-	// apply.
+	// lower-cased. The composition root wires it from the tools'
+	// declarations; when nil, only the foreign spellings in
+	// externalSourceTools classify, so evaluation callers (the
+	// engine, the replay paths) must supply it.
 	SourceTool func(name string) bool
 
 	// globs is the pattern matcher of the engine evaluating the

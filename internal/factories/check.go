@@ -34,8 +34,11 @@ type CheckResult struct {
 	Findings  []CheckFinding `json:"findings"`
 }
 
-// CheckLibrary lints every factory of a directory and replays its fixtures.
-func CheckLibrary(root string, layer Layer, projectRoot string) CheckResult {
+// CheckLibrary lints every factory of a directory and replays its
+// fixtures. sourceTool is the caller-supplied source classification
+// for tool predicates (see ReplayOptions.SourceTool); it may be nil
+// in tests that do not exercise source paths.
+func CheckLibrary(root string, layer Layer, projectRoot string, sourceTool func(name string) bool) CheckResult {
 	root = filepath.Clean(root)
 	result := CheckResult{}
 
@@ -145,7 +148,7 @@ func CheckLibrary(root string, layer Layer, projectRoot string) CheckResult {
 			if len(errors) > 0 {
 				continue
 			}
-			replay := ReplayDraft(&factory, events, ReplayOptions{Config: config, ProjectRoot: projectRoot})
+			replay := ReplayDraft(&factory, events, ReplayOptions{Config: config, ProjectRoot: projectRoot, SourceTool: sourceTool})
 			for _, finding := range replay.Findings {
 				result.Findings = append(result.Findings, CheckFinding{
 					LintFinding: LintFinding{Level: finding.Level, Rule: "replay", Message: filepath.Base(fixture) + ": " + finding.Message},

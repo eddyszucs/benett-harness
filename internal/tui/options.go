@@ -138,13 +138,15 @@ type Options struct {
 	Preview func(call permission.ToolCall) (string, error)
 
 	// IsEditTool reports whether a tool changes files, for the
-	// files-changed aggregate of the conversation. It may be nil, and
-	// then the built-in edit names apply.
+	// files-changed aggregate of the conversation. The composition
+	// root wires it from the tools' declarations. It may be nil,
+	// and then no tool counts as an edit tool (the conversation
+	// never guesses by name).
 	IsEditTool func(name string) bool
 
 	// IsPatchTool reports whether a tool's patch argument names the
-	// files it touches, for the same aggregate. It may be nil, and
-	// then the built-in patch tool applies.
+	// files it touches, for the same aggregate. Wired like
+	// IsEditTool; nil means no tool counts as a patch tool.
 	IsPatchTool func(name string) bool
 
 	// Skills are the skills of the session. They are listed in the help

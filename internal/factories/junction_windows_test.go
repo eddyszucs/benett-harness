@@ -27,7 +27,7 @@ func TestCheckLibraryThroughAJunctionRoot(t *testing.T) {
 		t.Skipf("the junction is not usable: %v", err)
 	}
 
-	result := CheckLibrary(linkLib, LayerProject, t.TempDir())
+	result := CheckLibrary(linkLib, LayerProject, t.TempDir(), nil)
 	if !result.OK {
 		t.Fatalf("the check through a junction root failed: %+v", result.Findings)
 	}

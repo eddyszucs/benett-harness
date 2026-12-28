@@ -571,8 +571,8 @@ type Options struct {
 
 	// SourceTool reports whether a tool name changes a file, for the
 	// path classification of a tool predicate. The composition root
-	// derives it from the tools' declarations. Nil falls back to the
-	// built-in source tool names.
+	// derives it from the tools' declarations. Nil means only the
+	// foreign spellings classify (see PredicateContext.SourceTool).
 	SourceTool func(name string) bool
 
 	// Redact replaces the credential-shaped strings of a text before it

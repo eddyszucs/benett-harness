@@ -193,7 +193,16 @@ func (p *Policy) canonicalPath(path string) string {
 	}
 	resolved, err := workspace.ResolveLinks(joined)
 	if err != nil {
-		return ""
+		// Fail closed for the sensitive check: a resolution error
+		// (a stat/readlink failure, a link-depth overflow) must not
+		// turn the target into "not sensitive" — the callers treat
+		// "" as no match. The lexical absolute form is what the old
+		// fallback compared when link resolution failed, so the
+		// target is still judged against the sensitive roots.
+		resolved = workspace.LexicalAbsolute(p.workDir, path)
+		if resolved == "" {
+			return ""
+		}
 	}
 	return workspace.ExpandShortPath(workspace.StripWindowsAliases(resolved))
 }

@@ -1,6 +1,8 @@
 package permission
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/tools"
@@ -79,6 +81,40 @@ func factsForTest(name string) ToolFacts {
 		MemoryWrite: tables.MemoryWrite[name],
 		Category:    tables.Categories[name],
 		Scope:       tables.Scopes[name],
+	}
+}
+
+// TestCanonicalPathFailsClosedOnResolutionError pins the
+// fail-closed fallback: when link resolution fails (here a symlink
+// loop), canonicalPath returns the lexical absolute form instead
+// of "", so the sensitive check still compares the target instead
+// of skipping it.
+func TestCanonicalPathFailsClosedOnResolutionError(t *testing.T) {
+	dir := t.TempDir()
+	loopA := filepath.Join(dir, "loop-a")
+	loopB := filepath.Join(dir, "loop-b")
+	if err := os.Symlink("loop-b", loopA); err != nil {
+		t.Skipf("a symlink cannot be created here: %v", err)
+	}
+	if err := os.Symlink("loop-a", loopB); err != nil {
+		t.Skipf("a symlink cannot be created here: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Mode:           ModeDefault,
+		WorkDir:        dir,
+		SensitivePaths: []string{dir},
+		Tables:         derivedTestTables,
+	})
+	target := filepath.Join(loopA, "file.txt")
+	canon := p.canonicalPath(target)
+	if canon == "" {
+		t.Fatal("canonicalPath(symlink loop) = empty, want the lexical form (fail closed)")
+	}
+	if canon != filepath.Clean(target) {
+		t.Errorf("canonicalPath(symlink loop) = %q, want lexical %q", canon, filepath.Clean(target))
+	}
+	if !p.SensitiveReadPath(target) {
+		t.Error("SensitiveReadPath(symlink loop under a sensitive root) = false, want true")
 	}
 }
 

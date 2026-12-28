@@ -1,5 +1,7 @@
 package tools
 
+import "sync"
+
 // The declared capability set of a tool: the one place a tool states
 // what it is, so the permission layer, the agent loop, the subagent
 // runner and the TUI ask the declaration instead of consulting their
@@ -191,20 +193,36 @@ func builtinRoster() []Tool {
 	}
 }
 
-// BuiltinPolicies returns the declared policy of every built-in tool
-// by name, read off the roster instances. It is the single source a
-// name-only consumer (one without a registry holding the tool — a
-// conditionally registered built-in asked about by name, a loop over a
-// restored transcript) consults, so no consumer keeps its own name
-// lists. The returned map is fresh on every call; callers may retain
-// or mutate it.
-func BuiltinPolicies() map[string]ToolPolicy {
+// builtinPoliciesCache memoizes the roster's declarations: the
+// roster is static, and name-only lookups happen on hot paths (the
+// agent loop asks per tool call), so the instances are built once.
+var builtinPoliciesCache = sync.OnceValue(computeBuiltinPolicies)
+
+// computeBuiltinPolicies reads the declared policy of every roster
+// tool by name.
+func computeBuiltinPolicies() map[string]ToolPolicy {
 	roster := builtinRoster()
 	out := make(map[string]ToolPolicy, len(roster))
 	for _, tool := range roster {
 		if pol, declared := PolicyOf(tool); declared {
 			out[tool.Name()] = pol
 		}
+	}
+	return out
+}
+
+// BuiltinPolicies returns the declared policy of every built-in tool
+// by name, read off the roster instances. It is the single source a
+// name-only consumer (one without a registry holding the tool — a
+// conditionally registered built-in asked about by name, a loop over a
+// restored transcript) consults, so no consumer keeps its own name
+// lists. The roster is computed once; the returned map is a copy,
+// so callers may retain or mutate it.
+func BuiltinPolicies() map[string]ToolPolicy {
+	cached := builtinPoliciesCache()
+	out := make(map[string]ToolPolicy, len(cached))
+	for name, pol := range cached {
+		out[name] = pol
 	}
 	return out
 }

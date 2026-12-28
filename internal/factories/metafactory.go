@@ -94,6 +94,15 @@ type ReplayOptions struct {
 	// ProjectRoot is the directory of the session.
 	ProjectRoot string
 
+	// SourceTool reports whether a tool name changes a file, for
+	// the source classification of tool predicates. It is the same
+	// wiring the live engine carries (see PredicateContext): a
+	// replay without it classifies only the foreign spellings, so
+	// a predicate over a built-in edit tool matches every path.
+	// Callers that know the tools (the engine, the composition
+	// root's check command) supply it.
+	SourceTool func(name string) bool
+
 	// ActiveScopes are the scopes of the factories active during the
 	// trace.
 	ActiveScopes []string
@@ -140,7 +149,7 @@ func ReplayDraft(factory *Factory, trace []TraceEvent, options ReplayOptions) Re
 			events = append(events, event)
 		}
 	}
-	ctx := PredicateContext{ProjectRoot: options.ProjectRoot, Config: options.Config}
+	ctx := PredicateContext{ProjectRoot: options.ProjectRoot, Config: options.Config, SourceTool: options.SourceTool}
 
 	// The first event that could have been relevant to the draft: the
 	// first prompt for an intent rule, the first event of the kind a state

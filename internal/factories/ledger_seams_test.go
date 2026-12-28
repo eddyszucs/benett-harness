@@ -60,11 +60,14 @@ func TestLedgerRunFilters(t *testing.T) {
 	if holder := ledger.ScopeHolder("code", ""); holder == nil {
 		t.Error("ScopeHolder(code) = nil, want a live run")
 	}
-	if holder := ledger.ScopeHolder("code", "a"); holder == nil || holder.Factory.ID == "a" || holder.Factory.ID == "d" || holder.Factory.ID == "c" && holder.State == RunClosed {
-		// paused is not closed, so c may hold; only a and d must not.
-		if holder != nil && (holder.Factory.ID == "a" || holder.Factory.ID == "d") {
-			t.Errorf("ScopeHolder(code, ignore a) = %s, want another live run", holder.Factory.ID)
-		}
+	// Ignoring a, the holder is another live (non-closed) run: b
+	// (pending) or c (paused) — never a (ignored) or d (closed).
+	holder := ledger.ScopeHolder("code", "a")
+	if holder == nil {
+		t.Fatal("ScopeHolder(code, ignore a) = nil, want another live run")
+	}
+	if holder.Factory.ID == "a" || holder.Factory.ID == "d" {
+		t.Errorf("ScopeHolder(code, ignore a) = %s, want a live run other than a/d", holder.Factory.ID)
 	}
 	if holder := ledger.ScopeHolder("other-scope", ""); holder != nil {
 		t.Errorf("ScopeHolder(other) = %s, want nil", holder.Factory.ID)
@@ -195,6 +198,29 @@ func TestIntentSuppressionCapAndDedup(t *testing.T) {
 	}
 	if len(ledger.IntentSuppressions) != 40 {
 		t.Errorf("suppressions after cap = %d, want 40", len(ledger.IntentSuppressions))
+	}
+}
+
+// TestIsSourceToolWiring pins the nil-SourceTool semantics the
+// replay regression exposed: without a wired SourceTool only the
+// foreign spellings classify; the engine and replay callers wire
+// the declarations-derived SourceTool (see ReplayOptions).
+func TestIsSourceToolWiring(t *testing.T) {
+	bare := PredicateContext{ProjectRoot: "/repo"}
+	if isSourceTool(bare, "write_file") {
+		t.Error("nil SourceTool classified write_file, want false (foreign spellings only)")
+	}
+	if !isSourceTool(bare, "write") {
+		t.Error("nil SourceTool did not classify the foreign spelling write")
+	}
+	wired := PredicateContext{ProjectRoot: "/repo", SourceTool: func(name string) bool {
+		return name == "write_file"
+	}}
+	if !isSourceTool(wired, "write_file") {
+		t.Error("wired SourceTool did not classify write_file")
+	}
+	if !isSourceTool(wired, "edit") {
+		t.Error("wired SourceTool lost the foreign spelling edit")
 	}
 }
 

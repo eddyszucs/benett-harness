@@ -132,7 +132,11 @@ func (l *Loop) isPollingTool(name string) bool {
 
 // isTodoTool reports whether the named registered tool is the todo
 // tool instance. The todo-task hook events are defined over that
-// tool's output shape, so they fire only for its calls.
+// tool's output shape, so they fire only for its calls. The check
+// is by concrete type: a future wrapper around the todo tool would
+// have to preserve the assertion (or this check would silently
+// stop firing the events) — today the composition root registers
+// the todo tool directly.
 func (l *Loop) isTodoTool(name string) bool {
 	if l == nil || l.tools == nil {
 		return false
