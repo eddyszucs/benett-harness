@@ -64,7 +64,7 @@ func TestResolveLinksFollowsAJunction(t *testing.T) {
 		t.Fatalf("ResolveLinks: %v", err)
 	}
 	want := filepath.Join(outside, "file.txt")
-	if !SamePath(resolved, want) {
+	if !SamePath(ExpandShortPath(resolved), ExpandShortPath(want)) {
 		t.Errorf("ResolveLinks through a junction = %q, want %q", resolved, want)
 	}
 }
@@ -91,11 +91,14 @@ func TestResolveLinksExpandsShortNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveLinks: %v", err)
 	}
-	want := filepath.Join(longDir, "file.txt")
-	if resolved != filepath.Clean(want) {
+	// The ancestors above longDir may themselves carry a short
+	// spelling (the runner's TempDir does), so the expected form is
+	// the expanded one too.
+	want := ExpandShortPath(filepath.Join(longDir, "file.txt"))
+	if resolved != want {
 		t.Errorf("ResolveLinks(%q) = %q, want the long form %q", shortDir, resolved, want)
 	}
-	if !Within(longDir, resolved) {
+	if !Within(ExpandShortPath(longDir), resolved) {
 		t.Errorf("the resolved %q is not within its long-named root %q", resolved, longDir)
 	}
 }
