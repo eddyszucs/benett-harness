@@ -31,16 +31,32 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/todo"
 )
 
-// tab is one live session in the interface.
+// tab is one live session in the interface. Its state is grouped
+// by concern into embedded sub-structs; access through the tab is
+// unchanged by promotion.
 type tab struct {
-	// sessionID is the identifier of the session and title is the label
-	// the tab bar shows.
+	tabIdentity
+	tabCallbacks
+	tabCore
+	tabRun
+	tabView
+	tabModals
+	tabSession
+	tabCatalogs
+}
+
+// tabIdentity is the tab's label: sessionID is the identifier of
+// the session and title is the label the tab bar shows.
+type tabIdentity struct {
 	sessionID string
 	title     string
+}
 
-	// undoFn, redoFn and rewindToFn are the rewind operations of the
-	// session this tab holds. They are nil for a session built without
-	// the composition root.
+// tabCallbacks are the feature callbacks wired from the session's
+// options. undoFn, redoFn and rewindToFn are the rewind operations
+// of the session this tab holds. They are nil for a session built
+// without the composition root.
+type tabCallbacks struct {
 	undoFn     func() (RewindResult, error)
 	redoFn     func() (RewindResult, error)
 	rewindToFn func(userIndex int, scope string) (RewindResult, error)
@@ -101,7 +117,16 @@ type tab struct {
 	contextOverrideFn  func() int
 	connectFn          func(provider, key string) error
 	providersFn        func() []ProviderInfo
+	// mcpServersFn, mcpAuthFn and mcpLogoutFn drive the MCP auth flow.
+	mcpServersFn func() []MCPAuthState
+	mcpAuthFn    func(ctx context.Context, name string) error
+	mcpLogoutFn  func(name string) error
+}
 
+// tabCore are the core session objects of the tab: the loop it
+// drives, its conversation and input, its event sink and the two
+// approvers.
+type tabCore struct {
 	loop  *agent.Loop
 	conv  *conversation
 	input inputArea
@@ -110,6 +135,13 @@ type tab struct {
 	approver     *approver
 	planApprover *PlanApprover
 
+	runtimeNotices <-chan string
+}
+
+// tabRun is the run lifecycle state of the tab: the cancel func
+// and wait group of the run in flight, its usage accounting, and
+// the attention marks for a tab that is not active.
+type tabRun struct {
 	cancel  context.CancelFunc
 	runWG   sync.WaitGroup
 	running bool
@@ -118,6 +150,16 @@ type tab struct {
 	contextTokens     int
 	contextUnmeasured bool
 
+	// unread marks a tab that finished a run (or failed) while it was not
+	// the active one.
+	unread bool
+	// needsInput marks a tab whose run is waiting for an answer of the
+	// user while the tab is not active.
+	needsInput bool
+}
+
+// tabView is the scroll/render cache and display state of the tab.
+type tabView struct {
 	scroll int
 	lines  int
 	cache  []string
@@ -127,24 +169,6 @@ type tab struct {
 	cacheWidth    int
 	cacheRevision int
 	cacheReady    bool
-
-	approval *approvalRequestMsg
-	// approvals is the FIFO of approval requests waiting behind the one on
-	// screen. The caller of a queued request blocks on its respond channel,
-	// so a new request cannot replace the modal: it waits its turn.
-	approvals       []approvalRequestMsg
-	approvalPreview string
-	plan            *planState
-	planRequest     *planRequestMsg
-	side            *sideState
-	sideSeq         int
-
-	// unread marks a tab that finished a run (or failed) while it was not
-	// the active one.
-	unread bool
-	// needsInput marks a tab whose run is waiting for an answer of the
-	// user while the tab is not active.
-	needsInput bool
 
 	// showThinking says whether the reasoning blocks of the tab are
 	// shown. It is a display switch of the tab: the configured default
@@ -159,8 +183,25 @@ type tab struct {
 	statusText     string
 	statusNext     time.Time
 	statusFailed   map[string]bool
+}
 
-	// The session-scoped values of the tab.
+// tabModals is the modal state anchored on the tab: the approval
+// queue, the plan presentation and the side question.
+type tabModals struct {
+	approval *approvalRequestMsg
+	// approvals is the FIFO of approval requests waiting behind the one on
+	// screen. The caller of a queued request blocks on its respond channel,
+	// so a new request cannot replace the modal: it waits its turn.
+	approvals       []approvalRequestMsg
+	approvalPreview string
+	plan            *planState
+	planRequest     *planRequestMsg
+	side            *sideState
+	sideSeq         int
+}
+
+// tabSession is the session-scoped values of the tab.
+type tabSession struct {
 	model           string
 	workDir         string
 	branch          string
@@ -168,23 +209,26 @@ type tab struct {
 	contextOverride int
 	projectTrust    string
 	profile         string
-	preview         func(call permission.ToolCall) (string, error)
-	skills          []skills.Skill
-	commands        []commands.Command
-	subagents       []subagent.Agent
-	mcpSessions     func() []mcp.Session
-	mcpServersFn    func() []MCPAuthState
-	mcpAuthFn       func(ctx context.Context, name string) error
-	mcpLogoutFn     func(name string) error
-	plugins         []plugins.Plugin
-	todosFn         func() []todo.Item
-	filesFn         func() []string
-	modeFn          func() string
+
 	// prevMode is the mode the plan toggle returns to on this tab,
 	// captured when the tab switches to plan. It belongs to the tab so
 	// toggling plan in one tab never changes the restore mode of another.
-	prevMode       string
-	runtimeNotices <-chan string
+	prevMode string
+}
+
+// tabCatalogs are the read-side catalogs of the tab: the skill,
+// command, subagent and plugin lists it was opened with, the
+// preview hook, and the getters for todos, files and mode.
+type tabCatalogs struct {
+	preview     func(call permission.ToolCall) (string, error)
+	skills      []skills.Skill
+	commands    []commands.Command
+	subagents   []subagent.Agent
+	mcpSessions func() []mcp.Session
+	plugins     []plugins.Plugin
+	todosFn     func() []todo.Item
+	filesFn     func() []string
+	modeFn      func() string
 
 	// closeFn releases the session this tab opened. It is nil for the
 	// initial tab, whose session the caller of the interface owns.
@@ -202,73 +246,87 @@ func newTabFromOptions(th theme, opts Options) *tab {
 		contextOverride = opts.ContextOverride()
 	}
 	t := &tab{
-		sessionID:          sessionID,
-		title:              opts.Title,
-		loop:               opts.Loop,
-		conv:               newConversation(th),
-		input:              newInputArea(defaultWidth, th),
-		sink:               newEventSink(),
-		approver:           &approver{},
-		planApprover:       opts.PlanApprover,
-		undoFn:             opts.Undo,
-		redoFn:             opts.Redo,
-		rewindToFn:         opts.RewindTo,
-		diffFn:             opts.Diff,
-		compactFn:          opts.CompactNow,
-		factoryFn:          opts.FactoryCommand,
-		approveLastFn:      opts.ApproveLast,
-		memoryFn:           opts.Memory,
-		toggleMemoryFn:     opts.ToggleMemory,
-		wipeMemoryFn:       opts.WipeMemory,
-		permissionsFn:      opts.PermissionsInfo,
-		sessionUsageFn:     opts.SessionUsage,
-		sessionCostFn:      opts.SessionCost,
-		doctorFn:           opts.Doctor,
-		hooksInfoFn:        opts.HooksInfo,
-		approveHookFn:      opts.ApproveHook,
-		hookNotifyFn:       opts.HookNotify,
-		agentsFn:           opts.Agents,
-		steerAgentFn:       opts.SteerAgent,
-		closeAgentFn:       opts.CloseAgent,
-		spawnAgentFn:       opts.SpawnAgent,
-		loopsFn:            opts.Loops,
-		createLoopFn:       opts.CreateLoop,
-		deleteLoopFn:       opts.DeleteLoop,
-		modelListFn:        opts.ModelList,
-		setModelFn:         opts.SetModel,
-		setModeFn:          opts.SetMode,
-		setEffortFn:        opts.SetEffort,
-		effortFn:           opts.Effort,
-		effortInfoFn:       opts.EffortInfo,
-		setContextWindowFn: opts.SetContextWindow,
-		contextOverrideFn:  opts.ContextOverride,
-		connectFn:          opts.Connect,
-		providersFn:        opts.Providers,
-		usage:              opts.Usage,
-		model:              opts.Model,
-		workDir:            opts.WorkDir,
-		branch:             opts.Branch,
-		contextWindow:      opts.ContextWindow,
-		contextOverride:    contextOverride,
-		projectTrust:       opts.ProjectTrust,
-		profile:            opts.Profile,
-		preview:            opts.Preview,
-		skills:             opts.Skills,
-		commands:           opts.Commands,
-		subagents:          opts.Subagents,
-		mcpSessions:        opts.MCPSessions,
-		mcpServersFn:       opts.MCPServers,
-		mcpAuthFn:          opts.MCPAuthenticate,
-		mcpLogoutFn:        opts.MCPLogout,
-		plugins:            opts.Plugins,
-		todosFn:            opts.Todos,
-		filesFn:            opts.Files,
-		modeFn:             opts.Mode,
-		runtimeNotices:     opts.RuntimeNotices,
-		closeFn:            opts.Close,
-		showThinking:       opts.ShowThinking,
-		statusCmd:          opts.StatusLineCommand,
-		statusInterval:     normalizeStatusInterval(opts.StatusLineInterval),
+		tabIdentity: tabIdentity{
+			sessionID: sessionID,
+			title:     opts.Title,
+		},
+		tabCore: tabCore{
+			loop:           opts.Loop,
+			conv:           newConversation(th),
+			input:          newInputArea(defaultWidth, th),
+			sink:           newEventSink(),
+			approver:       &approver{},
+			planApprover:   opts.PlanApprover,
+			runtimeNotices: opts.RuntimeNotices,
+		},
+		tabCallbacks: tabCallbacks{
+			undoFn:             opts.Undo,
+			redoFn:             opts.Redo,
+			rewindToFn:         opts.RewindTo,
+			diffFn:             opts.Diff,
+			compactFn:          opts.CompactNow,
+			factoryFn:          opts.FactoryCommand,
+			approveLastFn:      opts.ApproveLast,
+			memoryFn:           opts.Memory,
+			toggleMemoryFn:     opts.ToggleMemory,
+			wipeMemoryFn:       opts.WipeMemory,
+			permissionsFn:      opts.PermissionsInfo,
+			sessionUsageFn:     opts.SessionUsage,
+			sessionCostFn:      opts.SessionCost,
+			doctorFn:           opts.Doctor,
+			hooksInfoFn:        opts.HooksInfo,
+			approveHookFn:      opts.ApproveHook,
+			hookNotifyFn:       opts.HookNotify,
+			agentsFn:           opts.Agents,
+			steerAgentFn:       opts.SteerAgent,
+			closeAgentFn:       opts.CloseAgent,
+			spawnAgentFn:       opts.SpawnAgent,
+			loopsFn:            opts.Loops,
+			createLoopFn:       opts.CreateLoop,
+			deleteLoopFn:       opts.DeleteLoop,
+			modelListFn:        opts.ModelList,
+			setModelFn:         opts.SetModel,
+			setModeFn:          opts.SetMode,
+			setEffortFn:        opts.SetEffort,
+			effortFn:           opts.Effort,
+			effortInfoFn:       opts.EffortInfo,
+			setContextWindowFn: opts.SetContextWindow,
+			contextOverrideFn:  opts.ContextOverride,
+			connectFn:          opts.Connect,
+			providersFn:        opts.Providers,
+			mcpServersFn:       opts.MCPServers,
+			mcpAuthFn:          opts.MCPAuthenticate,
+			mcpLogoutFn:        opts.MCPLogout,
+		},
+		tabRun: tabRun{
+			usage: opts.Usage,
+		},
+		tabSession: tabSession{
+			model:           opts.Model,
+			workDir:         opts.WorkDir,
+			branch:          opts.Branch,
+			contextWindow:   opts.ContextWindow,
+			contextOverride: contextOverride,
+			projectTrust:    opts.ProjectTrust,
+			profile:         opts.Profile,
+		},
+		tabCatalogs: tabCatalogs{
+			preview:     opts.Preview,
+			skills:      opts.Skills,
+			commands:    opts.Commands,
+			subagents:   opts.Subagents,
+			mcpSessions: opts.MCPSessions,
+			plugins:     opts.Plugins,
+			todosFn:     opts.Todos,
+			filesFn:     opts.Files,
+			modeFn:      opts.Mode,
+			closeFn:     opts.Close,
+		},
+		tabView: tabView{
+			showThinking:   opts.ShowThinking,
+			statusCmd:      opts.StatusLineCommand,
+			statusInterval: normalizeStatusInterval(opts.StatusLineInterval),
+		},
 	}
 	t.input.setVim(opts.VimMode)
 	t.conv.showThinking = opts.ShowThinking
@@ -297,73 +355,87 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 		contextOverride = opened.ContextOverride()
 	}
 	t := &tab{
-		sessionID:          opened.SessionID,
-		title:              title,
-		loop:               opened.Loop,
-		conv:               newConversation(m.theme),
-		input:              newInputArea(m.width, m.theme),
-		sink:               newEventSink(),
-		approver:           &approver{},
-		planApprover:       opened.PlanApprover,
-		undoFn:             opened.Undo,
-		redoFn:             opened.Redo,
-		rewindToFn:         opened.RewindTo,
-		diffFn:             opened.Diff,
-		compactFn:          opened.CompactNow,
-		factoryFn:          opened.FactoryCommand,
-		approveLastFn:      opened.ApproveLast,
-		memoryFn:           opened.Memory,
-		toggleMemoryFn:     opened.ToggleMemory,
-		wipeMemoryFn:       opened.WipeMemory,
-		permissionsFn:      opened.PermissionsInfo,
-		sessionUsageFn:     opened.SessionUsage,
-		sessionCostFn:      opened.SessionCost,
-		doctorFn:           opened.Doctor,
-		hooksInfoFn:        opened.HooksInfo,
-		approveHookFn:      opened.ApproveHook,
-		hookNotifyFn:       opened.HookNotify,
-		agentsFn:           opened.Agents,
-		steerAgentFn:       opened.SteerAgent,
-		closeAgentFn:       opened.CloseAgent,
-		spawnAgentFn:       opened.SpawnAgent,
-		loopsFn:            opened.Loops,
-		createLoopFn:       opened.CreateLoop,
-		deleteLoopFn:       opened.DeleteLoop,
-		modelListFn:        opened.ModelList,
-		setModelFn:         opened.SetModel,
-		setModeFn:          opened.SetMode,
-		setEffortFn:        opened.SetEffort,
-		effortFn:           opened.Effort,
-		effortInfoFn:       opened.EffortInfo,
-		setContextWindowFn: opened.SetContextWindow,
-		contextOverrideFn:  opened.ContextOverride,
-		connectFn:          opened.Connect,
-		providersFn:        opened.Providers,
-		usage:              opened.Usage,
-		model:              opened.Model,
-		workDir:            opened.WorkDir,
-		branch:             opened.Branch,
-		contextWindow:      opened.ContextWindow,
-		contextOverride:    contextOverride,
-		projectTrust:       opened.ProjectTrust,
-		profile:            opened.Profile,
-		preview:            opened.Preview,
-		skills:             opened.Skills,
-		commands:           opened.Commands,
-		subagents:          opened.Subagents,
-		mcpSessions:        opened.MCPSessions,
-		mcpServersFn:       opened.MCPServers,
-		mcpAuthFn:          opened.MCPAuthenticate,
-		mcpLogoutFn:        opened.MCPLogout,
-		plugins:            opened.Plugins,
-		todosFn:            opened.Todos,
-		filesFn:            opened.Files,
-		modeFn:             opened.Mode,
-		runtimeNotices:     opened.RuntimeNotices,
-		closeFn:            opened.Close,
-		showThinking:       m.opts.ShowThinking,
-		statusCmd:          m.opts.StatusLineCommand,
-		statusInterval:     normalizeStatusInterval(m.opts.StatusLineInterval),
+		tabIdentity: tabIdentity{
+			sessionID: opened.SessionID,
+			title:     title,
+		},
+		tabCore: tabCore{
+			loop:           opened.Loop,
+			conv:           newConversation(m.theme),
+			input:          newInputArea(m.width, m.theme),
+			sink:           newEventSink(),
+			approver:       &approver{},
+			planApprover:   opened.PlanApprover,
+			runtimeNotices: opened.RuntimeNotices,
+		},
+		tabCallbacks: tabCallbacks{
+			undoFn:             opened.Undo,
+			redoFn:             opened.Redo,
+			rewindToFn:         opened.RewindTo,
+			diffFn:             opened.Diff,
+			compactFn:          opened.CompactNow,
+			factoryFn:          opened.FactoryCommand,
+			approveLastFn:      opened.ApproveLast,
+			memoryFn:           opened.Memory,
+			toggleMemoryFn:     opened.ToggleMemory,
+			wipeMemoryFn:       opened.WipeMemory,
+			permissionsFn:      opened.PermissionsInfo,
+			sessionUsageFn:     opened.SessionUsage,
+			sessionCostFn:      opened.SessionCost,
+			doctorFn:           opened.Doctor,
+			hooksInfoFn:        opened.HooksInfo,
+			approveHookFn:      opened.ApproveHook,
+			hookNotifyFn:       opened.HookNotify,
+			agentsFn:           opened.Agents,
+			steerAgentFn:       opened.SteerAgent,
+			closeAgentFn:       opened.CloseAgent,
+			spawnAgentFn:       opened.SpawnAgent,
+			loopsFn:            opened.Loops,
+			createLoopFn:       opened.CreateLoop,
+			deleteLoopFn:       opened.DeleteLoop,
+			modelListFn:        opened.ModelList,
+			setModelFn:         opened.SetModel,
+			setModeFn:          opened.SetMode,
+			setEffortFn:        opened.SetEffort,
+			effortFn:           opened.Effort,
+			effortInfoFn:       opened.EffortInfo,
+			setContextWindowFn: opened.SetContextWindow,
+			contextOverrideFn:  opened.ContextOverride,
+			connectFn:          opened.Connect,
+			providersFn:        opened.Providers,
+			mcpServersFn:       opened.MCPServers,
+			mcpAuthFn:          opened.MCPAuthenticate,
+			mcpLogoutFn:        opened.MCPLogout,
+		},
+		tabRun: tabRun{
+			usage: opened.Usage,
+		},
+		tabSession: tabSession{
+			model:           opened.Model,
+			workDir:         opened.WorkDir,
+			branch:          opened.Branch,
+			contextWindow:   opened.ContextWindow,
+			contextOverride: contextOverride,
+			projectTrust:    opened.ProjectTrust,
+			profile:         opened.Profile,
+		},
+		tabCatalogs: tabCatalogs{
+			preview:     opened.Preview,
+			skills:      opened.Skills,
+			commands:    opened.Commands,
+			subagents:   opened.Subagents,
+			mcpSessions: opened.MCPSessions,
+			plugins:     opened.Plugins,
+			todosFn:     opened.Todos,
+			filesFn:     opened.Files,
+			modeFn:      opened.Mode,
+			closeFn:     opened.Close,
+		},
+		tabView: tabView{
+			showThinking:   m.opts.ShowThinking,
+			statusCmd:      m.opts.StatusLineCommand,
+			statusInterval: normalizeStatusInterval(m.opts.StatusLineInterval),
+		},
 	}
 	t.input.setVim(m.opts.VimMode)
 	t.input.ta.Blur()
