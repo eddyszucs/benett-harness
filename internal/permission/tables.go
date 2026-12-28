@@ -4,13 +4,14 @@ package permission
 //
 // A tool declares its capability set where it is implemented
 // (tools.ToolPolicy); the composition root derives these tables from
-// the registry of declarations and hands them to the policy through
+// the declarations and hands them to the policy through
 // PolicyOptions.Tables. The package itself never imports the tools:
 // it decides on names and raw arguments, and the derivation is the
-// composition root's job. When no derivation is supplied — the tests
-// of this package, a name-only consumer — the built-in defaults below
-// apply, and the anti-drift contract test in internal/app pins the
-// defaults and the declarations to each other.
+// composition root's job. There is no built-in default table: with
+// no derivation supplied, no tool is classified. The anti-drift
+// contract tests in internal/app and internal/tools pin the
+// declarations to the classification the permission layer was built
+// on, tool for tool.
 
 // ScopeKind says what a rule pattern is matched against.
 type ScopeKind = scopeKind
@@ -105,64 +106,6 @@ type ToolFacts struct {
 	Scope ScopeSpec
 }
 
-// defaultToolTables is the classification of the built-in tools when
-// no derivation is supplied. It mirrors the declarations in the tools
-// package; the contract test in internal/app fails when the two drift.
-var defaultToolTables = ToolTables{
-	ReadOnly:         readOnlyTools,
-	Edit:             editTools,
-	SelfApproved:     selfApprovedTools,
-	PlanAllowed:      planModeTools,
-	UnscopedApproval: unscopedApprovalTools,
-	ReadPath:         readPathTools,
-	MemoryWrite:      memoryWriteTools,
-	Scopes:           defaultScopes(),
-	Categories: map[string]string{
-		"shell":          CategoryShell,
-		"shell_output":   CategoryShell,
-		"shell_stop":     CategoryShell,
-		"web_fetch":      CategoryWeb,
-		"web_search":     CategoryWeb,
-		"read_file":      CategoryOther,
-		"read_files":     CategoryOther,
-		"ls":             CategoryOther,
-		"glob":           CategoryOther,
-		"grep":           CategoryOther,
-		"todo":           CategoryOther,
-		"plan":           CategoryOther,
-		"memory_read":    CategoryOther,
-		"task":           CategoryOther,
-		"search_tools":   CategoryOther,
-		"factory_step":   CategoryOther,
-		"factory_show":   CategoryOther,
-		"factory_brief":  CategoryOther,
-		"agent_spawn":    CategoryOther,
-		"agent_steer":    CategoryOther,
-		"agent_wait":     CategoryOther,
-		"agent_close":    CategoryOther,
-		"agent_list":     CategoryOther,
-		"loop_create":    CategoryOther,
-		"loop_list":      CategoryOther,
-		"loop_delete":    CategoryOther,
-		"loop_mark_done": CategoryOther,
-		// write_file, edit_file, apply_patch and memory_write declare
-		// no category: theirs is derived from Edit and MemoryWrite.
-	},
-}
-
-// defaultScopes returns the built-in scope table.
-func defaultScopes() map[string]ScopeSpec {
-	return toolScopes
-}
-
-// DefaultToolTables returns the built-in classification tables of the
-// policy when no derivation is supplied. The composition root's
-// contract test compares them against the tools' declarations. The
-// maps are shared and must not be mutated.
-func DefaultToolTables() ToolTables {
-	return defaultToolTables
-}
-
 // tables returns the classification tables of the policy, deriving
 // them once from the supplied source on first use. The source is
 // lazy because the composition root finishes registering the built-in
@@ -172,29 +115,20 @@ func (p *Policy) tables() ToolTables {
 		if p.tablesSrc != nil {
 			p.tablesCache = p.tablesSrc()
 		} else {
-			p.tablesCache = defaultToolTables
+			p.tablesCache = ToolTables{
+				ReadOnly:         map[string]bool{},
+				Edit:             map[string]bool{},
+				SelfApproved:     map[string]bool{},
+				PlanAllowed:      map[string]bool{},
+				UnscopedApproval: map[string]bool{},
+				ReadPath:         map[string]bool{},
+				MemoryWrite:      map[string]bool{},
+				Scopes:           map[string]ScopeSpec{},
+				Categories:       map[string]string{},
+			}
 		}
 	})
 	return p.tablesCache
-}
-
-// BuiltinFacts returns the classification of one tool from the
-// built-in defaults: the facts a name-only consumer (a loop whose
-// registry holds a tool that declares no policy, a test stub) is
-// categorized by.
-func BuiltinFacts(name string) ToolFacts {
-	return defaultFacts(name)
-}
-
-// defaultFacts returns the classification of one tool from the
-// built-in defaults.
-func defaultFacts(name string) ToolFacts {
-	return ToolFacts{
-		Edit:        defaultToolTables.Edit[name],
-		MemoryWrite: defaultToolTables.MemoryWrite[name],
-		Category:    defaultToolTables.Categories[name],
-		Scope:       defaultToolTables.Scopes[name],
-	}
 }
 
 // isCommandCall reports whether a call is a command-scoped call: the

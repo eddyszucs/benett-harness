@@ -2,6 +2,8 @@ package factories
 
 import (
 	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // EstimateTokens estimates the size of a text in tokens.
@@ -15,16 +17,18 @@ func EstimateTokens(text string) int {
 	return (len(text) + 3) / 4
 }
 
-// OneLine renders a text as one line of at most limit characters.
-func OneLine(value string, limit int) string {
+// OneLine renders a text as one line of at most max bytes. The cut
+// is UTF-8-safe (limit.Prefix): a limit that lands inside a rune
+// drops the partial rune instead of emitting invalid bytes.
+func OneLine(value string, max int) string {
 	text := strings.Join(strings.Fields(value), " ")
-	if limit <= 0 || len(text) <= limit {
+	if max <= 0 || len(text) <= max {
 		return text
 	}
-	if limit <= 3 {
-		return text[:limit]
+	if max <= 3 {
+		return limit.Prefix(text, max)
 	}
-	return text[:limit-3] + "..."
+	return limit.Prefix(text, max-3) + "..."
 }
 
 // stripControls replaces the control characters of a text with a question

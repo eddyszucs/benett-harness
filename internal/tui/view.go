@@ -204,35 +204,8 @@ func (m *model) View() string {
 	}
 	m.lines = len(lines)
 
-	availableOf := func() int {
-		return height - headerRowsUsed - separatorRowsUsed - inputHeight - 1 -
-			len(hint) - len(tasks) - len(script) - len(tabs)
-	}
-	available := availableOf()
-	if available < 1 && blankAfterHeader {
-		blankAfterHeader = false
-		headerRowsUsed = headerRows
-		available = availableOf()
-	}
-	if available < 1 {
-		tabs = nil
-		available = availableOf()
-	}
-	if available < 1 {
-		script = nil
-		available = availableOf()
-	}
-	if available < 1 {
-		// A long task list must not push the view past the terminal:
-		// the panel and its separator give their rows back last.
-		tasks = nil
-		separator = nil
-		separatorRowsUsed = 0
-		available = availableOf()
-	}
-	if available < 1 {
-		available = 1
-	}
+	blankAfterHeader, tabs, script, tasks, separator, available :=
+		degradeToFit(height, headerRowsUsed, separatorRowsUsed, inputHeight, hint, tasks, script, tabs, separator, blankAfterHeader)
 	if hasEntries {
 		lines = m.visibleLines(lines, available)
 	} else {
@@ -286,13 +259,54 @@ func (m *model) View() string {
 	}
 	out = append(out, status)
 
-	// Every row carries the background of the screen up to the full width
-	// of the terminal, including the padding rows of the conversation.
+	return m.paintRows(out, width)
+}
+
+// paintRows carries the background of the screen up to the full
+// width of the terminal on every row, including the padding rows
+// of the conversation, and joins them.
+func (m *model) paintRows(out []string, width int) string {
 	for i, line := range out {
 		out[i] = m.theme.screen.Width(width).Render(line)
 	}
-
 	return strings.Join(out, "\n")
+}
+
+// degradeToFit gives rows back, worst feature first, until the
+// conversation fits the terminal height: the blank after the
+// header, then the tab bar, the status script, and last the
+// task panel with its separator.
+func degradeToFit(height, headerRowsUsed, separatorRowsUsed, inputHeight int, hint, tasks, script, tabs, separator []string, blankAfterHeader bool) (bool, []string, []string, []string, []string, int) {
+	availableNow := func() int {
+		return height - headerRowsUsed - separatorRowsUsed - inputHeight - 1 -
+			len(hint) - len(tasks) - len(script) - len(tabs)
+	}
+	available := availableNow()
+	if available < 1 && blankAfterHeader {
+		blankAfterHeader = false
+		headerRowsUsed = headerRows
+		available = availableNow()
+	}
+	if available < 1 {
+		tabs = nil
+		available = availableNow()
+	}
+	if available < 1 {
+		script = nil
+		available = availableNow()
+	}
+	if available < 1 {
+		// A long task list must not push the view past the terminal:
+		// the panel and its separator give their rows back last.
+		tasks = nil
+		separator = nil
+		separatorRowsUsed = 0
+		available = availableNow()
+	}
+	if available < 1 {
+		available = 1
+	}
+	return blankAfterHeader, tabs, script, tasks, separator, available
 }
 
 // visibleLines returns the rows of the conversation that fit on the

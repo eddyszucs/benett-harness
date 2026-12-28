@@ -447,24 +447,17 @@ type usageState struct {
 	requestModel   string
 }
 
-// Loop runs requests against a model.
+// Loop runs requests against a model. Its flat state is grouped
+// by concern into embedded sub-structs (dependencies, identity,
+// prompt inputs, model/window configuration); access through the
+// loop is unchanged by promotion. Two fields stay top-level on
+// purpose: tools and maxResultBytes are set directly by test
+// literals, and grouping them would break those literals.
 type Loop struct {
-	provider   provider.Provider
-	tools      *tools.Registry
-	permission permission.Manager
-	approver   permission.Approver
-	sink       provider.EventSink
-	recorder   Recorder
-	skills     *skills.Registry
-	commands   *commands.Registry
-	runner     *SubagentRunner
-	hooks      *hooks.Executor
-	sandbox    *sandbox.Sandbox
-	sessionID  string
-	workDir    string
-	factories  *factories.Engine
-	delegated  bool
-	agentRules []permission.OrderedRule
+	tools *tools.Registry
+
+	loopDeps
+	loopIdentity
 
 	// verify is the verification gate of the loop: its normalized
 	// configuration (nil means the gate is off) and the tracker of
@@ -484,30 +477,10 @@ type Loop struct {
 	checkpointer Checkpointer
 	userTurns    int
 
-	systemPrompt      string
-	systemBlocks      []provider.SystemBlock
-	memoryBlock       func() string
-	deferredBlock     func() string
-	todos             *todo.List
-	hiddenTools       map[string]bool
-	loadedTools       *loadedSet
-	prepareTools      func(ctx context.Context) error
-	prepared          bool
-	model             string
-	modelProviders    *provider.Registry
-	providerName      string
-	effort            string
-	windows           func(model string) int
-	inputWindow       func(model string) int
-	maxTurns          int
-	contextWindow     int
-	contextOverride   int
-	baseContextWindow int
-	threshold         float64
-	keepTail          int
-	minGrowth         int
-	maxResultBytes    int
-	compactionPrompt  string
+	loopPrompt
+	loopModel
+
+	maxResultBytes int
 
 	messages []provider.Message
 
@@ -537,15 +510,78 @@ type Loop struct {
 	// usageWarned says the unmeasured-usage remark was already reported.
 	usageWarned bool
 
-	// scheduler runs the scheduled and looped prompts of the session. It
-	// may be nil, and then nothing is scheduled.
-	scheduler *Scheduler
-
 	// running guards the conversation: Run acquires it at entry and
 	// releases it at exit, and a second concurrent Run returns
 	// errLoopBusy. Only one turn at a time touches the messages, whoever
 	// started it — the user, the interface or the scheduler.
 	running atomic.Bool
+}
+
+// loopDeps are the loop's wired dependencies: the provider, the
+// permission layer and its sink, the registries, the subagent
+// runner, hooks, sandbox, factories engine and scheduler.
+type loopDeps struct {
+	provider   provider.Provider
+	permission permission.Manager
+	approver   permission.Approver
+	sink       provider.EventSink
+	recorder   Recorder
+	skills     *skills.Registry
+	commands   *commands.Registry
+	runner     *SubagentRunner
+	hooks      *hooks.Executor
+	sandbox    *sandbox.Sandbox
+	factories  *factories.Engine
+
+	// scheduler runs the scheduled and looped prompts of the
+	// session. It may be nil, and then nothing is scheduled.
+	scheduler *Scheduler
+}
+
+// loopIdentity is who the loop is: its session and working
+// directory, whether it is a delegated child, and the agent rules
+// it was built under.
+type loopIdentity struct {
+	sessionID  string
+	workDir    string
+	delegated  bool
+	agentRules []permission.OrderedRule
+}
+
+// loopPrompt is the prompt assembly inputs of the loop: the system
+// prompt and blocks, the memory and deferred blocks, the task
+// list, and the tool-visibility state.
+type loopPrompt struct {
+	systemPrompt  string
+	systemBlocks  []provider.SystemBlock
+	memoryBlock   func() string
+	deferredBlock func() string
+	todos         *todo.List
+	hiddenTools   map[string]bool
+	loadedTools   *loadedSet
+	prepareTools  func(ctx context.Context) error
+	prepared      bool
+}
+
+// loopModel is the model and window configuration of the loop:
+// the model and its providers, the effort, the context windows
+// and the compaction bounds. maxResultBytes stays on Loop (see the
+// Loop comment).
+type loopModel struct {
+	model             string
+	modelProviders    *provider.Registry
+	providerName      string
+	effort            string
+	windows           func(model string) int
+	inputWindow       func(model string) int
+	maxTurns          int
+	contextWindow     int
+	contextOverride   int
+	baseContextWindow int
+	threshold         float64
+	keepTail          int
+	minGrowth         int
+	compactionPrompt  string
 }
 
 // New returns a Loop.
@@ -601,48 +637,56 @@ func New(opts Options) *Loop {
 	}
 
 	l := &Loop{
-		provider:          opts.Provider,
-		tools:             opts.Tools,
-		permission:        opts.Permission,
-		approver:          opts.Approver,
-		sink:              opts.Sink,
-		recorder:          opts.Recorder,
-		skills:            opts.Skills,
-		commands:          opts.Commands,
-		hooks:             opts.Hooks,
-		sandbox:           opts.Sandbox,
-		sessionID:         opts.SessionID,
-		workDir:           opts.WorkDir,
-		factories:         opts.Factories,
-		delegated:         opts.Delegated,
-		agentRules:        append([]permission.OrderedRule(nil), opts.AgentRules...),
-		verify:            verifyState{opts: verifyOpts, tracker: verify, owned: verifyOwned},
-		review:            reviewState{config: opts.AutoReview, timeout: autoReviewTimeout},
-		checkpointer:      opts.Checkpointer,
-		systemPrompt:      opts.SystemPrompt,
-		systemBlocks:      opts.SystemBlocks,
-		memoryBlock:       opts.MemoryBlock,
-		deferredBlock:     opts.DeferredBlock,
-		todos:             opts.Todos,
-		hiddenTools:       map[string]bool{},
-		loadedTools:       loadedTools,
-		prepareTools:      opts.PrepareTools,
-		model:             opts.Model,
-		modelProviders:    opts.Providers,
-		providerName:      opts.ProviderName,
-		effort:            normalizeEffort(opts.Effort),
-		windows:           opts.Windows,
-		inputWindow:       opts.InputWindow,
-		maxTurns:          maxTurns,
-		contextWindow:     contextWindow,
-		contextOverride:   contextOverride,
-		baseContextWindow: opts.ContextWindow,
-		threshold:         threshold,
-		keepTail:          keepTail,
-		minGrowth:         contextWindow / 10,
-		maxResultBytes:    maxResultBytes,
-		compactionPrompt:  opts.CompactionPrompt,
-		scheduler:         opts.Scheduler,
+		tools: opts.Tools,
+		loopDeps: loopDeps{
+			provider:   opts.Provider,
+			permission: opts.Permission,
+			approver:   opts.Approver,
+			sink:       opts.Sink,
+			recorder:   opts.Recorder,
+			skills:     opts.Skills,
+			commands:   opts.Commands,
+			hooks:      opts.Hooks,
+			sandbox:    opts.Sandbox,
+			factories:  opts.Factories,
+			scheduler:  opts.Scheduler,
+		},
+		loopIdentity: loopIdentity{
+			sessionID:  opts.SessionID,
+			workDir:    opts.WorkDir,
+			delegated:  opts.Delegated,
+			agentRules: append([]permission.OrderedRule(nil), opts.AgentRules...),
+		},
+		verify:       verifyState{opts: verifyOpts, tracker: verify, owned: verifyOwned},
+		review:       reviewState{config: opts.AutoReview, timeout: autoReviewTimeout},
+		checkpointer: opts.Checkpointer,
+		loopPrompt: loopPrompt{
+			systemPrompt:  opts.SystemPrompt,
+			systemBlocks:  opts.SystemBlocks,
+			memoryBlock:   opts.MemoryBlock,
+			deferredBlock: opts.DeferredBlock,
+			todos:         opts.Todos,
+			hiddenTools:   map[string]bool{},
+			loadedTools:   loadedTools,
+			prepareTools:  opts.PrepareTools,
+		},
+		loopModel: loopModel{
+			model:             opts.Model,
+			modelProviders:    opts.Providers,
+			providerName:      opts.ProviderName,
+			effort:            normalizeEffort(opts.Effort),
+			windows:           opts.Windows,
+			inputWindow:       opts.InputWindow,
+			maxTurns:          maxTurns,
+			contextWindow:     contextWindow,
+			contextOverride:   contextOverride,
+			baseContextWindow: opts.ContextWindow,
+			threshold:         threshold,
+			keepTail:          keepTail,
+			minGrowth:         contextWindow / 10,
+			compactionPrompt:  opts.CompactionPrompt,
+		},
+		maxResultBytes: maxResultBytes,
 	}
 
 	if contextOverride > 0 {

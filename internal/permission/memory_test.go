@@ -29,7 +29,7 @@ func TestMemoryToolDecisionsByMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: tt.mode, WorkDir: work})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: tt.mode, WorkDir: work})
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: tt.tool,
 				Args: map[string]any{"heading": "Preferences", "text": "No emojis."},
@@ -50,7 +50,7 @@ func TestAMemoryWriteIsNotConfinedToTheWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Workspace: resolver})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Workspace: resolver})
 
 	// A workspace edit tool outside the root is denied before the prompt;
 	// the memory store lives in the user directory on purpose and must
@@ -79,7 +79,7 @@ func TestAMemoryWriteIsNotConfinedToTheWorkingDirectory(t *testing.T) {
 }
 
 func TestAnAllowRuleCannotPreapproveAMemoryWrite(t *testing.T) {
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: t.TempDir(),
 		Lists: []Allowlist{
@@ -108,7 +108,7 @@ func TestAnAllowRuleCannotPreapproveAMemoryWrite(t *testing.T) {
 	}
 
 	// Nor does a deny rule fail open.
-	p = NewPolicy(PolicyOptions{
+	p = NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: t.TempDir(),
 		Lists:   []Allowlist{{Deny: []Rule{{Tool: "memory_write"}}}},
@@ -125,7 +125,7 @@ func TestAnAllowRuleCannotPreapproveAMemoryWrite(t *testing.T) {
 func TestAllowAlwaysOnAMemoryWriteDegradesToTheSession(t *testing.T) {
 	dir := t.TempDir()
 	localPath := filepath.Join(dir, "permissions.local.json")
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: dir, LocalPath: localPath})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: dir, LocalPath: localPath})
 
 	call := ToolCall{
 		Name: "memory_write",

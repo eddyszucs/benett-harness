@@ -552,6 +552,7 @@ func (e *Engine) check(id string) string {
 				Config:       e.registry.Config(),
 				ProjectRoot:  e.opts.WorkDir,
 				ActiveScopes: e.mining.activeScopes,
+				SourceTool:   e.opts.SourceTool,
 			})
 			status := "ok"
 			if !replay.OK {

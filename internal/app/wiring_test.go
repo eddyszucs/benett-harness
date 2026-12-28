@@ -342,7 +342,7 @@ func TestPlanDecided(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			policy := permission.NewPolicy(permission.PolicyOptions{
+			policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTables,
 				Mode:    tc.mode,
 				WorkDir: t.TempDir(),
 			})

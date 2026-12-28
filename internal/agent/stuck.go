@@ -40,12 +40,6 @@ func (s *stuckState) reset() {
 	*s = stuckState{}
 }
 
-// stuckExempt reports whether a tool is a polling tool whose repeated calls
-// are expected and neither count toward nor reset the failure streak.
-func stuckExempt(toolName string) bool {
-	return toolName == "shell_output" || toolName == "agent_wait"
-}
-
 // stuckCanonicalArgs renders the arguments of a call as canonical JSON.
 // encoding/json sorts map keys, so two calls with the same arguments produce
 // the same text; an argument that cannot be marshaled falls back to its Go

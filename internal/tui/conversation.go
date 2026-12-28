@@ -1,9 +1,19 @@
 package tui
 
+// The conversation stream: the entry store and its renderer.
+//
+// This file stays above the 800-line target on purpose (2026-12-28):
+// the store mutations and the renderers that read them are one
+// cohesive concern — every entry kind's shape is defined by the
+// fields its renderer reads, and splitting store from renderer
+// would put a seam through every entry type. The separable
+// concerns already live elsewhere: text primitives and inline
+// markdown in text.go, tool-call argument summaries in
+// toolsummary.go. The largest functions here are render (140 lines)
+// and renderTool (103).
+
 import (
 	"fmt"
-	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -99,33 +109,31 @@ type conversation struct {
 	// it affects entries that are already in the stream.
 	showThinking bool
 
-	// isEditTool and isPatchTool classify a tool by name for the
-	// files-changed aggregate, from the declarations of the session's
-	// tools. Nil means the built-in names.
+	// isEditTool and isPatchTool classify a tool for the
+	// files-changed aggregate, from the declarations of the
+	// session's tools (wired by the composition root). Nil means
+	// no tool counts as an edit or patch tool.
 	isEditTool  func(name string) bool
 	isPatchTool func(name string) bool
 }
 
-// isEdit reports whether the named tool changes files.
+// isEdit reports whether the named tool changes files, by the
+// declaration the composition root wired in. Without a wiring no
+// tool is an edit tool: the conversation never guesses by name.
 func (c *conversation) isEdit(name string) bool {
 	if c != nil && c.isEditTool != nil {
 		return c.isEditTool(name)
 	}
-	switch name {
-	case "write_file", "edit_file", "apply_patch":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 // isPatch reports whether the named tool's patch argument names the
-// files it touches.
+// files it touches, by the same wiring.
 func (c *conversation) isPatch(name string) bool {
 	if c != nil && c.isPatchTool != nil {
 		return c.isPatchTool(name)
 	}
-	return name == "apply_patch"
+	return false
 }
 
 // touch marks the rendered view as stale.
@@ -623,113 +631,6 @@ func (c *conversation) renderAssistant(text string, width, proseWidth int) []str
 	return out
 }
 
-// renderInline renders one line of prose with its inline code spans in the
-// code color and its bold spans in bold, with the markers removed. An
-// unmatched backtick or bold marker stays literal.
-func (c *conversation) renderInline(line string) string {
-	return renderInlineSpans(c.theme, c.theme.assistant, line)
-}
-
-// renderInlineSpans styles one line with its inline code spans in the code
-// color, its bold spans in bold, and the markers removed, the rest in base.
-// An unmatched backtick or bold marker stays literal.
-func renderInlineSpans(th theme, base lipgloss.Style, line string) string {
-	if line == "" {
-		return base.Render("")
-	}
-	var b strings.Builder
-	rest := line
-	for len(rest) > 0 {
-		code := strings.IndexByte(rest, '`')
-		bold := strings.Index(rest, "**")
-		if code < 0 && bold < 0 {
-			b.WriteString(base.Render(rest))
-			break
-		}
-		if bold < 0 || (code >= 0 && code < bold) {
-			if code > 0 {
-				b.WriteString(base.Render(rest[:code]))
-			}
-			after := rest[code+1:]
-			end := strings.IndexByte(after, '`')
-			if end < 0 {
-				b.WriteString(base.Render(rest[code:]))
-				break
-			}
-			b.WriteString(th.code.Render(after[:end]))
-			rest = after[end+1:]
-			continue
-		}
-		if bold > 0 {
-			b.WriteString(base.Render(rest[:bold]))
-		}
-		after := rest[bold+2:]
-		end := strings.Index(after, "**")
-		if end < 0 {
-			b.WriteString(base.Render(rest[bold:]))
-			break
-		}
-		inner := after[:end]
-		if inner == "" {
-			// "****" carries no emphatic text: it stays literal.
-			b.WriteString(base.Render("****"))
-			rest = after[end+2:]
-			continue
-		}
-		b.WriteString(th.bold.Render(inner))
-		rest = after[end+2:]
-	}
-	return b.String()
-}
-
-// isHorizontalRule reports whether a trimmed line is a markdown rule.
-func isHorizontalRule(trimmed string) bool {
-	if len(trimmed) < 3 {
-		return false
-	}
-	first := trimmed[0]
-	if first != '-' && first != '*' && first != '_' {
-		return false
-	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] != first {
-			return false
-		}
-	}
-	return true
-}
-
-// markdownHeading strips the leading hashes of a markdown heading and
-// reports whether the line was one.
-func markdownHeading(trimmed string) (string, bool) {
-	if !strings.HasPrefix(trimmed, "#") {
-		return "", false
-	}
-	rest := strings.TrimLeft(trimmed, "#")
-	if rest != "" && !strings.HasPrefix(rest, " ") && !strings.HasPrefix(rest, "\t") {
-		// A hashtag is not a heading.
-		return "", false
-	}
-	return strings.TrimSpace(rest), true
-}
-
-// dashedRule renders the horizontal rule that separates the conversation
-// from the prompt zone: half the width of the line, at least 24 columns
-// and never wider than the line.
-func dashedRule(th theme, width int) string {
-	if width < 1 {
-		width = 1
-	}
-	n := width / 2
-	if n < 24 {
-		n = 24
-	}
-	if n > width {
-		n = width
-	}
-	return th.dim.Faint(true).Render(strings.Repeat("┄", n))
-}
-
 // renderError renders a failed run.
 func (c *conversation) renderError(text string, width int) []string {
 	text = stripControlSequences(text)
@@ -901,33 +802,6 @@ func (c *conversation) renderTool(t *toolEntry, width int, spinner string) []str
 	return out
 }
 
-// renderArgs renders the argument summary of a tool call: muted text,
-// except a double-quoted span, which keeps its quotes and takes the quote
-// color.
-func (c *conversation) renderArgs(text string) string {
-	var b strings.Builder
-	rest := text
-	for len(rest) > 0 {
-		start := strings.IndexByte(rest, '"')
-		if start < 0 {
-			b.WriteString(c.theme.dim.Render(rest))
-			break
-		}
-		if start > 0 {
-			b.WriteString(c.theme.dim.Render(rest[:start]))
-		}
-		after := rest[start+1:]
-		end := strings.IndexByte(after, '"')
-		if end < 0 {
-			b.WriteString(c.theme.dim.Render(rest[start:]))
-			break
-		}
-		b.WriteString(c.theme.quote.Render(rest[start : start+end+2]))
-		rest = after[end+1:]
-	}
-	return b.String()
-}
-
 // renderSubagent renders one subagent.
 //
 // The line says which agent runs and what it is doing right now. The
@@ -981,12 +855,6 @@ func (c *conversation) renderSubagent(s *subagentEntry, width int, spinner strin
 	return []string{line}
 }
 
-// escape is the byte that starts an escape sequence.
-const escape = rune(0x1b)
-
-// bel is the byte that ends an operating system command sequence.
-const bel = rune(0x07)
-
 // renderOutput renders the full output of a tool call.
 func (c *conversation) renderOutput(output string, width int) []string {
 	const maxOutputLines = 20
@@ -1012,463 +880,4 @@ func (c *conversation) renderOutput(output string, width int) []string {
 		out = append(out, c.theme.screen.Render("  ")+c.theme.dim.Render(symPending+" more output"))
 	}
 	return out
-}
-
-// summarizeArgs returns the one primary display value of a tool call's
-// arguments.
-//
-// The line of a tool call shows what the call is about, not the whole
-// argument object: a patch, a file body or a prompt would flood the
-// conversation.
-func summarizeArgs(name string, args map[string]any) string {
-	return summarizeArgsIn("", name, args)
-}
-
-// summarizeArgsIn is summarizeArgs with the working directory of the
-// session: paths under it are shown relative to it.
-func summarizeArgsIn(workDir, name string, args map[string]any) string {
-	if len(args) == 0 {
-		return ""
-	}
-	rel := func(path string) string { return relativePath(workDir, path) }
-
-	switch name {
-	case "read_file", "write_file", "edit_file":
-		return rel(scalarText(args, "path"))
-	case "read_files":
-		paths := scalarList(args, "paths", "files")
-		for i, path := range paths {
-			paths[i] = rel(path)
-		}
-		return strings.Join(paths, ", ")
-	case "apply_patch":
-		paths := patchparse.Paths(scalarText(args, "patch"))
-		first := ""
-		if len(paths) > 0 {
-			first = paths[0]
-		}
-		return rel(first)
-	case "grep":
-		summary := `"` + scalarText(args, "pattern") + `"`
-		if path := scalarText(args, "path"); path != "" && path != "." {
-			if shown := rel(path); shown != "" && shown != "." {
-				summary += " in " + shown
-			}
-		}
-		return summary
-	case "glob":
-		return rel(scalarText(args, "pattern"))
-	case "ls":
-		if path := scalarText(args, "path"); path != "." {
-			if shown := rel(path); shown != "." {
-				return shown
-			}
-			return ""
-		}
-		return ""
-	case "shell":
-		return strings.Join(strings.Fields(scalarText(args, "command")), " ")
-	case "web_fetch":
-		return scalarText(args, "url")
-	case "web_search":
-		return `"` + scalarText(args, "query") + `"`
-	case "todo":
-		return plural(todoItemCount(args), "task")
-	case "task", "agent_spawn":
-		if desc := scalarText(args, "description"); desc != "" {
-			return desc
-		}
-		if sub := scalarText(args, "subagent_type"); sub != "" {
-			return sub
-		}
-		return scalarText(args, "name")
-	case "memory_read", "memory_write":
-		return scalarText(args, "section")
-	case "plan", "factory_step", "factory_show", "factory_brief":
-		return scalarText(args, "name")
-	}
-
-	preferred := []string{"path", "file_path", "file", "filename", "command", "cmd", "url", "pattern", "query"}
-	for _, key := range preferred {
-		if isDumpArg(key) {
-			continue
-		}
-		if value, ok := args[key]; ok {
-			if text, ok := scalarArg(value); ok {
-				return text
-			}
-		}
-	}
-
-	keys := make([]string, 0, len(args))
-	for key := range args {
-		if !isDumpArg(key) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if text, ok := scalarArg(args[key]); ok {
-			return text
-		}
-	}
-	return ""
-}
-
-// relativePath shows a path under the working directory relative to it,
-// with forward slashes. A relative path, or a path outside the directory,
-// stays as it was written.
-func relativePath(workDir, path string) string {
-	if workDir == "" || path == "" || !filepath.IsAbs(path) {
-		return path
-	}
-	rel, err := filepath.Rel(workDir, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return path
-	}
-	return filepath.ToSlash(rel)
-}
-
-// isDumpArg reports whether an argument holds a body that must never be
-// shown in the one-line form of a tool call.
-func isDumpArg(key string) bool {
-	switch key {
-	case "content", "patch", "prompt", "todos":
-		return true
-	default:
-		return false
-	}
-}
-
-// scalarArg renders one scalar argument. Maps, slices and nil are not
-// scalars.
-func scalarArg(value any) (string, bool) {
-	switch v := value.(type) {
-	case nil:
-		return "", false
-	case string:
-		return v, true
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return fmt.Sprintf("%v", v), true
-	default:
-		return "", false
-	}
-}
-
-// scalarText returns the scalar argument of a key, or "".
-func scalarText(args map[string]any, key string) string {
-	text, _ := scalarArg(args[key])
-	return text
-}
-
-// scalarList returns the items of the first list argument under keys,
-// each rendered as a scalar.
-func scalarList(args map[string]any, keys ...string) []string {
-	for _, key := range keys {
-		value, ok := args[key]
-		if !ok || value == nil {
-			continue
-		}
-		switch items := value.(type) {
-		case []any:
-			out := make([]string, 0, len(items))
-			for _, item := range items {
-				if text, ok := scalarArg(item); ok {
-					out = append(out, text)
-				}
-			}
-			return out
-		case []string:
-			return append([]string(nil), items...)
-		case string:
-			if items != "" {
-				return []string{items}
-			}
-		}
-	}
-	return nil
-}
-
-// todoItemCount returns the length of the todo list argument.
-func todoItemCount(args map[string]any) int {
-	switch items := args["todos"].(type) {
-	case []any:
-		return len(items)
-	case []map[string]any:
-		return len(items)
-	case []string:
-		return len(items)
-	default:
-		return 0
-	}
-}
-
-// wrapText breaks text into lines of at most width columns.
-//
-// The indentation of a line is kept, because the answer of a model often
-// contains code.
-func wrapText(text string, width int) []string {
-	if width < 1 {
-		width = 1
-	}
-
-	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		out = append(out, wrapLine(line, width)...)
-	}
-	return out
-}
-
-// wrapLine breaks one line into lines of at most width columns.
-//
-// The indent is kept on every produced line, so a word is split against
-// the columns the indent leaves: indenting a line never makes it wider
-// than its budget.
-func wrapLine(line string, width int) []string {
-	if width < 1 {
-		width = 1
-	}
-	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-	body := strings.TrimLeft(line, " \t")
-	indentWidth := lipgloss.Width(indent)
-	if body == "" {
-		if lipgloss.Width(line) > width {
-			return []string{cutToWidth([]rune(line), width)}
-		}
-		return []string{line}
-	}
-	if indentWidth >= width {
-		// The indent alone would fill the line: cut it so the text keeps
-		// at least one column.
-		indent = cutToWidth([]rune(indent), width-1)
-		indentWidth = lipgloss.Width(indent)
-	}
-	wordWidth := width - indentWidth
-	if wordWidth < 1 {
-		wordWidth = 1
-	}
-
-	// startLine places the first piece of a line after the indent. A wide
-	// rune can leave too little room for the indent, so the indent is
-	// trimmed for that line: a line never exceeds the width.
-	startLine := func(part string, partWidth int) (string, int) {
-		if indentWidth+partWidth <= width {
-			return indent + part, indentWidth + partWidth
-		}
-		trimmed := cutToWidth([]rune(indent), width-partWidth)
-		return trimmed + part, lipgloss.Width(trimmed) + partWidth
-	}
-
-	var out []string
-	current := ""
-	currentWidth := 0
-
-	for _, word := range strings.Fields(body) {
-		for _, part := range splitLongWord(word, wordWidth) {
-			partWidth := lipgloss.Width(part)
-			switch {
-			case currentWidth == 0:
-				current, currentWidth = startLine(part, partWidth)
-			case currentWidth+1+partWidth > width:
-				out = append(out, current)
-				current, currentWidth = startLine(part, partWidth)
-			default:
-				current += " " + part
-				currentWidth += 1 + partWidth
-			}
-		}
-	}
-
-	if current != "" || len(out) == 0 {
-		out = append(out, current)
-	}
-	return out
-}
-
-// splitLongWord breaks a word that is longer than the line into pieces.
-//
-// The pieces are measured in columns: a CJK character is two columns wide,
-// and splitting by rune count would leave a line the renderer has to cut.
-func splitLongWord(word string, width int) []string {
-	if width < 1 {
-		return []string{word}
-	}
-	if lipgloss.Width(word) <= width {
-		return []string{word}
-	}
-
-	var out []string
-	runes := []rune(word)
-	for lipgloss.Width(string(runes)) > width {
-		head := cutToWidth(runes, width)
-		if head == "" {
-			// A single character that is wider than the budget: emit it
-			// alone and continue, so the rest of the word still fits its
-			// own lines and the loop makes progress.
-			out = append(out, string(runes[:1]))
-			runes = runes[1:]
-			continue
-		}
-		out = append(out, head)
-		runes = runes[len([]rune(head)):]
-	}
-	if len(runes) > 0 {
-		out = append(out, string(runes))
-	}
-	return out
-}
-
-// truncateMiddle shortens a string to max columns, cutting out the middle.
-//
-// A path keeps its beginning and its end that way: the file name stays
-// readable even when the directory is long.
-//
-// The budget is in columns, not in runes: a CJK character is two columns
-// wide, and cutting by rune count would hand the renderer a line that is
-// too wide, which it cuts at the right edge.
-func truncateMiddle(s string, max int) string {
-	if max < 1 {
-		return ""
-	}
-	if lipgloss.Width(s) <= max {
-		return s
-	}
-	if max == 1 {
-		return "…"
-	}
-
-	keep := max - 1
-	head := keep / 2
-	tail := keep - head
-
-	runes := []rune(s)
-	return cutToWidth(runes, head) + "…" + cutToWidthFromEnd(runes, tail)
-}
-
-// cutToWidth returns the beginning of the runes that fits in width columns.
-func cutToWidth(runes []rune, width int) string {
-	if width <= 0 {
-		return ""
-	}
-
-	w := 0
-	for i, r := range runes {
-		rw := lipgloss.Width(string(r))
-		if w+rw > width {
-			return string(runes[:i])
-		}
-		w += rw
-	}
-	return string(runes)
-}
-
-// cutToWidthFromEnd returns the end of the runes that fits in width columns.
-func cutToWidthFromEnd(runes []rune, width int) string {
-	if width <= 0 {
-		return ""
-	}
-
-	w := 0
-	start := len(runes)
-	for i := len(runes) - 1; i >= 0; i-- {
-		rw := lipgloss.Width(string(runes[i]))
-		if w+rw > width {
-			break
-		}
-		w += rw
-		start = i
-	}
-	return string(runes[start:])
-}
-
-// truncateEnd shortens a string to max columns, cutting off the tail.
-func truncateEnd(s string, max int) string {
-	if max < 1 {
-		return ""
-	}
-	if lipgloss.Width(s) <= max {
-		return s
-	}
-	if max == 1 {
-		return "…"
-	}
-	return cutToWidth([]rune(s), max-1) + "…"
-}
-
-// firstLine returns the first line of a text.
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.Index(s, "\n"); idx >= 0 {
-		return strings.TrimSpace(s[:idx])
-	}
-	return s
-}
-
-// stripControlSequences takes the escape sequences out of a text.
-//
-// The text of a third party — the output of a server, the text of a page,
-// the output of a command — reaches the terminal of the user, and an
-// escape sequence can repaint it, hide a line or move the cursor. The
-// sequences are removed before the text is shown.
-func stripControlSequences(text string) string {
-	// A raw C1 byte (0x9b, for example) is not valid UTF-8. Drop the
-	// invalid bytes before turning the text into runes, or the decoder
-	// would turn them into U+FFFD and the control byte would survive.
-	text = strings.ToValidUTF8(text, "")
-	var out strings.Builder
-	out.Grow(len(text))
-
-	runes := []rune(text)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '\n' || r == '\t' {
-			out.WriteRune(r)
-			continue
-		}
-		if r == '\r' {
-			continue
-		}
-		if r != escape {
-			// Other C0 and C1 controls are not text: they can move the
-			// cursor, ring the bell or start a control sequence the
-			// renderer does not understand.
-			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-				continue
-			}
-			out.WriteRune(r)
-			continue
-		}
-
-		// The sequence goes from the escape to the final byte of it.
-		// A CSI sequence ends with a byte in 0x40..0x7e, an OSC one
-		// ends with BEL or with ST, and a two-byte sequence is the
-		// escape and the byte after it.
-		i++
-		if i >= len(runes) {
-			break
-		}
-
-		switch runes[i] {
-		case '[':
-			// A CSI sequence ends with a byte in 0x40..0x7e.
-			for i++; i < len(runes); i++ {
-				if runes[i] >= 0x40 && runes[i] <= 0x7e {
-					break
-				}
-			}
-		case ']', 'P', '^', '_', 'X':
-			// OSC, DCS, PM, APC and SOS end with BEL or ST.
-			for i++; i < len(runes); i++ {
-				if runes[i] == bel {
-					break
-				}
-				if runes[i] == escape && i+1 < len(runes) && runes[i+1] == '\\' {
-					i++
-					break
-				}
-			}
-		}
-	}
-
-	return out.String()
 }

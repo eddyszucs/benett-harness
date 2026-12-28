@@ -490,6 +490,26 @@ func CatalogPrice(providerName, model string) (inPerMTok, outPerMTok float64, ok
 	return entry.PriceInputPerMTok, entry.PriceOutputPerMTok, true
 }
 
+// FormatUSD renders a dollar amount for display: an amount below
+// one cent keeps four decimals with trailing zeros trimmed,
+// anything else two decimals. Negative amounts render as $0. Both
+// cost displays (the TUI status line and the CLI stats) render
+// through this one form.
+func FormatUSD(amount float64) string {
+	if amount < 0 {
+		amount = 0
+	}
+	if amount < 0.01 {
+		text := strings.TrimRight(fmt.Sprintf("%.4f", amount), "0")
+		text = strings.TrimRight(text, ".")
+		if text == "" {
+			text = "0"
+		}
+		return "$" + text
+	}
+	return fmt.Sprintf("$%.2f", amount)
+}
+
 // baseModelName returns the model id without a namespace prefix, in lower
 // case, for the family checks.
 func baseModelName(model string) string {

@@ -349,7 +349,7 @@ func TestAutoReviewCategoryAllow(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -396,7 +396,7 @@ func TestAutoReviewCategoryDeny(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -447,7 +447,7 @@ func TestAutoReviewPolicyAskLeavesTheQuestionToTheHuman(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -543,7 +543,7 @@ func TestAutoReviewReviewerVerdicts(t *testing.T) {
 			}}
 			approver := &recordingApprover{allow: tt.approverAllow}
 			rec := &recordingRecorder{}
-			policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+			policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 			// No categories map: every category defaults to review.
 			loop := New(Options{
@@ -617,7 +617,7 @@ func TestAutoReviewReviewerTimeoutEscalates(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -658,7 +658,7 @@ func TestAutoReviewNeverReplacesTheGitGuard(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: false}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -703,7 +703,7 @@ func TestAutoReviewNeverReplacesASubstitutionGitGuard(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: false}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -748,7 +748,7 @@ func TestAutoReviewNeverReplacesTheShellSubstitutionGuard(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: false}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -796,7 +796,7 @@ func TestAutoReviewMayApproveAClassifiedSubstitution(t *testing.T) {
 	// The echo rule alone does not approve the inner date command, so the
 	// call falls through to the mode default: a classified substitution is
 	// an ordinary prompt and auto-review may approve it.
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModeDefault,
 		WorkDir: work,
 		Lists: []permission.Allowlist{{
@@ -852,7 +852,7 @@ func TestAutoReviewNeverReplacesAnOrderedAskRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseOrderedRulesConfig: %v", err)
 	}
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModeDefault,
 		WorkDir: work,
 		Rules:   rules,
@@ -894,7 +894,7 @@ func TestAutoReviewSkipsAPluginAsk(t *testing.T) {
 	prov := &autoReviewProvider{}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -941,7 +941,7 @@ func TestAutoReviewIsInertInBypassMode(t *testing.T) {
 		stepReply("done"),
 	}}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeBypass, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,
@@ -993,7 +993,7 @@ func TestAutoReviewAuditFailureEscalatesAnAllowToTheHuman(t *testing.T) {
 			prov := &autoReviewProvider{steps: tt.steps}
 			approver := &recordingApprover{allow: true}
 			rec := &reviewFailRecorder{}
-			policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+			policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 			loop := New(Options{
 				Provider:   prov,
@@ -1136,7 +1136,7 @@ func TestApproveLastOverridesAnAutoReviewDenial(t *testing.T) {
 	}}
 	approver := &recordingApprover{allow: true}
 	rec := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,

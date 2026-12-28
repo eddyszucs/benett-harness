@@ -304,7 +304,7 @@ func TestScheduleToolsCreateFireAndDeleteEndToEnd(t *testing.T) {
 
 func TestScheduledRunInPlanModeCannotWrite(t *testing.T) {
 	work := t.TempDir()
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModePlan,
 		WorkDir: work,
 	})

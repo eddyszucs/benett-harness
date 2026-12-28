@@ -552,7 +552,7 @@ func TestPlanModeForbidsCommandShellBlocks(t *testing.T) {
 	work := t.TempDir()
 	prov := &fakeProvider{}
 	store := &recordingRecorder{}
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModePlan,
 		WorkDir: work,
 	})
@@ -587,7 +587,7 @@ func TestPlanModeForbidsCommandShellBlocks(t *testing.T) {
 func TestPlanModeAllowsACommandWithoutShellBlocks(t *testing.T) {
 	work := t.TempDir()
 	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModePlan,
 		WorkDir: work,
 	})

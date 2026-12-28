@@ -68,7 +68,7 @@ func stubSession(t *testing.T, prov provider.Provider, id string) *Session {
 	loop := agent.New(agent.Options{
 		Provider: prov,
 		Tools:    tools.NewRegistry(),
-		Permission: permission.NewPolicy(permission.PolicyOptions{
+		Permission: permission.NewPolicy(permission.PolicyOptions{Tables: rosterTables,
 			Mode:    permission.ModeBypass,
 			WorkDir: t.TempDir(),
 		}),

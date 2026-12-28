@@ -480,7 +480,7 @@ func TestRunPrintJSONPricesASkillOverrideWithTheOverrideModel(t *testing.T) {
 	loop := agent.New(agent.Options{
 		Provider:     prov,
 		Tools:        tools.NewRegistry(),
-		Permission:   permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: dir}),
+		Permission:   permission.NewPolicy(permission.PolicyOptions{Tables: rosterTables, Mode: permission.ModeBypass, WorkDir: dir}),
 		Skills:       registry,
 		Model:        "parent",
 		ProviderName: "stub",

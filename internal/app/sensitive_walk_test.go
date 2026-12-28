@@ -372,6 +372,38 @@ func TestProcIsSensitiveOnLinux(t *testing.T) {
 	}
 }
 
+// TestNilRegistryPolicyStillDeniesSensitiveReads is the regression
+// test for the tables-source wiring: a policy built with no tool
+// registry must still classify built-ins from the roster (the
+// deleted seed defaults used to cover this case), so a sensitive
+// read is denied rather than merely prompted.
+func TestNilRegistryPolicyStillDeniesSensitiveReads(t *testing.T) {
+	home, work := appTestEnv(t)
+	paths, err := config.ResolvePaths(work)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	policy, err := buildPolicy(paths, permission.ModeDefault, resolver, nil, config.PermissionConfig{}, false)
+	if err != nil {
+		t.Fatalf("buildPolicy: %v", err)
+	}
+	target := filepath.Join(home, ".ssh", "id_rsa")
+	decision, reason, err := policy.DecideWithReason(context.Background(), permission.ToolCall{
+		Name: "read_file",
+		Args: map[string]any{"path": target},
+	})
+	if err != nil {
+		t.Fatalf("DecideWithReason: %v", err)
+	}
+	if decision != permission.Deny || reason != "sensitive path" {
+		t.Errorf("read_file sensitive path with nil registry = %v (%q), want Deny (sensitive path)", decision, reason)
+	}
+}
+
 // TestProcIsNotInDefaultSensitivePathsOffLinux checks that procfs is not
 // listed as a sensitive path on the systems that have no /proc.
 func TestProcIsNotInDefaultSensitivePathsOffLinux(t *testing.T) {

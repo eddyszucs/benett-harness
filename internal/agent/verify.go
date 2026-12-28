@@ -214,18 +214,6 @@ func (l *Loop) observeVerification(call provider.Content, output string) {
 	isEdit := declared && pol.Edit
 	isPatch := declared && pol.Scope.Patch
 	isCheck := declared && pol.Check
-	if !declared {
-		// No declaration: the registry-less posture keeps the
-		// built-in names.
-		switch name {
-		case "write_file", "edit_file":
-			isEdit = true
-		case "apply_patch":
-			isEdit, isPatch = true, true
-		case "shell":
-			isCheck = true
-		}
-	}
 
 	switch {
 	case isCheck:
@@ -343,8 +331,13 @@ func (l *Loop) tryVerifyCommand(ctx context.Context, command string) verifyAttem
 		l.notice("verification command skipped: no permission layer is configured")
 		return verifyAttempt{}
 	}
+	tool, toolName, ok := l.checkTool()
+	if !ok || tool == nil {
+		l.notice("verification command skipped: no shell tool is registered")
+		return verifyAttempt{}
+	}
 	decision, err := l.permission.Decide(l.withAgentRules(ctx), permission.ToolCall{
-		Name: "shell",
+		Name: toolName,
 		Args: map[string]any{"command": command},
 	})
 	if err != nil {
@@ -353,15 +346,6 @@ func (l *Loop) tryVerifyCommand(ctx context.Context, command string) verifyAttem
 	}
 	if decision != permission.Allow {
 		l.notice(fmt.Sprintf("verification command skipped: the permission layer decided %s, not allow", decision))
-		return verifyAttempt{}
-	}
-	if l.tools == nil {
-		l.notice("verification command skipped: no shell tool is registered")
-		return verifyAttempt{}
-	}
-	tool, ok := l.tools.Get("shell")
-	if !ok || tool == nil {
-		l.notice("verification command skipped: no shell tool is registered")
 		return verifyAttempt{}
 	}
 	if err := ctx.Err(); err != nil {
@@ -381,7 +365,7 @@ func (l *Loop) tryVerifyCommand(ctx context.Context, command string) verifyAttem
 	// The verification command is a check of the session even though it
 	// is not a call of the model: its result reaches the factory engine
 	// as shell evidence, without hooks or an approver.
-	l.observeVerifyResult(command, output, err != nil)
+	l.observeVerifyResult(toolName, command, output, err != nil)
 
 	if err != nil {
 		return verifyAttempt{ran: true, output: output, err: err}
@@ -392,14 +376,14 @@ func (l *Loop) tryVerifyCommand(ctx context.Context, command string) verifyAttem
 // observeVerifyResult hands the result of the verification command to the
 // factory engine as the result of a shell call, so a closing step with a
 // shell.result predicate is proven by the configured check.
-func (l *Loop) observeVerifyResult(command, output string, isError bool) {
+func (l *Loop) observeVerifyResult(toolName, command, output string, isError bool) {
 	if l.factories == nil {
 		return
 	}
 	l.observeToolResult(provider.Content{
 		Type:  provider.BlockToolUse,
 		ID:    "verify-command",
-		Name:  "shell",
+		Name:  toolName,
 		Input: map[string]any{"command": command},
 	}, output, isError)
 }

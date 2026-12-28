@@ -32,7 +32,7 @@ func TestSensitiveReadPathRefusesWindowsAliases(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        t.TempDir(),
 		SensitivePaths: []string{filepath.Join(home, ".ssh"), filepath.Join(home, ".netrc")},

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/env"
+	limitpkg "github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
 
@@ -308,8 +309,12 @@ func (t *ShellOutput) Run(ctx context.Context, args map[string]any) (string, err
 
 	truncated := 0
 	if hasLimit && limit < len(output) {
-		truncated = len(output) - limit
-		output = output[:limit]
+		// The cut is UTF-8-safe: it may stop short of the byte
+		// limit at a rune boundary, and what was omitted is
+		// measured against the cut actually returned.
+		total := len(output)
+		output = limitpkg.Prefix(output, limit)
+		truncated = total - len(output)
 	}
 
 	var b strings.Builder

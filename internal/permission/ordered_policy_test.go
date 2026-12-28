@@ -56,8 +56,10 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		wantReason string
 	}{
 		{
-			name:       "per-agent deny beats bypass mode",
-			policy:     func() *Policy { return NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work}) },
+			name: "per-agent deny beats bypass mode",
+			policy: func() *Policy {
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+			},
 			agentRules: "deny write_file",
 			call:       inside,
 			want:       Deny,
@@ -66,7 +68,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "per-agent deny beats a session approval",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 			},
 			prepare: func(t *testing.T, p *Policy) {
 				t.Helper()
@@ -82,7 +84,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "per-agent deny beats an allowlist allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Lists:   []Allowlist{{Allow: []Rule{{Tool: "write_file"}}}},
@@ -96,7 +98,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "per-agent ask prompts despite a session approval",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 			},
 			prepare: func(t *testing.T, p *Policy) {
 				t.Helper()
@@ -112,7 +114,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "a per-agent allow is appended after the global rules",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Rules:   mustRules(t, "deny write_file"),
@@ -126,7 +128,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "the global deny still applies where the agent has no rule",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Rules:   mustRules(t, "deny write_file"),
@@ -140,7 +142,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "global deny beats acceptEdits auto-allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeAcceptEdits,
 					WorkDir: work,
 					Rules:   mustRules(t, "deny write_file"),
@@ -153,7 +155,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "global deny beats a persisted allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Lists:   []Allowlist{{Allow: []Rule{{Tool: "write_file"}}}},
@@ -167,7 +169,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "global allow beats the mode prompt",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Rules:   mustRules(t, "allow write_file"),
@@ -180,7 +182,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "a session refusal beats a per-agent allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 			},
 			prepare: func(t *testing.T, p *Policy) {
 				t.Helper()
@@ -196,7 +198,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "plan mode beats a per-agent allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work})
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: work})
 			},
 			agentRules: "allow write_file",
 			call:       inside,
@@ -206,7 +208,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "the git guard beats per-agent and global allow",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Rules:   mustRules(t, "allow shell"),
@@ -221,7 +223,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 			name: "a sensitive read beats a per-agent allow",
 			policy: func() *Policy {
 				vault := filepath.Join(work, "vault")
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:           ModeDefault,
 					WorkDir:        work,
 					SensitivePaths: []string{vault},
@@ -242,7 +244,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 				if err != nil {
 					t.Fatalf("workspace.New: %v", err)
 				}
-				return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Workspace: resolver})
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Workspace: resolver})
 			},
 			agentRules: "allow write_file(external:**)",
 			call: ToolCall{
@@ -255,7 +257,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "an allowlist deny names itself",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Lists:   []Allowlist{{Deny: []Rule{{Tool: "write_file"}}}},
@@ -266,8 +268,10 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 			wantReason: "allowlist deny",
 		},
 		{
-			name:       "the mode default names itself",
-			policy:     func() *Policy { return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work}) },
+			name: "the mode default names itself",
+			policy: func() *Policy {
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
+			},
 			call:       inside,
 			want:       Prompt,
 			wantReason: "mode default",
@@ -275,7 +279,7 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 		{
 			name: "an allowlist allow names itself",
 			policy: func() *Policy {
-				return NewPolicy(PolicyOptions{
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeDefault,
 					WorkDir: work,
 					Lists:   []Allowlist{{Allow: []Rule{{Tool: "write_file"}}}},
@@ -286,8 +290,10 @@ func TestOrderedRulesPrecedence(t *testing.T) {
 			wantReason: "allowlist allow",
 		},
 		{
-			name:   "a session approval names itself",
-			policy: func() *Policy { return NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work}) },
+			name: "a session approval names itself",
+			policy: func() *Policy {
+				return NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
+			},
 			prepare: func(t *testing.T, p *Policy) {
 				t.Helper()
 				if err := p.Remember(context.Background(), inside, true, ScopeSession); err != nil {
@@ -405,7 +411,7 @@ func TestOrderedRulesShellSegments(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    tt.mode,
 				WorkDir: work,
 				Rules:   mustRules(t, tt.global),
@@ -430,7 +436,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	}
 
 	t.Run("a deny of external targets refuses an outside write", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny write_file(external:**)"),
@@ -442,7 +448,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	})
 
 	t.Run("the external rule does not match an inside write", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny write_file(external:**)"),
@@ -454,7 +460,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	})
 
 	t.Run("an ordinary path rule matches both sides", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeAcceptEdits,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny write_file(**/outside.txt)"),
@@ -466,7 +472,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	})
 
 	t.Run("an external allow cannot approve a write outside the area", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeAcceptEdits,
 			WorkDir: work,
 			Rules:   mustRules(t, "allow write_file(external:**)"),
@@ -478,7 +484,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 	})
 
 	t.Run("an external deny applies to a read outside the workdir", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny read_file(external:**)"),
@@ -504,7 +510,7 @@ func TestOrderedRulesExternalDirectory(t *testing.T) {
 
 func TestOrderedRulesFoldCaseOnCaseInsensitiveFilesystem(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Rules:   mustRules(t, "allow write_file(**/*); deny write_file(**/secrets/**)"),
@@ -525,7 +531,7 @@ func TestOrderedRulesFoldCaseOnCaseInsensitiveFilesystem(t *testing.T) {
 
 func TestOrderedRulesDoNotPreapproveMemoryWrites(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Rules:   mustRules(t, "allow memory_write"),
@@ -536,7 +542,7 @@ func TestOrderedRulesDoNotPreapproveMemoryWrites(t *testing.T) {
 		t.Errorf("memory write with an allow rule = %v, want Prompt", got)
 	}
 
-	ask := NewPolicy(PolicyOptions{
+	ask := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Rules:   mustRules(t, "deny memory_write"),
@@ -548,7 +554,7 @@ func TestOrderedRulesDoNotPreapproveMemoryWrites(t *testing.T) {
 }
 
 func TestPolicyRulesAndCounts(t *testing.T) {
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: t.TempDir(),
 		Rules:   mustRules(t, "deny write_file; ask shell(git *)"),

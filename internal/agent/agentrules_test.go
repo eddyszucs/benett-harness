@@ -35,7 +35,7 @@ func TestSubagentPermissionRulesDenyAWriteInBypassMode(t *testing.T) {
 
 	writeTool := &fakeTool{name: "write_file"}
 	reg := tools.NewRegistry(writeTool)
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeBypass, WorkDir: work})
 	agents := agentRegistry(t, "researcher",
 		"---\nname: researcher\ndescription: d\ntools: [write_file]\npermissions: \"deny write_file\"\n---\n\nYou research.\n")
 
@@ -73,7 +73,7 @@ func TestSubagentWithoutPermissionRulesIsUnchanged(t *testing.T) {
 
 	writeTool := &fakeTool{name: "write_file"}
 	reg := tools.NewRegistry(writeTool)
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeBypass, WorkDir: work})
 	agents := agentRegistry(t, "researcher",
 		"---\nname: researcher\ndescription: d\ntools: [write_file]\n---\n\nYou research.\n")
 
@@ -97,7 +97,7 @@ func TestSubagentWithoutPermissionRulesIsUnchanged(t *testing.T) {
 
 func TestSubagentMalformedPermissionRulesSurfaceAtSpawn(t *testing.T) {
 	prov := &fakeProvider{}
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeDefault, WorkDir: t.TempDir()})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeDefault, WorkDir: t.TempDir()})
 	agents := agentRegistry(t, "reviewer",
 		"---\nname: reviewer\ndescription: d\npermissions: \"explode write_file\"\n---\n\nYou review.\n")
 
@@ -130,7 +130,7 @@ func TestLoopAgentRulesApplyToItsCalls(t *testing.T) {
 	}
 	writeTool := &fakeTool{name: "write_file"}
 	reg := tools.NewRegistry(writeTool)
-	policy := permission.NewPolicy(permission.PolicyOptions{Mode: permission.ModeBypass, WorkDir: work})
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables, Mode: permission.ModeBypass, WorkDir: work})
 
 	loop := New(Options{
 		Provider:   prov,

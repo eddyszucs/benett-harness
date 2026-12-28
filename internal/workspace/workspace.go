@@ -539,12 +539,113 @@ func ResolveLinks(path string) (string, error) {
 	return ExpandShortPath(resolved), nil
 }
 
+// LexicalAbsolute returns the absolute lexical form of path: a
+// relative path is joined to base (the process working directory
+// when base is empty), made absolute and cleaned. It resolves no
+// links and expands no short names. An empty path, or one that
+// cannot be made absolute, yields "".
+func LexicalAbsolute(base, path string) string {
+	if path == "" {
+		return ""
+	}
+	if !filepath.IsAbs(path) && base != "" {
+		path = filepath.Join(base, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(abs)
+}
+
 // within reports whether path is inside dir.
 func within(dir, path string) bool {
 	return withinOn(runtime.GOOS, dir, path)
 }
 
-// withinOn reports whether path is inside dir on the named operating system.
+// LexicalWithin reports whether path is dir or lies under it, on the
+// cleaned lexical forms exactly as given: no path is made absolute
+// against the process working directory. It is the containment check
+// for pairs of paths that were normalized together (both absolute, or
+// both relative to the same base): a relative "." directory contains
+// every relative path that does not escape it, and no absolute path.
+func LexicalWithin(dir, path string) bool {
+	return lexicalWithinOn(runtime.GOOS, dir, path)
+}
+
+// lexicalWithinOn is LexicalWithin for the named operating system, so
+// the case-folding rule is testable on any host. It compares segment
+// by segment on the cleaned forms — the host's filepath.Rel would
+// fold case on a Windows host whatever the named system says, and a
+// walk upward would meet "." as an ancestor of ".." and wrongly
+// contain an escaping path in it.
+func lexicalWithinOn(goos, dir, path string) bool {
+	if dir == "" || path == "" {
+		return false
+	}
+	dir = filepath.Clean(dir)
+	path = filepath.Clean(path)
+	if goos == "windows" {
+		dir = stripExtendedPrefix(dir)
+		path = stripExtendedPrefix(path)
+	}
+	dirVol, dirRooted, dirSegs := lexicalSegments(dir)
+	pathVol, pathRooted, pathSegs := lexicalSegments(path)
+	fold := caseFolds(goos)
+	if dirRooted != pathRooted || !sameWord(fold, dirVol, pathVol) {
+		return false
+	}
+	// A path that climbs above the base dir itself starts with more
+	// leading ".." segments than dir does; it is not inside dir.
+	if leadingDotDot(pathSegs) > leadingDotDot(dirSegs) {
+		return false
+	}
+	if len(pathSegs) < len(dirSegs) {
+		return false
+	}
+	for i, seg := range dirSegs {
+		if !sameWord(fold, pathSegs[i], seg) {
+			return false
+		}
+	}
+	return true
+}
+
+// lexicalSegments splits a cleaned path into its volume, whether it
+// is rooted, and its segments ("." and empty pieces dropped).
+func lexicalSegments(path string) (volume string, rooted bool, segs []string) {
+	volume = filepath.VolumeName(path)
+	rest := path[len(volume):]
+	rooted = strings.HasPrefix(rest, string(filepath.Separator))
+	for _, seg := range strings.Split(rest, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		segs = append(segs, seg)
+	}
+	return volume, rooted, segs
+}
+
+// leadingDotDot counts the ".." segments a cleaned relative path
+// starts with: how far above its base it climbs.
+func leadingDotDot(segs []string) int {
+	n := 0
+	for n < len(segs) && segs[n] == ".." {
+		n++
+	}
+	return n
+}
+
+// withinOn reports whether path is inside dir on the named operating
+// system, making either path absolute against the process working
+// directory first.
+func withinOn(goos, dir, path string) bool {
+	return withinOnAbs(goos, dir, path, true)
+}
+
+// withinOnAbs reports whether path is inside dir on the named
+// operating system. When absolutize is set, a relative dir or path is
+// made absolute against the process working directory first.
 //
 // The comparison walks up the cleaned path and compares each prefix as a
 // whole, with EqualFold when the named filesystem folds case. It does not
@@ -553,11 +654,11 @@ func within(dir, path string) bool {
 // named system says, and folding the relative result afterwards would not
 // match when only a parent directory differs in case ("~/.ssh" against
 // "~/.SSH/id_rsa" yields "../.SSH/id_rsa" on macOS).
-func withinOn(goos, dir, path string) bool {
+func withinOnAbs(goos, dir, path string, absolutize bool) bool {
 	if dir == "" || path == "" {
 		return false
 	}
-	if !filepath.IsAbs(dir) || !filepath.IsAbs(path) {
+	if absolutize && (!filepath.IsAbs(dir) || !filepath.IsAbs(path)) {
 		absDir, err := filepath.Abs(dir)
 		if err != nil {
 			return false

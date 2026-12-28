@@ -935,7 +935,7 @@ func TestPermissionDeniedFiresOncePerDeniedCall(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "denied")
 	prov := &fakeProvider{responses: []*provider.Response{toolResponse("call-1", "fake_tool"), textResponse("done")}}
 	tool := &fakeTool{name: "fake_tool"}
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:    permission.ModePlan,
 		WorkDir: t.TempDir(),
 	})

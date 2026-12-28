@@ -43,7 +43,7 @@ func TestSensitivePathAgreesWithFilesystemOrderResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,
@@ -142,7 +142,7 @@ func TestSensitiveReadFailsClosedOnUnresolvedTarget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:           ModeDefault,
 				WorkDir:        work,
 				Workspace:      tc.workspace,

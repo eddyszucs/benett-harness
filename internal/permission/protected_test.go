@@ -66,7 +66,7 @@ func TestProtectedWritesAreDeniedInEveryMode(t *testing.T) {
 						Tool:    tool,
 						Pattern: filepath.Join(work, path.rel),
 					}}}}
-					p := NewPolicy(PolicyOptions{
+					p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 						Mode:      tt.mode,
 						WorkDir:   work,
 						Workspace: resolver,
@@ -119,7 +119,7 @@ func TestProtectedPathLeavesSiblingNamesAlone(t *testing.T) {
 						Tool:    tool,
 						Pattern: filepath.Join(work, rel),
 					}}}}
-					p := NewPolicy(PolicyOptions{
+					p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 						Mode:      mode.mode,
 						WorkDir:   work,
 						Workspace: resolver,
@@ -162,7 +162,7 @@ func TestProtectedPathThroughAliasOfDuplicateRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:      ModeAcceptEdits,
 		WorkDir:   proj,
 		Workspace: resolver,
@@ -203,7 +203,7 @@ func TestProtectedPathUnderASymlinkedWorkspaceRoot(t *testing.T) {
 	}
 
 	for _, mode := range []Mode{ModeAcceptEdits, ModeBypass} {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:      mode,
 			WorkDir:   linkRoot,
 			Workspace: resolver,
@@ -241,7 +241,7 @@ func TestProtectedPathCatchesASymlinkedGitAlias(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:      ModeAcceptEdits,
 		WorkDir:   work,
 		Workspace: resolver,

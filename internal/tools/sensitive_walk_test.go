@@ -297,7 +297,7 @@ func TestSensitiveWalkersHonorSensitiveAllow(t *testing.T) {
 	writeFixture(t, filepath.Join(vault, "keys", "id_rsa"), sensitiveCanary+"\n")
 	writeFixture(t, filepath.Join(work, "notes.txt"), ordinaryMarker+"\n")
 
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:           permission.ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -467,7 +467,7 @@ func TestSensitiveWalkersFollowASymlinkBeforeDotDotInTheRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:           permission.ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,

@@ -26,17 +26,16 @@ type Client struct {
 	provider.Core
 }
 
-// Option configures a Client at construction.
-type Option func(*Client)
+// Option configures a Client at construction: the shared core
+// options, declared once in the provider package.
+type Option = provider.CoreOption
 
 // WithProviderName records the routing name of the provider the client
 // serves. Provider-specific quirks of the wire key off it (Ollama, for
 // example, takes no reasoning_effort for a model that would accept it
 // elsewhere).
 func WithProviderName(name string) Option {
-	return func(c *Client) {
-		c.ProviderName = name
-	}
+	return provider.WithProviderName(name)
 }
 
 // WithCapabilityOverride installs the resolver that returns the capability
@@ -44,9 +43,7 @@ func WithProviderName(name string) Option {
 // answer, leaves the embedded snapshot and the heuristic fallback in
 // charge.
 func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOverride, bool)) Option {
-	return func(c *Client) {
-		c.CapabilitiesOverride = resolver
-	}
+	return provider.WithCapabilityOverride(resolver)
 }
 
 // New returns a client for the OpenAI-compatible format.
@@ -54,12 +51,8 @@ func WithCapabilityOverride(resolver func(model string) (provider.CapabilityOver
 // baseURL is the API root, e.g. "https://openrouter.ai/api/v1" or
 // "http://localhost:11434/v1" for a local runtime.
 func New(apiKey, baseURL string, opts ...Option) *Client {
-	c := &Client{Core: provider.NewCore(apiKey, baseURL)}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(c)
-		}
-	}
+	c := &Client{Core: provider.NewCoreWith(apiKey, baseURL, "", opts...)}
+	c.WindowOf = contextWindow
 	return c
 }
 
@@ -68,15 +61,11 @@ func (c *Client) Name() string {
 	return "openai"
 }
 
-// ContextWindow returns the context window of a model in tokens.
-//
-// The table is deliberately small: an unknown model gets the conservative
-// default rather than a guess that would overflow the real window.
-func (c *Client) ContextWindow(model string) int {
-	return contextWindow(model)
-}
-
-// contextWindow maps a model id to its context window.
+// contextWindow maps a model id to its context window. It is the
+// OpenAI-format table Core.ContextWindow reads through WindowOf.
+// The table is deliberately small: an unknown model gets the
+// conservative default rather than a guess that would overflow the
+// real window.
 //
 // The lookup is by substring because model ids are qualified
 // ("openrouter/anthropic/claude-3.5-sonnet"), and because the same

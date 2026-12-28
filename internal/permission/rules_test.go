@@ -79,7 +79,7 @@ func TestTheRulesOfAnAllowlist(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{tt.list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{tt.list}})
 
 			got, err := p.Decide(context.Background(), tt.call)
 			if err != nil {
@@ -130,7 +130,7 @@ func TestAPathRuleHoldsForEverySpellingOfTheFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			list := Allowlist{Allow: []Rule{{Tool: "write_file", Pattern: tt.pattern}}}
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "write_file",
@@ -206,7 +206,7 @@ func TestTheThreeAllowlistsOfTheProjectAreMerged(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: tt.lists})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: tt.lists})
 
 			got, err := p.Decide(context.Background(), tt.call)
 			if err != nil {
@@ -324,7 +324,7 @@ func TestTheScopeOfEveryToolOfTheTable(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 			scope := p.scopeOf(tt.call)
 
@@ -391,7 +391,7 @@ func TestTheScopeOfACallWithoutItsTargetIsUnknown(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 			scope := p.scopeOf(tt.call)
 			if scope.known {
@@ -452,7 +452,7 @@ func TestTheFourApprovalScopes(t *testing.T) {
 			// Every case gets its own file: a file of another case
 			// would answer for this one.
 			local := filepath.Join(t.TempDir(), "permissions.local.json")
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 			call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 			if err := p.Remember(context.Background(), call, tt.allow, tt.scope); err != nil {
@@ -482,7 +482,7 @@ func TestTheApprovalThatCannotBePersistedFails(t *testing.T) {
 	work := t.TempDir()
 
 	t.Run("a call without a target", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:      ModeDefault,
 			WorkDir:   work,
 			LocalPath: filepath.Join(work, "permissions.local.json"),
@@ -500,7 +500,7 @@ func TestTheApprovalThatCannotBePersistedFails(t *testing.T) {
 	})
 
 	t.Run("no file to persist to", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 		if err := p.Remember(context.Background(), call, true, ScopeAlways); err != nil {
@@ -517,7 +517,7 @@ func TestTheApprovalThatCannotBePersistedFails(t *testing.T) {
 	})
 
 	t.Run("an unknown scope", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 		err := p.Remember(context.Background(), call, true, Scope(42))
@@ -533,7 +533,7 @@ func TestTheApprovalOfACommandIsPersistedAsItsCommand(t *testing.T) {
 	work := t.TempDir()
 	local := filepath.Join(work, "permissions.local.json")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 	call := ToolCall{Name: "shell", Args: map[string]any{"command": "go build ./..."}}
 
 	if err := p.Remember(context.Background(), call, true, ScopeAlways); err != nil {
@@ -559,7 +559,7 @@ func TestTheExtraDirectoriesAreAllowedForWrites(t *testing.T) {
 	extra := t.TempDir()
 	target := filepath.Join(extra, "a.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeAcceptEdits, WorkDir: work, ExtraDirs: []string{extra}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeAcceptEdits, WorkDir: work, ExtraDirs: []string{extra}})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "write_file",
@@ -656,7 +656,7 @@ func TestTheDecisionsAndTheScopesAreRendered(t *testing.T) {
 func TestThePlanModeIsReadOnly(t *testing.T) {
 	work := t.TempDir()
 	list := Allowlist{Allow: []Rule{{Tool: "write_file"}, {Tool: "shell"}, {Tool: "web_fetch"}}}
-	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: work, Lists: []Allowlist{list}})
 
 	tests := []struct {
 		name string
@@ -718,7 +718,7 @@ func TestThePlanModeIsReadOnly(t *testing.T) {
 // session can change, and that the change is seen by the decision.
 func TestTheModeOfARunningSessionChanges(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 	call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 	if got, _ := p.Decide(context.Background(), call); got != Prompt {
@@ -847,7 +847,7 @@ func TestThePatternsOfThePathsAndTheCommands(t *testing.T) {
 // subcommand is not a write either.
 func TestTheGitGuardSeesTheWholeCommand(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	tests := []struct {
 		name string

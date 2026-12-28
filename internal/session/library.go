@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	limitpkg "github.com/eddyszucs/benett-harness/internal/limit"
 )
 
 // maxSessionNameRunes is the longest name a session may carry.
@@ -346,14 +348,7 @@ func containsFold(s, needle string) bool {
 // truncateSummaryTitle cuts a title to at most limit runes, with an
 // ellipsis when it was cut.
 func truncateSummaryTitle(text string, limit int) string {
-	if limit < 1 {
-		return ""
-	}
-	runes := []rune(text)
-	if len(runes) <= limit {
-		return text
-	}
-	return string(runes[:limit-1]) + "…"
+	return limitpkg.RuneEllipsis(text, limit)
 }
 
 // checkMutable refuses a session that cannot be changed in place: an

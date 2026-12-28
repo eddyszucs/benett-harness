@@ -228,7 +228,7 @@ func TestGitGuardCoversSubstitutions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    ModeBypass,
 				WorkDir: work,
 				Lists:   []Allowlist{allowGit},
@@ -355,7 +355,7 @@ func TestAllowlistCoversSubstitutions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    tt.mode,
 				WorkDir: work,
 				Lists:   tt.lists,
@@ -491,7 +491,7 @@ func TestOrderedRulesCoversSubstitutions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    tt.mode,
 				WorkDir: work,
 				Rules:   mustRules(t, tt.global),
@@ -510,7 +510,7 @@ func TestOrderedRulesCoversSubstitutions(t *testing.T) {
 func TestRememberAlwaysOnASubstitutionDegradesToSession(t *testing.T) {
 	work := t.TempDir()
 	local := filepath.Join(work, "permissions.local.json")
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 
 	call := shellCall("echo $(date)")
 	if err := p.Remember(context.Background(), call, true, ScopeAlways); err != nil {

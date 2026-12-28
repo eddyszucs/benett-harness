@@ -10,7 +10,7 @@ import (
 // by the plan toggle reaches the permission policy and rejects an unknown
 // mode without changing the current one.
 func TestSessionSetModeChangesThePolicy(t *testing.T) {
-	policy := permission.NewPolicy(permission.PolicyOptions{
+	policy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTables,
 		Mode:    permission.ModeDefault,
 		WorkDir: t.TempDir(),
 	})

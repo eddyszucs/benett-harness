@@ -87,23 +87,6 @@ func shortenPath(path string) string {
 	return path
 }
 
-// formatUSD renders a dollar amount: an amount below one cent keeps four
-// decimals with trailing zeros trimmed, anything else two decimals.
-func formatUSD(amount float64) string {
-	if amount < 0 {
-		amount = 0
-	}
-	if amount < 0.01 {
-		text := strings.TrimRight(fmt.Sprintf("%.4f", amount), "0")
-		text = strings.TrimRight(text, ".")
-		if text == "" {
-			text = "0"
-		}
-		return "$" + text
-	}
-	return fmt.Sprintf("$%.2f", amount)
-}
-
 // formatModelWindow renders a context window for the picker.
 func formatModelWindow(tokens int) string {
 	if tokens <= 0 {

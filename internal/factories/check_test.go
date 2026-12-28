@@ -21,7 +21,7 @@ func TestCheckLibraryLintsAndReplays(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	result := CheckLibrary(root, LayerProject, t.TempDir())
+	result := CheckLibrary(root, LayerProject, t.TempDir(), nil)
 	if !result.OK {
 		t.Fatalf("the check failed: %+v", result.Findings)
 	}
@@ -44,7 +44,7 @@ func TestCheckLibraryFailsOnABrokenFixture(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	result := CheckLibrary(root, LayerProject, t.TempDir())
+	result := CheckLibrary(root, LayerProject, t.TempDir(), nil)
 	if result.OK {
 		t.Fatal("a broken fixture passed the check")
 	}
@@ -54,7 +54,7 @@ func TestCheckLibraryFailsOnABrokenFixture(t *testing.T) {
 }
 
 func TestCheckLibraryReportsALibraryThatIsNotThere(t *testing.T) {
-	result := CheckLibrary(filepath.Join(t.TempDir(), "missing"), LayerProject, t.TempDir())
+	result := CheckLibrary(filepath.Join(t.TempDir(), "missing"), LayerProject, t.TempDir(), nil)
 	if result.OK || len(result.Findings) == 0 {
 		t.Fatalf("a missing library passed: %+v", result)
 	}
@@ -67,7 +67,7 @@ func TestCheckLibraryRefusesAFactoryWithLintErrors(t *testing.T) {
 	root := t.TempDir()
 	writeFactoryFile(t, root, "broken", "not a factory\n")
 
-	result := CheckLibrary(root, LayerProject, t.TempDir())
+	result := CheckLibrary(root, LayerProject, t.TempDir(), nil)
 	if result.OK {
 		t.Fatal("an invalid factory passed the check")
 	}

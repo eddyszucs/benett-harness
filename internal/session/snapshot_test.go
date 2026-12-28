@@ -827,6 +827,34 @@ func TestCheckpointerCapturesBetweenTurnsAndIsAdoptedByNextTurn(t *testing.T) {
 	})
 }
 
+// TestConfine pins the confinement decisions after the move to the
+// workspace lexical Within: nested paths confine, the directory
+// itself and escapes do not.
+func TestConfine(t *testing.T) {
+	work, snaps := snapshotEnv(t)
+	cp := NewCheckpointer(snaps, snapshotTestSession, work)
+
+	nested := filepath.Join(cp.workDir, "sub", "a.txt")
+	if got, ok := cp.confine(nested); !ok || got != nested {
+		t.Errorf("confine(nested) = %q, %v, want %q, true", got, ok, nested)
+	}
+	if _, ok := cp.confine(cp.workDir); ok {
+		t.Error("confine(workDir itself) confined, want rejected")
+	}
+	outside := filepath.Join(cp.workDir, "..", "outside.txt")
+	if _, ok := cp.confine(outside); ok {
+		t.Error("confine(escaping path) confined, want rejected")
+	}
+	if _, ok := cp.confine(""); ok {
+		t.Error("confine(empty) confined, want rejected")
+	}
+	// A sibling sharing a name prefix is outside.
+	sibling := cp.workDir + "-sibling"
+	if _, ok := cp.confine(filepath.Join(sibling, "a.txt")); ok {
+		t.Error("confine(sibling prefix) confined, want rejected")
+	}
+}
+
 // contains reports whether values holds want.
 func contains(values []string, want string) bool {
 	for _, value := range values {

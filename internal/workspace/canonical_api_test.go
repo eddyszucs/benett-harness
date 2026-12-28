@@ -95,3 +95,77 @@ func TestCanonicalAbsResolvesLinksAndCleansMissingPaths(t *testing.T) {
 		t.Errorf("CanonicalAbs(missing) = %q, want %q", got, want)
 	}
 }
+
+// TestLexicalAbsolute pins the lexical absolutization the permission
+// and prune callers share: relative to the given base, cleaned, no
+// link resolution.
+func TestLexicalAbsolute(t *testing.T) {
+	base := t.TempDir()
+	joined := filepath.Join(base, "sub", "a.go")
+
+	tests := []struct {
+		name string
+		base string
+		path string
+		want string
+	}{
+		{"relative joins the base", base, "sub/a.go", joined},
+		{"dot segments clean lexically", base, "sub/../a.go", filepath.Join(base, "a.go")},
+		{"absolute passes through cleaned", base, filepath.Join(base, "x", ".", "y"), filepath.Join(base, "x", "y")},
+		{"empty path is empty", base, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LexicalAbsolute(tc.base, tc.path); got != tc.want {
+				t.Errorf("LexicalAbsolute(%q, %q) = %q, want %q", tc.base, tc.path, got, tc.want)
+			}
+		})
+	}
+	// An empty base resolves against the process working directory.
+	want, err := filepath.Abs("rel.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := LexicalAbsolute("", "rel.go"); got != want {
+		t.Errorf("LexicalAbsolute(empty base) = %q, want %q", got, want)
+	}
+}
+
+// TestLexicalWithinOn pins the no-absolutize containment: pairs
+// normalized together (both absolute, or both relative), with the
+// Windows+macOS case-fold rule.
+func TestLexicalWithinOn(t *testing.T) {
+	abs := func(parts ...string) string {
+		return filepath.Join(append([]string{string(filepath.Separator)}, parts...)...)
+	}
+	tests := []struct {
+		name string
+		goos string
+		dir  string
+		path string
+		want bool
+	}{
+		{"equal is within", "linux", abs("a", "b"), abs("a", "b"), true},
+		{"nested is within", "linux", abs("a", "b"), abs("a", "b", "c.go"), true},
+		{"sibling prefix is not within", "linux", abs("a", "b"), abs("a", "bc", "c.go"), false},
+		{"parent is not within", "linux", abs("a", "b"), abs("a"), false},
+		{"darwin folds case", "darwin", abs("A", "B"), abs("a", "b", "c.go"), true},
+		{"windows folds case", "windows", abs("A", "B"), abs("a", "b", "c.go"), true},
+		{"linux compares case", "linux", abs("A", "B"), abs("a", "b", "c.go"), false},
+		{"relative nested", "linux", "sub", filepath.Join("sub", "a.go"), true},
+		{"relative dot contains relative", "linux", ".", "a.go", true},
+		{"relative dot contains nested", "linux", ".", filepath.Join("sub", "a.go"), true},
+		{"relative dot rejects escape", "linux", ".", filepath.Join("..", "a.go"), false},
+		{"relative dot rejects absolute", "linux", ".", abs("a.go"), false},
+		{"absolute dir rejects relative path", "linux", abs("a"), "a/b.go", false},
+		{"empty dir", "linux", "", "a.go", false},
+		{"empty path", "linux", "sub", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lexicalWithinOn(tc.goos, tc.dir, tc.path); got != tc.want {
+				t.Errorf("lexicalWithinOn(%q, %q, %q) = %v, want %v", tc.goos, tc.dir, tc.path, got, tc.want)
+			}
+		})
+	}
+}

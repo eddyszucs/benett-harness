@@ -10,6 +10,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/factories"
 	"github.com/eddyszucs/benett-harness/internal/skills"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
@@ -96,7 +97,13 @@ func CheckFactories(stdout io.Writer, path, projectRoot string, asJSON bool) err
 		layer = factories.LayerProject
 	}
 
-	result := factories.CheckLibrary(path, layer, projectRoot)
+	// The replay's source classification is answered from the
+	// built-in tools' declarations: the check command has no
+	// session registry, and the roster is the declaration source.
+	result := factories.CheckLibrary(path, layer, projectRoot, func(name string) bool {
+		pol, ok := tools.BuiltinPolicies()[name]
+		return ok && pol.Edit
+	})
 	if asJSON {
 		data, err := json.MarshalIndent(result, "", "  ")
 		if err != nil {

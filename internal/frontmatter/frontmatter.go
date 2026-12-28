@@ -166,3 +166,10 @@ func Unquote(value string) string {
 func TrimByteOrderMark(data []byte) []byte {
 	return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 }
+
+// TrimByteOrderMarkString removes the byte order mark of a text:
+// the string twin of TrimByteOrderMark, for callers that already
+// hold the file as a string.
+func TrimByteOrderMarkString(text string) string {
+	return strings.TrimPrefix(text, "\ufeff")
+}

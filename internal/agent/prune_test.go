@@ -535,8 +535,16 @@ func TestNormalizePrunePath(t *testing.T) {
 	if runtime.GOOS == "windows" && upper != lower {
 		t.Errorf("on Windows paths should compare case-insensitively: %q != %q", upper, lower)
 	}
-	if runtime.GOOS != "windows" && upper == lower {
-		t.Errorf("outside Windows paths should compare case-sensitively: %q == %q", upper, lower)
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && upper == lower {
+		t.Errorf("outside Windows and macOS paths should compare case-sensitively: %q == %q", upper, lower)
+	}
+	// The declared delta: macOS folds case like Windows (the
+	// workspace rule), Linux does not.
+	if got := normalizePrunePathOn("Dir/A.go", "darwin"); got != normalizePrunePathOn("dir/a.go", "darwin") {
+		t.Errorf("on macOS paths should compare case-insensitively: %q", got)
+	}
+	if got := normalizePrunePathOn("Dir/A.go", "linux"); got == normalizePrunePathOn("dir/a.go", "linux") {
+		t.Errorf("on Linux paths should compare case-sensitively: %q", got)
 	}
 }
 
