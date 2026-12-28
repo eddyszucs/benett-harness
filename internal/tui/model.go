@@ -98,10 +98,22 @@ func (m *model) waitForAllRuns(timeout time.Duration) bool {
 //
 // The active tab is embedded: every field of a tab is reachable directly
 // on the model for the tab that owns the keyboard, and the other tabs keep
-// their own copy of the same fields.
+// their own copy of the same fields. The model's own state is grouped
+// by concern into embedded sub-structs (chrome, tabs, modals, seams);
+// access through the model is unchanged by promotion.
 type model struct {
 	*tab
 
+	modelChrome
+	modelTabs
+	modelModals
+	modelSeams
+}
+
+// modelChrome is the interface chrome of the model: its options,
+// theme and spinner, the effective key bindings, and the view
+// geometry with the help overlay state.
+type modelChrome struct {
 	opts  Options
 	theme theme
 	spin  spinner.Model
@@ -114,23 +126,31 @@ type model struct {
 	// km holds the effective key bindings of the session.
 	km keymap
 
+	width  int
+	height int
+	help   bool
+	// helpScroll is the first line of the help overlay that is shown.
+	helpScroll int
+}
+
+// modelTabs is the tab collection of the model and the program
+// plumbing that reaches every tab: the session context, the
+// one-time stop, and programSend (which reaches the running Bubble
+// Tea program; the approver of every tab wraps its request with
+// the identity of the tab before sending).
+type modelTabs struct {
 	tabs   []*tab
 	active int
 
 	ctx      context.Context
 	stopOnce sync.Once
 
-	// programSend reaches the running Bubble Tea program. The approver of
-	// every tab wraps its request with the identity of the tab before
-	// sending.
 	programSend func(tea.Msg)
+}
 
-	width  int
-	height int
-	help   bool
-	// helpScroll is the first line of the help overlay that is shown.
-	helpScroll int
-
+// modelModals are the modal states of the model, one per overlay
+// the interface can open over the active tab.
+type modelModals struct {
 	// sessions is the modal of the session picker opened with /sessions.
 	sessions *sessionsState
 
@@ -193,7 +213,12 @@ type model struct {
 
 	// doctor is the modal of the health check opened with /doctor.
 	doctor *doctorState
+}
 
+// modelSeams are the external seams of the model: the clipboard,
+// the bell, the notification delivery, the status-line runner and
+// the editor invocation. Tests install their own.
+type modelSeams struct {
 	// copyText copies text to the clipboard. The session installs the
 	// clipboard of the platform here; a test installs its own.
 	copyText func(string) error
@@ -242,18 +267,24 @@ func newModel(ctx context.Context, opts Options) *model {
 	km, kmNotice := newKeymap(opts.KeybindingsPath)
 
 	m := &model{
-		opts:      opts,
-		theme:     th,
-		themeName: resolved,
-		themeMode: themeMode,
-		km:        km,
-		spin:      spin,
-		ctx:       ctx,
-		width:     defaultWidth,
-		height:    defaultHeight,
-		copyText:  copyToClipboard,
-		focused:   true,
-		bell:      ringBell,
+		modelChrome: modelChrome{
+			opts:      opts,
+			theme:     th,
+			themeName: resolved,
+			themeMode: themeMode,
+			km:        km,
+			spin:      spin,
+			width:     defaultWidth,
+			height:    defaultHeight,
+		},
+		modelTabs: modelTabs{
+			ctx: ctx,
+		},
+		modelSeams: modelSeams{
+			copyText: copyToClipboard,
+			focused:  true,
+			bell:     ringBell,
+		},
 	}
 	first := newTabFromOptions(th, opts)
 	m.tabs = []*tab{first}

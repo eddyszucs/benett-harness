@@ -20,6 +20,12 @@ import (
 )
 
 // Options configures the interactive session.
+//
+// This struct stays flat on purpose (2026-12-28): it is a wiring
+// literal — the composition root and every TUI test build it
+// field by field — and grouping its callbacks into sub-structs
+// would break every one of those literals for no behaviour gain.
+// Revisit only together with a migration of the literals.
 type Options struct {
 	// Loop is the agent loop the session drives. The TUI installs its
 	// own approval modal on it before the first request.
@@ -397,6 +403,11 @@ type Options struct {
 // The interface owns the tab, not the session: the composition root builds
 // the session, wires it and closes it through Close when the tab is closed
 // or the interface ends.
+//
+// Like Options it stays flat on purpose (2026-12-28): the tests'
+// literals build it field by field, and grouping it would break them
+// for no behaviour gain. Revisit only together with a migration of
+// the literals.
 type OpenedSession struct {
 	// Loop is the agent loop of the session.
 	Loop *agent.Loop
