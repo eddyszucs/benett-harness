@@ -66,12 +66,17 @@ the cursor to the end. Single-line modal fields (`/connect` key, `/sessions`
 filter and rename, `/export` path, agent steer) drop the newlines of a paste,
 and the `/connect` key also drops whitespace, so a pasted newline never
 triggers Enter. On Windows the session puts the console input into raw ANSI
-byte mode and reads stdin through Bubble Tea's ANSI reader instead of
-coninput (which loses the bracketed paste markers and turns every pasted
-newline into Enter); the original console mode is restored on exit, and the
-external editor gets the console handed back for the length of its run.
-Windows terminals without bracketed paste still deliver a pasted line break
-as a plain carriage return, which the editor reads as Enter.
+byte mode and reads the console stream itself into Bubble Tea's ANSI reader
+instead of coninput (which loses the bracketed paste markers and turns every
+pasted newline into Enter); the original console mode is restored on exit,
+and the external editor gets the console handed back for the length of its
+run. Bubble Tea's Windows ANSI reader decodes its input as the system ANSI
+code page, so the session transcodes the console's UTF-16 stream to that
+code page before handing it on: characters outside the active code page
+degrade to `?` on Windows (on a CP1252 locale they display as `?`), while
+every other platform is unaffected. Windows terminals without bracketed
+paste still deliver a pasted line break as a plain carriage return, which
+the editor reads as Enter.
 
 ---
 

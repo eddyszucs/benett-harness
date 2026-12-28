@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/sys/windows"
@@ -65,7 +68,7 @@ func (s *consoleSession) programOptions() []tea.ProgramOption {
 	if s.handle == 0 {
 		return nil
 	}
-	return []tea.ProgramOption{tea.WithInput(ansiStdin{r: os.Stdin})}
+	return []tea.ProgramOption{tea.WithInput(&ansiStdin{handle: s.handle})}
 }
 
 // restore puts the console input back into the mode it had before the
@@ -86,20 +89,147 @@ func (s *consoleSession) setRaw() {
 	_ = windows.SetConsoleMode(s.handle, s.rawMode)
 }
 
-// ansiStdin is a plain reader over stdin: it deliberately exposes no file
-// handle, so Bubble Tea cannot identify it as the terminal file and falls
-// back to the byte-oriented ANSI reader.
-type ansiStdin struct{ r io.Reader }
+// ansiStdin is a plain reader over the console input handle: it deliberately
+// exposes no file handle, so Bubble Tea cannot identify it as the terminal
+// file and falls back to the byte-oriented ANSI reader.
+//
+// The console stream is read as UTF-16 with ReadConsoleW, which in
+// virtual-terminal input mode delivers the VT byte stream (escape sequences,
+// bracketed-paste markers) and every character as Unicode. os.Stdin would
+// convert that to UTF-8, and Bubble Tea's Windows ANSI reader decodes its
+// input as the system ANSI codepage, which mojibakes anything above ASCII.
+// ReadConsoleW is used rather than ReadFile because ReadFile converts console
+// input through the console input codepage (GetConsoleCP, usually the OEM
+// code page) and replaces characters that code page cannot represent with
+// '?' before the harness ever sees them. Here the UTF-16 is transcoded to
+// the system ANSI codepage instead; decoding it back yields the original
+// runes. A rune the active codepage cannot represent becomes '?' (the
+// WideCharToMultiByte default), and an unpaired surrogate becomes '?'. Pure
+// ASCII input passes through byte for byte.
+type ansiStdin struct {
+	handle windows.Handle
 
-// Read implements io.Reader. An aborted console read (the pending ReadFile
-// canceled when the external editor takes the console) is reported as EOF,
-// which Bubble Tea's read loop treats as a clean stop.
-func (s ansiStdin) Read(p []byte) (int, error) {
-	n, err := s.r.Read(p)
-	if err != nil && errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
-		return 0, io.EOF
+	// pending holds a high surrogate split across two console reads.
+	pending []uint16
+	// out holds encoded codepage bytes not yet copied to the caller.
+	out []byte
+}
+
+// Read implements io.Reader. An aborted console read (the pending
+// ReadConsoleW canceled when the external editor takes the console) is
+// reported as EOF, which Bubble Tea's read loop treats as a clean stop.
+func (s *ansiStdin) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return n, err
+	for len(s.out) == 0 {
+		buf := make([]uint16, 256)
+		var read uint32
+		if err := windows.ReadConsole(s.handle, &buf[0], uint32(len(buf)), &read, nil); err != nil {
+			if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+				return 0, io.EOF
+			}
+			return 0, err
+		}
+		if read == 0 {
+			return 0, nil
+		}
+		s.out = s.transcode(buf[:read])
+	}
+	n := copy(p, s.out)
+	s.out = s.out[n:]
+	if len(s.out) == 0 {
+		s.out = nil
+	}
+	return n, nil
+}
+
+// transcode converts one UTF-16 console chunk into the system ANSI codepage,
+// holding a trailing high surrogate for the next chunk. A pure ASCII chunk
+// with nothing pending is returned byte for byte.
+func (s *ansiStdin) transcode(units []uint16) []byte {
+	if len(s.pending) > 0 {
+		combined := make([]uint16, 0, len(s.pending)+len(units))
+		combined = append(combined, s.pending...)
+		combined = append(combined, units...)
+		units = combined
+		s.pending = nil
+	} else if isASCIIUnits(units) {
+		out := make([]byte, len(units))
+		for i, u := range units {
+			out[i] = byte(u)
+		}
+		return out
+	}
+	if n := len(units); n > 0 && units[n-1] >= 0xd800 && units[n-1] <= 0xdbff {
+		s.pending = []uint16{units[n-1]}
+		units = units[:n-1]
+	}
+
+	out := make([]byte, 0, len(units))
+	var nonASCII []rune
+	flush := func() {
+		if len(nonASCII) == 0 {
+			return
+		}
+		out = append(out, acpBytes(nonASCII)...)
+		nonASCII = nonASCII[:0]
+	}
+	for _, r := range utf16.Decode(units) {
+		if r < utf8.RuneSelf {
+			flush()
+			out = append(out, byte(r))
+			continue
+		}
+		nonASCII = append(nonASCII, r)
+	}
+	flush()
+	return out
+}
+
+// isASCIIUnits reports whether every UTF-16 code unit is ASCII.
+func isASCIIUnits(units []uint16) bool {
+	for _, u := range units {
+		if u >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// The system ANSI codepage (CP_ACP) and the kernel32 conversion entry point.
+// x/sys/windows wraps MultiByteToWideChar but not WideCharToMultiByte.
+const acpCodePage = 0
+
+var (
+	kernel32DLL             = windows.NewLazySystemDLL("kernel32.dll")
+	procWideCharToMultiByte = kernel32DLL.NewProc("WideCharToMultiByte")
+)
+
+// acpBytes converts runes to the system ANSI codepage with
+// WideCharToMultiByte. A rune the codepage cannot represent becomes '?', the
+// default replacement character of the API.
+func acpBytes(runes []rune) []byte {
+	units := utf16.Encode(runes)
+	if len(units) == 0 {
+		return nil
+	}
+	n, _, _ := procWideCharToMultiByte.Call(
+		acpCodePage, 0,
+		uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)),
+		0, 0, 0, 0)
+	if n == 0 {
+		return nil
+	}
+	out := make([]byte, n)
+	written, _, _ := procWideCharToMultiByte.Call(
+		acpCodePage, 0,
+		uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)),
+		uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), 0, 0)
+	if written == 0 {
+		return nil
+	}
+	return out[:written]
 }
 
 // editorExec runs an external editor with the console handed back to it.
