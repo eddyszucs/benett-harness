@@ -709,22 +709,15 @@ func (p *Policy) protectedRoots() (canonical, lexical []string) {
 
 // lexicalAbsolute returns the absolute lexical form of a path as the model
 // wrote it, relative to the working directory. It does not resolve links.
+// A relative path with no working directory has no lexical form here.
 func (p *Policy) lexicalAbsolute(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
-	path := raw
-	if !filepath.IsAbs(path) {
-		if p.workDir == "" {
-			return ""
-		}
-		path = filepath.Join(p.workDir, path)
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
+	if !filepath.IsAbs(raw) && p.workDir == "" {
 		return ""
 	}
-	return filepath.Clean(abs)
+	return workspace.LexicalAbsolute(p.workDir, raw)
 }
 
 // sensitiveRead reports whether a read targets a sensitive path that the
@@ -842,10 +835,27 @@ func (p *Policy) sensitiveCanonical(canon string) bool {
 	if workspace.IsDeviceOrGlobalRootPath(canon) {
 		return true
 	}
-	if !withinAnyAbsolute(p.sensitive, canon) && !withinAny(p.sensitiveCanon, canon) {
+	// Inside one of the sensitive directories, or exactly one of the
+	// sensitive files. The raw list is compared only over its
+	// already-absolute entries: a relative raw entry is resolved
+	// against the resolver root or the working directory in the
+	// precomputed canonical list, and comparing it here would
+	// resolve it against the process working directory instead.
+	insideAny := func(dirs []string, absoluteOnly bool) bool {
+		for _, dir := range dirs {
+			if dir == "" || (absoluteOnly && !filepath.IsAbs(dir)) {
+				continue
+			}
+			if canon == dir || workspace.Within(dir, canon) {
+				return true
+			}
+		}
 		return false
 	}
-	if withinAny(p.sensitiveAllowCanon, canon) {
+	if !insideAny(p.sensitive, true) && !insideAny(p.sensitiveCanon, false) {
+		return false
+	}
+	if insideAny(p.sensitiveAllowCanon, false) {
 		return false
 	}
 	return true
@@ -865,9 +875,13 @@ func (p *Policy) ancestorOfSensitiveAllow(canon string) bool {
 // canonicalPath returns the canonical form of path. With a workspace
 // resolver (or the internal fallback resolver built from workDir) it
 // resolves every component in filesystem order, so a ".." after a symlink
-// resolves against the target of the link. Without one it falls back to an
-// absolute lexical form with the links of the deepest existing ancestor
-// resolved.
+// resolves against the target of the link. Without one it falls back to
+// the workspace link resolution over the path as written (relative to
+// the working directory): the same filesystem-order walk the resolver
+// performs, junctions included — where the previous fallback resolved
+// only the deepest existing ancestor's symlinks after cleaning the
+// ".." segments away lexically. That is the declared delta of this
+// reimplementation; the sensitive-path suite pins the decisions.
 func (p *Policy) canonicalPath(path string) string {
 	resolver := p.workspace
 	if resolver == nil {
@@ -882,74 +896,15 @@ func (p *Policy) canonicalPath(path string) string {
 		}
 	}
 
-	abs := path
-	if !filepath.IsAbs(abs) && p.workDir != "" {
-		abs = filepath.Join(p.workDir, abs)
+	joined := path
+	if !filepath.IsAbs(joined) && p.workDir != "" {
+		joined = filepath.Join(p.workDir, joined)
 	}
-	abs, err := filepath.Abs(abs)
+	resolved, err := workspace.ResolveLinks(joined)
 	if err != nil {
 		return ""
 	}
-	abs = filepath.Clean(abs)
-	canon := resolveExistingPrefix(abs)
-	if canon == "" {
-		return ""
-	}
-	return workspace.ExpandShortPath(workspace.StripWindowsAliases(canon))
-}
-
-// resolveExistingPrefix resolves the symlinks of the deepest existing
-// ancestor of abs and re-joins the part that does not exist yet.
-func resolveExistingPrefix(abs string) string {
-	existing := abs
-	var tail []string
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			return abs
-		}
-		tail = append([]string{filepath.Base(existing)}, tail...)
-		existing = parent
-	}
-	resolved, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		resolved = existing
-	}
-	parts := append([]string{resolved}, tail...)
-	return filepath.Clean(filepath.Join(parts...))
-}
-
-// withinAny reports whether path is inside one of the directories or is one
-// of the exact files in the list.
-func withinAny(dirs []string, path string) bool {
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
-		}
-		if path == dir || workspace.Within(dir, path) {
-			return true
-		}
-	}
-	return false
-}
-
-// withinAnyAbsolute is withinAny over the entries that are already absolute.
-// A relative raw entry is resolved against the resolver root or the working
-// directory in the policy's precomputed canonical list; comparing it here
-// would resolve it against the current directory of the process instead.
-func withinAnyAbsolute(dirs []string, path string) bool {
-	for _, dir := range dirs {
-		if dir == "" || !filepath.IsAbs(dir) {
-			continue
-		}
-		if path == dir || workspace.Within(dir, path) {
-			return true
-		}
-	}
-	return false
+	return workspace.ExpandShortPath(workspace.StripWindowsAliases(resolved))
 }
 
 // insideAllowedArea reports whether the path is inside the working

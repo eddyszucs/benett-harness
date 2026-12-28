@@ -765,25 +765,21 @@ func (c *Checkpointer) redoPathLocked(key string) string {
 }
 
 // confine resolves a path and reports whether it lies inside the working
-// directory of the session.
+// directory of the session. The directory itself is not inside it. The
+// containment is the workspace lexical Within (case folded on Windows
+// and macOS): on macOS a path spelled in a different case than the
+// working directory's is now confined where the old Rel comparison
+// rejected it — the declared delta of this reimplementation, the same
+// rule every other containment in the harness applies.
 func (c *Checkpointer) confine(path string) (string, bool) {
 	if c.workDir == "" || path == "" {
 		return "", false
 	}
-	abs := path
-	if !filepath.IsAbs(abs) {
-		resolved, err := filepath.Abs(abs)
-		if err != nil {
-			return "", false
-		}
-		abs = resolved
-	}
-	abs = filepath.Clean(abs)
-	rel, err := filepath.Rel(c.workDir, abs)
-	if err != nil {
+	abs := workspace.LexicalAbsolute("", path)
+	if abs == "" {
 		return "", false
 	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	if !workspace.Within(c.workDir, abs) || workspace.SamePath(c.workDir, abs) {
 		return "", false
 	}
 	return abs, true

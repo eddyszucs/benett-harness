@@ -1,7 +1,6 @@
 package permission
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
@@ -123,9 +122,9 @@ func EffectiveAutoReviewCategories(configured map[string]string) map[string]stri
 // declared category wins, a name with a slash is a tool of a server,
 // and the write classes are told apart by whether the lexical target
 // stays inside the working directory. workDir is the session's
-// working directory for that check: a target is resolved with
-// filepath.Abs against workDir and compared with the one lexical
-// containment of the workspace package, the same rule the manager
+// working directory for that check: a target is made absolute
+// lexically against workDir (workspace.LexicalAbsolute) and compared
+// with the workspace lexical containment, the same rule the manager
 // decides with.
 func CategoryOf(call ToolCall, workDir string, facts ToolFacts) string {
 	if facts.Category != "" {
@@ -174,8 +173,12 @@ func isExternalWrite(call ToolCall, workDir string, facts ToolFacts) bool {
 		return false
 	}
 
-	base, err := filepath.Abs(workDir)
-	if workDir == "" || err != nil {
+	// The comparison is deliberately lexical — no link resolution —
+	// and stays so: it categorizes the call as written, while the
+	// manager's allowed-area decision resolves. Reimplementing it on
+	// the workspace lexical helpers changes no decision.
+	base := workspace.LexicalAbsolute("", workDir)
+	if workDir == "" || base == "" {
 		// Without a directory to compare against the call cannot be
 		// shown to stay inside it; fail closed.
 		return true
@@ -184,12 +187,8 @@ func isExternalWrite(call ToolCall, workDir string, facts ToolFacts) bool {
 		if path == "" {
 			continue
 		}
-		abs := path
-		if !filepath.IsAbs(abs) {
-			abs = filepath.Join(base, abs)
-		}
-		abs, err := filepath.Abs(abs)
-		if err != nil || !workspace.Within(base, abs) {
+		abs := workspace.LexicalAbsolute(base, path)
+		if abs == "" || !workspace.Within(base, abs) {
 			return true
 		}
 	}

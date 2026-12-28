@@ -3,10 +3,10 @@ package permission
 import (
 	"net"
 	"net/url"
-	"path/filepath"
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/patchparse"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // scopeKind says what a rule pattern is matched against.
@@ -227,15 +227,7 @@ func (p *Policy) absPath(path string, write bool) string {
 		return resolved
 	}
 
-	abs := path
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(p.workDir, abs)
-	}
-	abs, err := filepath.Abs(abs)
-	if err != nil {
-		return ""
-	}
-	return abs
+	return workspace.LexicalAbsolute(p.workDir, path)
 }
 
 // covers reports whether the rule approves every target of the call.

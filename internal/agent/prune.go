@@ -12,6 +12,7 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/tools"
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 const (
@@ -381,18 +382,19 @@ func patchPaths(patch string) []string {
 
 // pruneMatchPath resolves a tool path the same way on the edit side and the
 // read side: a relative path is joined to workDir and made absolute when a
-// workDir is known, then cleaned and case-folded on Windows.
+// workDir is known, then cleaned and case-folded where the filesystem
+// folds case. Absolutization and containment are the workspace
+// package's lexical helpers.
 func pruneMatchPath(path, workDir string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		path = "."
 	}
 	if workDir != "" {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(workDir, path)
-		}
-		if abs, err := filepath.Abs(path); err == nil {
+		if abs := workspace.LexicalAbsolute(workDir, path); abs != "" {
 			path = abs
+		} else if !filepath.IsAbs(path) {
+			path = filepath.Join(workDir, path)
 		}
 	}
 	return normalizePrunePath(path)
@@ -435,23 +437,11 @@ func useReadsKeptPath(use pruneToolUse, keepPaths map[string]bool, workDir strin
 }
 
 // pathUnderDir reports whether path is dir or lies under it. Both are
-// normalized paths from pruneMatchPath/normalizePrunePath.
+// normalized paths from pruneMatchPath/normalizePrunePath — absolute
+// together when a workDir is known, relative together when it is not —
+// which is exactly the pair LexicalWithin compares.
 func pathUnderDir(path, dir string) bool {
-	if path == dir {
-		return true
-	}
-	if dir == "." {
-		if filepath.IsAbs(path) {
-			return false
-		}
-		return path != ".." && !strings.HasPrefix(path, ".."+string(filepath.Separator))
-	}
-	sep := string(filepath.Separator)
-	prefix := dir
-	if !strings.HasSuffix(prefix, sep) {
-		prefix += sep
-	}
-	return strings.HasPrefix(path, prefix)
+	return workspace.LexicalWithin(dir, path)
 }
 
 // stringSliceArgument reads a string list argument of a tool call.
