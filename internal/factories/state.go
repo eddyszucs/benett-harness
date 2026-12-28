@@ -36,6 +36,19 @@ type PredicateContext struct {
 	// lower-cased. When nil, the built-in source tool names below
 	// apply.
 	SourceTool func(name string) bool
+
+	// globs is the pattern matcher of the engine evaluating the
+	// predicate. Nil falls back to an uncached matcher.
+	globs *globMatcher
+}
+
+// globMatcherOf returns the matcher of this context, or a fresh
+// uncached one when the caller supplied none (a fixture replay).
+func (ctx PredicateContext) globMatcherOf() *globMatcher {
+	if ctx.globs != nil {
+		return ctx.globs
+	}
+	return &globMatcher{}
 }
 
 // PredicateMatch is a predicate that matched, and the evidence.
@@ -92,7 +105,7 @@ func EvaluatePredicate(predicate Predicate, event Observed, ctx PredicateContext
 		}
 		if predicate.Cwd != "" {
 			relative := ToProjectRelative(ctx.ProjectRoot, event.Cwd)
-			if !PathMatches(relative, &PathSpec{Include: []string{predicate.Cwd}}, nil) {
+			if !ctx.globMatcherOf().PathMatches(relative, &PathSpec{Include: []string{predicate.Cwd}}, nil) {
 				return PredicateMatch{}, false
 			}
 		}
@@ -195,7 +208,7 @@ func toolMatches(predicate Predicate, event Observed, ctx PredicateContext) (Pre
 	if classify {
 		var matching []string
 		for _, path := range paths {
-			if PathMatches(path, predicate.Path, ctx.Config.Source) {
+			if ctx.globMatcherOf().PathMatches(path, predicate.Path, ctx.Config.Source) {
 				matching = append(matching, path)
 			}
 		}

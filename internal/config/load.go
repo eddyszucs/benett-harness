@@ -339,184 +339,19 @@ func readProfileFile(paths Paths, name string) (Config, error) {
 // safeProjectConfig removes every privileged or widening field from a
 // project configuration. The project may tighten the permission mode; it may
 // not add a provider, redirect an endpoint, add a write root, change session
-// retention, or change an agent limit.
+// retention, or change an agent limit. The rules of every field live in
+// configFieldSpecs.
 func safeProjectConfig(project Config, userMode string) (Config, []string) {
-	var warnings []string
-	out := Config{}
-
-	if project.Model != "" {
-		warnings = append(warnings, "the project model is ignored until the project is trusted")
-	}
-	if project.Effort != "" {
-		// Effort is a per-run cost and model choice: an untrusted
-		// project may not pick it.
-		warnings = append(warnings, "the project effort is ignored until the project is trusted")
-	}
-	if project.Profile != "" {
-		warnings = append(warnings, "the project profile is ignored until the project is trusted")
-	}
-
-	// A project may tighten the mode, never widen it. Plan is the strictest;
-	// default is safe only when the user is not already in plan mode.
-	switch project.Permissions.Mode {
-	case "":
-	case "plan":
-		out.Permissions.Mode = "plan"
-	case "default":
-		if userMode != "plan" {
-			out.Permissions.Mode = "default"
-		} else {
-			warnings = append(warnings, "the project asks for the default permission mode while the user is in plan mode; the user mode wins")
-		}
-	default:
-		warnings = append(warnings, "the project permission mode is ignored until the project is trusted")
-	}
-	if len(project.Permissions.AdditionalDirs) > 0 {
-		warnings = append(warnings, "the project write directories are ignored until the project is trusted")
-	}
-	if len(project.Permissions.SensitivePathsAllow) > 0 {
-		warnings = append(warnings, "the project sensitive-path exceptions are ignored until the project is trusted")
-	}
-	if len(project.Permissions.Rules) > 0 {
-		// Rules can widen as well as tighten: an allow rule of a project
-		// is a permission the user has not granted. They stay out of the
-		// merged configuration until the project is trusted, and the
-		// warning says so.
-		warnings = append(warnings, "the project permission rules are ignored until the project is trusted")
-	}
-	if project.Permissions.AutoReview.Enabled != nil ||
-		project.Permissions.AutoReview.ReviewerModel != "" ||
-		len(project.Permissions.AutoReview.Categories) > 0 {
-		// Auto-review is power-expanding: it approves calls without the
-		// user. A project may not enable it, point it at a model or
-		// loosen its categories until the project is trusted; the whole
-		// block stays out of the merged configuration.
-		warnings = append(warnings, "the project auto-review settings are ignored until the project is trusted")
-	}
-
-	if project.Sandbox.Level != "" || project.Sandbox.Network != nil || len(project.Sandbox.Writable) > 0 {
-		// Sandbox settings can only widen the fence (a higher level, the
-		// network, extra writable directories) or break it (a level the
-		// machine cannot enforce). The whole block stays out until the
-		// project is trusted.
-		warnings = append(warnings, "the project sandbox settings are ignored until the project is trusted")
-	}
-
-	if len(project.Providers) > 0 {
-		warnings = append(warnings, "the project provider settings are ignored until the project is trusted")
-	}
-	if project.Agent.VerifyDisabled {
-		// Switching the verification gate off only takes power away: a
-		// project may do it before it is trusted, and the merge only ORs
-		// the flag, so a project can switch the gate off but never back
-		// on. The user still reads that the gate is off and why.
-		out.Agent.VerifyDisabled = true
-		warnings = append(warnings, "the project switches the verification gate off (verify_disabled only takes power away, so it applies without trust)")
-	}
-	if agentConfigured(project.Agent) {
-		warnings = append(warnings, "the project agent settings are ignored until the project is trusted")
-	}
-	if project.Sessions != (SessionsConfig{}) {
-		warnings = append(warnings, "the project session settings are ignored until the project is trusted")
-	}
-	if project.Web != (WebConfig{}) {
-		warnings = append(warnings, "the project web settings are ignored until the project is trusted")
-	}
-	if len(project.Plugins.Disabled) > 0 {
-		// Disabling a plugin only takes power away, and a project plugin is
-		// not loaded while the project is untrusted. Keep the setting for a
-		// future trust upgrade.
-		out.Plugins.Disabled = append([]string(nil), project.Plugins.Disabled...)
-	}
-
-	if project.Factories.Disabled {
-		// Switching the factories off only takes power away: a project
-		// may do it before it is trusted.
-		out.Factories.Disabled = true
-	}
-	if project.Factories.MaxBlockTokens != 0 ||
-		project.Factories.MaxReminders != 0 ||
-		project.Factories.MaxTraceEvents != 0 ||
-		len(project.Factories.SamplePrompts) > 0 {
-		warnings = append(warnings, "the project factory settings are ignored until the project is trusted")
-	}
-
-	if project.Memory.Disabled {
-		// Switching the memory off only takes power away: a project may
-		// do it before it is trusted. The merge only ORs the flag, so
-		// this can switch a memory off but never switch one on that the
-		// user disabled.
-		out.Memory.Disabled = true
-	}
-
-	if len(project.Worktrees.Include) > 0 {
-		// An include list decides which untracked files of the checkout
-		// are copied into a worktree: a project could carry a credential
-		// or a local file of the user into a fresh checkout. It stays
-		// out until the project is trusted.
-		warnings = append(warnings, "the project worktree include list is ignored until the project is trusted")
-	}
-	if len(project.Worktrees.Hooks.Create) > 0 || len(project.Worktrees.Hooks.Remove) > 0 {
-		// A worktree hook runs a command on the machine: a project
-		// cannot add one before it is trusted.
-		warnings = append(warnings, "the project worktree hooks are ignored until the project is trusted")
-	}
-	if project.UI != (UIConfig{}) {
-		// Display preferences belong to the user: a repository may not
-		// pick the palette, the mode or the thinking display of the
-		// terminal of whoever opens it.
-		warnings = append(warnings, "the project UI settings are ignored until the project is trusted")
-	}
-
-	return out, warnings
+	return filterProjectConfig(project, userMode)
 }
 
 // projectCredentialWarnings reports the credential-routing fields a
 // trusted project tried to set. Those fields are user settings: the merge
 // ignores them in a project layer whether the project is trusted or not,
-// and the warnings tell the user why the repository's value did nothing.
+// and the warnings tell the user why the repository's value did nothing. The
+// warning text of each field lives in configFieldSpecs.
 func projectCredentialWarnings(project Config) []string {
-	var providerBaseURL, providerKeyEnv, providerAuth bool
-	for _, pc := range project.Providers {
-		if pc.BaseURL != "" {
-			providerBaseURL = true
-		}
-		if pc.APIKeyEnv != "" {
-			providerKeyEnv = true
-		}
-		if pc.Auth != "" {
-			providerAuth = true
-		}
-	}
-	var warnings []string
-	if providerBaseURL {
-		warnings = append(warnings, "the project provider base_url is ignored: endpoints and credential settings are user settings; move them to the user configuration")
-	}
-	if providerKeyEnv {
-		warnings = append(warnings, "the project provider api_key_env is ignored: endpoints and credential settings are user settings; move them to the user configuration")
-	}
-	if providerAuth {
-		warnings = append(warnings, "the project provider auth is ignored: endpoints and credential settings are user settings; move them to the user configuration")
-	}
-	if project.Web.Search.BaseURL != "" {
-		warnings = append(warnings, "the project web.search base_url is ignored: endpoints and credential settings are user settings; move them to the user configuration")
-	}
-	if project.Web.Search.APIKeyEnv != "" {
-		warnings = append(warnings, "the project web.search api_key_env is ignored: endpoints and credential settings are user settings; move them to the user configuration")
-	}
-	return warnings
-}
-
-// agentConfigured reports whether a project set any agent setting.
-func agentConfigured(agent AgentConfig) bool {
-	return agent.MaxTurns != 0 ||
-		agent.ShellTimeoutMS != 0 ||
-		len(agent.ShellEnvAllow) != 0 ||
-		len(agent.ShellEnv) != 0 ||
-		agent.CompactionThreshold != 0 ||
-		agent.CompactionKeepTail != 0 ||
-		agent.MaxToolResultBytes != 0 ||
-		agent.VerifyCommand != ""
+	return credentialWarningsFromSpecs(project)
 }
 
 // stripKeys removes the credentials from a configuration that lives inside
