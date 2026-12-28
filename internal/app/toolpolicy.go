@@ -6,25 +6,27 @@ import (
 )
 
 // deriveToolTables builds the permission layer's classification
-// tables from the declarations of the registered tools.
+// tables from the declarations of the registered tools, seeded with
+// the built-in defaults.
+//
+// The seed matters: registration is conditional (the web search tool
+// exists only with a harness-search key, the memory tools only with
+// memory on, a worktree child's tools are built separately), and a
+// built-in that is absent from this registry is still classified —
+// the provider's own web search is asked about as `web_search`
+// without the tool being registered, and an isolated child's memory
+// tools arrive after its policy was derived. Seeding keeps those
+// names classified exactly as the static tables classified them;
+// the contract test pins declarations against the defaults so the
+// seed cannot mask a drifted declaration.
 //
 // A tool that declares no policy — every tool of an MCP server —
-// contributes nothing: it is in no set and has no scope, the
-// fail-closed posture the tables existed to produce. The derivation
-// runs lazily, on the policy's first decision, when registration is
-// complete.
+// contributes nothing beyond the seed: it is in no set and has no
+// scope, the fail-closed posture the tables existed to produce. The
+// derivation runs lazily, on the policy's first decision, when
+// registration is complete.
 func deriveToolTables(registry *tools.Registry) permission.ToolTables {
-	tables := permission.ToolTables{
-		ReadOnly:         map[string]bool{},
-		Edit:             map[string]bool{},
-		SelfApproved:     map[string]bool{},
-		PlanAllowed:      map[string]bool{},
-		UnscopedApproval: map[string]bool{},
-		ReadPath:         map[string]bool{},
-		MemoryWrite:      map[string]bool{},
-		Scopes:           map[string]permission.ScopeSpec{},
-		Categories:       map[string]string{},
-	}
+	tables := cloneToolTables(permission.DefaultToolTables())
 	if registry == nil {
 		return tables
 	}
@@ -63,9 +65,50 @@ func deriveToolTables(registry *tools.Registry) permission.ToolTables {
 				Patch:    pol.Scope.Patch,
 			}
 		}
-		tables.Categories[name] = pol.Category
+		if pol.Category != "" {
+			tables.Categories[name] = pol.Category
+		}
 	}
 	return tables
+}
+
+// cloneToolTables copies the tables so seeding and overlaying never
+// mutate the shared built-in defaults.
+func cloneToolTables(in permission.ToolTables) permission.ToolTables {
+	out := permission.ToolTables{
+		ReadOnly:         cloneBoolMap(in.ReadOnly),
+		Edit:             cloneBoolMap(in.Edit),
+		SelfApproved:     cloneBoolMap(in.SelfApproved),
+		PlanAllowed:      cloneBoolMap(in.PlanAllowed),
+		UnscopedApproval: cloneBoolMap(in.UnscopedApproval),
+		ReadPath:         cloneBoolMap(in.ReadPath),
+		MemoryWrite:      cloneBoolMap(in.MemoryWrite),
+		Scopes:           make(map[string]permission.ScopeSpec, len(in.Scopes)),
+		Categories:       make(map[string]string, len(in.Categories)),
+	}
+	for name, spec := range in.Scopes {
+		copied := spec
+		copied.Args = append([]string(nil), spec.Args...)
+		if spec.Defaults != nil {
+			copied.Defaults = make(map[string]string, len(spec.Defaults))
+			for key, value := range spec.Defaults {
+				copied.Defaults[key] = value
+			}
+		}
+		out.Scopes[name] = copied
+	}
+	for name, category := range in.Categories {
+		out.Categories[name] = category
+	}
+	return out
+}
+
+func cloneBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 // permissionScopeKind maps a declared scope kind to the permission
