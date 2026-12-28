@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -24,6 +25,12 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 	if tools.IsDeferred(tool) && !l.loadedTools.has(call.Name) {
 		return "", fmt.Errorf("%s: tool exists but is not loaded: call search_tools with %q to load its schema first",
 			call.Name, tools.DisplayName(tool))
+	}
+	// A call whose arguments the provider truncated is refused even when a
+	// caller reaches runTool without the gate: the empty input is not what
+	// the model meant to send.
+	if call.InputError != "" {
+		return "", errors.New(inputErrorRefusalText(call.InputError))
 	}
 
 	output, err := tool.Run(ctx, call.Input)

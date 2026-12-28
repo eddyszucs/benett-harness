@@ -305,8 +305,7 @@ func (l *Loop) preCheckCall(slot callSlot, hookCall provider.Content) *pendingCa
 	// retry, and it is exempt from the stuck-loop streak like a duplicate
 	// refusal so the retry is not mistaken for a repeated failure.
 	if call.InputError != "" {
-		errText := call.InputError + "; the call did not run. Split large content into smaller writes or edits and retry."
-		refusal := refusedCall(slot, hookCall, errText, true, false)
+		refusal := refusedCall(slot, hookCall, inputErrorRefusalText(call.InputError), true, false)
 		refusal.skipStuckObserve = true
 		return refusal
 	}
@@ -342,6 +341,13 @@ func (l *Loop) preCheckCall(slot callSlot, hookCall provider.Content) *pendingCa
 	}
 
 	return nil
+}
+
+// inputErrorRefusalText renders the refusal of a call whose arguments the
+// provider truncated at its output cap: the call did not run and the model
+// is told to split the content and retry.
+func inputErrorRefusalText(inputError string) string {
+	return inputError + "; the call did not run. Split large content into smaller writes or edits and retry."
 }
 
 // refusedCall builds the queued refusal of one slot.

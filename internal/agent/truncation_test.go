@@ -89,6 +89,37 @@ func TestNonStreamingCallSkipsCompletedForTruncatedToolCall(t *testing.T) {
 	}
 }
 
+// TestRunToolRefusesTruncatedArgumentsOutsideTheGate pins the defense in
+// depth of runTool: a caller that reaches it with a truncated call is
+// refused with the gate's refusal text and the tool does not run.
+func TestRunToolRefusesTruncatedArgumentsOutsideTheGate(t *testing.T) {
+	tool := &fakeTool{name: "write_file"}
+	loop := New(Options{
+		Tools: tools.NewRegistry(tool),
+		Model: "test-model",
+	})
+	call := provider.Content{
+		Type:       provider.BlockToolUse,
+		ID:         "call-trunc",
+		Name:       "write_file",
+		Input:      map[string]any{},
+		InputError: provider.TruncatedToolArgumentsMessage("write_file", 3459, "max_tokens"),
+	}
+
+	_, err := loop.runTool(context.Background(), call)
+	if err == nil {
+		t.Fatal("runTool returned no error for a truncated call")
+	}
+	for _, want := range []string{"truncated", "3459", "max_tokens", "the call did not run", "Split large content"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err.Error(), want)
+		}
+	}
+	if tool.ran {
+		t.Error("the truncated call ran the tool")
+	}
+}
+
 func TestLoopRefusesATruncatedToolCallAndAcceptsTheRetry(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.txt")
