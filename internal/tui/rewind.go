@@ -56,12 +56,6 @@ func parseRedoCommand(text string) bool {
 	return ok && name == "redo" && args == ""
 }
 
-// parseRewindCommand reports whether a prompt is the /rewind command.
-func parseRewindCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "rewind"
-}
-
 // runUndo rolls back the last turn of the active tab.
 func (m *model) runUndo() (tea.Model, tea.Cmd) {
 	if m.running || m.loopBusy() {
@@ -153,23 +147,14 @@ type rewindChoice struct {
 
 // rewindState is what the modal of the rewind picker shows.
 type rewindState struct {
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
 	// sessionID is the session being rewound.
 	sessionID string
 
 	// choices are the live user prompts in chronological order.
 	choices []rewindChoice
-
-	// selected is the index of the highlighted entry.
-	selected int
-
-	// scroll is the index of the first visible row.
-	scroll int
-
-	// status is the last failure of an action, shown above the footer.
-	status string
-
-	// statusErr reports that the status is an error.
-	statusErr bool
 }
 
 // newRewindState builds the picker for the live prompts of a session.
@@ -202,35 +187,18 @@ func (s *rewindState) selectedChoice() (rewindChoice, bool) {
 	return s.choices[s.selected], true
 }
 
-// clamp keeps the selection inside the list.
-func (s *rewindState) clamp() {
-	if len(s.choices) == 0 {
-		s.selected = 0
-		s.scroll = 0
-		return
-	}
-	if s.selected >= len(s.choices) {
-		s.selected = len(s.choices) - 1
-	}
-	if s.selected < 0 {
-		s.selected = 0
-	}
+// handleKey implements modal.
+func (s *rewindState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleRewindKey(msg)
 }
 
-// move moves the selection by delta entries.
-func (s *rewindState) move(delta int) {
-	if len(s.choices) == 0 {
-		return
-	}
-	s.selected += delta
-	s.clamp()
+// box implements modal.
+func (s *rewindState) box(m *model, width, available int) []string {
+	return m.rewindBox(width)
 }
 
-// setStatus records the failure of an action.
-func (s *rewindState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
-}
+// closesOnEscape implements modalEscapeCloser.
+func (s *rewindState) closesOnEscape() {}
 
 // openRewind opens the rewind picker for the active tab's session.
 func (m *model) openRewind() (tea.Model, tea.Cmd) {
@@ -274,28 +242,20 @@ func (m *model) handleRewindKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.rewind = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		state.move(-1)
+		state.move(-1, len(state.choices))
 		return m, nil
 
 	case "down":
-		state.move(1)
+		state.move(1, len(state.choices))
 		return m, nil
 
 	case "pgup":
-		state.move(-m.rewindRows())
+		state.move(-bodyHeight(m.availableHeight(), 11), len(state.choices))
 		return m, nil
 
 	case "pgdown":
-		state.move(m.rewindRows())
+		state.move(bodyHeight(m.availableHeight(), 11), len(state.choices))
 		return m, nil
 
 	case "enter":
@@ -342,15 +302,6 @@ func (m *model) executeRewind(scope string) (tea.Model, tea.Cmd) {
 	return m, m.input.focus()
 }
 
-// rewindRows is how many choice rows the modal shows at once.
-func (m *model) rewindRows() int {
-	rows := m.availableHeight() - 11
-	if rows < 1 {
-		rows = 1
-	}
-	return rows
-}
-
 // rewindBox renders the modal of the rewind picker.
 func (m *model) rewindBox(width int) []string {
 	state := m.rewind
@@ -368,8 +319,9 @@ func (m *model) rewindBox(width int) []string {
 		"session "+stripControlSequences(state.sessionID), contentWidth)))
 	content = append(content, "")
 
-	rows := m.rewindRows()
-	scroll := adjustRewindScroll(state, rows, len(state.choices))
+	rows := state.bodyHeight(m.availableHeight(), 11)
+	state.scrollToSelection(rows, len(state.choices))
+	scroll := state.scroll
 	end := scroll + rows
 	if end > len(state.choices) {
 		end = len(state.choices)
@@ -414,23 +366,4 @@ func (m *model) rewindRow(index int, choice rewindChoice, width int) string {
 		return m.theme.accent.Render(row)
 	}
 	return row
-}
-
-// adjustRewindScroll moves the window so the selection stays visible.
-func adjustRewindScroll(state *rewindState, rows, total int) int {
-	scroll := state.scroll
-	if state.selected < scroll {
-		scroll = state.selected
-	}
-	if state.selected >= scroll+rows {
-		scroll = state.selected - rows + 1
-	}
-	if maxScroll := total - rows; scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	state.scroll = scroll
-	return scroll
 }

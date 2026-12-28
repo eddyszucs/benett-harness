@@ -41,11 +41,11 @@ const (
 
 // sessionsState is what the modal of the session picker shows.
 type sessionsState struct {
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
 	// summaries are the entries that match the query, newest first.
 	summaries []session.Summary
-
-	// selected is the index of the highlighted entry.
-	selected int
 
 	// query is the text of the filter line.
 	query string
@@ -58,15 +58,6 @@ type sessionsState struct {
 
 	// pendingDelete is the id the delete confirmation is about.
 	pendingDelete string
-
-	// status is the last remark of an action, shown above the keys.
-	status string
-
-	// statusErr reports that the status is an error.
-	statusErr bool
-
-	// scroll is the index of the first row of the visible window.
-	scroll int
 }
 
 // parseSessionsCommand reports whether a prompt is a /sessions command and
@@ -92,34 +83,14 @@ func (s *sessionsState) selectedSummary() (session.Summary, bool) {
 	return s.summaries[s.selected], true
 }
 
-// clamp keeps the selection inside the list.
-func (s *sessionsState) clamp() {
-	if len(s.summaries) == 0 {
-		s.selected = 0
-		s.scroll = 0
-		return
-	}
-	if s.selected >= len(s.summaries) {
-		s.selected = len(s.summaries) - 1
-	}
-	if s.selected < 0 {
-		s.selected = 0
-	}
+// handleKey implements modal.
+func (s *sessionsState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleSessionsKey(msg)
 }
 
-// move moves the selection by delta entries.
-func (s *sessionsState) move(delta int) {
-	if len(s.summaries) == 0 {
-		return
-	}
-	s.selected += delta
-	s.clamp()
-}
-
-// setStatus records the remark of an action.
-func (s *sessionsState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// box implements modal.
+func (s *sessionsState) box(m *model, width, available int) []string {
+	return m.sessionsBoxFor(width, available)
 }
 
 // openSessions opens the picker with an optional initial query.
@@ -181,7 +152,7 @@ func (m *model) reloadSessions(state *sessionsState, keepID string) error {
 			}
 		}
 	}
-	state.clamp()
+	state.clamp(len(state.summaries))
 	return nil
 }
 
@@ -206,27 +177,22 @@ func (m *model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
-		m.sessions = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
+		return m.closeModal()
 
 	case "up":
-		state.move(-1)
+		state.move(-1, len(state.summaries))
 		return m, nil
 
 	case "down":
-		state.move(1)
+		state.move(1, len(state.summaries))
 		return m, nil
 
 	case "pgup":
-		state.move(-m.sessionsRows())
+		state.move(-bodyHeight(m.availableHeight(), 8), len(state.summaries))
 		return m, nil
 
 	case "pgdown":
-		state.move(m.sessionsRows())
+		state.move(bodyHeight(m.availableHeight(), 8), len(state.summaries))
 		return m, nil
 
 	case "enter":
@@ -328,10 +294,6 @@ func (m *model) handleSessionsRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		state.renameBuf = ""
 		return m, nil
 
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "enter":
 		summary, ok := state.selectedSummary()
 		name := state.renameBuf
@@ -390,7 +352,7 @@ func (m *model) handleSessionsDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		state.selected = index
-		state.clamp()
+		state.clamp(len(state.summaries))
 		state.setStatus("deleted", false)
 		return m, nil
 
@@ -398,10 +360,6 @@ func (m *model) handleSessionsDeleteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		state.mode = sessionsList
 		state.pendingDelete = ""
 		return m, nil
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
 
 	default:
 		return m, nil
@@ -450,23 +408,12 @@ func (m *model) toggleSessionsPinned(state *sessionsState) {
 	}
 }
 
-// sessionsRows is how many session rows the picker shows at once.
-//
-// Each row renders as exactly one visual line, so the row count is the
-// line count of the list. The rest of the box is fixed: two border
-// lines, the title, the filter, two blank lines and the footer lines, so
-// the list takes what is left of the available area.
-func (m *model) sessionsRows() int {
-	rows := m.availableHeight() - 8
-	if rows < 1 {
-		rows = 1
-	}
-	return rows
-}
-
 // sessionsBox renders the modal of the session picker for the available
 // area of the current model height.
 func (m *model) sessionsBox(width int) []string {
+	if m.sessions == nil {
+		return nil
+	}
 	return m.sessionsBoxFor(width, m.availableHeight())
 }
 
@@ -547,7 +494,8 @@ func (m *model) sessionsBoxFor(width, available int) []string {
 	}
 
 	content := append([]string{}, head...)
-	scroll := adjustSessionsScroll(state, rows, len(state.summaries))
+	state.scrollToSelection(rows, len(state.summaries))
+	scroll := state.scroll
 	if len(state.summaries) == 0 {
 		content = append(content, m.theme.dim.Render(truncateEnd("no sessions match", contentWidth)))
 	} else {
@@ -746,25 +694,6 @@ func summaryLabel(summary session.Summary) string {
 		label = "(untitled)"
 	}
 	return label
-}
-
-// adjustSessionsScroll moves the window so the selection stays visible.
-func adjustSessionsScroll(state *sessionsState, rows, total int) int {
-	scroll := state.scroll
-	if state.selected < scroll {
-		scroll = state.selected
-	}
-	if state.selected >= scroll+rows {
-		scroll = state.selected - rows + 1
-	}
-	if maxScroll := total - rows; scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	state.scroll = scroll
-	return scroll
 }
 
 // dropLastRune removes the last character of a text.

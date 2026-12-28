@@ -22,7 +22,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/eddyszucs/benett-harness/internal/session"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // exportDestination is where an export goes.
@@ -38,6 +37,9 @@ const (
 
 // exportState is what the modal of the export dialog shows.
 type exportState struct {
+	// modalState is the status every modal shares.
+	modalState
+
 	// sessionID is the session being exported.
 	sessionID string
 
@@ -56,24 +58,16 @@ type exportState struct {
 
 	// pathBuf is the path being typed in file mode.
 	pathBuf string
-
-	// status is the last result of an action, shown above the footer.
-	status string
-
-	// statusErr reports that the status is an error.
-	statusErr bool
 }
 
-// parseExportCommand reports whether a prompt is the /export command.
-func parseExportCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "export"
+// handleKey implements modal.
+func (s *exportState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleExportKey(msg)
 }
 
-// setStatus records the result of an action.
-func (s *exportState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// box implements modal.
+func (s *exportState) box(m *model, width, available int) []string {
+	return m.exportBox(width)
 }
 
 // openExport opens the export dialog for the active tab's session.
@@ -124,11 +118,6 @@ func (m *model) handleExportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if msg.String() == "ctrl+c" {
-		m.stop()
-		return m, tea.Quit
-	}
-
 	if state.editingPath {
 		switch msg.String() {
 		case "esc":
@@ -158,8 +147,7 @@ func (m *model) handleExportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
-		m.export = nil
-		return m, m.input.focus()
+		return m.closeModal()
 
 	case "m":
 		state.format = "md"

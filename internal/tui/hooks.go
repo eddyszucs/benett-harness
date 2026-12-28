@@ -15,7 +15,6 @@ import (
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // HookInfo is one loaded hook as the /hooks modal shows it.
@@ -47,32 +46,26 @@ type HookInfo struct {
 
 // hooksState is what the modal of the hooks shows.
 type hooksState struct {
+	// modalState is the status, selection and scroll every modal shares.
+	modalState
+
 	// entries are the hooks as they were read when the modal opened or
 	// after the last approval.
 	entries []HookInfo
-
-	// selected is the index in entries of the highlighted row.
-	selected int
-
-	// offset is the first row that is shown.
-	offset int
-
-	// status is the last remark of an approval.
-	status    string
-	statusErr bool
 }
 
-// setStatus records the last remark of the modal.
-func (s *hooksState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *hooksState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleHooksKey(msg)
 }
 
-// parseHooksCommand reports whether a prompt is the /hooks command.
-func parseHooksCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "hooks"
+// box implements modal.
+func (s *hooksState) box(m *model, width, available int) []string {
+	return m.hooksBox(width)
 }
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *hooksState) closesOnEscape() {}
 
 // openHooks opens the hooks modal for the active tab.
 func (m *model) openHooks() (tea.Model, tea.Cmd) {
@@ -89,15 +82,6 @@ func (m *model) openHooks() (tea.Model, tea.Cmd) {
 	m.hooks = &hooksState{entries: t.hooksInfoFn()}
 	m.input.blur()
 	return m, nil
-}
-
-// hooksBodyHeight is how many hook rows the modal shows.
-func (m *model) hooksBodyHeight() int {
-	height := m.availableHeight() - 10
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // hooksBox renders the modal of the hooks.
@@ -120,31 +104,26 @@ func (m *model) hooksBox(width int) []string {
 	if len(state.entries) == 0 {
 		content = append(content, m.theme.dim.Render(truncateEnd("(no hooks loaded)", contentWidth)))
 	} else {
-		if state.selected >= len(state.entries) {
-			state.selected = len(state.entries) - 1
-		}
-		if state.selected < 0 {
-			state.selected = 0
-		}
-		bodyHeight := m.hooksBodyHeight()
+		state.clamp(len(state.entries))
+		bodyHeight := state.bodyHeight(m.availableHeight(), 10)
 		if bodyHeight > len(state.entries) {
 			bodyHeight = len(state.entries)
 		}
-		if state.selected < state.offset {
-			state.offset = state.selected
+		if state.selected < state.scroll {
+			state.scroll = state.selected
 		}
-		if state.selected >= state.offset+bodyHeight {
-			state.offset = state.selected - bodyHeight + 1
+		if state.selected >= state.scroll+bodyHeight {
+			state.scroll = state.selected - bodyHeight + 1
 		}
-		if state.offset < 0 {
-			state.offset = 0
+		if state.scroll < 0 {
+			state.scroll = 0
 		}
-		end := state.offset + bodyHeight
+		end := state.scroll + bodyHeight
 		if end > len(state.entries) {
 			end = len(state.entries)
 		}
 
-		for i := state.offset; i < end; i++ {
+		for i := state.scroll; i < end; i++ {
 			entry := state.entries[i]
 			marker := "  "
 			if i == state.selected {
@@ -161,7 +140,7 @@ func (m *model) hooksBox(width int) []string {
 		}
 		if len(state.entries) > bodyHeight {
 			content = append(content, m.theme.dim.Render(truncateEnd(
-				fmt.Sprintf("rows %d–%d of %d", state.offset+1, end, len(state.entries)), contentWidth)))
+				fmt.Sprintf("rows %d–%d of %d", state.scroll+1, end, len(state.entries)), contentWidth)))
 		}
 	}
 
@@ -191,35 +170,17 @@ func (m *model) handleHooksKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.hooks = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		if state.selected > 0 {
-			state.selected--
-		}
+		state.move(-1, len(state.entries))
 
 	case "down":
-		if state.selected < len(state.entries)-1 {
-			state.selected++
-		}
+		state.move(1, len(state.entries))
 
 	case "pgup":
-		state.selected -= m.hooksBodyHeight()
-		if state.selected < 0 {
-			state.selected = 0
-		}
+		state.move(-bodyHeight(m.availableHeight(), 10), len(state.entries))
 
 	case "pgdown":
-		state.selected += m.hooksBodyHeight()
-		if state.selected > len(state.entries)-1 {
-			state.selected = len(state.entries) - 1
-		}
+		state.move(bodyHeight(m.availableHeight(), 10), len(state.entries))
 
 	case "a":
 		m.approveSelectedHook()

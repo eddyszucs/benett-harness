@@ -274,9 +274,10 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger string) (replaced,
 	return split, kept, nil
 }
 
-// parseCompactCommand reports whether a message is a /compact command and
-// returns the arguments that follow it.
-func parseCompactCommand(text string) (string, bool) {
+// ParseCompactCommand reports whether a message is a /compact command and
+// returns the arguments that follow it. It is shared with the interface so
+// the command is parsed in one place.
+func ParseCompactCommand(text string) (string, bool) {
 	name, args, ok := skills.ParseCommand(text)
 	if !ok || name != "compact" {
 		return "", false

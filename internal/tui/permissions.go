@@ -18,7 +18,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/permission"
-	"github.com/eddyszucs/benett-harness/internal/skills"
 )
 
 // PermissionsInfo is the permission configuration as /permissions shows it.
@@ -56,19 +55,25 @@ type PermissionsInfo struct {
 
 // permissionsState is what the modal of the permissions shows.
 type permissionsState struct {
+	// modalState is the scroll every modal shares.
+	modalState
+
 	// info is the configuration as it was read when the modal opened.
 	info PermissionsInfo
-
-	// scroll is the first body line that is shown.
-	scroll int
 }
 
-// parsePermissionsCommand reports whether a prompt is the /permissions
-// command.
-func parsePermissionsCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "permissions"
+// handleKey implements modal.
+func (s *permissionsState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handlePermissionsKey(msg)
 }
+
+// box implements modal.
+func (s *permissionsState) box(m *model, width, available int) []string {
+	return m.permissionsBox(width)
+}
+
+// closesOnEscape implements modalEscapeCloser.
+func (s *permissionsState) closesOnEscape() {}
 
 // openPermissions opens the permissions modal for the active tab.
 //
@@ -97,15 +102,6 @@ func permissionRuleText(rule permission.OrderedRule) string {
 		return rule.Raw
 	}
 	return rule.String()
-}
-
-// permissionsBodyHeight is how many lines of the rule list the modal shows.
-func (m *model) permissionsBodyHeight() int {
-	height := m.availableHeight() - 10
-	if height < 1 {
-		height = 1
-	}
-	return height
 }
 
 // permissionsBox renders the modal of the permissions.
@@ -169,20 +165,11 @@ func (m *model) permissionsBox(width int) []string {
 		body = append(body, m.theme.assistant.Render(truncateEnd(line, contentWidth)))
 	}
 
-	bodyHeight := m.permissionsBodyHeight()
+	bodyHeight := state.bodyHeight(m.availableHeight(), 10)
 	if bodyHeight > len(body) {
 		bodyHeight = len(body)
 	}
-	maxScroll := len(body) - bodyHeight
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if state.scroll > maxScroll {
-		state.scroll = maxScroll
-	}
-	if state.scroll < 0 {
-		state.scroll = 0
-	}
+	state.clampScroll(bodyHeight, len(body))
 	end := state.scroll + bodyHeight
 	content = append(content, body[state.scroll:end]...)
 
@@ -211,30 +198,17 @@ func (m *model) handlePermissionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
-	case "esc":
-		m.permissions = nil
-		return m, m.input.focus()
-
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-
 	case "up":
-		if state.scroll > 0 {
-			state.scroll--
-		}
+		state.scrollLines(-1)
 
 	case "down":
-		state.scroll++
+		state.scrollLines(1)
 
 	case "pgup":
-		state.scroll -= m.permissionsBodyHeight()
-		if state.scroll < 0 {
-			state.scroll = 0
-		}
+		state.scrollLines(-bodyHeight(m.availableHeight(), 10))
 
 	case "pgdown":
-		state.scroll += m.permissionsBodyHeight()
+		state.scrollLines(bodyHeight(m.availableHeight(), 10))
 	}
 	return m, nil
 }

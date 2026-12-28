@@ -98,17 +98,27 @@ func (a *PlanApprover) ApprovePlan(ctx context.Context, plan string) (bool, erro
 
 // planState is what the modal shows.
 type planState struct {
+	// modalState is the scroll every modal shares.
+	modalState
+
 	// plan is the text of the plan.
 	plan string
 
 	// lines are the lines of the plan.
 	lines []string
 
-	// scroll is the first line that is shown.
-	scroll int
-
 	// height is how many lines of the plan fit.
 	height int
+}
+
+// handleKey implements modal.
+func (p *planState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handlePlanKey(msg)
+}
+
+// box implements modal.
+func (p *planState) box(m *model, width, available int) []string {
+	return m.planBoxFor(width, available)
 }
 
 // newPlanState builds the state of the modal for a plan.
@@ -140,13 +150,7 @@ func (p *planState) visible() []string {
 // scrollBy moves through the plan.
 func (p *planState) scrollBy(delta int) {
 	p.scroll += delta
-
-	if p.scroll > len(p.lines)-1 {
-		p.scroll = len(p.lines) - 1
-	}
-	if p.scroll < 0 {
-		p.scroll = 0
-	}
+	p.clampScroll(1, len(p.lines))
 }
 
 // atEnd reports whether the whole plan is on the screen.
@@ -250,9 +254,6 @@ func (m *model) handlePlanKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.answerPlan(true)
 	case "n", "esc":
 		m.answerPlan(false)
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
 	case "pgup":
 		m.plan.scrollBy(-m.plan.height)
 		return m, nil

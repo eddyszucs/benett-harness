@@ -21,6 +21,16 @@ type approvalRequestMsg struct {
 	respond chan approvalResponse
 }
 
+// handleKey implements modal.
+func (a *approvalRequestMsg) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleApprovalKey(msg)
+}
+
+// box implements modal.
+func (a *approvalRequestMsg) box(m *model, width, available int) []string {
+	return m.approvalBoxFor(width, available)
+}
+
 // approvalResponse is the answer of the user.
 type approvalResponse struct {
 	allow bool

@@ -58,6 +58,9 @@ type AgentView struct {
 
 // agentsState is what the modal of the dashboard shows.
 type agentsState struct {
+	// modalState is the status every modal shares.
+	modalState
+
 	// views are the handles as they were last polled.
 	views []AgentView
 
@@ -71,16 +74,16 @@ type agentsState struct {
 
 	// input is the steer line of the peek view.
 	input string
-
-	// status is the last outcome of a steer or a close.
-	status    string
-	statusErr bool
 }
 
-// setStatus records the outcome of an action.
-func (s *agentsState) setStatus(text string, isErr bool) {
-	s.status = text
-	s.statusErr = isErr
+// handleKey implements modal.
+func (s *agentsState) handleKey(m *model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return m.handleAgentsKey(msg)
+}
+
+// box implements modal.
+func (s *agentsState) box(m *model, width, available int) []string {
+	return m.agentsBox(width)
 }
 
 // agentGroup is one state section of the list.
@@ -198,12 +201,6 @@ func agentStateMarker(state string) string {
 	}
 }
 
-// parseAgentsCommand reports whether a prompt is the /agents command.
-func parseAgentsCommand(text string) bool {
-	name, _, ok := skills.ParseCommand(text)
-	return ok && name == "agents"
-}
-
 // parseAgentCommand parses /agent <name> <brief>.
 //
 // ok is false when the prompt is another command. A /agent command with a
@@ -309,19 +306,14 @@ func (m *model) handleAgentsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	switch msg.String() {
-	case "ctrl+c":
-		m.stop()
-		return m, tea.Quit
-	case "esc":
+	if msg.String() == "esc" {
 		if state.peek {
 			state.peek = false
 			state.input = ""
 			state.setStatus("", false)
 			return m, nil
 		}
-		m.agents = nil
-		return m, m.input.focus()
+		return m.closeModal()
 	}
 
 	if state.peek {
@@ -427,24 +419,6 @@ func (m *model) closeSelectedAgent(state *agentsState) {
 	m.refreshAgents()
 }
 
-// agentsListBodyHeight is how many rows the list body may use.
-func (m *model) agentsListBodyHeight() int {
-	height := m.availableHeight() - 7
-	if height < 1 {
-		height = 1
-	}
-	return height
-}
-
-// agentsPeekBodyHeight is how many rows the peek body may use.
-func (m *model) agentsPeekBodyHeight() int {
-	height := m.availableHeight() - 10
-	if height < 1 {
-		height = 1
-	}
-	return height
-}
-
 // agentsBox renders the dashboard.
 func (m *model) agentsBox(width int) []string {
 	state := m.agents
@@ -496,7 +470,7 @@ func (m *model) agentsListBox(state *agentsState, width, contentWidth int) []str
 		}
 
 		total := len(body)
-		height := m.agentsListBodyHeight()
+		height := state.bodyHeight(m.availableHeight(), 7)
 		if total > height {
 			start := 0
 			if selectedLine >= height {
@@ -576,7 +550,7 @@ func (m *model) agentsPeekBox(state *agentsState, width, contentWidth int) []str
 			"  "+stripControlSequences(view.Err), contentWidth)))
 	}
 
-	height := m.agentsPeekBodyHeight()
+	height := state.bodyHeight(m.availableHeight(), 10)
 	if len(body) > height {
 		body = append(body[:height-1], m.theme.dim.Render(truncateEnd("… more below", contentWidth)))
 	}

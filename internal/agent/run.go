@@ -435,7 +435,7 @@ func (l *Loop) applyPromptCommands(ctx context.Context, prompt, origin string) (
 	// from the context and never joins the conversation. The builtin
 	// shadows a user skill named btw: the aside is a promise of the
 	// harness, and a skill may not take it away.
-	if question, ok := parseSideQuestion(prompt); ok {
+	if question, ok := ParseSideQuestion(prompt); ok {
 		answer, err := l.sideQuestion(ctx, question)
 		if err != nil {
 			return "", "", "", false, nil, false, err
@@ -448,7 +448,7 @@ func (l *Loop) applyPromptCommands(ctx context.Context, prompt, origin string) (
 	// custom command of the same name. Run already holds the running
 	// slot, so the fallback calls the unlocked helper and does not
 	// acquire the slot again.
-	if args, ok := parseCompactCommand(prompt); ok {
+	if args, ok := ParseCompactCommand(prompt); ok {
 		if strings.TrimSpace(args) != "" {
 			return "", "", "", false, nil, false, fmt.Errorf("usage: /compact")
 		}
