@@ -301,6 +301,11 @@ func ReadFile(root, path string, limit int64) ([]byte, error) {
 // junctions). This is the guard the factory library has always applied to
 // its files.
 func SafeFile(root, path string) error {
+	if root == "" {
+		// An empty root confines nothing; fail closed rather than
+		// letting ResolveLinks anchor it at the working directory.
+		return fmt.Errorf("refusing %s: no confinement root", path)
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err

@@ -251,6 +251,19 @@ func TestScanConfineToRefusesARootThatResolvesOutsideIt(t *testing.T) {
 	}
 }
 
+func TestSafeFileRefusesAnEmptyRoot(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file.md")
+	writeFile(t, path, "content")
+
+	if err := SafeFile("", path); err == nil {
+		t.Fatal("SafeFile with an empty root accepted the file")
+	}
+	if err := SafeFile(root, path); err != nil {
+		t.Errorf("SafeFile inside its root: %v", err)
+	}
+}
+
 func TestScanRefusesALinkOutsideTheRoot(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.md")
