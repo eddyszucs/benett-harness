@@ -309,14 +309,26 @@ func (e *InvalidToolArgsError) Unwrap() error { return e.Err }
 func (e *InvalidToolArgsError) Is(target error) bool { return target == ErrInvalidToolArguments }
 
 // IsTruncatedJSONError reports whether err is the JSON decoder reporting
-// that the input ended before a complete value, the shape a response cut by
-// the output-token limit leaves behind.
-func IsTruncatedJSONError(err error) bool {
+// that the input of rawLen bytes ended before a complete value, the shape a
+// response cut by the output-token limit leaves behind.
+//
+// The Go scanner signals a cut at the end of the input either as "unexpected
+// end of JSON input" or, because it feeds a synthetic space at EOF, as
+// "invalid character ' ' ..." in a string escape, a \u escape, a number or a
+// partial literal. Both carry an offset at or past the raw length. A real bad
+// byte that happens to sit last has the same offset but names itself in the
+// message, and an error whose offset is before the end is an interior
+// corruption; both are rejected.
+func IsTruncatedJSONError(err error, rawLen int) bool {
 	var syntaxErr *json.SyntaxError
-	if errors.As(err, &syntaxErr) {
-		return strings.Contains(syntaxErr.Error(), "unexpected end of JSON input")
+	if !errors.As(err, &syntaxErr) {
+		return false
 	}
-	return false
+	if syntaxErr.Offset < int64(rawLen) {
+		return false
+	}
+	msg := syntaxErr.Error()
+	return msg == "unexpected end of JSON input" || strings.HasPrefix(msg, "invalid character ' ' ")
 }
 
 // TruncatedToolArgumentsMessage renders the InputError of a tool call whose

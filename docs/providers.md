@@ -76,10 +76,15 @@ the Anthropic stream, `length` on the OpenAI stream and non-streaming
 response) is not treated as malformed JSON: the returned `BlockToolUse` keeps
 its tool name and id, carries an empty `Input` and a pre-rendered additive
 `Content.InputError` naming the tool, the bytes received and the stop reason,
-and is emitted without a `ToolCallCompleted` sink event. The loop refuses the
-marked call with an error tool result asking the model to split the content
-and retry. Genuine invalid JSON under a normal stop reason, and every
-server-tool block, remains a hard deterministic error.
+and is emitted without a `ToolCallCompleted` sink event. A cut is recognized
+from the JSON scanner's error position and message, so a cut after a
+backslash, inside a `\u` escape, inside a number or inside a partial literal
+counts like an unterminated string. The loop refuses the marked call with an
+error tool result asking the model to split the content and retry. Genuine
+invalid JSON (a bad byte inside the document) under any stop reason stays a
+hard deterministic error, and a truncated server-tool block is never
+salvaged: it hard-errors too, while a complete server-tool block is valid
+and replays as usual.
 
 ### Retries and stream timeouts
 

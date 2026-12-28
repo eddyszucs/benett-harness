@@ -1381,23 +1381,28 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 	// An argument stream cut by the output-token cap is not garbage: the
 	// provider stopped mid-call. The call is kept with an InputError so
 	// the loop can refuse it and ask the model to retry in smaller
-	// pieces. Any other invalid JSON, and every server-tool block, stays
-	// a hard error.
+	// pieces. Any other invalid JSON stays a hard error, and an incomplete
+	// server-tool block is never salvaged.
 	if toolErr != nil {
-		if stopReason != "max_tokens" || !provider.IsTruncatedJSONError(toolErr) {
+		if stopReason != "max_tokens" {
 			return nil, toolErr
 		}
+		matched := false
 		for _, index := range order {
 			b := blocks[index]
 			if b.tool == nil || b.tool.err == nil {
 				continue
 			}
-			if b.serverTool || !provider.IsTruncatedJSONError(b.tool.err) {
+			matched = true
+			if b.serverTool || !provider.IsTruncatedJSONError(b.tool.err, b.tool.args.Len()) {
 				return nil, b.tool.err
 			}
 			b.tool.parsed = map[string]any{}
 			b.tool.inputError = provider.TruncatedToolArgumentsMessage(
 				b.tool.name, b.tool.args.Len(), stopReason)
+		}
+		if !matched {
+			return nil, toolErr
 		}
 	}
 

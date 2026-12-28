@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // TestDefaultMaxTokensFor pins the default response cap chosen for a catalog
 // record: a published output limit is kept when it is small and capped at
@@ -27,5 +30,59 @@ func TestDefaultMaxTokensFor(t *testing.T) {
 					tt.outputTokens, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestIsTruncatedJSONError pins the truncation classification: every cut
+// shape of the JSON scanner (unterminated string, after a backslash, inside
+// a \u escape, a number or a partial literal) counts as truncated, while
+// interior corruption, a bad final byte, wrong types and trailing garbage do
+// not.
+func TestIsTruncatedJSONError(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "cut after opening brace", raw: `{`, want: true},
+		{name: "cut mid string", raw: `{"a":"abc`, want: true},
+		{name: "cut after backslash", raw: `{"a":"abc\`, want: true},
+		{name: "cut mid unicode escape", raw: `{"a":"\u00`, want: true},
+		{name: "cut mid exponent", raw: `{"a":1e+`, want: true},
+		{name: "cut mid exponent letter", raw: `{"a":1e`, want: true},
+		{name: "cut mid true", raw: `{"a":tru`, want: true},
+		{name: "cut mid false", raw: `{"a":fals`, want: true},
+		{name: "cut mid null", raw: `{"a":nul`, want: true},
+		{name: "cut mid number minus", raw: `{"a":-`, want: true},
+		{name: "cut mid number dot", raw: `{"a":1.`, want: true},
+		{name: "cut mid object key", raw: `{"a":1,"b`, want: true},
+		{name: "empty input", raw: ``, want: true},
+		{name: "interior bad colon", raw: `{"a";1}`, want: false},
+		{name: "interior bad comma", raw: `{"a":1x"b":2}`, want: false},
+		{name: "interior bad literal byte", raw: `{"a":truX,"b":2}`, want: false},
+		{name: "bad final byte", raw: `{"a":1x`, want: false},
+		{name: "cut then closing brace", raw: `{"a":}`, want: false},
+		{name: "trailing garbage", raw: `{"a":1} trailing`, want: false},
+		{name: "plain garbage", raw: `not json`, want: false},
+		{name: "wrong top-level type", raw: `[1,2,3]`, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var v map[string]any
+			err := json.Unmarshal([]byte(tt.raw), &v)
+			if err == nil {
+				t.Fatalf("json.Unmarshal(%q) returned no error", tt.raw)
+			}
+			wrapped := &InvalidToolArgsError{Err: err}
+			if got := IsTruncatedJSONError(wrapped, len(tt.raw)); got != tt.want {
+				t.Errorf("IsTruncatedJSONError(%v, %d) = %v, want %v",
+					err, len(tt.raw), got, tt.want)
+			}
+		})
+	}
+
+	if IsTruncatedJSONError(nil, 0) {
+		t.Error("IsTruncatedJSONError(nil, 0) = true, want false")
 	}
 }
