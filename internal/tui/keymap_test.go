@@ -160,6 +160,12 @@ func TestPrintableKeyRunesKeepsTextAndDropsControls(t *testing.T) {
 		want string
 	}{
 		{name: "newline and tab stay", in: []rune("a\nb\tc"), want: "a\nb\tc"},
+		{name: "CRLF becomes one newline", in: []rune("a\r\nb"), want: "a\nb"},
+		{name: "lone CR becomes a newline", in: []rune("a\rb"), want: "a\nb"},
+		{name: "CR before CRLF keeps both lines", in: []rune("a\r\r\nb"), want: "a\n\nb"},
+		{name: "trailing CR becomes a newline", in: []rune("a\r"), want: "a\n"},
+		{name: "tab is kept", in: []rune("a\tb"), want: "a\tb"},
+		{name: "NUL mid-paste is dropped without stopping", in: []rune("a\x00b"), want: "ab"},
 		{name: "DEL is dropped", in: []rune{'a', 0x7f, 'b'}, want: "ab"},
 		{name: "C1 controls are dropped", in: []rune{'a', 0x80, 0x9f, 'b'}, want: "ab"},
 		{name: "pure NUL is empty", in: []rune{0}, want: ""},

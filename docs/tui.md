@@ -53,6 +53,26 @@ mode. `ctrl+p` (the rebindable `plan` action) toggles between the plan mode
 and the mode that was active before; inside the sessions modal `ctrl+p` still
 pins a session.
 
+**Paste.** The prompt runs with bracketed paste enabled. Pasted text is
+inserted literally into the composer: control runes are dropped, CRLF and a
+lone CR become newlines, tabs are kept, and a newline inside the paste never
+submits — a leading or trailing newline stays in the prompt and only Enter
+sends. The paste bypasses the key bindings, the `@`-file completion (the list
+refreshes, it does not accept a candidate), the vim motions and the `jj`
+escape; in vim normal or visual mode it is dropped like any other
+non-command key, and while a run is in flight it still fills the prompt.
+Pastes are not capped by the eight-row composer height: the viewport follows
+the cursor to the end. Single-line modal fields (`/connect` key, `/sessions`
+filter and rename, `/export` path, agent steer) drop the newlines of a paste,
+and the `/connect` key also drops whitespace, so a pasted newline never
+triggers Enter. On Windows the session puts the console input into raw ANSI
+byte mode and reads stdin through Bubble Tea's ANSI reader instead of
+coninput (which loses the bracketed paste markers and turns every pasted
+newline into Enter); the original console mode is restored on exit, and the
+external editor gets the console handed back for the length of its run.
+Windows terminals without bracketed paste still deliver a pasted line break
+as a plain carriage return, which the editor reads as Enter.
+
 ---
 
 ## 11a. Cost, usage stats and the doctor

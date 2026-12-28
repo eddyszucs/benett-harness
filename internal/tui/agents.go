@@ -392,7 +392,7 @@ func (m *model) handleAgentPeekKey(state *agentsState, msg tea.KeyMsg) (tea.Mode
 	}
 
 	if msg.Type == tea.KeyRunes {
-		state.input += string(msg.Runes)
+		state.input += string(singleLineRunes(msg.Runes))
 	}
 	return m, nil
 }
