@@ -855,6 +855,36 @@ func TestBuildMessages(t *testing.T) {
 			}},
 			want: []string{"tool:contents", "user:and now"},
 		},
+		{
+			name: "two user messages in a row are merged",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "first"}}},
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "second"}}},
+			}},
+			want: []string{"user:first\n\nsecond"},
+		},
+		{
+			name: "a tool message keeps user messages apart",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "first"}}},
+				{Role: provider.RoleTool, Content: []provider.Content{
+					{Type: provider.BlockToolResult, ToolUseID: "call_1", Text: "contents"},
+				}},
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "second"}}},
+			}},
+			want: []string{"user:first", "tool:contents", "user:second"},
+		},
+		{
+			name: "a user message carrying a tool result does not merge across it",
+			request: provider.Request{Messages: []provider.Message{
+				{Role: provider.RoleUser, Content: []provider.Content{{Type: provider.BlockText, Text: "first"}}},
+				{Role: provider.RoleUser, Content: []provider.Content{
+					{Type: provider.BlockToolResult, ToolUseID: "call_1", Text: "contents"},
+					{Type: provider.BlockText, Text: "second"},
+				}},
+			}},
+			want: []string{"user:first", "tool:contents", "user:second"},
+		},
 	}
 
 	for _, tt := range tests {

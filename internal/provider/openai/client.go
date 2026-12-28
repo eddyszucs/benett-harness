@@ -392,14 +392,59 @@ func buildMessages(req provider.Request) ([]wireMessage, error) {
 			}
 			out = append(out, results...)
 			if hasImage {
-				out = append(out, wireMessage{Role: "user", Parts: parts})
+				out = appendUserMessage(out, wireMessage{Role: "user", Parts: parts})
 			} else if text.Len() > 0 {
-				out = append(out, wireMessage{Role: "user", Content: stringPtr(text.String())})
+				out = appendUserMessage(out, wireMessage{Role: "user", Content: stringPtr(text.String())})
 			}
 		}
 	}
 
 	return out, nil
+}
+
+// appendUserMessage appends a user message, merging it into the previous
+// message when that is a user message too: the OpenAI format expects
+// consecutive user turns to travel as one message, and the retry nudge after
+// an empty response follows the user prompt directly. A tool message in
+// between keeps the user messages apart. Two text-only messages join their
+// text with a blank line; a message that carries parts keeps the parts array
+// and turns the other side's text into a text part.
+func appendUserMessage(out []wireMessage, msg wireMessage) []wireMessage {
+	n := len(out)
+	if n == 0 || out[n-1].Role != "user" {
+		return append(out, msg)
+	}
+	prev := &out[n-1]
+	if len(prev.Parts) == 0 && prev.Content == nil {
+		return append(out, msg)
+	}
+	if len(prev.Parts) == 0 && len(msg.Parts) == 0 {
+		joined := ""
+		if prev.Content != nil {
+			joined = *prev.Content
+		}
+		if msg.Content != nil {
+			if joined != "" {
+				joined += "\n\n"
+			}
+			joined += *msg.Content
+		}
+		prev.Content = stringPtr(joined)
+		return out
+	}
+	parts := prev.Parts
+	if len(parts) == 0 {
+		parts = []wireContentPart{{Type: "text", Text: *prev.Content}}
+	}
+	switch {
+	case len(msg.Parts) > 0:
+		parts = append(parts, msg.Parts...)
+	case msg.Content != nil:
+		parts = append(parts, wireContentPart{Type: "text", Text: *msg.Content})
+	}
+	prev.Parts = parts
+	prev.Content = nil
+	return out
 }
 
 // marshalArgs encodes tool arguments the way the OpenAI format expects
