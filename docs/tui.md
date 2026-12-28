@@ -72,12 +72,15 @@ instead of coninput (which loses the bracketed paste markers and turns every
 pasted newline into Enter); the original console mode is restored on exit,
 and the external editor gets the console handed back for the length of its
 run. On Windows, input reaches the composer through Bubble Tea v1's ANSI
-reader, which preserves only (a) Latin-1 characters on every locale and (b)
-double-byte characters of the system code page on DBCS locales (932, 936,
-949, 950); everything else — CJK on a single-byte locale, emoji, smart
-quotes on a single-byte locale — becomes `?`. Redirected stdin on Windows
-has the same pre-existing limitation, and every other platform is
-unaffected. Windows terminals without bracketed paste still deliver a
+reader, which preserves only (a) Latin-1 characters on single-byte locales
+(including the UTF-8 code page, 65001) and (b) characters representable as an
+exact double-byte character of the system code page on DBCS locales (932, 936,
+949, 950) — on those locales a Latin-1 character outside the double-byte
+repertoire becomes `?` too. Everything else — CJK on a single-byte locale,
+emoji, smart quotes on a single-byte locale — becomes `?`. Redirected stdin
+on Windows does not take this path and keeps a pre-existing mojibake for
+non-ASCII input; every other platform is unaffected. Windows terminals
+without bracketed paste still deliver a
 pasted line break as a plain carriage return, which the editor reads as
 Enter.
 
