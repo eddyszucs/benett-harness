@@ -56,7 +56,7 @@ func newConsoleSession() *consoleSession {
 // rawConsoleMode returns the console input mode of the session: echo, line
 // input, processed input/output and QuickEdit are cleared and VT input is
 // enabled. ENABLE_EXTENDED_FLAGS is set because changing the QuickEdit bit is
-// only honoured when the extended flags are in use.
+// only honored when the extended flags are in use.
 func rawConsoleMode(mode uint32) uint32 {
 	raw := mode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_PROCESSED_INPUT |
 		windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_OUTPUT |
