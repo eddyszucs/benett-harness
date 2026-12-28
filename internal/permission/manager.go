@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -19,9 +20,10 @@ const ReasonModeDefault = "mode default"
 // shell command carries a substitution the scanner cannot classify (an
 // unterminated substitution, a here-document, an opaque command word, ...).
 //
-// Like the git write guard the gate always prompts, even in bypass mode,
-// and nothing a rule says can pre-approve it. The reason is deliberately
-// not ReasonModeDefault so auto-review never replaces the prompt.
+// In the modes that ask the gate prompts, and nothing a rule says can
+// pre-approve it. Bypass mode auto-approves the command unless the git write
+// guard above already prompted it. The reason is deliberately not
+// ReasonModeDefault so auto-review never replaces the prompt.
 const ReasonShellSubstitution = "shell substitution guard"
 
 // Policy is the standard Manager implementation.
@@ -35,24 +37,26 @@ const ReasonShellSubstitution = "shell substitution guard"
 //  4. a sensitive read the user has not allowed
 //  5. a write outside the allowed area
 //  6. plan mode — read-only, whatever the rules say
-//  7. the git write guard — always prompts, and nothing can pre-approve it
+//  7. the git write guard — always prompts, even in bypass mode, and
+//     nothing can pre-approve it
 //  8. a refusal of the session
 //  9. the ordered rules of the active agent
-//
-// 10. an approval of the session
-//
-// 11. the global ordered rules of the configuration
-// 12. allow rules from the allowlists
-// 13. the shell substitution guard — always prompts, even in bypass mode
-// 14. the mode default
+//  10. an approval of the session
+//  11. the global ordered rules of the configuration
+//  12. allow rules from the allowlists
+//  13. the shell substitution guard — prompts in the modes that ask; bypass
+//     mode auto-approves the command
+//  14. the mode default
 //
 // The ordered rules of a list are last-match-wins. The per-agent rules and
 // the global rules are two lists: the per-agent list is appended after the
 // global one, so a per-agent rule wins when it matches and the global
-// rules decide when the agent has no opinion. A shell command is evaluated
-// segment by segment over the outer command and the commands inside its
-// substitutions, so the second half of a compound command cannot smuggle
-// itself past a rule about the first.
+// rules decide when the agent has no opinion. In bypass mode everything is
+// approved unless a hard check above or an explicit deny refuses it, so ask
+// rules are skipped and only allow and deny rules decide. A shell command is
+// evaluated segment by segment over the outer command and the commands
+// inside its substitutions, so the second half of a compound command cannot
+// smuggle itself past a rule about the first.
 //
 // An allow rule never approves a write outside the working directory: the
 // rule may name the file, but the file still has to be somewhere the
@@ -212,7 +216,10 @@ func (p *Policy) insideAllowedArea(path string) bool {
 // callKey identifies a call for the session approval map.
 //
 // The key names the target of the call, not just the tool, so an approval
-// covers the file that was approved and not every file of that tool.
+// covers the file that was approved and not every file of that tool. A path
+// target is folded to its canonical comparison key, so the same file spelled
+// another way — another case on a case-insensitive filesystem, another case
+// of the drive letter, an 8.3 short name on Windows — shares the approval.
 func (p *Policy) callKey(call ToolCall) string {
 	scope := p.scopeOf(call)
 	if !scope.known || len(scope.targets) == 0 {
@@ -222,12 +229,35 @@ func (p *Policy) callKey(call ToolCall) string {
 	parts := make([]string, 0, len(scope.targets))
 	for _, target := range scope.targets {
 		if target.resolved != "" {
+			if scope.kind == scopePath {
+				parts = append(parts, p.canonicalCallTarget(target.resolved))
+				continue
+			}
 			parts = append(parts, target.resolved)
 			continue
 		}
 		parts = append(parts, target.raw)
 	}
 	return call.Name + "\x00" + strings.Join(parts, "\x00")
+}
+
+// canonicalCallTarget returns the session-approval key of a resolved path
+// target: the resolver's canonical comparison key when a resolver is
+// configured, otherwise the same lexical fold — the Windows aliases and the
+// 8.3 short names expanded, cleaned, and lower-cased where the platform
+// compares paths without regard to case.
+func (p *Policy) canonicalCallTarget(resolved string) string {
+	if p.workspace != nil {
+		if key := p.workspace.CanonicalKey(resolved); key != "" {
+			return key
+		}
+	}
+	key := workspace.ExpandShortPath(workspace.StripWindowsAliases(resolved))
+	key = filepath.Clean(key)
+	if caseInsensitiveFS() {
+		key = strings.ToLower(key)
+	}
+	return key
 }
 
 // rulesFor builds the allowlist rules that approve a call.

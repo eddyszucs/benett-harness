@@ -855,9 +855,9 @@ func TestTheGitGuardSeesTheWholeCommand(t *testing.T) {
 		want Decision
 	}{
 		{
-			name: "a command that is not a string prompts the gate",
+			name: "a command that is not a string is allowed in bypass",
 			call: ToolCall{Name: "shell", Args: map[string]any{"command": 42}},
-			want: Prompt,
+			want: Allow,
 		},
 		{
 			name: "git without a subcommand",

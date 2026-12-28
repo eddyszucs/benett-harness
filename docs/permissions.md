@@ -57,8 +57,9 @@ type Manager interface {
   executor (`env`, `sh`, `cmd.exe`, `busybox`, ...) with a substitution or
   variable trigger in an argument's raw text even inside quotes, or a cmd.exe
   assignment with `%NAME%` — prompts through the shell substitution guard
-  (`permission.ReasonShellSubstitution`) even in bypass mode; a git token in
-  such a command prompts through the git guard first. An arithmetic expansion
+  (`permission.ReasonShellSubstitution`) in the modes that ask, and is
+  auto-approved in bypass mode; a git token in such a command prompts
+  through the git guard first, bypass included. An arithmetic expansion
   carrying a command substitution (including one inside a nested `$((...))`,
   bounded by a recursion limit) stays unclassified but its inner commands are
   still extracted and scanned, so the git guard sees them. The git guard also
@@ -282,24 +283,35 @@ worktree files as part of `~/.benett`.
 5. A write outside the allowed area. `Deny`.
 6. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
    including git.
-7. The git write guard. `Prompt`, and no rule can pre-approve it.
+7. The git write guard. `Prompt`, even in bypass mode, and no rule can
+   pre-approve it.
 8. A refusal of the session (a live human answer). `Deny`.
 9. The ordered rules of the active agent, last match wins. A matching rule
-   decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`.
+   decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`. In bypass mode
+   ask rules are skipped and only deny and allow rules decide.
 10. An approval of the session.
-11. The global ordered rules of the configuration, last match wins.
+11. The global ordered rules of the configuration, last match wins. In
+    bypass mode ask rules are skipped here too.
 12. An allow rule of the allowlists.
-13. The shell substitution guard. `Prompt`, even in bypass mode, and
-    nothing a rule says can pre-approve it.
+13. The shell substitution guard. `Prompt` in the modes that ask, and
+    nothing a rule says can pre-approve it. Bypass mode auto-approves the
+    command.
 14. The mode default.
 
 A per-agent rule is appended after the global rules, so it decides when it
 matches and the global rules decide when the agent has no opinion. A
 per-agent deny beats bypass mode, a session approval and an allowlist
-allow; a per-agent ask still asks after a session approval. A session
-refusal, plan mode, the git guard, the shell substitution guard, a sensitive
-read, a protected path and a write outside the allowed area all stand above
-every ordered rule.
+allow; a per-agent ask still asks after a session approval in the modes
+that ask. Bypass mode skips the ask rules of both lists: they neither
+prompt nor decide, so the allow and deny rules around them decide and an
+explicit deny still denies. A session approval or refusal is keyed by the
+canonical target of the call, so the same file spelled with a different case,
+a different drive-letter case or an 8.3 short name shares the decision. A
+session refusal, plan mode, the git guard, a
+sensitive read, a protected path and a write outside the allowed area all
+stand above every ordered rule; the shell substitution guard stands above
+every ordered rule in the modes that ask and does not prompt in bypass
+mode.
 
 An allow rule never approves a write outside the working directory, and no
 allowlist entry can pre-approve one. A rule that cannot be scoped to a path
@@ -362,8 +374,9 @@ On top of the allowlists, every session carries an ordered list of
   separator, backslash does not escape). When the scanner cannot classify the
   command, only unscoped rules may deny or ask (allow rules are filtered out
   before the last-match-wins choice, so a later allow cannot bury an earlier
-  deny or ask), and an unscoped allow does not approve it: the shell
-  substitution guard prompts instead.
+  deny or ask), and an unscoped allow does not approve it: in the modes that
+  ask the shell substitution guard prompts instead (bypass mode auto-approves
+  it).
 - An ordered allow obeys the same guard as an allowlist allow: it never
   approves a write outside the allowed area or a memory write.
 
@@ -394,7 +407,8 @@ pending, and the loop has a resolved `agent.AutoReviewConfig` with
 `Enabled`. A git guard prompt, a shell substitution guard prompt, an ordered
 ask, a session refusal, plan mode and bypass mode are never the mode default
 and never reach it — the git write guard always prompts a human (AGENTS.md
-§9), and so does a shell command the scanner cannot classify.
+§9), and so does a shell command the scanner cannot classify in the modes
+that ask (bypass mode auto-approves it).
 
 `permission.CategoryOf` maps a call to `shell` (`shell`, `shell_output`,
 `shell_stop`), `write` (edit tools and `memory_write` inside the working

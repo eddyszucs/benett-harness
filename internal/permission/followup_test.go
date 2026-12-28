@@ -199,7 +199,9 @@ func TestFollowupF3ParameterExpansion(t *testing.T) {
 
 func TestFollowupF4CommandWordTracking(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+	// The guard prompts in the asking modes; bypass mode auto-approves an
+	// unclassified command, so the fail-closed assertion runs in default mode.
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 	for _, cmd := range []string{
 		`X="a b" $(echo g)it push`,
@@ -208,7 +210,7 @@ func TestFollowupF4CommandWordTracking(t *testing.T) {
 		t.Run(cmd, func(t *testing.T) {
 			got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 			if got == Allow {
-				t.Fatalf("Decide(%q) = Allow in bypass: misplaced command-word substitution", cmd)
+				t.Fatalf("Decide(%q) = Allow in default mode: misplaced command-word substitution", cmd)
 			}
 			if got != Prompt {
 				t.Errorf("Decide = %v (%q), want Prompt", got, reason)
@@ -526,14 +528,25 @@ func TestFollowupF11ShellCommandArgumentResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed command argument prompts the gate in bypass", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+	t.Run("malformed command argument prompts the gate in default mode", func(t *testing.T) {
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, ToolCall{
 			Name: "shell",
 			Args: map[string]any{"command": 42},
 		})
 		if got != Prompt || reason != ReasonShellSubstitution {
 			t.Errorf("Decide = %v (%q), want Prompt %q", got, reason, ReasonShellSubstitution)
+		}
+	})
+
+	t.Run("malformed command argument is allowed in bypass", func(t *testing.T) {
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+		got, reason := decideWithReason(t, p, nil, ToolCall{
+			Name: "shell",
+			Args: map[string]any{"command": 42},
+		})
+		if got != Allow || reason != ReasonModeDefault {
+			t.Errorf("Decide = %v (%q), want Allow %q", got, reason, ReasonModeDefault)
 		}
 	})
 }
@@ -579,11 +592,19 @@ func TestFollowupCoverageGaps(t *testing.T) {
 		}
 	})
 
-	t.Run("heredoc prompts the gate in bypass", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+	t.Run("heredoc prompts the gate in default mode", func(t *testing.T) {
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall("cat <<EOF"))
 		if got != Prompt || reason != ReasonShellSubstitution {
 			t.Errorf("Decide = %v (%q), want Prompt %q", got, reason, ReasonShellSubstitution)
+		}
+	})
+
+	t.Run("heredoc is allowed in bypass", func(t *testing.T) {
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+		got, reason := decideWithReason(t, p, nil, shellCall("cat <<EOF"))
+		if got != Allow || reason != ReasonModeDefault {
+			t.Errorf("Decide = %v (%q), want Allow %q", got, reason, ReasonModeDefault)
 		}
 	})
 

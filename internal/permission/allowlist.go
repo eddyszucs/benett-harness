@@ -267,7 +267,8 @@ func matchCommandAll(pattern, command string) bool {
 // matches the rule, including the segments inside a command substitution. A
 // deny rule fires when one segment is forbidden. An unclassified command
 // does not manufacture a match: the rule fires only on a segment it really
-// matches, and the substitution guard of Decide prompts the rest.
+// matches, and outside bypass mode the substitution guard of Decide prompts
+// the rest.
 func matchCommandAny(pattern, command string) bool {
 	for _, segment := range scanShellCommand(command).Segments {
 		if matchSegmentPattern(pattern, segment) {
@@ -285,8 +286,8 @@ func matchCommandAny(pattern, command string) bool {
 // command may be approved by one rule ("echo:*") and the inner command by
 // another ("date:*"), but a rule that approves the outer command does not
 // approve the inner one by itself. A command the scanner cannot classify is
-// never approved, and an unscoped rule does not approve it either: the shell
-// substitution guard of Decide prompts it.
+// never approved, and an unscoped rule does not approve it either: outside
+// bypass mode the shell substitution guard of Decide prompts it.
 func matchCommandRules(rules []Rule, tool, command string) bool {
 	scan := scanShellCommand(command)
 	if scan.Unclassified || len(scan.Segments) == 0 {

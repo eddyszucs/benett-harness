@@ -933,21 +933,29 @@ The order in which a call is decided:
 4. a sensitive read the user has not allowed;
 5. a write outside the allowed area;
 6. plan mode - read-only, whatever the rules say;
-7. the git write guard - always prompts, and no rule can pre-approve it;
+7. the git write guard - always prompts, even in bypass mode, and no rule can
+   pre-approve it;
 8. a refusal of the session;
-9. the ordered rules of the active agent (last match wins);
+9. the ordered rules of the active agent (last match wins; in bypass mode ask
+   rules are skipped);
 10. an approval of the session;
-11. the global ordered rules of the configuration (last match wins);
+11. the global ordered rules of the configuration (last match wins; ask rules
+    are skipped in bypass mode);
 12. allowlist allow rules;
-13. the shell substitution guard - always prompts, even in bypass mode;
+13. the shell substitution guard - prompts in the modes that ask, and bypass
+    mode auto-approves it;
 14. the mode default.
 
 A per-agent deny therefore beats bypass mode, a session approval and an
-allowlist allow; an ask still asks when the session already approved the
-same call; plan mode, the git guard, the shell substitution guard, a session
-refusal, a sensitive read, a protected path and a write outside the allowed
-area all stand above any rule. An ordered allow, like an allowlist allow,
-never approves a write outside the allowed area or a memory write.
+allowlist allow; in the modes that ask an ask still asks when the session
+already approved the same call. In bypass mode the ask rules of both lists
+are skipped, so they neither prompt nor decide, while an ordered deny and an
+allowlist deny still deny. Plan mode, the git guard, a session refusal, a
+sensitive read, a protected path and a write outside the allowed area all
+stand above any rule; the shell substitution guard stands above every rule in
+the modes that ask and does not prompt in bypass mode. An ordered allow, like
+an allowlist allow, never approves a write outside the allowed area or a
+memory write.
 
 A model write target under `.git`, `.hg` or `.svn` is refused in every mode
 and cannot be pre-approved; the path is checked relative to the project root
@@ -1010,8 +1018,9 @@ a `%NAME%` expansion on Windows including `%NAME:...%`, an executor such as
 grouping character — whose argument's raw text carries a substitution or
 variable trigger
 even inside quotes, or a cmd.exe assignment carrying `%NAME%`) — is never
-approved by a rule or a mode: the shell substitution guard prompts it even in
-bypass mode, and auto-review never sees it. "Allow always" on a command with
+approved by a rule or a mode: in the modes that ask the shell substitution
+guard prompts it, auto-review never sees it, and bypass mode auto-approves
+it. "Allow always" on a command with
 a substitution or an unclassified construct degrades to the session. The
 split is textual, like the git guard, not a sandbox: a separator hidden inside
 a script, an alias or a shell `case` pattern is not seen; `%VAR%` in ordinary
@@ -1086,7 +1095,8 @@ because refusing is the safe direction.
 **What auto-review never touches.** Git write operations always prompt a
 human (the `git guard` prompt is not a mode-default prompt, so auto-review
 never approves or refuses one), and so does a shell command the scanner
-cannot classify (the `shell substitution guard`). An `ask` ordered rule, a
+cannot classify in the modes that ask (the `shell substitution guard`;
+bypass mode auto-approves it). An `ask` ordered rule, a
 session refusal, a pending plugin ask, plan mode and bypass mode are not
 replaced either: only the mode default is. The auto-review subsystem lives in
 the agent loop, on top of the permission layer, and does not change the

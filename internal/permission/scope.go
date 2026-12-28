@@ -243,10 +243,11 @@ func (p *Policy) covers(rule Rule, call ToolCall, scope callScope) bool {
 		if scope.kind == scopeCommand {
 			// An unscoped rule approves every call of the tool, but a
 			// shell command whose substitutions cannot be classified is
-			// never pre-approved: the shell substitution guard prompts
-			// it, even in bypass mode. A shell command whose argument
-			// could not be resolved has no known scope and is not
-			// pre-approved either.
+			// never pre-approved by the rule: in the modes that ask the
+			// shell substitution guard prompts it, and bypass mode
+			// approves it through the mode default. A shell command
+			// whose argument could not be resolved has no known scope
+			// and is not pre-approved either.
 			if !scope.known {
 				return false
 			}

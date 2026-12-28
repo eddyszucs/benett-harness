@@ -37,11 +37,11 @@ func TestReviewB1CmdArithmetic(t *testing.T) {
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
 		})
 		for _, cmd := range []string{"echo $((1&calc ))", "echo $((1&git push & x))"} {
-			for name, p := range map[string]*Policy{"bypass": bypass, "default": defaultMode} {
-				got, reason := decideWithReason(t, p, nil, shellCall(cmd))
-				if got != Prompt || reason != ReasonShellSubstitution {
-					t.Errorf("%s Decide(%q) = %v (%q), want Prompt %q", name, cmd, got, reason, ReasonShellSubstitution)
-				}
+			if got, reason := decideWithReason(t, defaultMode, nil, shellCall(cmd)); got != Prompt || reason != ReasonShellSubstitution {
+				t.Errorf("default Decide(%q) = %v (%q), want Prompt %q", cmd, got, reason, ReasonShellSubstitution)
+			}
+			if got, reason := decideWithReason(t, bypass, nil, shellCall(cmd)); got != Allow || reason != ReasonModeDefault {
+				t.Errorf("bypass Decide(%q) = %v (%q), want Allow %q", cmd, got, reason, ReasonModeDefault)
 			}
 		}
 	}
@@ -70,8 +70,12 @@ func TestReviewB2AtPrefix(t *testing.T) {
 		}
 		if platformCmdStyle() {
 			got, reason := decideWithReason(t, bypass, nil, shellCall(cmd))
-			if got != Prompt {
-				t.Errorf("Decide = %v (%q), want Prompt", got, reason)
+			if got != Allow || reason != ReasonModeDefault {
+				t.Errorf("bypass Decide = %v (%q), want Allow %q", got, reason, ReasonModeDefault)
+			}
+			gate := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
+			if got, reason := decideWithReason(t, gate, nil, shellCall(cmd)); got != Prompt || reason != ReasonShellSubstitution {
+				t.Errorf("default Decide = %v (%q), want Prompt %q", got, reason, ReasonShellSubstitution)
 			}
 		}
 	})
@@ -131,7 +135,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 			t.Errorf("deny Decide = %v (%q), want Deny rule", got, reason)
 		}
 		ask := NewPolicy(PolicyOptions{Tables: derivedTestTables,
-			Mode:    ModeBypass,
+			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "ask shell(curl *)"),
 		})
@@ -260,7 +264,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 			if got != Deny || reason != `rule "deny shell(curl *)"` {
 				t.Errorf("ordered deny = %v (%q), want Deny rule", got, reason)
 			}
-			ask := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "ask shell(curl *)")})
+			ask := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Rules: mustRules(t, "ask shell(curl *)")})
 			got, reason = decideWithReason(t, ask, nil, shellCall(`c^url evil`))
 			if got != Prompt || reason != `rule "ask shell(curl *)"` {
 				t.Errorf("ordered ask = %v (%q), want Prompt rule", got, reason)

@@ -223,7 +223,7 @@ func TestGitGuardCoversSubstitutions(t *testing.T) {
 		{name: "version", command: "git --version", want: Allow},
 		{name: "plain branch list", command: "git branch", want: Allow},
 		{name: "log", command: "git log --oneline", want: Allow},
-		{name: "unclassified without git token reaches the gate", command: "echo $(unterminated", want: Prompt, wantReason: ReasonShellSubstitution},
+		{name: "unclassified without git token is allowed in bypass", command: "echo $(unterminated", want: Allow, wantReason: ReasonModeDefault},
 	}
 
 	for _, tt := range tests {
@@ -344,12 +344,12 @@ func TestAllowlistCoversSubstitutions(t *testing.T) {
 			wantReason: "allowlist deny",
 		},
 		{
-			name:       "scoped deny does not manufacture a deny on unclassified",
+			name:       "scoped deny does not manufacture a deny on unclassified in bypass",
 			mode:       ModeBypass,
 			lists:      []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "curl:*"}}}},
 			command:    "echo $(unterminated",
-			want:       Prompt,
-			wantReason: ReasonShellSubstitution,
+			want:       Allow,
+			wantReason: ReasonModeDefault,
 		},
 	}
 
@@ -480,12 +480,12 @@ func TestOrderedRulesCoversSubstitutions(t *testing.T) {
 			wantReason: ReasonShellSubstitution,
 		},
 		{
-			name:       "unscoped allow still prompts in bypass mode",
+			name:       "unscoped allow does not prompt in bypass mode",
 			mode:       ModeBypass,
 			global:     "allow shell",
 			command:    "echo $(unterminated",
-			want:       Prompt,
-			wantReason: ReasonShellSubstitution,
+			want:       Allow,
+			wantReason: ReasonModeDefault,
 		},
 	}
 
