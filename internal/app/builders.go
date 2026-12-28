@@ -516,13 +516,14 @@ func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace
 		Rules:          rules,
 		LocalPath:      localPath,
 	}
-	if registry != nil {
-		// Derived lazily: registration of the built-in tools
-		// finishes after the policy is built, and the tables are
-		// read on the first decision.
-		opts.Tables = func() permission.ToolTables {
-			return deriveToolTables(registry)
-		}
+	// Derived lazily: registration of the built-in tools finishes
+	// after the policy is built, and the tables are read on the
+	// first decision. The source is wired unconditionally: with no
+	// registry (a name-only policy) the derivation still yields the
+	// built-in roster's classification, which is what the deleted
+	// seed defaults used to supply here.
+	opts.Tables = func() permission.ToolTables {
+		return deriveToolTables(registry)
 	}
 	return permission.NewPolicy(opts), nil
 }
