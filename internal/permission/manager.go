@@ -1,7 +1,6 @@
 package permission
 
 import (
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -230,7 +229,7 @@ func (p *Policy) callKey(call ToolCall) string {
 	for _, target := range scope.targets {
 		if target.resolved != "" {
 			if scope.kind == scopePath {
-				parts = append(parts, p.canonicalCallTarget(target.resolved))
+				parts = append(parts, workspace.CanonicalKey(target.resolved))
 				continue
 			}
 			parts = append(parts, target.resolved)
@@ -239,25 +238,6 @@ func (p *Policy) callKey(call ToolCall) string {
 		parts = append(parts, target.raw)
 	}
 	return call.Name + "\x00" + strings.Join(parts, "\x00")
-}
-
-// canonicalCallTarget returns the session-approval key of a resolved path
-// target: the resolver's canonical comparison key when a resolver is
-// configured, otherwise the same lexical fold — the Windows aliases and the
-// 8.3 short names expanded, cleaned, and lower-cased where the platform
-// compares paths without regard to case.
-func (p *Policy) canonicalCallTarget(resolved string) string {
-	if p.workspace != nil {
-		if key := p.workspace.CanonicalKey(resolved); key != "" {
-			return key
-		}
-	}
-	key := workspace.ExpandShortPath(workspace.StripWindowsAliases(resolved))
-	key = filepath.Clean(key)
-	if caseInsensitiveFS() {
-		key = strings.ToLower(key)
-	}
-	return key
 }
 
 // rulesFor builds the allowlist rules that approve a call.

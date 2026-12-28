@@ -178,7 +178,7 @@ func (r *Resolver) Resolve(path string) (string, error) {
 // key for maps and comparisons, never a path to open. A trailing space is
 // part of a Unix filename and is kept: only an all-whitespace input has no
 // key.
-func (r *Resolver) CanonicalKey(resolved string) string {
+func CanonicalKey(resolved string) string {
 	if strings.TrimSpace(resolved) == "" {
 		return ""
 	}
@@ -189,6 +189,12 @@ func (r *Resolver) CanonicalKey(resolved string) string {
 		key = strings.ToLower(key)
 	}
 	return key
+}
+
+// CanonicalKey returns the comparison key of a resolved path: the package
+// function CanonicalKey, exposed on the resolver for callers that hold one.
+func (r *Resolver) CanonicalKey(resolved string) string {
+	return CanonicalKey(resolved)
 }
 
 // ResolveForWrite returns the canonical target of a write inside one of the
