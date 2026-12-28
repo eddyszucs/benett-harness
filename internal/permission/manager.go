@@ -28,108 +28,6 @@ const ReasonModeDefault = "mode default"
 // not ReasonModeDefault so auto-review never replaces the prompt.
 const ReasonShellSubstitution = "shell substitution guard"
 
-// readOnlyTools never mutate anything, so they are auto-approved in every
-// mode except bypass, where it does not matter.
-var readOnlyTools = map[string]bool{
-	"read_file":    true,
-	"read_files":   true,
-	"ls":           true,
-	"glob":         true,
-	"grep":         true,
-	"shell_output": true,
-	"memory_read":  true,
-}
-
-// editTools mutate the working tree.
-var editTools = map[string]bool{
-	"write_file":  true,
-	"edit_file":   true,
-	"apply_patch": true,
-}
-
-// selfApprovedTools need no approval of their own.
-//
-// The task tool spawns a subagent: the call itself changes nothing, and
-// every tool the subagent calls is decided on its own, with the same policy
-// and the same approval as a tool of the session. Approving the spawn
-// would approve a write the user has not seen yet.
-//
-// The background agent tools are in that class too: the call of
-// agent_spawn starts a subagent and changes nothing on the machine, and
-// every tool the child calls is decided on its own with the same policy
-// and the same approval as a tool of the session. agent_steer, agent_wait,
-// agent_close and agent_list only reach the agents of the session.
-//
-// The task list and the plan are the same shape: they change the state of
-// the session and nothing else. The plan asks the user in a modal of its
-// own, so a second question about the same plan would be noise.
-//
-// The factory tools are in that class too: factory_step writes a note in
-// the ledger, factory_show and factory_brief return text the model already
-// has in its system prompt. None of them does anything on the machine.
-//
-// The schedule tools are session state as well: loop_create, loop_list,
-// loop_delete and loop_mark_done only change the list of scheduled prompts.
-// The prompts themselves fire through the loop like every other turn, so
-// each call a scheduled prompt makes is decided and approved on its own:
-// approving the schedule would approve every write a future run might ask
-// for, which is exactly what an unattended turn must not have.
-//
-// search_tools only loads the schema of a deferred tool into the tool
-// definitions: it changes the session state and nothing on the machine, and
-// loading a schema is not approval to call the tool. Every call of a loaded
-// tool is decided and approved on its own.
-var selfApprovedTools = map[string]bool{
-	"task":           true,
-	"agent_spawn":    true,
-	"agent_steer":    true,
-	"agent_wait":     true,
-	"agent_close":    true,
-	"agent_list":     true,
-	"todo":           true,
-	"plan":           true,
-	"factory_step":   true,
-	"factory_show":   true,
-	"factory_brief":  true,
-	"loop_create":    true,
-	"loop_list":      true,
-	"loop_delete":    true,
-	"loop_mark_done": true,
-	"search_tools":   true,
-}
-
-// planModeTools are the tools the plan mode allows besides the reads.
-//
-// The plan mode is read-only, and the plan tool is the way out of it: it
-// presents a plan and the user decides, so the call itself changes nothing
-// on the machine. The task list is the list of the steps of a plan, and it
-// is the one thing a session that plans needs to write. The factory tools
-// record and read a playbook, which is the same kind of state. The schedule
-// tools are the list of the commitments of the session; a scheduled turn
-// still obeys the plan mode, so a loop created while planning cannot write
-// either. search_tools only loads a schema into the definitions; the call of
-// the loaded tool still obeys the plan mode and is denied there.
-var planModeTools = map[string]bool{
-	"todo":           true,
-	"plan":           true,
-	"factory_step":   true,
-	"factory_show":   true,
-	"factory_brief":  true,
-	"loop_create":    true,
-	"loop_list":      true,
-	"loop_delete":    true,
-	"loop_mark_done": true,
-	"search_tools":   true,
-}
-
-// unscopedApprovalTools have no target but are safe to approve as a whole
-// tool. A tool of an MCP server is not on this list: its arguments can name
-// a file, a command or a URL, and "allow always" must not silently approve
-// every future call of an unknown third-party tool.
-var unscopedApprovalTools = map[string]bool{
-	"web_search": true,
-}
-
 // Policy is the standard Manager implementation.
 //
 // It decides a call in this order:
@@ -252,8 +150,8 @@ type PolicyOptions struct {
 	LocalPath string
 	// Tables derives the tool classification tables from the tools'
 	// declarations. It is called lazily, on the first decision, when
-	// registration is complete. When nil, the built-in defaults
-	// apply.
+	// registration is complete. When nil, no tool is classified:
+	// every set is empty and no scope is known.
 	Tables func() ToolTables
 }
 
@@ -827,16 +725,6 @@ func (p *Policy) lexicalAbsolute(raw string) string {
 		return ""
 	}
 	return filepath.Clean(abs)
-}
-
-// readPathTools are the tools whose path argument can expose a file's
-// contents or a directory's entries.
-var readPathTools = map[string]bool{
-	"read_file":  true,
-	"read_files": true,
-	"ls":         true,
-	"glob":       true,
-	"grep":       true,
 }
 
 // sensitiveRead reports whether a read targets a sensitive path that the

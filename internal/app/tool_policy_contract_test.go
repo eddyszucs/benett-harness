@@ -55,14 +55,74 @@ func TestUndeclaredBuiltinEnumeration(t *testing.T) {
 	}
 }
 
-// TestDerivedTablesMatchTheBuiltinDefaults is the second half of the
-// anti-drift contract: the declarations of the registered tools agree,
-// tool for tool, with the built-in defaults a name-only consumer falls
-// back to, and the tables derived purely from the declarations agree
-// with them in full. A tool that declares a policy the defaults do
-// not carry — or the reverse — fails here, as does a registered
-// built-in that declares nothing at all.
-func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
+// rosterTables returns the tables derived from the built-in roster
+// alone, for tests that build a permission Policy directly.
+func rosterTables() permission.ToolTables {
+	return deriveToolTables(tools.NewRegistry())
+}
+
+// expectedClassification is the classification the permission layer
+// was built on, pinned here tool for tool: the sets, scopes and
+// categories the tables derived purely from the declarations must
+// reproduce exactly. (These are the entries the deleted seed maps
+// held; the tools roster test pins the same sets from the
+// declarations' side.)
+func expectedClassification() permission.ToolTables {
+	set := func(names ...string) map[string]bool {
+		out := make(map[string]bool, len(names))
+		for _, name := range names {
+			out[name] = true
+		}
+		return out
+	}
+	pathArg := func(args ...string) permission.ScopeSpec {
+		return permission.ScopeSpec{Kind: permission.ScopePath, Args: args}
+	}
+	pathArgDefault := permission.ScopeSpec{
+		Kind:     permission.ScopePath,
+		Args:     []string{"path"},
+		Defaults: map[string]string{"path": "."},
+	}
+	categories := map[string]string{}
+	for _, name := range otherCategoryNames() {
+		categories[name] = permission.CategoryOther
+	}
+	categories["shell"] = permission.CategoryShell
+	categories["shell_output"] = permission.CategoryShell
+	categories["shell_stop"] = permission.CategoryShell
+	categories["web_fetch"] = permission.CategoryWeb
+	categories["web_search"] = permission.CategoryWeb
+	return permission.ToolTables{
+		ReadOnly:         set("read_file", "read_files", "ls", "glob", "grep", "shell_output", "memory_read"),
+		Edit:             set("write_file", "edit_file", "apply_patch"),
+		SelfApproved:     set("task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"),
+		PlanAllowed:      set("todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"),
+		UnscopedApproval: set("web_search"),
+		ReadPath:         set("read_file", "read_files", "ls", "glob", "grep"),
+		MemoryWrite:      set("memory_write"),
+		Scopes: map[string]permission.ScopeSpec{
+			"read_file":   pathArg("path"),
+			"write_file":  pathArg("path"),
+			"edit_file":   pathArg("path"),
+			"apply_patch": {Kind: permission.ScopePath, Patch: true},
+			"read_files":  pathArg("paths"),
+			"ls":          pathArgDefault,
+			"glob":        pathArgDefault,
+			"grep":        pathArgDefault,
+			"shell":       {Kind: permission.ScopeCommand, Args: []string{"command"}},
+			"web_fetch":   {Kind: permission.ScopeOrigin, Args: []string{"url"}},
+		},
+		Categories: categories,
+	}
+}
+
+// TestDerivedTablesMatchThePinnedClassification is the second half
+// of the anti-drift contract: the tables derived purely from the
+// declarations reproduce the pinned classification in full, every
+// registered built-in's declaration agrees with the derived tables
+// tool for tool, and a registered built-in that declares nothing at
+// all fails.
+func TestDerivedTablesMatchThePinnedClassification(t *testing.T) {
 	_, work := appTestEnv(t)
 	t.Setenv("MINIMAX_API_KEY", "test-key")
 
@@ -73,10 +133,39 @@ func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
 	defer session.Close("test")
 
 	derived := deriveToolTables(session.Tools)
-	defaults := permission.DefaultToolTables()
-
-	if !reflect.DeepEqual(derived, defaults) {
-		t.Errorf("derived tables differ from the built-in defaults:\nderived:  %+v\ndefaults: %+v", derived, defaults)
+	want := expectedClassification()
+	for _, set := range []struct {
+		name string
+		got  map[string]bool
+		want map[string]bool
+	}{
+		{"ReadOnly", derived.ReadOnly, want.ReadOnly},
+		{"Edit", derived.Edit, want.Edit},
+		{"SelfApproved", derived.SelfApproved, want.SelfApproved},
+		{"PlanAllowed", derived.PlanAllowed, want.PlanAllowed},
+		{"UnscopedApproval", derived.UnscopedApproval, want.UnscopedApproval},
+		{"ReadPath", derived.ReadPath, want.ReadPath},
+		{"MemoryWrite", derived.MemoryWrite, want.MemoryWrite},
+	} {
+		if !reflect.DeepEqual(set.got, set.want) {
+			t.Errorf("%s set differs:\ngot  %v\nwant %v", set.name, set.got, set.want)
+		}
+	}
+	if !reflect.DeepEqual(derived.Scopes, want.Scopes) {
+		t.Errorf("scopes differ:\ngot  %+v\nwant %+v", derived.Scopes, want.Scopes)
+	}
+	// Categories: the pinned table plus the derived ones for the
+	// write-class tools must agree on every entry the derivation
+	// produced; the write-class tools declare no category.
+	for _, name := range otherCategoryNames() {
+		if derived.Categories[name] != permission.CategoryOther {
+			t.Errorf("category of %s = %q, want other", name, derived.Categories[name])
+		}
+	}
+	for name, category := range want.Categories {
+		if derived.Categories[name] != category {
+			t.Errorf("category of %s = %q, want %q", name, derived.Categories[name], category)
+		}
 	}
 
 	if missing := undeclaredBuiltinNames(session.Tools); len(missing) > 0 {
@@ -96,37 +185,32 @@ func TestDerivedTablesMatchTheBuiltinDefaults(t *testing.T) {
 			declared bool
 			def      bool
 		}{
-			{"ReadOnly", pol.ReadOnly, defaults.ReadOnly[name]},
-			{"Edit", pol.Edit, defaults.Edit[name]},
-			{"SelfApproved", pol.SelfApproved, defaults.SelfApproved[name]},
-			{"PlanAllowed", pol.PlanAllowed, defaults.PlanAllowed[name]},
-			{"UnscopedApproval", pol.UnscopedApproval, defaults.UnscopedApproval[name]},
-			{"ReadPath", pol.ReadPath, defaults.ReadPath[name]},
-			{"MemoryWrite", pol.MemoryWrite, defaults.MemoryWrite[name]},
+			{"ReadOnly", pol.ReadOnly, derived.ReadOnly[name]},
+			{"Edit", pol.Edit, derived.Edit[name]},
+			{"SelfApproved", pol.SelfApproved, derived.SelfApproved[name]},
+			{"PlanAllowed", pol.PlanAllowed, derived.PlanAllowed[name]},
+			{"UnscopedApproval", pol.UnscopedApproval, derived.UnscopedApproval[name]},
+			{"ReadPath", pol.ReadPath, derived.ReadPath[name]},
+			{"MemoryWrite", pol.MemoryWrite, derived.MemoryWrite[name]},
 		} {
 			if set.declared != set.def {
-				t.Errorf("%s in %s: declared %v, default %v", name, set.name, set.declared, set.def)
+				t.Errorf("%s in %s: declared %v, derived %v", name, set.name, set.declared, set.def)
 			}
-		}
-		wantScope := defaults.Scopes[name]
-		gotScope := permission.ScopeSpec{
-			Kind:     permissionScopeKind(pol.Scope.Kind),
-			Args:     pol.Scope.Args,
-			Defaults: pol.Scope.Defaults,
-			Patch:    pol.Scope.Patch,
-		}
-		if pol.Scope.Kind == tools.ScopeNone {
-			gotScope = permission.ScopeSpec{}
-		}
-		if !reflect.DeepEqual(gotScope, wantScope) {
-			t.Errorf("%s scope: declared %+v, default %+v", name, gotScope, wantScope)
-		}
-		if pol.Category != defaults.Categories[name] {
-			t.Errorf("%s category: declared %q, default %q", name, pol.Category, defaults.Categories[name])
 		}
 	}
 	if checked == 0 {
 		t.Fatal("no declared tool was checked")
+	}
+}
+
+// otherCategoryNames is the pinned "other" category membership.
+func otherCategoryNames() []string {
+	return []string{
+		"read_file", "read_files", "ls", "glob", "grep", "todo", "plan",
+		"memory_read", "task", "search_tools", "factory_step", "factory_show",
+		"factory_brief", "agent_spawn", "agent_steer", "agent_wait",
+		"agent_close", "agent_list", "loop_create", "loop_list", "loop_delete",
+		"loop_mark_done",
 	}
 }
 

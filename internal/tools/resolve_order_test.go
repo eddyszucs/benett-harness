@@ -186,7 +186,7 @@ func TestLiteralAllDotsDirectoryIsPreserved(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	p := permission.NewPolicy(permission.PolicyOptions{
+	p := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:           permission.ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,
@@ -224,13 +224,13 @@ func TestFinalComponentAliasAgreementWithPermission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	basePolicy := permission.NewPolicy(permission.PolicyOptions{
+	basePolicy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:           permission.ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,
 		SensitivePaths: []string{secretDir},
 	})
-	allowedPolicy := permission.NewPolicy(permission.PolicyOptions{
+	allowedPolicy := permission.NewPolicy(permission.PolicyOptions{Tables: rosterTestTables,
 		Mode:           permission.ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,

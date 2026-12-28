@@ -12,7 +12,7 @@ func TestColonPrefixAppliesToCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{deny}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{deny}})
 	got, _ := p.Decide(context.Background(), ToolCall{
 		Name: "shell",
 		Args: map[string]any{"command": "rm -rf /tmp/work"},
@@ -25,7 +25,7 @@ func TestColonPrefixAppliesToCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p = NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{allow}})
+	p = NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{allow}})
 	got, _ = p.Decide(context.Background(), ToolCall{
 		Name: "shell",
 		Args: map[string]any{"command": "go test ./..."},
@@ -48,7 +48,7 @@ func TestURLOriginsAreCanonicalBeforeMatching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 	for _, address := range []string{
 		"https://evil.example/path",
@@ -68,7 +68,7 @@ func TestURLOriginsAreCanonicalBeforeMatching(t *testing.T) {
 
 func TestTheGitGuardCoversCommonWrappers(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, command := range []string{
 		"git commit -m x",
 		"GIT commit -m x",
@@ -88,7 +88,7 @@ func TestTheGitGuardCoversCommonWrappers(t *testing.T) {
 }
 
 func TestPlanModeDeniesGitBeforeTheGuard(t *testing.T) {
-	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: t.TempDir()})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: t.TempDir()})
 	got, _ := p.Decide(context.Background(), ToolCall{
 		Name: "shell",
 		Args: map[string]any{"command": "git commit -m x"},

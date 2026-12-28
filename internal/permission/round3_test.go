@@ -27,7 +27,7 @@ func TestRound3H1EscapedRedirection(t *testing.T) {
 
 	t.Run("allow echo:* must prompt", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -41,7 +41,7 @@ func TestRound3H1EscapedRedirection(t *testing.T) {
 
 	t.Run("deny rm:* denies", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "rm:*"}}}},
@@ -70,7 +70,7 @@ func TestRound3H1EscapedRedirection(t *testing.T) {
 
 	t.Run("cmd caret escaped redirection substitution never allows in bypass", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall(`echo ^>& $(echo g)it push`))
 		if got == Allow {
 			t.Fatalf("Decide = Allow in bypass: %q", reason)
@@ -83,7 +83,7 @@ func TestRound3H1EscapedRedirection(t *testing.T) {
 
 func TestRound3H2CommandWordOpacity(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	commands := []string{
 		`>/dev/null $(echo g)it push`,
@@ -117,7 +117,7 @@ func TestRound3H2CommandWordOpacity(t *testing.T) {
 
 	t.Run("x=$(git push) still prompts the git guard", func(t *testing.T) {
 		allowGit := Allowlist{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}
-		bp := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
+		bp := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
 		got, reason := decideWithReason(t, bp, nil, shellCall("x=$(git push)"))
 		if got != Prompt || reason != "git guard" {
 			t.Errorf("Decide = %v (%q), want Prompt git guard", got, reason)
@@ -131,7 +131,7 @@ func TestRound3H2CommandWordOpacity(t *testing.T) {
 			}
 		}
 		allowGit := Allowlist{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}
-		bp := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
+		bp := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
 		got, reason := decideWithReason(t, bp, nil, shellCall("env git push"))
 		if got != Prompt || reason != "git guard" {
 			t.Errorf("Decide = %v (%q), want Prompt git guard", got, reason)
@@ -153,7 +153,7 @@ func TestRound3H3CmdHashAndNewlines(t *testing.T) {
 
 	t.Run("echo:* does not approve the whole cmd hash command", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -190,7 +190,7 @@ func TestRound3H3CmdHashAndNewlines(t *testing.T) {
 
 func TestRound3H4RedirectionOperators(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -247,7 +247,7 @@ func TestRound3H5CmdVariableForms(t *testing.T) {
 
 	if platformCmdStyle() {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		for _, cmd := range []string{`set "X=git"; %X:~0,3% push`, `cmd /c %X% push`} {
 			got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 			if got != Prompt {
@@ -270,7 +270,7 @@ func TestRound3H6NestedArithmetic(t *testing.T) {
 		}
 
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -297,7 +297,7 @@ func TestRound3H7F11Residuals(t *testing.T) {
 	work := t.TempDir()
 
 	t.Run("unscoped allowlist allow does not approve malformed command", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell"}}}},
@@ -312,7 +312,7 @@ func TestRound3H7F11Residuals(t *testing.T) {
 	})
 
 	t.Run("ordered rules evaluate every element of a command slice", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		call := ToolCall{
 			Name: "shell",
 			Args: map[string]any{"command": []string{"echo ok", "rm -rf /"}},
@@ -358,7 +358,7 @@ func TestRound3LowFixes(t *testing.T) {
 
 	t.Run("IFS-like variable in command word prompts the gate", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		for _, cmd := range []string{"git$IFSX push", "git$IFSpush"} {
 			got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 			if got != Prompt || reason != ReasonShellSubstitution {
@@ -382,7 +382,7 @@ func posixSegmentIsGitWrite(cmd string) bool {
 
 func TestRound4_1ExecutorNormalization(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	commands := []string{
 		`(env $(echo g)it push)`,
@@ -422,7 +422,7 @@ func TestRound4_1ExecutorNormalization(t *testing.T) {
 
 func TestRound4_2ConcatenatedExpansion(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`echo $(echo g)it`,
 		`echo x$(date)`,
@@ -451,7 +451,7 @@ func TestRound4_2ConcatenatedExpansion(t *testing.T) {
 
 func TestRound4_3ExecutorRawArgumentScan(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`sh -c '$(echo g)it push'`,
 		`bash -c '$(echo g)it push'`,
@@ -478,7 +478,7 @@ func TestRound4_3ExecutorRawArgumentScan(t *testing.T) {
 
 func TestRound4_4ReservedWords(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`time -p $(echo g)it push`,
 		`time -- $(echo g)it push`,
@@ -517,7 +517,7 @@ func TestRound4_5AmpersandAppendRedirection(t *testing.T) {
 			}
 			if !platformCmdStyle() {
 				work := t.TempDir()
-				p := NewPolicy(PolicyOptions{
+				p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 					Mode:    ModeBypass,
 					WorkDir: work,
 					Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -533,7 +533,7 @@ func TestRound4_5AmpersandAppendRedirection(t *testing.T) {
 
 func TestRound4_6QuotedRedirectionTargets(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -581,7 +581,7 @@ func TestRound4_7CmdVarCharset(t *testing.T) {
 
 	if platformCmdStyle() {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall(`set "A-B=git"; %A-B% push`))
 		if got != Prompt {
 			t.Errorf("Decide = %v (%q), want Prompt", got, reason)
@@ -591,7 +591,7 @@ func TestRound4_7CmdVarCharset(t *testing.T) {
 
 func TestRound4_8GitSubcommandSlotExpansion(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -655,7 +655,7 @@ func TestRound4_9CmdSeparators(t *testing.T) {
 
 	t.Run("cmd &> command with substitution prompts", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall("echo ok &> out $(echo g)it push"))
 		if got != Prompt {
 			t.Errorf("Decide = %v (%q), want Prompt", got, reason)
@@ -668,7 +668,7 @@ func TestRound4_10OrderedMalformed(t *testing.T) {
 	call := ToolCall{Name: "shell", Args: map[string]any{"command": 42}}
 
 	t.Run("allow shell does not approve a malformed command", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "allow shell"),
@@ -680,7 +680,7 @@ func TestRound4_10OrderedMalformed(t *testing.T) {
 	})
 
 	t.Run("deny shell still denies a malformed command", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny shell"),
@@ -708,7 +708,7 @@ func TestRound4LowFixes(t *testing.T) {
 			t.Errorf("Segments = %#v, want %#v", got, wantSegs)
 		}
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		if got, reason := decideWithReason(t, p, nil, shellCall(cmd)); got != Prompt {
 			t.Errorf("Decide = %v (%q), want Prompt", got, reason)
 		}
@@ -725,7 +725,7 @@ func TestRound4LowFixes(t *testing.T) {
 			t.Errorf("deep nested segments = %#v, want only the outer segment (recursion capped)", got)
 		}
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		if got, reason := decideWithReason(t, p, nil, shellCall(cmd)); got != Prompt {
 			t.Errorf("Decide = %v (%q), want Prompt", got, reason)
 		}
@@ -752,7 +752,7 @@ func TestRound5_1CmdDuplicateRedirection(t *testing.T) {
 
 	t.Run("cmd duplicate redirection git writes prompt", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -768,7 +768,7 @@ func TestRound5_1CmdDuplicateRedirection(t *testing.T) {
 
 func TestRound5_2ExecutorDollarTrigger(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`sh -c '$1 push' sh git`,
 		`sh -c '$@' sh git push`,
@@ -794,7 +794,7 @@ func TestRound5_2ExecutorDollarTrigger(t *testing.T) {
 
 func TestRound5_3NormalizeMetachars(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`X=git; env>/dev/null $X push`,
 		`env>out $X push`,
@@ -811,7 +811,7 @@ func TestRound5_3NormalizeMetachars(t *testing.T) {
 
 func TestRound5_4StrictCaseAndAttachedTime(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{
 		`X=git; case x in a) $X push;; esac`,
 		`(time $X push)`,
@@ -861,7 +861,7 @@ func TestRound5_5CRLFSingleQuoteReset(t *testing.T) {
 
 func TestRound6StrictKeywordAnywhere(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	for _, cmd := range []string{
 		`X=git; if true; then case x in a) $X push;; esac; fi`,

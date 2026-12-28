@@ -9,7 +9,7 @@ import (
 
 func TestPolicyConcurrentDecideAndRemember(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 	calls := []ToolCall{
 		{Name: "read_file", Args: map[string]any{"path": filepath.Join(work, "a.txt")}},
@@ -50,7 +50,7 @@ func TestPolicyConcurrentDecideAndRemember(t *testing.T) {
 func TestPolicyRememberAlwaysSerializesTheAllowlist(t *testing.T) {
 	work := t.TempDir()
 	localPath := filepath.Join(work, ".benett", "permissions.local.json")
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:      ModeDefault,
 		WorkDir:   work,
 		LocalPath: localPath,

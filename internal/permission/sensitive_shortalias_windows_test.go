@@ -59,7 +59,7 @@ func TestSensitiveReadPathRefusesShortAliasWindowsAliases(t *testing.T) {
 		t.Skipf("the volume has no 8.3 alias for %s", home)
 	}
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        t.TempDir(),
 		SensitivePaths: []string{filepath.Join(home, ".ssh"), filepath.Join(home, ".netrc")},

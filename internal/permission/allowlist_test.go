@@ -122,7 +122,7 @@ func TestDenyRulesMatchAPathWhateverItsCase(t *testing.T) {
 
 	work := t.TempDir()
 	list := Allowlist{Deny: []Rule{{Tool: "read_file", Pattern: "/srv/secrets/.ssh/**"}}}
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 	tests := []struct {
 		name string
@@ -160,7 +160,7 @@ func TestDenyRulesCompareTheCaseOnLinux(t *testing.T) {
 
 	work := t.TempDir()
 	list := Allowlist{Deny: []Rule{{Tool: "read_file", Pattern: "/srv/secrets/.ssh/**"}}}
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 	tests := []struct {
 		name string
@@ -318,7 +318,7 @@ func TestAllowlistRuleMatching(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    tt.mode,
 				WorkDir: work,
 				Lists:   []Allowlist{tt.list},

@@ -30,8 +30,8 @@ func TestReviewB1CmdArithmetic(t *testing.T) {
 
 	if platformCmdStyle() {
 		work := t.TempDir()
-		bypass := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
-		defaultMode := NewPolicy(PolicyOptions{
+		bypass := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
+		defaultMode := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -49,12 +49,12 @@ func TestReviewB1CmdArithmetic(t *testing.T) {
 
 func TestReviewB2AtPrefix(t *testing.T) {
 	work := t.TempDir()
-	allowGit := NewPolicy(PolicyOptions{
+	allowGit := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
 	})
-	bypass := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	bypass := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	t.Run("@git push prompts the git guard", func(t *testing.T) {
 		got, reason := decideWithReason(t, allowGit, nil, shellCall("@git push"))
@@ -105,7 +105,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 	work := t.TempDir()
 
 	t.Run("allowlist deny matches canonical words", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "curl:*"}}}},
@@ -121,7 +121,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 	})
 
 	t.Run("ordered deny and ask match canonical words", func(t *testing.T) {
-		deny := NewPolicy(PolicyOptions{
+		deny := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Rules:   mustRules(t, "deny shell(curl *)"),
@@ -130,7 +130,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 		if got != Deny || reason != `rule "deny shell(curl *)"` {
 			t.Errorf("deny Decide = %v (%q), want Deny rule", got, reason)
 		}
-		ask := NewPolicy(PolicyOptions{
+		ask := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Rules:   mustRules(t, "ask shell(curl *)"),
@@ -142,7 +142,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 	})
 
 	t.Run("canonical allow matches the executed words", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -151,7 +151,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 		if got != Allow || reason != "allowlist allow" {
 			t.Errorf("allowlist Decide = %v (%q), want Allow allowlist allow", got, reason)
 		}
-		ordered := NewPolicy(PolicyOptions{
+		ordered := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Rules:   mustRules(t, "allow shell(echo *)"),
@@ -163,7 +163,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 	})
 
 	t.Run("quoted separator ordered control still allows", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 		got, reason := decideWithReason(t, p, mustRules(t, `allow shell(*); deny shell(b*)`), shellCall(`echo "a;b"`))
 		if got != Allow || reason != `agent rule "allow shell(*)"` {
 			t.Errorf("Decide = %v (%q), want the allow rule", got, reason)
@@ -216,7 +216,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 
 	if !platformCmdStyle() {
 		t.Run("POSIX escapes and single quotes", func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    ModeBypass,
 				WorkDir: work,
 				Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "curl:*"}}}},
@@ -227,12 +227,12 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 					t.Errorf("Decide(%q) = %v (%q), want Deny allowlist deny", cmd, got, reason)
 				}
 			}
-			deny := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "deny shell(curl *)")})
+			deny := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "deny shell(curl *)")})
 			got, reason := decideWithReason(t, deny, nil, shellCall(`c\url evil`))
 			if got != Deny || reason != `rule "deny shell(curl *)"` {
 				t.Errorf("ordered deny = %v (%q), want Deny rule", got, reason)
 			}
-			allow := NewPolicy(PolicyOptions{
+			allow := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    ModeDefault,
 				WorkDir: work,
 				Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -246,7 +246,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 
 	if platformCmdStyle() {
 		t.Run("cmdStyle caret escapes", func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:    ModeBypass,
 				WorkDir: work,
 				Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "curl:*"}}}},
@@ -255,12 +255,12 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 			if got != Deny || reason != "allowlist deny" {
 				t.Errorf("Decide = %v (%q), want Deny allowlist deny", got, reason)
 			}
-			deny := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "deny shell(curl *)")})
+			deny := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "deny shell(curl *)")})
 			got, reason = decideWithReason(t, deny, nil, shellCall(`c^url evil`))
 			if got != Deny || reason != `rule "deny shell(curl *)"` {
 				t.Errorf("ordered deny = %v (%q), want Deny rule", got, reason)
 			}
-			ask := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "ask shell(curl *)")})
+			ask := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Rules: mustRules(t, "ask shell(curl *)")})
 			got, reason = decideWithReason(t, ask, nil, shellCall(`c^url evil`))
 			if got != Prompt || reason != `rule "ask shell(curl *)"` {
 				t.Errorf("ordered ask = %v (%q), want Prompt rule", got, reason)
@@ -271,7 +271,7 @@ func TestReviewB3CanonicalMatching(t *testing.T) {
 
 func TestReviewB4GitSubcommandCase(t *testing.T) {
 	work := t.TempDir()
-	allowGit := NewPolicy(PolicyOptions{
+	allowGit := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -301,7 +301,7 @@ func TestReviewB4GitSubcommandCase(t *testing.T) {
 
 func TestReviewB5ConditionalWriteFlags(t *testing.T) {
 	work := t.TempDir()
-	allowGit := NewPolicy(PolicyOptions{
+	allowGit := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},

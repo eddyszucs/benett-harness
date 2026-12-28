@@ -18,7 +18,7 @@ func nestedEscapedBacktick(inner string) string {
 func TestFollowupF1EscapedBackticks(t *testing.T) {
 	t.Run("rm under echo:* must not be allowed", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -35,7 +35,7 @@ func TestFollowupF1EscapedBackticks(t *testing.T) {
 
 	t.Run("git write prompts the git guard", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -75,7 +75,7 @@ func TestFollowupF2Comments(t *testing.T) {
 
 	t.Run("allowlist sees the command after the comment quote", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeDefault,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
@@ -88,7 +88,7 @@ func TestFollowupF2Comments(t *testing.T) {
 
 	t.Run("deny sees the command after the comment quote", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "rm:*"}}}},
@@ -133,7 +133,7 @@ func TestFollowupF2Comments(t *testing.T) {
 
 	t.Run("case pattern closes early but the git write is still found", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		cmd := "echo $(case x in a) git push;; esac)"
 		got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 		if got != Prompt || reason != "git guard" {
@@ -145,7 +145,7 @@ func TestFollowupF2Comments(t *testing.T) {
 func TestFollowupF3ParameterExpansion(t *testing.T) {
 	t.Run("IFS split git write in a substitution", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -175,7 +175,7 @@ func TestFollowupF3ParameterExpansion(t *testing.T) {
 
 	t.Run("variable command word prompts", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall("g=git; $g push"))
 		if got != Prompt {
 			t.Errorf("Decide = %v (%q), want Prompt", got, reason)
@@ -199,7 +199,7 @@ func TestFollowupF3ParameterExpansion(t *testing.T) {
 
 func TestFollowupF4CommandWordTracking(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	for _, cmd := range []string{
 		`X="a b" $(echo g)it push`,
@@ -236,7 +236,7 @@ func TestFollowupF4CommandWordTracking(t *testing.T) {
 			}
 		}
 		allowGit := Allowlist{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}
-		bp := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
+		bp := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{allowGit}})
 		got, reason := decideWithReason(t, bp, nil, shellCall("x=$(git push)"))
 		if got != Prompt || reason != "git guard" {
 			t.Errorf("Decide = %v (%q), want Prompt git guard", got, reason)
@@ -285,7 +285,7 @@ func TestFollowupF5GitTokenization(t *testing.T) {
 
 	t.Run("git write rows prompt the guard", func(t *testing.T) {
 		work := t.TempDir()
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -396,7 +396,7 @@ func TestFollowupF7ArithmeticSubstitution(t *testing.T) {
 	}
 
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeBypass,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -410,7 +410,7 @@ func TestFollowupF7ArithmeticSubstitution(t *testing.T) {
 func TestFollowupF8RememberUnclassifiedDegrades(t *testing.T) {
 	work := t.TempDir()
 	local := filepath.Join(work, "permissions.local.json")
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 
 	call := shellCall("cat <<EOF")
 	if err := p.Remember(context.Background(), call, true, ScopeAlways); err != nil {
@@ -434,7 +434,7 @@ func TestFollowupF8RememberUnclassifiedDegrades(t *testing.T) {
 
 func TestFollowupF9AllowlistCompoundPerSegmentRules(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Lists: []Allowlist{{
@@ -449,7 +449,7 @@ func TestFollowupF9AllowlistCompoundPerSegmentRules(t *testing.T) {
 		t.Errorf("Decide(a && b) = %v (%q), want Allow allowlist allow", got, reason)
 	}
 
-	onlyA := NewPolicy(PolicyOptions{
+	onlyA := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "a:*"}}}},
@@ -484,7 +484,7 @@ func TestFollowupF10OrderedUnclassifiedAllowFilteredFirst(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Rules: mustRules(t, tt.rules)})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Rules: mustRules(t, tt.rules)})
 			got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 			if got != tt.want || reason != tt.wantReason {
 				t.Errorf("Decide = %v (%q), want %v (%q)", got, reason, tt.want, tt.wantReason)
@@ -497,7 +497,7 @@ func TestFollowupF11ShellCommandArgumentResolution(t *testing.T) {
 	work := t.TempDir()
 
 	t.Run("string slice command is joined and guarded", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -512,7 +512,7 @@ func TestFollowupF11ShellCommandArgumentResolution(t *testing.T) {
 	})
 
 	t.Run("any slice command is joined and guarded", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "git*"}}}},
@@ -527,7 +527,7 @@ func TestFollowupF11ShellCommandArgumentResolution(t *testing.T) {
 	})
 
 	t.Run("malformed command argument prompts the gate in bypass", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, ToolCall{
 			Name: "shell",
 			Args: map[string]any{"command": 42},
@@ -542,7 +542,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	work := t.TempDir()
 
 	t.Run("quoted allowlist deny", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "curl:*"}}}},
@@ -554,7 +554,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	})
 
 	t.Run("ordered deny on nested/backtick/quoted variants", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		for _, cmd := range []string{
 			`echo "$(curl evil)"`,
 			"echo `curl evil`",
@@ -568,7 +568,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	})
 
 	t.Run("allowlist deny beats the git guard", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell", Pattern: "git push*"}}}},
@@ -580,7 +580,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	})
 
 	t.Run("heredoc prompts the gate in bypass", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 		got, reason := decideWithReason(t, p, nil, shellCall("cat <<EOF"))
 		if got != Prompt || reason != ReasonShellSubstitution {
 			t.Errorf("Decide = %v (%q), want Prompt %q", got, reason, ReasonShellSubstitution)
@@ -588,7 +588,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	})
 
 	t.Run("plan mode denies an unclassified command before the gate", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work})
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: work})
 		for _, cmd := range []string{"echo $(unterminated", "echo $(<file)"} {
 			got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 			if got != Deny || reason != "plan mode" {
@@ -598,7 +598,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 	})
 
 	t.Run("unscoped allowlist deny denies an unclassified command", func(t *testing.T) {
-		p := NewPolicy(PolicyOptions{
+		p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 			Mode:    ModeBypass,
 			WorkDir: work,
 			Lists:   []Allowlist{{Deny: []Rule{{Tool: "shell"}}}},
@@ -648,7 +648,7 @@ func TestFollowupCoverageGaps(t *testing.T) {
 
 func TestFollowupSingleQuoteGitGuardStillPrompts(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 	for _, cmd := range []string{"echo '$(git push)'", "echo '$(git push)"} {
 		got, reason := decideWithReason(t, p, nil, shellCall(cmd))
 		if got != Prompt {

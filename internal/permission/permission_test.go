@@ -58,7 +58,7 @@ func TestSearchToolsIsSelfApprovedWithoutApprovingLoadedTools(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: tc.mode, WorkDir: work, Lists: tc.lists})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: tc.mode, WorkDir: work, Lists: tc.lists})
 			got, err := p.Decide(context.Background(), ToolCall{Name: tc.tool, Args: tc.args})
 			if err != nil {
 				t.Fatalf("Decide: %v", err)
@@ -113,7 +113,7 @@ func TestModeDefaults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: tt.mode, WorkDir: work})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: tt.mode, WorkDir: work})
 
 			got, err := p.Decide(context.Background(), ToolCall{Name: tt.tool, Args: tt.args})
 			if err != nil {
@@ -129,7 +129,7 @@ func TestModeDefaults(t *testing.T) {
 func TestADenyRuleBeatsTheApprovalOfTheTaskTool(t *testing.T) {
 	work := t.TempDir()
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Lists: []Allowlist{
@@ -153,7 +153,7 @@ func TestAcceptEditsAsksForWritesOutsideTheWorkDir(t *testing.T) {
 	work := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "file.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeAcceptEdits, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeAcceptEdits, WorkDir: work})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "write_file",
@@ -190,7 +190,7 @@ func TestGitWriteAlwaysPrompts(t *testing.T) {
 
 	for _, cmd := range commands {
 		t.Run(cmd, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "shell",
@@ -237,7 +237,7 @@ func TestGitWriteBehindASeparatorAlwaysPrompts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "shell",
@@ -255,7 +255,7 @@ func TestGitWriteBehindASeparatorAlwaysPrompts(t *testing.T) {
 
 func TestHarmlessGitCommandsAreNotGuarded(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work})
 
 	commands := []string{
 		"git status",
@@ -289,7 +289,7 @@ func TestDenyRuleBeatsAllowRule(t *testing.T) {
 		Deny:  []Rule{{Tool: "shell", Pattern: "rm -rf*"}},
 	}
 
-	p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "shell",
@@ -307,7 +307,7 @@ func TestAllowRuleApproves(t *testing.T) {
 	work := t.TempDir()
 	list := Allowlist{Allow: []Rule{{Tool: "read_file", Pattern: "**/*.go"}}}
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "read_file",
@@ -323,7 +323,7 @@ func TestAllowRuleApproves(t *testing.T) {
 
 func TestRememberSessionScope(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 	call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
@@ -344,7 +344,7 @@ func TestRememberAlwaysPersists(t *testing.T) {
 	work := t.TempDir()
 	local := filepath.Join(work, "permissions.local.json")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 
 	call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
@@ -357,7 +357,7 @@ func TestRememberAlwaysPersists(t *testing.T) {
 	}
 
 	// A fresh policy over the same file must honor the persisted rule.
-	fresh := NewPolicy(PolicyOptions{
+	fresh := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:      ModeDefault,
 		WorkDir:   work,
 		Lists:     []Allowlist{{Allow: []Rule{{Tool: "write_file", Pattern: call.Args["path"].(string)}}}},
@@ -404,7 +404,7 @@ func TestParseMode(t *testing.T) {
 
 func TestTheModeChangesWhileTheSessionRuns(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: work})
 
 	if p.Mode() != ModePlan {
 		t.Fatalf("the mode is %v, want %v", p.Mode(), ModePlan)
@@ -435,7 +435,7 @@ func TestTheModeChangesWhileTheSessionRuns(t *testing.T) {
 func TestAFetchIsScopedToItsOrigin(t *testing.T) {
 	work := t.TempDir()
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:    ModeDefault,
 		WorkDir: work,
 		Lists: []Allowlist{
@@ -476,7 +476,7 @@ func TestAFetchIsScopedToItsOrigin(t *testing.T) {
 // the origin of the address and not the address itself.
 func TestTheScopeOfAFetchIsItsOrigin(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 
 	scope := p.scopeOf(ToolCall{
 		Name: "web_fetch",

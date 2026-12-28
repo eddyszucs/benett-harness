@@ -14,7 +14,7 @@ func TestSensitiveReadIsDeniedAndCanBeAllowedByTheUser(t *testing.T) {
 	vault := filepath.Join(work, "vault")
 	secret := filepath.Join(vault, "credentials.txt")
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -30,7 +30,7 @@ func TestSensitiveReadIsDeniedAndCanBeAllowedByTheUser(t *testing.T) {
 		t.Errorf("sensitive read = %v, want Deny", got)
 	}
 
-	allowed := NewPolicy(PolicyOptions{
+	allowed := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -93,7 +93,7 @@ func TestSensitiveReadPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:           ModeDefault,
 				WorkDir:        work,
 				SensitivePaths: tt.sensitive,
@@ -116,7 +116,7 @@ func TestSensitiveReadPathReport(t *testing.T) {
 	secret := filepath.Join(vault, "credentials.txt")
 	outside := filepath.Join(work, "ordinary.txt")
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -132,7 +132,7 @@ func TestSensitiveReadPathReport(t *testing.T) {
 		t.Error("SensitiveReadPath of a relative sensitive path = false, want true")
 	}
 
-	allowed := NewPolicy(PolicyOptions{
+	allowed := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -151,7 +151,7 @@ func TestSensitiveReadPathReport(t *testing.T) {
 func TestOneSensitivePathDeniesAReadFilesCall(t *testing.T) {
 	work := t.TempDir()
 	vault := filepath.Join(work, "vault")
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -225,7 +225,7 @@ func TestSensitiveWalkPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:           ModeDefault,
 				WorkDir:        work,
 				SensitivePaths: []string{vault},
@@ -256,7 +256,7 @@ func TestSensitiveReadPathFoldsCase(t *testing.T) {
 	lower := filepath.Join(vault, "credentials.txt")
 	ordinary := filepath.Join(work, "ordinary.txt")
 
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -322,7 +322,7 @@ func TestSensitiveReadFollowsASymlinkBeforeDotDot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,
@@ -358,7 +358,7 @@ func TestSensitiveWalkPathDoesNotExemptAFileAncestor(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("secret\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -378,7 +378,7 @@ func TestSensitivePathsWithRelativeEntriesUseTheWorkDir(t *testing.T) {
 	allowed := filepath.Join(vault, "allowed.txt")
 	secret := filepath.Join(vault, "secret.txt")
 
-	withAllow := NewPolicy(PolicyOptions{
+	withAllow := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{vault},
@@ -391,7 +391,7 @@ func TestSensitivePathsWithRelativeEntriesUseTheWorkDir(t *testing.T) {
 		t.Errorf("SensitiveReadPath(%q) = false, want true", secret)
 	}
 
-	relativeSensitive := NewPolicy(PolicyOptions{
+	relativeSensitive := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		SensitivePaths: []string{"vault"},
@@ -451,7 +451,7 @@ func TestSensitiveReadWithoutResolverFollowsTheWorkDirLink(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 				Mode:           ModeDefault,
 				WorkDir:        linkedWork,
 				SensitivePaths: []string{tt.sensitive},
@@ -501,7 +501,7 @@ func TestSensitiveAllowDoesNotOverMatchThroughLexicalDotDot(t *testing.T) {
 
 	separator := string(filepath.Separator)
 	allowRaw := link + separator + ".." + separator + filepath.Join("victimdir", "secret.txt")
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        work,
 		Workspace:      resolver,
@@ -534,7 +534,7 @@ func TestSensitivePolicyCanonicalizesSymlinkEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workspace.New: %v", err)
 	}
-	p := NewPolicy(PolicyOptions{
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:           ModeDefault,
 		WorkDir:        base,
 		Workspace:      resolver,

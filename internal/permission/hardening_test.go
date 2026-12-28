@@ -17,7 +17,7 @@ func TestApplyPatchIsApprovedInAcceptEditsInsideTheWorkDir(t *testing.T) {
 	work := t.TempDir()
 	target := filepath.Join(work, "main.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeAcceptEdits, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeAcceptEdits, WorkDir: work})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "apply_patch",
@@ -35,7 +35,7 @@ func TestApplyPatchAsksInAcceptEditsOutsideTheWorkDir(t *testing.T) {
 	work := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "main.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeAcceptEdits, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeAcceptEdits, WorkDir: work})
 
 	got, err := p.Decide(context.Background(), ToolCall{
 		Name: "apply_patch",
@@ -58,7 +58,7 @@ func TestAllowAlwaysOnAPatchDoesNotUnlockWritesOutsideTheWorkDir(t *testing.T) {
 	inside := filepath.Join(work, "main.go")
 	outside := filepath.Join(t.TempDir(), "main.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 
 	approved := ToolCall{Name: "apply_patch", Args: map[string]any{"patch": patchText(inside)}}
 	if err := p.Remember(context.Background(), approved, true, ScopeAlways); err != nil {
@@ -78,7 +78,7 @@ func TestAllowAlwaysOnAPatchDoesNotUnlockWritesOutsideTheWorkDir(t *testing.T) {
 		t.Fatalf("LoadAllowlist: %v", err)
 	}
 
-	fresh := NewPolicy(PolicyOptions{
+	fresh := NewPolicy(PolicyOptions{Tables: derivedTestTables,
 		Mode:      ModeDefault,
 		WorkDir:   work,
 		Lists:     []Allowlist{list},
@@ -104,7 +104,7 @@ func TestAllowAlwaysOnAPatchDoesNotUnlockOtherTools(t *testing.T) {
 	local := filepath.Join(work, "permissions.local.json")
 	inside := filepath.Join(work, "main.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 	approved := ToolCall{Name: "apply_patch", Args: map[string]any{"patch": patchText(inside)}}
 	if err := p.Remember(context.Background(), approved, true, ScopeAlways); err != nil {
 		t.Fatalf("Remember: %v", err)
@@ -114,7 +114,7 @@ func TestAllowAlwaysOnAPatchDoesNotUnlockOtherTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAllowlist: %v", err)
 	}
-	fresh := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
+	fresh := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
 
 	calls := []ToolCall{
 		{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "other.go")}},
@@ -162,7 +162,7 @@ func TestPathRulesAreNotInert(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			list := Allowlist{Deny: []Rule{{Tool: tt.call.Name, Pattern: "**/secrets"}}}
-			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), tt.call)
 			if err != nil {
@@ -201,7 +201,7 @@ func TestDenyRuleIsNeverSilentlyIgnored(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			list := Allowlist{Deny: []Rule{tt.rule}}
-			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), tt.call)
 			if err != nil {
@@ -230,7 +230,7 @@ func TestAllowRuleNeverApprovesAWriteOutsideTheWorkDir(t *testing.T) {
 
 	for _, list := range lists {
 		t.Run(list.Allow[0].String(), func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "write_file",
@@ -258,7 +258,7 @@ func TestGitGuardWinsOverEveryAllowRule(t *testing.T) {
 
 	for _, list := range lists {
 		t.Run(list.Allow[0].String(), func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeBypass, WorkDir: work, Lists: []Allowlist{list}})
 
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "shell",
@@ -281,7 +281,7 @@ func TestAllowAlwaysOnAWriteIsScopedToThatFile(t *testing.T) {
 	local := filepath.Join(work, "permissions.local.json")
 	approved := filepath.Join(work, "a.go")
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 	call := ToolCall{Name: "write_file", Args: map[string]any{"path": approved}}
 	if err := p.Remember(context.Background(), call, true, ScopeAlways); err != nil {
 		t.Fatalf("Remember: %v", err)
@@ -298,7 +298,7 @@ func TestAllowAlwaysOnAWriteIsScopedToThatFile(t *testing.T) {
 		t.Errorf("allow rule = %+v, want a rule scoped to the file", list.Allow[0])
 	}
 
-	fresh := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
+	fresh := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{list}})
 
 	same, err := fresh.Decide(context.Background(), ToolCall{
 		Name: "write_file",
@@ -359,7 +359,7 @@ func TestReadFilesScopeCoversEveryPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{tt.list}})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, Lists: []Allowlist{tt.list}})
 			got, err := p.Decide(context.Background(), ToolCall{
 				Name: "read_files",
 				Args: map[string]any{"paths": tt.paths},
@@ -383,7 +383,7 @@ func TestReadFilesScopeHasOneTargetPerPath(t *testing.T) {
 		filepath.Join(work, "b.txt"),
 	}
 
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 	scope := p.scopeOf(ToolCall{Name: "read_files", Args: map[string]any{"paths": paths}})
 
 	if !scope.known {
@@ -421,7 +421,7 @@ func TestApprovalScopesSurvive(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work, LocalPath: local})
+			p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work, LocalPath: local})
 			call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 			if err := p.Remember(context.Background(), call, true, tt.scope); err != nil {
@@ -448,7 +448,7 @@ func TestApprovalScopesSurvive(t *testing.T) {
 // TestDenyIsRememberedForTheSession checks the refusal path.
 func TestDenyIsRememberedForTheSession(t *testing.T) {
 	work := t.TempDir()
-	p := NewPolicy(PolicyOptions{Mode: ModeDefault, WorkDir: work})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModeDefault, WorkDir: work})
 	call := ToolCall{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}}
 
 	if err := p.Remember(context.Background(), call, false, ScopeOnce); err != nil {
@@ -469,7 +469,7 @@ func TestDenyIsRememberedForTheSession(t *testing.T) {
 func TestPlanModeIsNotWeakenedByAnAllowRule(t *testing.T) {
 	work := t.TempDir()
 	list := Allowlist{Allow: []Rule{{Tool: "write_file"}, {Tool: "shell"}}}
-	p := NewPolicy(PolicyOptions{Mode: ModePlan, WorkDir: work, Lists: []Allowlist{list}})
+	p := NewPolicy(PolicyOptions{Tables: derivedTestTables, Mode: ModePlan, WorkDir: work, Lists: []Allowlist{list}})
 
 	calls := []ToolCall{
 		{Name: "write_file", Args: map[string]any{"path": filepath.Join(work, "a.go")}},
