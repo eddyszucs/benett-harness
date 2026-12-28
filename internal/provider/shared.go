@@ -328,25 +328,22 @@ func TruncatedToolArgumentsMessage(tool string, bytes int, stopReason string) st
 		tool, bytes, stopReason)
 }
 
-// Bounds of the default response cap a provider sends when a request sets
-// no MaxTokens. A cataloged output limit is clamped into this range so a
-// large published limit does not turn into an unverified request.
-const (
-	minDefaultMaxTokens = 8192
-	maxDefaultMaxTokens = 32768
-)
+// maxDefaultMaxTokens caps the default response cap a provider sends when a
+// request sets no MaxTokens. A cataloged output limit above it is clamped
+// down so a large published limit does not turn into an unverified request;
+// a smaller published limit is used as it is, because a model cannot be
+// asked for more output than it publishes.
+const maxDefaultMaxTokens = 32768
 
 // DefaultMaxTokensFor returns the response cap to use when a request sets
-// none: the catalog output limit clamped to [8192, 32768], or 0 when the
-// limit is unknown so the caller can choose its own fallback.
+// none: the catalog output limit capped at 32768, never raised above a
+// smaller published limit, or 0 when the limit is unknown so the caller can
+// choose its own fallback.
 func DefaultMaxTokensFor(record CatalogModel) int {
 	if record.OutputTokens <= 0 {
 		return 0
 	}
 	limit := record.OutputTokens
-	if limit < minDefaultMaxTokens {
-		limit = minDefaultMaxTokens
-	}
 	if limit > maxDefaultMaxTokens {
 		limit = maxDefaultMaxTokens
 	}

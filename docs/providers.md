@@ -64,8 +64,9 @@ session but are not persisted across resume — the behavior benett already had.
 ### Output limits and truncated tool arguments
 
 When `Request.MaxTokens` is zero, the Anthropic client sends the catalogued
-`output_tokens` clamped to `[8192, 32768]` (8192 when the model is unknown);
-the OpenAI client sends the same clamped value when catalogued and omits
+`output_tokens` capped at 32768 — a smaller published limit is sent as it is,
+never raised to 8192 — and falls back to 8192 when the model is unknown; the
+OpenAI client sends the same capped value when catalogued and omits
 `max_tokens` when the model is unknown, so local runtimes keep their own
 default. A thinking budget still raises `max_tokens` to at least
 `budget + 4096` (clamped to a known `output_tokens`).

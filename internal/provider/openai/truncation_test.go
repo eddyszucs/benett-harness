@@ -291,8 +291,9 @@ func TestToResponseTruncatedToolArguments(t *testing.T) {
 }
 
 // TestBuildRequestDefaultMaxTokens checks the response cap sent when a
-// request sets none: a cataloged output limit clamps to 32768, an unknown
-// model omits the field, and an explicit value wins.
+// request sets none: a cataloged output limit is capped at 32768 but never
+// raised above a smaller published limit, an unknown model omits the field,
+// and an explicit value wins.
 func TestBuildRequestDefaultMaxTokens(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -306,6 +307,18 @@ func TestBuildRequestDefaultMaxTokens(t *testing.T) {
 			providerName: "openai",
 			model:        "gpt-5.6",
 			want:         32768,
+		},
+		{
+			name:         "cataloged qwen keeps its 512 output limit",
+			providerName: "qwen",
+			model:        "qwen-plus-character-ja",
+			want:         512,
+		},
+		{
+			name:         "cataloged llama keeps its 4096 output limit",
+			providerName: "openrouter",
+			model:        "meta-llama/llama-3.1-8b-instruct",
+			want:         4096,
 		},
 		{
 			name:         "unknown local model omits max tokens",

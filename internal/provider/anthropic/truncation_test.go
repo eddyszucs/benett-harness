@@ -202,9 +202,9 @@ func TestStreamTruncatedToolArguments(t *testing.T) {
 }
 
 // TestBuildRequestDefaultMaxTokens checks the response cap sent when a
-// request sets none: a cataloged output limit is clamped to [8192, 32768],
-// an unknown model falls back to 8192, and the thinking budget keeps its
-// headroom above that default.
+// request sets none: a cataloged output limit is capped at 32768 but never
+// raised above a smaller published limit, an unknown model falls back to
+// 8192, and the thinking budget keeps its headroom above that default.
 func TestBuildRequestDefaultMaxTokens(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -225,6 +225,18 @@ func TestBuildRequestDefaultMaxTokens(t *testing.T) {
 			providerName: "anthropic",
 			model:        "claude-sonnet-4-6",
 			want:         32768,
+		},
+		{
+			name:         "cataloged qwen keeps its 512 output limit",
+			providerName: "qwen",
+			model:        "qwen-plus-character-ja",
+			want:         512,
+		},
+		{
+			name:         "cataloged llama keeps its 4096 output limit",
+			providerName: "openrouter",
+			model:        "meta-llama/llama-3.1-8b-instruct",
+			want:         4096,
 		},
 		{
 			name:         "cataloged claude high effort keeps headroom",
