@@ -71,13 +71,15 @@ byte mode and reads the console stream itself into Bubble Tea's ANSI reader
 instead of coninput (which loses the bracketed paste markers and turns every
 pasted newline into Enter); the original console mode is restored on exit,
 and the external editor gets the console handed back for the length of its
-run. Bubble Tea's Windows ANSI reader decodes its input as the system ANSI
-code page, so the session transcodes the console's UTF-16 stream to that
-code page before handing it on: characters outside the active code page
-degrade to `?` on Windows (on a CP1252 locale they display as `?`), while
-every other platform is unaffected. Windows terminals without bracketed
-paste still deliver a pasted line break as a plain carriage return, which
-the editor reads as Enter.
+run. On Windows, input reaches the composer through Bubble Tea v1's ANSI
+reader, which preserves only (a) Latin-1 characters on every locale and (b)
+double-byte characters of the system code page on DBCS locales (932, 936,
+949, 950); everything else — CJK on a single-byte locale, emoji, smart
+quotes on a single-byte locale — becomes `?`. Redirected stdin on Windows
+has the same pre-existing limitation, and every other platform is
+unaffected. Windows terminals without bracketed paste still deliver a
+pasted line break as a plain carriage return, which the editor reads as
+Enter.
 
 ---
 

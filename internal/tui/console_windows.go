@@ -98,23 +98,27 @@ func (s *consoleSession) setRaw() {
 // The console stream is read as UTF-16 with ReadConsoleW, which in
 // virtual-terminal input mode delivers the VT byte stream (escape sequences,
 // bracketed-paste markers) and every character as Unicode. os.Stdin would
-// convert that to UTF-8, and Bubble Tea's Windows ANSI reader decodes its
-// input as the system ANSI codepage, which mojibakes anything above ASCII.
-// ReadConsoleW is used rather than ReadFile because ReadFile converts console
-// input through the console input codepage (GetConsoleCP, usually the OEM
-// code page) and replaces characters that code page cannot represent with
-// '?' before the harness ever sees them. Here the UTF-16 is transcoded to
-// the system ANSI codepage instead; decoding it back yields the original
-// runes. A rune the active codepage cannot represent becomes '?' (the
-// WideCharToMultiByte default), and an unpaired surrogate becomes '?'. Pure
-// ASCII input passes through byte for byte.
+// convert that to UTF-8, and Bubble Tea's Windows input reader does not
+// speak UTF-8: it wraps its input in go-localereader's decoder, which passes
+// ASCII bytes through, decodes a two-byte sequence of the system ANSI code
+// page when the first byte is a lead byte (IsDBCSLeadByte), and decodes
+// every other byte above ASCII as Latin-1. ReadConsoleW is used rather than
+// ReadFile because ReadFile converts console input through the console input
+// codepage (GetConsoleCP, usually the OEM code page) and replaces characters
+// that code page cannot represent with '?' before the harness ever sees
+// them. Here the UTF-16 is transcoded to bytes that the locale reader
+// decodes back into the original runes where that is possible; anything
+// else becomes '?'. Pure ASCII input passes through byte for byte.
 type ansiStdin struct {
 	handle windows.Handle
 
 	// pending holds a high surrogate split across two console reads.
 	pending []uint16
-	// out holds encoded codepage bytes not yet copied to the caller.
+	// out holds encoded bytes not yet copied to the caller.
 	out []byte
+	// locale is the system ANSI code page, resolved on the first non-ASCII
+	// chunk. A zero cp means unresolved.
+	locale acpLocale
 }
 
 // Read implements io.Reader. An aborted console read (the pending
@@ -134,7 +138,9 @@ func (s *ansiStdin) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if read == 0 {
-			return 0, nil
+			// A successful read of zero units is the end of the stream;
+			// returning (0, nil) would spin Bubble Tea's read loop.
+			return 0, io.EOF
 		}
 		s.out = s.transcode(buf[:read])
 	}
@@ -146,9 +152,10 @@ func (s *ansiStdin) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// transcode converts one UTF-16 console chunk into the system ANSI codepage,
-// holding a trailing high surrogate for the next chunk. A pure ASCII chunk
-// with nothing pending is returned byte for byte.
+// transcode converts one UTF-16 console chunk into bytes that Bubble Tea's
+// locale reader decodes back into its runes, holding a trailing high
+// surrogate for the next chunk. A pure ASCII chunk with nothing pending is
+// returned byte for byte.
 func (s *ansiStdin) transcode(units []uint16) []byte {
 	if len(s.pending) > 0 {
 		combined := make([]uint16, 0, len(s.pending)+len(units))
@@ -174,7 +181,10 @@ func (s *ansiStdin) transcode(units []uint16) []byte {
 		if len(nonASCII) == 0 {
 			return
 		}
-		out = append(out, acpBytes(nonASCII)...)
+		loc := s.acp()
+		for _, r := range nonASCII {
+			out = append(out, encodeRune(r, loc.cp, loc.dbcs)...)
+		}
 		nonASCII = nonASCII[:0]
 	}
 	for _, r := range utf16.Decode(units) {
@@ -199,39 +209,93 @@ func isASCIIUnits(units []uint16) bool {
 	return true
 }
 
-// The system ANSI codepage (CP_ACP) and the kernel32 conversion entry point.
-// x/sys/windows wraps MultiByteToWideChar but not WideCharToMultiByte.
-const acpCodePage = 0
+// acpLocale is the system ANSI code page and whether go-localereader's
+// decoder can take its double-byte path on it.
+type acpLocale struct {
+	cp   uint32
+	dbcs bool
+}
 
+// acp returns the system ANSI code page of this reader, resolving it once.
+func (s *ansiStdin) acp() acpLocale {
+	if s.locale.cp == 0 {
+		s.locale = systemACPLocale()
+	}
+	return s.locale
+}
+
+// systemACPLocale reads the system ANSI code page and decides, exactly as
+// go-localereader's Windows decoder does, whether it is a double-byte code
+// page: the decoder calls IsDBCSLeadByte on every byte and only takes its
+// double-byte branch when that answers true. A code page without lead bytes
+// is decoded as Latin-1 whatever its number.
+func systemACPLocale() acpLocale {
+	loc := acpLocale{cp: windows.GetACP()}
+	for b := 0x80; b <= 0xff; b++ {
+		if isDBCSLeadByte(byte(b)) {
+			loc.dbcs = true
+			break
+		}
+	}
+	return loc
+}
+
+// wcNoBestFitChars is the WideCharToMultiByte flag that turns characters the
+// code page cannot represent into the default character instead of a
+// lookalike ASCII one.
+const wcNoBestFitChars = 0x00000400
+
+// The kernel32 conversion entry points. x/sys/windows wraps
+// MultiByteToWideChar but not these.
 var (
 	kernel32DLL             = windows.NewLazySystemDLL("kernel32.dll")
 	procWideCharToMultiByte = kernel32DLL.NewProc("WideCharToMultiByte")
+	procIsDBCSLeadByte      = kernel32DLL.NewProc("IsDBCSLeadByte")
 )
 
-// acpBytes converts runes to the system ANSI codepage with
-// WideCharToMultiByte. A rune the codepage cannot represent becomes '?', the
-// default replacement character of the API.
-func acpBytes(runes []rune) []byte {
-	units := utf16.Encode(runes)
-	if len(units) == 0 {
-		return nil
+// isDBCSLeadByte mirrors the kernel32 call go-localereader makes per byte.
+func isDBCSLeadByte(b byte) bool {
+	r, _, _ := procIsDBCSLeadByte.Call(uintptr(b))
+	return r != 0
+}
+
+// encodeRune returns the bytes that go-localereader's Windows decoder turns
+// back into r on code page cp, or '?' when it cannot preserve r.
+//
+// On a single-byte code page the decoder never takes its double-byte branch:
+// ASCII is the byte itself, a Latin-1 rune is its own byte (the decoder
+// returns rune(byte)), and anything above U+00FF becomes '?'. Encoding a
+// CP1252 byte such as the smart quote would decode as a C1 control instead
+// of the rune, so it cannot be sent.
+//
+// On a double-byte code page the decoder returns rune(byte) for a non-lead
+// byte and decodes a two-byte pair with MultiByteToWideChar. Only a rune
+// whose encoding without best fit is exactly one two-byte character
+// survives; a single-byte encoding (halfwidth katakana) would decode as
+// Latin-1 and a default-character result is unrepresentable, so both become
+// '?'.
+func encodeRune(r rune, cp uint32, dbcs bool) []byte {
+	if r < utf8.RuneSelf {
+		return []byte{byte(r)}
 	}
+	if !dbcs {
+		if r <= 0xff {
+			return []byte{byte(r)}
+		}
+		return []byte{'?'}
+	}
+	units := utf16.Encode([]rune{r})
+	var buf [4]byte
+	var used int32
 	n, _, _ := procWideCharToMultiByte.Call(
-		acpCodePage, 0,
+		uintptr(cp), wcNoBestFitChars,
 		uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)),
-		0, 0, 0, 0)
-	if n == 0 {
-		return nil
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)),
+		0, uintptr(unsafe.Pointer(&used)))
+	if n == 2 && used == 0 {
+		return []byte{buf[0], buf[1]}
 	}
-	out := make([]byte, n)
-	written, _, _ := procWideCharToMultiByte.Call(
-		acpCodePage, 0,
-		uintptr(unsafe.Pointer(&units[0])), uintptr(len(units)),
-		uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), 0, 0)
-	if written == 0 {
-		return nil
-	}
-	return out[:written]
+	return []byte{'?'}
 }
 
 // resizePollInterval is how often the session polls the console size while
