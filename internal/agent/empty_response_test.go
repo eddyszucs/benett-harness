@@ -247,6 +247,40 @@ func TestPauseTurnEmptyStillContinues(t *testing.T) {
 	}
 }
 
+// TestDelegatedEmptyRetryDoesNotAdvanceTurns checks that the empty-response
+// retry of a delegated child does not count as a user turn or start a
+// checkpoint turn, mirroring every other user-message injection.
+func TestDelegatedEmptyRetryDoesNotAdvanceTurns(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{{StopReason: "end_turn"}, textResponse("the answer")}}
+	checkpointer := &verifyCheckpointer{}
+	loop := New(Options{
+		Provider:     prov,
+		Tools:        tools.NewRegistry(),
+		Permission:   allowAll{},
+		Sink:         &recordingSink{},
+		Delegated:    true,
+		Checkpointer: checkpointer,
+		Model:        "test-model",
+	})
+
+	resp, err := loop.Run(context.Background(), "answer me")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if resp.Text() != "the answer" {
+		t.Errorf("text = %q, want the answer", resp.Text())
+	}
+	if len(prov.requests) != 2 {
+		t.Errorf("provider was called %d times, want 2", len(prov.requests))
+	}
+	if loop.UserTurns() != 0 {
+		t.Errorf("user turns = %d, want 0 for a delegated retry", loop.UserTurns())
+	}
+	if len(checkpointer.turns) != 0 {
+		t.Errorf("checkpoint turns = %v, want none for a delegated retry", checkpointer.turns)
+	}
+}
+
 func TestFinalTurnEmptyResponseNeverRetries(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{{StopReason: "end_turn"}}}
 	sink := &recordingSink{}

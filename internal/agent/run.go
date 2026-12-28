@@ -603,9 +603,11 @@ func (l *Loop) finishTurn(ctx context.Context, resp *provider.Response, model st
 			Role:    provider.RoleUser,
 			Content: []provider.Content{{Type: provider.BlockText, Text: nudge}},
 		})
-		l.userTurns++
-		if l.checkpointer != nil {
-			l.checkpointer.BeginTurn(l.userTurns)
+		if !l.delegated {
+			l.userTurns++
+			if l.checkpointer != nil {
+				l.checkpointer.BeginTurn(l.userTurns)
+			}
 		}
 		if err := l.record(session.Event{
 			Type:    session.EventUserMessage,
