@@ -85,14 +85,9 @@ func plainStatusSegments(segments []statusSegment) string {
 	return strings.Join(parts, " · ")
 }
 
-// statusLine renders the bottom line of the session.
-//
-// The left side carries the session segments in a fixed order and each
-// in its own color. The right side carries the key hints, right-aligned
-// when they fit. On a narrow terminal the segments are dropped in the
-// drop order above, the hints degrade to a shorter form, and the model is
-// truncated only as a last resort.
-func (m *model) statusLine(width int) string {
+// statusSegments builds the left-hand segments of the status
+// line in their fixed order, each in its own color.
+func (m *model) statusSegments() []statusSegment {
 	segments := make([]statusSegment, 0, 16)
 	add := func(text string, style lipgloss.Style, drop int) {
 		if text == "" {
@@ -177,6 +172,24 @@ func (m *model) statusLine(width int) string {
 		add("session "+stripControlSequences(m.sessionID), m.theme.dim, dropSession)
 	}
 
+	return segments
+}
+
+// statusLine renders the bottom line of the session.
+//
+// The left side carries the session segments in a fixed order and each
+// in its own color. The right side carries the key hints, right-aligned
+// when they fit. On a narrow terminal the segments are dropped in the
+// drop order above, the hints degrade to a shorter form, and the model is
+// truncated only as a last resort.
+func (m *model) statusLine(width int) string {
+	return m.assembleStatus(m.statusSegments(), width)
+}
+
+// assembleStatus fits the segments and the hints to the width
+// and renders the line: hints degrade before higher-ranked
+// segments drop, and the hint is never cut mid-word.
+func (m *model) assembleStatus(segments []statusSegment, width int) string {
 	hints := []string{
 		"Ctrl+O tools · Ctrl+P plan · /factory · /help",
 		"Ctrl+O tools · /help",
