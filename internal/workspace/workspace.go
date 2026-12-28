@@ -523,13 +523,20 @@ func CanonicalAbs(path string) string {
 // so a caller that confines a path to a root uses this instead: a
 // junction inside the root must not be able to hide where a file
 // really lives. Components that do not exist yet stay on the lexical
-// path while the walk continues.
+// path while the walk continues. The result is also expanded from
+// Windows 8.3 short names to the long spelling, because Within is a
+// lexical comparison and two spellings of the same directory must
+// compare equal there.
 func ResolveLinks(path string) (string, error) {
 	abs, err := rawAbs(path)
 	if err != nil {
 		return "", err
 	}
-	return resolvePath(abs, 0)
+	resolved, err := resolvePath(abs, 0)
+	if err != nil {
+		return "", err
+	}
+	return ExpandShortPath(resolved), nil
 }
 
 // within reports whether path is inside dir.

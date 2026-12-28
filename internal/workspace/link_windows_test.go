@@ -69,6 +69,37 @@ func TestResolveLinksFollowsAJunction(t *testing.T) {
 	}
 }
 
+// TestResolveLinksExpandsShortNames checks that the result carries the
+// long spelling: Within is lexical, so a file named through an 8.3
+// alias must still compare inside its long-named root (the GitHub
+// runner's TempDir is the short form).
+func TestResolveLinksExpandsShortNames(t *testing.T) {
+	base := t.TempDir()
+	longDir := filepath.Join(base, "long-directory-name-for-short-alias")
+	if err := os.Mkdir(longDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shortDir, err := shortPathName(longDir)
+	if err != nil {
+		t.Skipf("cannot compute the short path: %v", err)
+	}
+	if shortDir == filepath.Clean(longDir) {
+		t.Skipf("the volume has no 8.3 alias for %s", longDir)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(shortDir, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	want := filepath.Join(longDir, "file.txt")
+	if resolved != filepath.Clean(want) {
+		t.Errorf("ResolveLinks(%q) = %q, want the long form %q", shortDir, resolved, want)
+	}
+	if !Within(longDir, resolved) {
+		t.Errorf("the resolved %q is not within its long-named root %q", resolved, longDir)
+	}
+}
+
 // TestResolveFollowsAJunctionBeforeDotDot checks that a ".." after a
 // junction is resolved against the target of the junction and not against
 // the directory that contains the junction.
