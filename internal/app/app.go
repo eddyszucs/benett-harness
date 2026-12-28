@@ -208,117 +208,7 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 	// The trust decision of the initial session is made once, here: the
 	// picker opens subsequent sessions as tabs, and the opener applies the
 	// trust decision of their own project from the store.
-	prepare := func(applyUserDecision bool) error {
-		opts.WorkDir = originalWorkDir
-		dirs, err := config.ResolvePaths(opts.WorkDir)
-		if err != nil {
-			return fmt.Errorf("resolve paths: %w", err)
-		}
-		if err := restoreResumeWorkDir(&opts, dirs); err != nil {
-			return err
-		}
-
-		// A named fork resolves its source before the configuration
-		// probe: the source's recorded working directory decides which
-		// project's configuration is loaded, exactly as --resume does. A
-		// bare fork waits until after the probe, so a configuration error
-		// is still reported before a missing session could be.
-		namedFork := ""
-		if opts.Fork != nil && *opts.Fork != "" {
-			store := session.NewStore(dirs.SessionsDir())
-			source, err := prepareForkSource(store, &opts)
-			if err != nil {
-				return err
-			}
-			namedFork = source
-		}
-
-		if opts.WorkDir == "" {
-			opts.WorkDir = initialDir
-		}
-		dirs, err = config.ResolvePaths(opts.WorkDir)
-		if err != nil {
-			return fmt.Errorf("resolve paths: %w", err)
-		}
-		opts.TrustedProject = trustStore.IsTrusted(dirs.WorkDir)
-		if applyUserDecision {
-			// The explicit decision belongs to the directory the user
-			// invoked benett in. A resumed session recorded in another
-			// directory (or a fork of one) moves dirs.WorkDir there, and
-			// the flag must neither grant trust nor persist an entry for
-			// that other project. The gate sits before the worktree
-			// substitution so --worktree in the invoked project still
-			// grants and persists for the invoked project.
-			if sameCanonicalWorkDir(dirs.WorkDir, invokedWorkDir) {
-				opts.TrustedProject = opts.TrustedProject || explicitTrust
-				if opts.TrustProject {
-					if err := trustStore.Trust(dirs.WorkDir); err != nil {
-						return fmt.Errorf("trust the project: %w", err)
-					}
-					opts.TrustedProject = true
-				}
-			}
-		}
-
-		// A session that asked for a worktree is created before the
-		// configuration probe of the working directory: the checkout is
-		// based on the project the user pointed at, and the configuration
-		// of the session is then the configuration of the worktree
-		// itself, read from its own .benett directory.
-		if opts.Worktree != nil {
-			label := *opts.Worktree
-			if strings.TrimSpace(label) == "" {
-				label = "session"
-			}
-			baseCfg, err := cli.LoadConfig(dirs, opts.TrustedProject, opts.Profile)
-			if err != nil {
-				return err
-			}
-			manager := newWorktreeManager(baseCfg, dirs)
-			wt, err := manager.Create(ctx, dirs.WorkDir, label)
-			if err != nil {
-				return fmt.Errorf("create the worktree: %w", err)
-			}
-			opts.worktree = wt
-			opts.worktreeManager = manager
-			opts.WorkDir = wt.Dir
-		}
-		if err := enterWorkDir(opts); err != nil {
-			if opts.worktree != nil {
-				_, finishErr := opts.worktreeManager.Finish(opts.worktree)
-				opts.worktree = nil
-				opts.worktreeManager = nil
-				if finishErr != nil {
-					return fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
-				}
-			}
-			return err
-		}
-
-		// The fork is written only after the configuration probe passed:
-		// a missing profile or a bad configuration fails before anything
-		// is copied. The new session is then resumed through the normal
-		// path. A fork copies the conversation only: files on disk are
-		// not rolled back.
-		if opts.Fork != nil {
-			store := session.NewStore(dirs.SessionsDir())
-			source := namedFork
-			if source == "" {
-				source, err = prepareForkSource(store, &opts)
-				if err != nil {
-					return err
-				}
-			}
-			newID, err := store.Fork(source, 0)
-			if err != nil {
-				return err
-			}
-			opts.Resume = &newID
-			opts.Fork = nil
-		}
-		return nil
-	}
-	if err := prepare(true); err != nil {
+	if err := prepareRunEnvironment(ctx, &opts, originalWorkDir, initialDir, invokedWorkDir, explicitTrust, trustStore, true); err != nil {
 		return err
 	}
 
@@ -338,6 +228,122 @@ func Run(stdout, stderr io.Writer, opts Options) error {
 		fmt.Fprintf(stderr, "benett: %s\n", worktreeReport)
 	}
 	return runErr
+}
+
+// prepareRunEnvironment prepares one Run: it resolves the
+// working directory of the session (resume and named fork
+// first), applies the trust decision of the user for the
+// invoked directory, creates the worktree when asked, moves
+// the process into the directory and writes a bare fork.
+func prepareRunEnvironment(ctx context.Context, opts *Options, originalWorkDir, initialDir, invokedWorkDir string, explicitTrust bool, trustStore *trust.Store, applyUserDecision bool) error {
+	opts.WorkDir = originalWorkDir
+	dirs, err := config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+	if err := restoreResumeWorkDir(opts, dirs); err != nil {
+		return err
+	}
+
+	// A named fork resolves its source before the configuration
+	// probe: the source's recorded working directory decides which
+	// project's configuration is loaded, exactly as --resume does. A
+	// bare fork waits until after the probe, so a configuration error
+	// is still reported before a missing session could be.
+	namedFork := ""
+	if opts.Fork != nil && *opts.Fork != "" {
+		store := session.NewStore(dirs.SessionsDir())
+		source, err := prepareForkSource(store, opts)
+		if err != nil {
+			return err
+		}
+		namedFork = source
+	}
+
+	if opts.WorkDir == "" {
+		opts.WorkDir = initialDir
+	}
+	dirs, err = config.ResolvePaths(opts.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve paths: %w", err)
+	}
+	opts.TrustedProject = trustStore.IsTrusted(dirs.WorkDir)
+	if applyUserDecision {
+		// The explicit decision belongs to the directory the user
+		// invoked benett in. A resumed session recorded in another
+		// directory (or a fork of one) moves dirs.WorkDir there, and
+		// the flag must neither grant trust nor persist an entry for
+		// that other project. The gate sits before the worktree
+		// substitution so --worktree in the invoked project still
+		// grants and persists for the invoked project.
+		if sameCanonicalWorkDir(dirs.WorkDir, invokedWorkDir) {
+			opts.TrustedProject = opts.TrustedProject || explicitTrust
+			if opts.TrustProject {
+				if err := trustStore.Trust(dirs.WorkDir); err != nil {
+					return fmt.Errorf("trust the project: %w", err)
+				}
+				opts.TrustedProject = true
+			}
+		}
+	}
+
+	// A session that asked for a worktree is created before the
+	// configuration probe of the working directory: the checkout is
+	// based on the project the user pointed at, and the configuration
+	// of the session is then the configuration of the worktree
+	// itself, read from its own .benett directory.
+	if opts.Worktree != nil {
+		label := *opts.Worktree
+		if strings.TrimSpace(label) == "" {
+			label = "session"
+		}
+		baseCfg, err := cli.LoadConfig(dirs, opts.TrustedProject, opts.Profile)
+		if err != nil {
+			return err
+		}
+		manager := newWorktreeManager(baseCfg, dirs)
+		wt, err := manager.Create(ctx, dirs.WorkDir, label)
+		if err != nil {
+			return fmt.Errorf("create the worktree: %w", err)
+		}
+		opts.worktree = wt
+		opts.worktreeManager = manager
+		opts.WorkDir = wt.Dir
+	}
+	if err := enterWorkDir(*opts); err != nil {
+		if opts.worktree != nil {
+			_, finishErr := opts.worktreeManager.Finish(opts.worktree)
+			opts.worktree = nil
+			opts.worktreeManager = nil
+			if finishErr != nil {
+				return fmt.Errorf("%w (worktree cleanup also failed: %w)", err, finishErr)
+			}
+		}
+		return err
+	}
+
+	// The fork is written only after the configuration probe passed:
+	// a missing profile or a bad configuration fails before anything
+	// is copied. The new session is then resumed through the normal
+	// path. A fork copies the conversation only: files on disk are
+	// not rolled back.
+	if opts.Fork != nil {
+		store := session.NewStore(dirs.SessionsDir())
+		source := namedFork
+		if source == "" {
+			source, err = prepareForkSource(store, opts)
+			if err != nil {
+				return err
+			}
+		}
+		newID, err := store.Fork(source, 0)
+		if err != nil {
+			return err
+		}
+		opts.Resume = &newID
+		opts.Fork = nil
+	}
+	return nil
 }
 
 // runSession builds one session, runs it and closes it before returning.
@@ -465,6 +471,12 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		}
 		return "", runPrint(ctx, stdout, stderr, sess, opts.Print, opts.Agent, opts.Quiet)
 	}
+	return "", tui.Run(ctx, tuiOptionsFor(sess, ctx, opener, runtimeNotices, closeSession, stderr))
+}
+
+// tuiOptionsFor builds the interface options of one interactive
+// session: every wiring from the built session to the TUI.
+func tuiOptionsFor(sess *Session, ctx context.Context, opener *sessionOpener, runtimeNotices <-chan string, closeSession func(reason string) error, stderr io.Writer) tui.Options {
 	agentsFn, steerAgentFn, closeAgentFn, spawnAgentFn := sessionAgentWiring(sess.Loop, ctx)
 	loopsFn, createLoopFn, deleteLoopFn := sessionLoopWiring(sess.Scheduler)
 	themeName := sess.Config.UI.Theme
@@ -478,7 +490,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 	showThinking := sess.Config.UI.ShowThinking != nil && *sess.Config.UI.ShowThinking
 	vimMode := sess.Config.UI.VimMode != nil && *sess.Config.UI.VimMode
 	statusLineCommand := strings.TrimSpace(sess.Config.UI.StatusLine.Command)
-	return "", tui.Run(ctx, tui.Options{
+	return tui.Options{
 		Loop:             sess.Loop,
 		Model:            sess.Model,
 		WorkDir:          sess.WorkDir,
@@ -566,7 +578,7 @@ func runSession(ctx context.Context, stdout, stderr io.Writer, opts Options, for
 		HooksInfo:       sess.HooksInfo,
 		ApproveHook:     sess.ApproveHook,
 		HookNotify:      sess.HookNotify,
-	})
+	}
 }
 
 // enterWorkDir moves the process into the working directory of the
