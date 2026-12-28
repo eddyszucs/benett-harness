@@ -48,6 +48,12 @@ func (l *Loop) callWithSink(ctx context.Context, req provider.Request, sink prov
 		}
 		for _, call := range resp.ToolCalls() {
 			sink.ToolCallStarted(call.ID, call.Name)
+			// A call whose arguments were truncated never completed its
+			// argument stream: the streamed path also starts it and skips
+			// the completed event.
+			if call.InputError != "" {
+				continue
+			}
 			sink.ToolCallCompleted(call.ID, call.Name, call.Input)
 		}
 		sink.TokenUsage(resp.Usage)

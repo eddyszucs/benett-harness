@@ -26,6 +26,69 @@ func truncatedWriteResponse(id string) *provider.Response {
 	}
 }
 
+// eventSink records the tool-call lifecycle events of a call.
+type eventSink struct {
+	started   []string
+	completed []string
+}
+
+func (s *eventSink) TextDelta(string) {}
+
+func (s *eventSink) ToolCallStarted(id, name string) {
+	s.started = append(s.started, id+":"+name)
+}
+
+func (s *eventSink) ToolCallDelta(string, string) {}
+
+func (s *eventSink) ToolCallCompleted(id, name string, _ map[string]any) {
+	s.completed = append(s.completed, id+":"+name)
+}
+
+func (s *eventSink) ToolResult(string, string, string, bool) {}
+
+func (s *eventSink) TokenUsage(provider.Usage) {}
+
+// TestNonStreamingCallSkipsCompletedForTruncatedToolCall pins that the
+// non-streaming path mirrors the stream: a truncated call is started but
+// never reported complete, while a complete call beside it is.
+func TestNonStreamingCallSkipsCompletedForTruncatedToolCall(t *testing.T) {
+	reply := &provider.Response{
+		Content: []provider.Content{
+			{
+				Type:       provider.BlockToolUse,
+				ID:         "call-trunc",
+				Name:       "write_file",
+				Input:      map[string]any{},
+				InputError: provider.TruncatedToolArgumentsMessage("write_file", 3459, "max_tokens"),
+			},
+			{
+				Type:  provider.BlockToolUse,
+				ID:    "call-ok",
+				Name:  "read_file",
+				Input: map[string]any{"path": "a.txt"},
+			},
+		},
+		StopReason: "max_tokens",
+	}
+	loop := New(Options{
+		Provider: &fakeProvider{responses: []*provider.Response{reply}},
+		Model:    "test-model",
+	})
+	sink := &eventSink{}
+	if _, err := loop.callWithSink(context.Background(), provider.Request{Model: "test-model"}, sink); err != nil {
+		t.Fatalf("callWithSink: %v", err)
+	}
+
+	wantStarted := []string{"call-trunc:write_file", "call-ok:read_file"}
+	if strings.Join(sink.started, ",") != strings.Join(wantStarted, ",") {
+		t.Errorf("started = %v, want %v", sink.started, wantStarted)
+	}
+	wantCompleted := []string{"call-ok:read_file"}
+	if strings.Join(sink.completed, ",") != strings.Join(wantCompleted, ",") {
+		t.Errorf("completed = %v, want %v", sink.completed, wantCompleted)
+	}
+}
+
 func TestLoopRefusesATruncatedToolCallAndAcceptsTheRetry(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.txt")
