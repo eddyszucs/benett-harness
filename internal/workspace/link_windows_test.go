@@ -103,6 +103,33 @@ func TestResolveLinksExpandsShortNames(t *testing.T) {
 	}
 }
 
+// TestResolveLinksAnchorsARootRelativeTargetAtTheVolume checks the
+// shape filepath.IsAbs cannot see: a symlink whose target is
+// root-relative (\outside\dir) is anchored at the volume of the link,
+// not joined under the directory holding it. Joining it there would
+// resolve a file outside the root to a lexical path inside it.
+func TestResolveLinksAnchorsARootRelativeTargetAtTheVolume(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	target := strings.TrimPrefix(outside, filepath.VolumeName(outside))
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(link, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	want := filepath.Join(outside, "file.txt")
+	if !SamePath(ExpandShortPath(resolved), ExpandShortPath(want)) {
+		t.Errorf("ResolveLinks through a root-relative target = %q, want %q", resolved, want)
+	}
+	if Within(ExpandShortPath(root), resolved) {
+		t.Errorf("the resolved %q compares inside %q, want outside", resolved, root)
+	}
+}
+
 // TestResolveFollowsAJunctionBeforeDotDot checks that a ".." after a
 // junction is resolved against the target of the junction and not against
 // the directory that contains the junction.

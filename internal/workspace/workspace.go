@@ -824,9 +824,23 @@ func resolvePath(abs string, depth int) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("read the link %s: %w", candidate, err)
 			}
-			next := target
+			next := normalizeSeparators(target)
 			if !filepath.IsAbs(next) {
-				next = joinRawPath(current, next)
+				switch {
+				case strings.HasPrefix(next, string(filepath.Separator)):
+					// A Windows root-relative target (\outside\file)
+					// is anchored at the volume of the link, not at
+					// the directory holding it. On Unix such a target
+					// is absolute and never reaches this branch.
+					next = filepath.VolumeName(current) + next
+				case filepath.VolumeName(next) != "":
+					// A drive-relative target (X:file) names a
+					// directory this process may not share with the
+					// link's author: refuse it rather than guess.
+					return "", fmt.Errorf("the link %s targets %s, which is relative to a drive", candidate, target)
+				default:
+					next = joinRawPath(current, next)
+				}
 			}
 			if tail := strings.Join(parts[i+1:], string(filepath.Separator)); tail != "" {
 				next = joinRawPath(next, tail)
