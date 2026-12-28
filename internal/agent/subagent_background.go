@@ -4,7 +4,6 @@ package agent
 // without blocking the parent, steers and waits on it, and lists
 // or closes the session's handles; plus the Loop facade over it.
 
-// The states of a background agent handle.
 import (
 	"context"
 	"fmt"

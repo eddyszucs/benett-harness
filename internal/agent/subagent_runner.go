@@ -3,8 +3,6 @@ package agent
 // The subagent runner's firing and model resolution: hook events
 // around a spawn, and the model/window a child runs with.
 
-// fireRequest runs the hooks of a subagent event with the identity of the
-// session.
 import (
 	"context"
 	"errors"
@@ -16,6 +14,8 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 )
 
+// fireRequest runs the hooks of a subagent event with the identity of the
+// session.
 func (r *SubagentRunner) fireRequest(ctx context.Context, req hooks.Request) []hooks.Outcome {
 	if r.hooks == nil {
 		return nil

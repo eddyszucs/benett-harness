@@ -1,14 +1,9 @@
 package agent
 
-// The sink and approver facades a child loop reports through:
-// what reaches the parent's stream and what the parent decides.
+// The sink facade a child loop reports through: what reaches the
+// parent's stream. (The approver facade for background handles
+// lives in subagent_background.go.)
 
-// childSink turns the events of a subagent into the life of the subagent.
-//
-// The text of the child never reaches the conversation of the parent: the
-// parent gets the result of the child and nothing else. What the child
-// does is reported as one line, so the user sees that the subagent works
-// and what it works on.
 import (
 	"context"
 	"fmt"
@@ -16,6 +11,12 @@ import (
 	"github.com/eddyszucs/benett-harness/internal/provider"
 )
 
+// childSink turns the events of a subagent into the life of the subagent.
+//
+// The text of the child never reaches the conversation of the parent: the
+// parent gets the result of the child and nothing else. What the child
+// does is reported as one line, so the user sees that the subagent works
+// and what it works on.
 type childSink struct {
 	name string
 	sink SubagentSink

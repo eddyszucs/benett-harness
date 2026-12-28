@@ -109,9 +109,10 @@ type conversation struct {
 	// it affects entries that are already in the stream.
 	showThinking bool
 
-	// isEditTool and isPatchTool classify a tool by name for the
-	// files-changed aggregate, from the declarations of the session's
-	// tools. Nil means the built-in names.
+	// isEditTool and isPatchTool classify a tool for the
+	// files-changed aggregate, from the declarations of the
+	// session's tools (wired by the composition root). Nil means
+	// no tool counts as an edit or patch tool.
 	isEditTool  func(name string) bool
 	isPatchTool func(name string) bool
 }

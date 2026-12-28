@@ -1,6 +1,9 @@
 package cli
 
-// The unified-diff parser: header splitting, the diffBuilder\n// state machine that assembles FileDiffs, and binary-line\n// handling. The git/compute side lives in diff.go.
+// The unified-diff parser: header splitting, the diffBuilder
+// state machine that assembles FileDiffs, and binary-line
+// handling. The git/compute side lives in diff.go.
+
 import (
 	"strings"
 )
