@@ -271,9 +271,14 @@ func (c *Client) buildRequestFor(req provider.Request, stream bool) ([]byte, boo
 		return nil, false, fmt.Errorf("anthropic: %w", err)
 	}
 
+	record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
-		maxTokens = defaultMaxTokens
+		if limit := provider.DefaultMaxTokensFor(record); limit > 0 {
+			maxTokens = limit
+		} else {
+			maxTokens = defaultMaxTokens
+		}
 	}
 
 	// The reasoning fields of the Anthropic wire come from the capability
@@ -297,7 +302,6 @@ func (c *Client) buildRequestFor(req provider.Request, stream bool) ([]byte, boo
 	var thinking *wireThinking
 	var outputConfig *wireOutputConfig
 	if c.ProviderName != "ollama" {
-		record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
 		if found || record.Configured {
 			thinking, outputConfig = c.applySnapshotReasoning(record, req.Effort, &maxTokens)
 		} else if record.ReasoningKind != "none" {
@@ -398,8 +402,8 @@ func (c *Client) applySnapshotReasoning(record provider.CatalogModel, requested 
 // caps the budget at output_tokens-1 when known, since the budget is
 // charged to the response, and a raised max_tokens is clamped to that same
 // output limit when it is known, so the request never asks for more output
-// tokens than the model can produce. max_tokens is raised to budget+4096
-// when it would not sit above the budget, the existing Claude behavior.
+// tokens than the model can produce. max_tokens is raised to at least
+// budget+4096 when it sits below that, the existing Claude behavior.
 func budgetThinking(record provider.CatalogModel, level string, maxTokens *int) *wireThinking {
 	if level == "" || level == "none" {
 		return nil
@@ -417,15 +421,14 @@ func budgetThinking(record provider.CatalogModel, level string, maxTokens *int) 
 	if budget <= 0 {
 		return nil
 	}
-	if *maxTokens <= budget {
-		raised := budget + thinkingBudgetHeadroom
+	if target := budget + thinkingBudgetHeadroom; *maxTokens < target {
 		// The budget is already below the output limit (output_tokens-1),
 		// so clamping the raised value to output_tokens still leaves it
 		// above the budget while keeping max_tokens valid.
-		if record.OutputTokens > 0 && raised > record.OutputTokens {
-			raised = record.OutputTokens
+		if record.OutputTokens > 0 && target > record.OutputTokens {
+			target = record.OutputTokens
 		}
-		*maxTokens = raised
+		*maxTokens = target
 	}
 	return &wireThinking{Type: "enabled", BudgetTokens: budget}
 }
@@ -1148,11 +1151,13 @@ type streamBlock struct {
 
 // streamTool accumulates the arguments of a tool call as they stream in.
 type streamTool struct {
-	id        string
-	name      string
-	args      strings.Builder
-	parsed    map[string]any
-	finalized bool
+	id         string
+	name       string
+	args       strings.Builder
+	parsed     map[string]any
+	finalized  bool
+	err        error
+	inputError string
 }
 
 // finalizeTool parses the accumulated arguments and reports the completed
@@ -1177,8 +1182,9 @@ func finalizeTool(t *streamTool, sink provider.EventSink) error {
 
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return fmt.Errorf("anthropic: tool %q arguments are not valid JSON (%d bytes): %w",
+		t.err = fmt.Errorf("anthropic: tool %q arguments are not valid JSON (%d bytes): %w",
 			t.name, len(raw), &provider.InvalidToolArgsError{Err: err})
+		return t.err
 	}
 	if parsed == nil {
 		parsed = map[string]any{}
@@ -1232,6 +1238,7 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 	stopReason := ""
 	messageStop := false
 	usage := provider.Usage{}
+	var toolErr error
 
 	blockAt := func(index int) *streamBlock {
 		b, ok := blocks[index]
@@ -1332,8 +1339,11 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 			if !ok || b.tool == nil {
 				break
 			}
-			if err := finalizeTool(b.tool, sink); err != nil {
-				return false, err
+			if err := finalizeTool(b.tool, sink); err != nil && toolErr == nil {
+				// The stop reason arrives in message_delta after the
+				// block stop; keep scanning so a truncated call can be
+				// told apart from genuine garbage.
+				toolErr = err
 			}
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
@@ -1355,9 +1365,6 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 	if err != nil {
 		return nil, err
 	}
-	if !messageStop && stopReason == "" {
-		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
-	}
 
 	// A tool block that never got a content_block_stop is still complete
 	// once the stream ends.
@@ -1366,9 +1373,36 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 		if b.tool == nil || b.tool.finalized {
 			continue
 		}
-		if err := finalizeTool(b.tool, sink); err != nil {
-			return nil, err
+		if err := finalizeTool(b.tool, sink); err != nil && toolErr == nil {
+			toolErr = err
 		}
+	}
+
+	// An argument stream cut by the output-token cap is not garbage: the
+	// provider stopped mid-call. The call is kept with an InputError so
+	// the loop can refuse it and ask the model to retry in smaller
+	// pieces. Any other invalid JSON, and every server-tool block, stays
+	// a hard error.
+	if toolErr != nil {
+		if stopReason != "max_tokens" || !provider.IsTruncatedJSONError(toolErr) {
+			return nil, toolErr
+		}
+		for _, index := range order {
+			b := blocks[index]
+			if b.tool == nil || b.tool.err == nil {
+				continue
+			}
+			if b.serverTool || !provider.IsTruncatedJSONError(b.tool.err) {
+				return nil, b.tool.err
+			}
+			b.tool.parsed = map[string]any{}
+			b.tool.inputError = provider.TruncatedToolArgumentsMessage(
+				b.tool.name, b.tool.args.Len(), stopReason)
+		}
+	}
+
+	if !messageStop && stopReason == "" {
+		return nil, fmt.Errorf("anthropic: the stream ended without a completion signal")
 	}
 
 	for _, index := range order {
@@ -1390,10 +1424,11 @@ func (c *Client) readStreamWithReset(ctx context.Context, body io.Reader, sink p
 			})
 		case b.tool != nil:
 			resp.Content = append(resp.Content, provider.Content{
-				Type:  provider.BlockToolUse,
-				ID:    b.tool.id,
-				Name:  b.tool.name,
-				Input: b.tool.parsed,
+				Type:       provider.BlockToolUse,
+				ID:         b.tool.id,
+				Name:       b.tool.name,
+				Input:      b.tool.parsed,
+				InputError: b.tool.inputError,
 			})
 		case b.text.Len() > 0:
 			resp.Content = append(resp.Content, provider.Content{

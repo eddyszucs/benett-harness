@@ -61,6 +61,25 @@ transcript (redacted like every other field) and replayed on resume.
 Anthropic-format thinking blocks are forwarded unmodified within a live
 session but are not persisted across resume — the behavior benett already had.
 
+### Output limits and truncated tool arguments
+
+When `Request.MaxTokens` is zero, the Anthropic client sends the catalogued
+`output_tokens` clamped to `[8192, 32768]` (8192 when the model is unknown);
+the OpenAI client sends the same clamped value when catalogued and omits
+`max_tokens` when the model is unknown, so local runtimes keep their own
+default. A thinking budget still raises `max_tokens` to at least
+`budget + 4096` (clamped to a known `output_tokens`).
+
+A tool call whose argument stream is cut by the output cap (`max_tokens` on
+the Anthropic stream, `length` on the OpenAI stream and non-streaming
+response) is not treated as malformed JSON: the returned `BlockToolUse` keeps
+its tool name and id, carries an empty `Input` and a pre-rendered additive
+`Content.InputError` naming the tool, the bytes received and the stop reason,
+and is emitted without a `ToolCallCompleted` sink event. The loop refuses the
+marked call with an error tool result asking the model to split the content
+and retry. Genuine invalid JSON under a normal stop reason, and every
+server-tool block, remains a hard deterministic error.
+
 ### Retries and stream timeouts
 
 Both clients share the retry machinery of `internal/provider/retry.go`

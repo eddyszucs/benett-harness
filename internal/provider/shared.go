@@ -308,6 +308,51 @@ func (e *InvalidToolArgsError) Unwrap() error { return e.Err }
 // deterministic failure.
 func (e *InvalidToolArgsError) Is(target error) bool { return target == ErrInvalidToolArguments }
 
+// IsTruncatedJSONError reports whether err is the JSON decoder reporting
+// that the input ended before a complete value, the shape a response cut by
+// the output-token limit leaves behind.
+func IsTruncatedJSONError(err error) bool {
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		return strings.Contains(syntaxErr.Error(), "unexpected end of JSON input")
+	}
+	return false
+}
+
+// TruncatedToolArgumentsMessage renders the InputError of a tool call whose
+// arguments the provider cut at its output-token cap. The provider knows the
+// tool name, the number of bytes received and the stop reason, so the
+// message is rendered once at the wire.
+func TruncatedToolArgumentsMessage(tool string, bytes int, stopReason string) string {
+	return fmt.Sprintf("%s: arguments were truncated by the provider after %d bytes (stop reason %s)",
+		tool, bytes, stopReason)
+}
+
+// Bounds of the default response cap a provider sends when a request sets
+// no MaxTokens. A cataloged output limit is clamped into this range so a
+// large published limit does not turn into an unverified request.
+const (
+	minDefaultMaxTokens = 8192
+	maxDefaultMaxTokens = 32768
+)
+
+// DefaultMaxTokensFor returns the response cap to use when a request sets
+// none: the catalog output limit clamped to [8192, 32768], or 0 when the
+// limit is unknown so the caller can choose its own fallback.
+func DefaultMaxTokensFor(record CatalogModel) int {
+	if record.OutputTokens <= 0 {
+		return 0
+	}
+	limit := record.OutputTokens
+	if limit < minDefaultMaxTokens {
+		limit = minDefaultMaxTokens
+	}
+	if limit > maxDefaultMaxTokens {
+		limit = maxDefaultMaxTokens
+	}
+	return limit
+}
+
 // IsStreamDeterministic reports whether a stream error is malformed
 // in a way another attempt would only repeat.
 func IsStreamDeterministic(err error) bool {

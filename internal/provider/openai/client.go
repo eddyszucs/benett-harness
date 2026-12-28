@@ -200,6 +200,10 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		Stop:        req.StopSequences,
 		Stream:      stream,
 	}
+	record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
+	if wire.MaxTokens <= 0 {
+		wire.MaxTokens = provider.DefaultMaxTokensFor(record)
+	}
 	if req.Effort != "" && c.ProviderName != "ollama" {
 		// Ollama never gets reasoning_effort: local models take their own
 		// effort strings and the harness does not send one blindly. The
@@ -214,7 +218,6 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 		// record send nothing. Any other model keeps the legacy
 		// heuristic, including effortValue's GLM/Kimi mapping and the
 		// Claude exclusion.
-		record, found := provider.ResolveCapabilities(c.ProviderName, req.Model, c.OverrideFor(req.Model))
 		switch {
 		case !found && !record.Configured:
 			// Claude on this wire has its effort set through the
@@ -469,6 +472,18 @@ func toResponse(w *wireResponse) (*provider.Response, error) {
 	for _, call := range choice.Message.ToolCalls {
 		input, err := parseArgs(call.Function.Name, call.Function.Arguments)
 		if err != nil {
+			if choice.FinishReason == "length" && provider.IsTruncatedJSONError(err) {
+				out.Content = append(out.Content, provider.Content{
+					Type:  provider.BlockToolUse,
+					ID:    call.ID,
+					Name:  call.Function.Name,
+					Input: map[string]any{},
+					InputError: provider.TruncatedToolArgumentsMessage(
+						call.Function.Name, len(call.Function.Arguments), choice.FinishReason),
+					ExtraContent: call.ExtraContent,
+				})
+				continue
+			}
 			return nil, err
 		}
 		out.Content = append(out.Content, provider.Content{
@@ -520,6 +535,8 @@ type streamToolCall struct {
 	extraContent json.RawMessage
 	started      bool
 	finalized    bool
+	err          error
+	inputError   string
 }
 
 // finalize parses the accumulated arguments and reports the completed
@@ -532,6 +549,7 @@ func (t *streamToolCall) finalize(sink provider.EventSink) error {
 
 	parsed, err := parseArgs(t.name, t.args.String())
 	if err != nil {
+		t.err = err
 		return err
 	}
 	t.parsed = parsed
@@ -555,6 +573,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	done := false
 	usage := provider.Usage{}
 	sawUsage := false
+	var toolErr error
 
 	callAt := func(index int) *streamToolCall {
 		call, ok := calls[index]
@@ -668,10 +687,12 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 			if choice.FinishReason != "" {
 				stopReason = choice.FinishReason
 				// The finish reason arrives with the last argument
-				// fragment, so the calls are complete now.
+				// fragment, so the calls are complete now. A parse
+				// error is kept and evaluated after the stream ends:
+				// a length stop cuts the arguments mid-value.
 				for _, index := range order {
-					if err := calls[index].finalize(sink); err != nil {
-						return false, err
+					if err := calls[index].finalize(sink); err != nil && toolErr == nil {
+						toolErr = err
 					}
 				}
 			}
@@ -688,8 +709,30 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 	// A stream that ends without a finish reason still carries complete
 	// calls.
 	for _, index := range order {
-		if err := calls[index].finalize(sink); err != nil {
-			return nil, false, err
+		if err := calls[index].finalize(sink); err != nil && toolErr == nil {
+			toolErr = err
+		}
+	}
+
+	// An argument stream cut by the output-token cap is not garbage: the
+	// provider stopped mid-call. The call is kept with an InputError so
+	// the loop can refuse it and ask the model to retry in smaller
+	// pieces. Any other invalid JSON stays a hard error.
+	if toolErr != nil {
+		if stopReason != "length" || !provider.IsTruncatedJSONError(toolErr) {
+			return nil, false, toolErr
+		}
+		for _, index := range order {
+			call := calls[index]
+			if call.err == nil {
+				continue
+			}
+			if !provider.IsTruncatedJSONError(call.err) {
+				return nil, false, call.err
+			}
+			call.parsed = map[string]any{}
+			call.inputError = provider.TruncatedToolArgumentsMessage(
+				call.name, call.args.Len(), stopReason)
 		}
 	}
 
@@ -712,6 +755,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 			ID:           call.id,
 			Name:         call.name,
 			Input:        call.parsed,
+			InputError:   call.inputError,
 			ExtraContent: call.extraContent,
 		})
 	}

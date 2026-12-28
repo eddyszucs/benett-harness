@@ -85,6 +85,13 @@ type Content struct {
 	Name  string
 	Input map[string]any
 
+	// InputError is a pre-rendered message for a tool call whose
+	// arguments the provider cut off at its output-token limit before
+	// they were complete JSON. When it is set, Input is empty and the
+	// call must not run: the loop reports the message to the model as
+	// the tool result instead.
+	InputError string
+
 	// ToolUseID links a tool_result block back to its tool_use block.
 	// IsError marks a tool call that failed; the failure is reported to
 	// the model as a fact, never hidden.
