@@ -38,6 +38,42 @@ func TestLoadRefusesASymlinkedManifest(t *testing.T) {
 	}
 }
 
+// TestLoadRefusesASymlinkedSkillsRoot checks the nested-root rule: a
+// plugin whose skills/ directory is a link out of the plugin is not
+// mounted, and the refusal is reported. Confining each file to the
+// resolved skills root is not enough when the root itself escapes.
+func TestLoadRefusesASymlinkedSkillsRoot(t *testing.T) {
+	root := t.TempDir()
+	dir := writePlugin(t, root, "demo", `{"name": "demo"}`)
+
+	outside := filepath.Join(t.TempDir(), "outside-skills")
+	skillDir := filepath.Join(outside, "escaped")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nname: escaped\ndescription: Outside\n---\n\nBody.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, SkillsDirName)); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	set, err := Load("", root, nil, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(set.List()) != 0 {
+		t.Fatalf("a plugin with a linked skills root was mounted: %v", set.List())
+	}
+	if len(set.Warnings()) != 1 {
+		t.Fatalf("the refusal was reported %d times, want 1: %v", len(set.Warnings()), set.Warnings())
+	}
+	if !strings.Contains(set.Warnings()[0].Error(), "resolves outside") {
+		t.Errorf("warning = %q, want the confinement refusal named", set.Warnings()[0])
+	}
+}
+
 // TestLoadRefusesAManifestOverTheCap checks that the plugin loader applies
 // the size cap of the factory library to a plugin.json.
 func TestLoadRefusesAManifestOverTheCap(t *testing.T) {

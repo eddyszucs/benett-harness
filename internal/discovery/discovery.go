@@ -9,7 +9,11 @@
 //   - a missing root is empty, any other failure of the root is an error;
 //   - the root is resolved once, and every file must be a regular file that
 //     resolves inside that root: a link on the final component, or a linked
-//     directory that leaves the root, is refused;
+//     directory that leaves the root, is refused. A scan of a root nested
+//     inside a larger third-party tree (the skills or agents directory of a
+//     plugin) also declares ConfineTo: the resolved root itself must stay
+//     inside that parent, so a linked component directory cannot move the
+//     boundary out of the tree that the caller already confined;
 //   - every read is capped at MaxFileBytes, 256 KiB by default;
 //   - a failure of one entry is either reported and skipped, or stops the
 //     scan, as the caller declares.
@@ -90,6 +94,15 @@ type Options struct {
 	// explicit deviation; no loader sets it.
 	AllowLinks bool
 
+	// ConfineTo bounds the resolved Root itself. When it is set and
+	// AllowLinks is off, Root must resolve inside ConfineTo (which is
+	// resolved the same way); a root that resolves outside it is an
+	// error and the scan stops. The plugins loader sets it to the
+	// plugin directory for the skills and agents roots nested inside
+	// it: without it, a linked skills/ directory would simply move
+	// the confinement boundary to wherever the link points.
+	ConfineTo string
+
 	// MaxFileBytes caps each read. A non-positive value uses
 	// DefaultMaxFileBytes.
 	MaxFileBytes int64
@@ -154,11 +167,23 @@ func Scan(opts Options, visit func(Entry) error) error {
 
 	root := opts.Root
 	if !opts.AllowLinks {
-		resolved, err := filepath.EvalSymlinks(opts.Root)
+		// ResolveLinks, not filepath.EvalSymlinks: the latter does
+		// not resolve Windows junctions, and a junction must not be
+		// able to move the boundary either.
+		resolved, err := workspace.ResolveLinks(opts.Root)
 		if err != nil {
 			return fmt.Errorf("resolve the %s %s: %w", kindOf(opts), opts.Root, err)
 		}
 		root = resolved
+		if opts.ConfineTo != "" {
+			boundary, err := workspace.ResolveLinks(opts.ConfineTo)
+			if err != nil {
+				return fmt.Errorf("resolve the %s boundary %s: %w", kindOf(opts), opts.ConfineTo, err)
+			}
+			if !workspace.Within(boundary, root) {
+				return fmt.Errorf("the %s %s resolves outside %s", kindOf(opts), opts.Root, opts.ConfineTo)
+			}
+		}
 	}
 
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
@@ -271,8 +296,10 @@ func ReadFile(root, path string, limit int64) ([]byte, error) {
 //
 // A link on the final component is refused even when it points inside the
 // root, and a path that resolves outside the root through a linked directory
-// or a junction is refused as well. This is the guard the factory library has
-// always applied to its files.
+// or a junction is refused as well (resolution goes through
+// workspace.ResolveLinks, because filepath.EvalSymlinks does not resolve
+// junctions). This is the guard the factory library has always applied to
+// its files.
 func SafeFile(root, path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -282,7 +309,7 @@ func SafeFile(root, path string) error {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
 
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := workspace.ResolveLinks(path)
 	if err != nil {
 		return err
 	}
@@ -316,7 +343,7 @@ func ReadCapped(path string, limit int64) ([]byte, error) {
 
 // confineDir refuses a directory that resolves outside root.
 func confineDir(root, dir string) error {
-	resolved, err := filepath.EvalSymlinks(dir)
+	resolved, err := workspace.ResolveLinks(dir)
 	if err != nil {
 		return err
 	}

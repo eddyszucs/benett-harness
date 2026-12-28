@@ -26,14 +26,26 @@ type Registry struct {
 // A skill that cannot be read is skipped and reported in the warnings: one
 // broken skill in the directory of the user must not stop every session.
 func Load(projectDir, userDir string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, "")
+}
+
+// LoadWithin is Load for a project root nested inside a larger
+// third-party tree: the resolved project root must stay inside
+// confineTo, so a linked component directory inside a plugin cannot
+// escape the plugin. The user root is not confined by it.
+func LoadWithin(projectDir, userDir, confineTo string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, confineTo)
+}
+
+func loadRoots(projectDir, userDir, confineTo string) (*Registry, error) {
 	reg := &Registry{skills: map[string]Skill{}}
 
 	// The skills of the user are read first, so a project skill of the
 	// same name replaces them.
-	if err := reg.load(userDir, true); err != nil {
+	if err := reg.load(userDir, true, ""); err != nil {
 		return nil, err
 	}
-	if err := reg.load(projectDir, false); err != nil {
+	if err := reg.load(projectDir, false, confineTo); err != nil {
 		return nil, err
 	}
 
@@ -46,16 +58,18 @@ func Load(projectDir, userDir string) (*Registry, error) {
 	return reg, nil
 }
 
-// load reads the skills of one root.
-func (r *Registry) load(dir string, user bool) error {
+// load reads the skills of one root. confineTo, when set, bounds the
+// resolved root itself (see discovery.Options.ConfineTo).
+func (r *Registry) load(dir string, user bool, confineTo string) error {
 	return discovery.Scan(discovery.Options{
-		Root:   dir,
-		Kind:   "skills",
-		Item:   "skill",
-		Dirs:   true,
-		File:   FileName,
-		Policy: discovery.PolicyWarn,
-		Warn:   r.warn,
+		Root:      dir,
+		Kind:      "skills",
+		Item:      "skill",
+		Dirs:      true,
+		File:      FileName,
+		ConfineTo: confineTo,
+		Policy:    discovery.PolicyWarn,
+		Warn:      r.warn,
 	}, func(entry discovery.Entry) error {
 		skill, err := Parse(entry.Path, entry.Data)
 		if err != nil {

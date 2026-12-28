@@ -48,6 +48,27 @@ func TestResolveForWriteRejectsJunctions(t *testing.T) {
 	}
 }
 
+// TestResolveLinksFollowsAJunction checks the exported resolution the
+// discovery guards confine by: a junction component resolves to its
+// target, where filepath.EvalSymlinks leaves it in place.
+func TestResolveLinksFollowsAJunction(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := junction(link, outside); err != nil {
+		t.Skipf("cannot create a junction: %v", err)
+	}
+
+	resolved, err := ResolveLinks(filepath.Join(link, "file.txt"))
+	if err != nil {
+		t.Fatalf("ResolveLinks: %v", err)
+	}
+	want := filepath.Join(outside, "file.txt")
+	if !SamePath(resolved, want) {
+		t.Errorf("ResolveLinks through a junction = %q, want %q", resolved, want)
+	}
+}
+
 // TestResolveFollowsAJunctionBeforeDotDot checks that a ".." after a
 // junction is resolved against the target of the junction and not against
 // the directory that contains the junction.

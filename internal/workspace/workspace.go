@@ -517,6 +517,21 @@ func CanonicalAbs(path string) string {
 	return filepath.Clean(abs)
 }
 
+// ResolveLinks returns the absolute form of path with every existing
+// link component resolved, including Windows junctions and Unix
+// symbolic links. filepath.EvalSymlinks does not resolve junctions,
+// so a caller that confines a path to a root uses this instead: a
+// junction inside the root must not be able to hide where a file
+// really lives. Components that do not exist yet stay on the lexical
+// path while the walk continues.
+func ResolveLinks(path string) (string, error) {
+	abs, err := rawAbs(path)
+	if err != nil {
+		return "", err
+	}
+	return resolvePath(abs, 0)
+}
+
 // within reports whether path is inside dir.
 func within(dir, path string) bool {
 	return withinOn(runtime.GOOS, dir, path)

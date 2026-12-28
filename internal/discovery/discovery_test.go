@@ -197,6 +197,60 @@ func TestScanAppliesThePolicyToAVisitError(t *testing.T) {
 	}
 }
 
+// TestScanConfineToRefusesARootThatResolvesOutsideIt checks the nested
+// root rule: a scan whose root is a link out of the confining parent is
+// refused as a whole, while a root genuinely inside the parent scans
+// normally.
+func TestScanConfineToRefusesARootThatResolvesOutsideIt(t *testing.T) {
+	parent := t.TempDir()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "escaped", "SKILL.md"), "escaped")
+	writeFile(t, filepath.Join(parent, "skills", "kept", "SKILL.md"), "kept")
+	link := filepath.Join(parent, "skills-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+
+	var visited []string
+	err := Scan(Options{
+		Root:      link,
+		Kind:      "skills",
+		Dirs:      true,
+		File:      "SKILL.md",
+		ConfineTo: parent,
+	}, func(entry Entry) error {
+		visited = append(visited, entry.ID)
+		return nil
+	})
+	if err == nil {
+		t.Fatal("Scan of a root resolving outside ConfineTo returned no error")
+	}
+	if !strings.Contains(err.Error(), "resolves outside") {
+		t.Errorf("error = %q, want the confinement refusal named", err)
+	}
+	if len(visited) != 0 {
+		t.Errorf("visited = %v, want nothing from outside the parent", visited)
+	}
+
+	visited = nil
+	err = Scan(Options{
+		Root:      filepath.Join(parent, "skills"),
+		Kind:      "skills",
+		Dirs:      true,
+		File:      "SKILL.md",
+		ConfineTo: parent,
+	}, func(entry Entry) error {
+		visited = append(visited, entry.ID)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Scan inside ConfineTo: %v", err)
+	}
+	if len(visited) != 1 || visited[0] != "kept" {
+		t.Errorf("visited = %v, want [kept]", visited)
+	}
+}
+
 func TestScanRefusesALinkOutsideTheRoot(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.md")

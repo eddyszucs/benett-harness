@@ -113,8 +113,10 @@ func read(root, dir string, user bool) (Plugin, error) {
 	}
 
 	// The skills of the plugin are read with their own names. The
-	// namespace is applied when they are mounted.
-	skillRegistry, err := skills.Load(filepath.Join(dir, SkillsDirName), "")
+	// namespace is applied when they are mounted. The skills root is
+	// confined to this plugin directory: a linked skills/ directory
+	// must not move the boundary outside the plugin.
+	skillRegistry, err := skills.LoadWithin(filepath.Join(dir, SkillsDirName), "", dir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("read the skills of the plugin %s: %w", dir, err)
 	}
@@ -124,8 +126,9 @@ func read(root, dir string, user bool) (Plugin, error) {
 	// The agents of the plugin are checked against the skills of the
 	// plugin: an agent of a plugin may preload the skills of its own
 	// plugin and nothing else, because the plugin cannot know what the
-	// project has.
-	agentRegistry, err := subagent.Load(filepath.Join(dir, AgentsDirName), "", skillRegistry)
+	// project has. The agents root is confined to this plugin
+	// directory for the same reason as the skills root.
+	agentRegistry, err := subagent.LoadWithin(filepath.Join(dir, AgentsDirName), "", skillRegistry, dir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("read the agents of the plugin %s: %w", dir, err)
 	}

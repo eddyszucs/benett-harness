@@ -33,14 +33,26 @@ type Registry struct {
 // warnings: one broken file in the directory of the user must not stop
 // every session.
 func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry, error) {
+	return loadRoots(projectDir, userDir, skillRegistry, "")
+}
+
+// LoadWithin is Load for a project root nested inside a larger
+// third-party tree: the resolved project root must stay inside
+// confineTo, so a linked component directory inside a plugin cannot
+// escape the plugin. The user root is not confined by it.
+func LoadWithin(projectDir, userDir string, skillRegistry *skills.Registry, confineTo string) (*Registry, error) {
+	return loadRoots(projectDir, userDir, skillRegistry, confineTo)
+}
+
+func loadRoots(projectDir, userDir string, skillRegistry *skills.Registry, confineTo string) (*Registry, error) {
 	reg := &Registry{agents: map[string]Agent{}}
 
 	// The subagents of the user are read first, so a project subagent of
 	// the same name replaces them.
-	if err := reg.load(userDir, true, skillRegistry); err != nil {
+	if err := reg.load(userDir, true, skillRegistry, ""); err != nil {
 		return nil, err
 	}
-	if err := reg.load(projectDir, false, skillRegistry); err != nil {
+	if err := reg.load(projectDir, false, skillRegistry, confineTo); err != nil {
 		return nil, err
 	}
 
@@ -53,14 +65,16 @@ func Load(projectDir, userDir string, skillRegistry *skills.Registry) (*Registry
 	return reg, nil
 }
 
-// load reads the subagents of one root.
-func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry) error {
+// load reads the subagents of one root. confineTo, when set, bounds the
+// resolved root itself (see discovery.Options.ConfineTo).
+func (r *Registry) load(dir string, user bool, skillRegistry *skills.Registry, confineTo string) error {
 	return discovery.Scan(discovery.Options{
 		Root:           dir,
 		Kind:           "subagents",
 		Item:           "subagent",
 		Extensions:     []string{FileExtension},
 		FoldExtensions: true,
+		ConfineTo:      confineTo,
 		Policy:         discovery.PolicyWarn,
 		Warn:           r.warn,
 	}, func(entry discovery.Entry) error {
