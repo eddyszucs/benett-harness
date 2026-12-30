@@ -155,23 +155,37 @@ func stringArgument(input map[string]any, key string) string {
 	return text
 }
 
-// requestBlocks builds the system prompt of the next call.
+// trailingTexts renders the volatile per-call context of the next
+// request, in order: the memory recollection, the catalog of the
+// deferred tools that are not loaded yet, the state block of a
+// compacted session, the body of an invoked skill, and the playbooks
+// of the active factories. buildRequest appends these (after the
+// hook blocks and the turn-cap warnings) as one trailing text block
+// on a request-local copy of the conversation, never into
+// l.messages or the transcript.
 //
-// The static blocks come first, then the memory recollection block, then the
-// catalog of the deferred tools that are not loaded yet, then the state
-// block of a compacted session, then the body of an invoked skill, and the
-// playbooks of the active factories last.
+// The order inside the trailing block keeps the old precedence: the
+// memory goes first and before the skill and factory blocks on
+// purpose. Memory is recollection, not instruction authority: it is
+// untrusted text saved in an earlier session (and possibly written
+// because of a page the model read), so it must never be the nearest
+// or freshest word in front of the model. The static system blocks
+// carry the rules of the session and the instructions of the
+// project, and the memory block itself says that those win and that
+// a note is not an instruction. The body of the skill the user
+// invoked now and the playbook of the active factory are the
+// instructions of this turn and carry the last word, after the
+// recollection. The state block is a recollection too, so it stays
+// behind the instructions of the turn, and it is left out for a
+// subagent, which is not the session that owns the state.
 //
-// The memory goes after the static instructions and before the skill and
-// factory blocks on purpose. Memory is recollection, not instruction
-// authority: it is untrusted text saved in an earlier session (and possibly
-// written because of a page the model read), so it must never be the
-// nearest or freshest word in front of the model. The static blocks carry
-// the rules of the session and the instructions of the project, and the
-// memory block itself says that those win and that a note is not an
-// instruction. The body of the skill the user invoked now and the playbook
-// of the active factory are the instructions of this turn and carry the
-// last word, after the recollection.
+// The trailing position is what keeps the prompt cache warm: the
+// system blocks (static and dynamic) are built once per session and
+// never change between calls, and the conversation prefix up to the
+// trailing block is byte-identical while nothing in it changed. A
+// todo update or a factory digest change rewrites only the trailing
+// block, after the rolling cache breakpoint's prefix, instead of
+// cooling the whole cached conversation.
 //
 // The memory block is rendered for every call and not once per run: /memory
 // may switch the memory off or wipe it while the session runs, and the next
@@ -180,46 +194,36 @@ func stringArgument(input map[string]any, key string) string {
 // The factory block is rendered for every call and not once per run: the
 // digest window is computed from the calls that were made, and a factory
 // that started in the middle of the turn has to reach the call after it.
-//
-// The state block of a compacted session sits before the skill and factory
-// blocks. It is a recollection of the session state and not an instruction,
-// so it stays behind the instructions of the turn, and it is left out for a
-// subagent, which is not the session that owns the state. The wire layout
-// has no slot after the rolling cache breakpoint of the conversation, so the
-// block lives here among the system blocks; while the state does not change
-// it renders the same bytes on every call, so the static cache breakpoint
-// before it still hits.
-func (l *Loop) requestBlocks(skillBlock string) []provider.SystemBlock {
-	blocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+4)
-	blocks = append(blocks, l.systemBlocks...)
+func (l *Loop) trailingTexts(skillBlock string) []string {
+	var texts []string
 
 	if l.memoryBlock != nil {
 		if block := l.memoryBlock(); block != "" {
-			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+			texts = append(texts, "\n"+block)
 		}
 	}
 
 	if l.deferredBlock != nil {
 		if block := l.deferredBlock(); block != "" {
-			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+			texts = append(texts, "\n"+block)
 		}
 	}
 
 	if block := l.stateBlock(); block != "" {
-		blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+		texts = append(texts, "\n"+block)
 	}
 
 	if skillBlock != "" {
-		blocks = append(blocks, provider.SystemBlock{Text: skillBlock})
+		texts = append(texts, skillBlock)
 	}
 
 	if l.factories != nil && !l.delegated {
 		if block, ok := l.factories.Injection(); ok {
-			blocks = append(blocks, provider.SystemBlock{Text: "\n" + block})
+			texts = append(texts, "\n"+block)
 		}
 	}
 
-	return blocks
+	return texts
 }
 
 // commandResponse builds the answer of a command that does not call the model.

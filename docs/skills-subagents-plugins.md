@@ -216,17 +216,16 @@ nearest file wins, the same rule the instruction chain follows.
 
 **What an invocation injects, and where.** The invocation is
 `/name <arguments>`. The harness handles it, not the model: the body of the
-skill and the arguments reach the model as one block of the system prompt,
-the body in a `<skill name="...">` tag and the arguments in an `<arguments>`
-tag. The block goes to the **end** of the system prompt of that turn, after
-the rules, the project files and the environment. It is there and not in the
-conversation because the model weighs a system instruction above a message:
-with the body in the message, the rule of the project file won the conflict
-and the skill the user had just asked for was ignored. At the end of the
-system prompt the skill is the nearest instruction, and the nearest
-instruction has the last word — measured, not assumed: a live run in which
-the project file and the skill contradict each other is answered by the
-skill. The message of the user stays what the user typed, so the transcript
+skill and the arguments reach the model as one block, the body in a
+`<skill name="...">` tag and the arguments in an `<arguments>` tag. The
+block rides in the trailing per-call block at the **very end of the
+request** of that turn — after the system prompt and after the whole
+conversation — so the skill is the nearest instruction and has the last
+word. (Until Tier 1 it sat at the end of the system prompt; it moved so
+the system blocks stay byte-identical between calls for prompt caching.
+Whether a live model still weighs it above a contradicting project file
+from the trailing position has not been re-measured — see known issues.)
+The message of the user stays what the user typed, so the transcript
 holds the words of the user and not a copy of the skill.
 
 **Who may invoke a skill.** The user invokes it by typing `/name` in the

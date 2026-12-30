@@ -23,25 +23,24 @@ func TestMemoryBlockPrecedenceInRequestBlocks(t *testing.T) {
 		Factories:    engine,
 	})
 
-	blocks := loop.requestBlocks("skill body")
-	if len(blocks) != 4 {
-		t.Fatalf("request blocks = %d, want 4: %+v", len(blocks), blocks)
+	// The static rules are the only system block; the memory, the
+	// skill body and the playbook ride in the trailing block, in
+	// that order (recollection first, the turn's instructions last).
+	if len(loop.systemBlocks) != 1 || loop.systemBlocks[0].Text != "static rules" {
+		t.Fatalf("system blocks = %+v, want the static rules alone", loop.systemBlocks)
 	}
-	texts := make([]string, len(blocks))
-	for i, block := range blocks {
-		texts[i] = block.Text
+	texts := loop.trailingTexts("skill body")
+	if len(texts) != 3 {
+		t.Fatalf("trailing texts = %d, want 3: %q", len(texts), texts)
 	}
-	if !strings.Contains(texts[0], "static rules") {
-		t.Errorf("block 0 = %q, want the static rules first", texts[0])
+	if !strings.Contains(texts[0], "memory notes") {
+		t.Errorf("trailing 0 = %q, want the memory block first", texts[0])
 	}
-	if !strings.Contains(texts[1], "memory notes") {
-		t.Errorf("block 1 = %q, want the memory block after the static rules", texts[1])
+	if !strings.Contains(texts[1], "skill body") {
+		t.Errorf("trailing 1 = %q, want the skill body after the memory", texts[1])
 	}
-	if !strings.Contains(texts[2], "skill body") {
-		t.Errorf("block 2 = %q, want the skill body after the memory", texts[2])
-	}
-	if !strings.Contains(texts[3], "<factory") {
-		t.Errorf("block 3 = %q, want the factory playbook last", texts[3])
+	if !strings.Contains(texts[2], "<factory") {
+		t.Errorf("trailing 2 = %q, want the factory playbook last", texts[2])
 	}
 }
 
@@ -83,10 +82,20 @@ func TestMemoryBlockIsReadPerCallAndOmittedWhenEmpty(t *testing.T) {
 	}
 }
 
+// hasBlock reports whether a request carries the text anywhere the
+// model reads it: a system block or the trailing per-call block (the
+// last text block appended to the conversation copy).
 func hasBlock(req provider.Request, text string) bool {
 	for _, block := range req.SystemBlocks {
 		if strings.Contains(block.Text, text) {
 			return true
+		}
+	}
+	for _, msg := range req.Messages {
+		for _, block := range msg.Content {
+			if strings.Contains(block.Text, text) {
+				return true
+			}
 		}
 	}
 	return false

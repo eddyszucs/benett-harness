@@ -60,6 +60,19 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 		}
 	}()
 
+	// Steers that arrived after the last beforeCall drain — while
+	// the model was finishing its answer — would otherwise sit in
+	// the queue past the end of the run: the next run does not
+	// drain before its first call, and a run that answers without
+	// tool calls never drains at all. Deliver them into the
+	// conversation as the run ends, so they stand recorded, in
+	// order, ahead of whatever the user asks next.
+	defer func() {
+		if _, err := l.drainSteer(); err != nil {
+			l.notice(fmt.Sprintf("agent: deliver a steered prompt: %v", err))
+		}
+	}()
+
 	for turn := 0; turn < l.maxTurns; turn++ {
 		result, err := l.runTurn(ctx, turn, prepared)
 		if err != nil {
@@ -251,15 +264,23 @@ func (l *Loop) beforeCall(ctx context.Context, turn int, model string, window in
 }
 
 // buildRequest assembles the request of one iteration: the system
-// blocks (the skill body, the hook blocks, the turn-cap blocks),
-// the tool definitions, and the model actually serving the turn.
-// The second result reports the wrap-up turn.
+// blocks, the trailing per-call context (the skill body, the hook
+// blocks, the turn-cap blocks), the tool definitions, and the model
+// actually serving the turn. The second result reports the wrap-up
+// turn.
 func (l *Loop) buildRequest(ctx context.Context, turn int, model string, prepared *preparedPrompt) (provider.Request, bool) {
 	finalTurn := turn == l.maxTurns-1
-	// The system prompt of the request is rebuilt for every call:
-	// the body of an invoked skill and the playbooks of the active
-	// factories go last, and a factory that started in the middle
-	// of the turn has to reach the call that follows it.
+	// The system blocks are the session's static and dynamic halves,
+	// built once: they never change between calls, so the cached
+	// prompt prefix stays byte-identical. Everything that changes
+	// per call — the body of an invoked skill, the playbooks of the
+	// active factories, the recollection blocks, the hook context
+	// and the turn-cap warnings — rides in one trailing text block
+	// at the very end of the request (see trailingTexts), so a
+	// change there rewrites only the tail, after the cached prefix.
+	// A factory that started in the middle of the turn still reaches
+	// the call that follows it: the trailing block is rebuilt for
+	// every call.
 	//
 	// The cap wraps up instead of cutting off: from warnTurn on,
 	// every call carries a budget warning; the last turn disables
@@ -267,21 +288,14 @@ func (l *Loop) buildRequest(ctx context.Context, turn int, model string, prepare
 	// status report.
 	warnTurn := l.maxTurns * 4 / 5
 
-	systemBlocks := l.requestBlocks(prepared.skillBlock)
-	if len(prepared.hookBlocks) > 0 {
-		systemBlocks = append(systemBlocks, prepared.hookBlocks...)
-	}
-
-	// requestBlocks seeds from l.systemBlocks only. A loop configured
-	// with the SystemPrompt string alone has to carry that prompt as
-	// the first block whenever the request carries any blocks at all —
-	// a hook, memory, the deferred catalog, the compacted-state block,
-	// or the warnings of the turn cap — because SystemText reads the
-	// blocks instead of the string. A normal turn with no blocks stays
-	// on the System string alone.
-	if (len(systemBlocks) > 0 || finalTurn || turn >= warnTurn) &&
-		len(l.systemBlocks) == 0 && l.systemPrompt != "" {
-		systemBlocks = append([]provider.SystemBlock{{Text: l.systemPrompt}}, systemBlocks...)
+	systemBlocks := append([]provider.SystemBlock(nil), l.systemBlocks...)
+	trailing := l.trailingTexts(prepared.skillBlock)
+	for _, hookBlock := range prepared.hookBlocks {
+		// Hook texts carry no leading separator (they were system
+		// blocks, joined by the wire): give them the same "\n" the
+		// other trailing parts carry, or the label runs into the
+		// previous part's last line.
+		trailing = append(trailing, "\n"+hookBlock.Text)
 	}
 
 	var (
@@ -289,22 +303,31 @@ func (l *Loop) buildRequest(ctx context.Context, turn int, model string, prepare
 		toolDefs  []provider.ToolDefinition
 	)
 	if finalTurn {
-		systemBlocks = append(systemBlocks, provider.SystemBlock{Text: "\n" + finalTurnReport})
+		trailing = append(trailing, "\n"+finalTurnReport)
 	} else {
 		if turn >= warnTurn {
-			systemBlocks = append(systemBlocks, provider.SystemBlock{
-				Text: "\n" + turnWarningText(l.maxTurns-turn, l.maxTurns),
-			})
+			trailing = append(trailing, "\n"+turnWarningText(l.maxTurns-turn, l.maxTurns))
 		}
 		webSearch = l.allowServerSearch(ctx)
 		toolDefs = l.toolDefinitions(webSearch)
+	}
+
+	// A loop configured with the SystemPrompt string alone has to
+	// carry that prompt as the first system block whenever the
+	// request carries any blocks at all — a hook, memory, the
+	// deferred catalog, the compacted-state block, or the warnings
+	// of the turn cap — because SystemText reads the blocks instead
+	// of the string. A normal turn with no blocks stays on the
+	// System string alone.
+	if len(trailing) > 0 && len(l.systemBlocks) == 0 && l.systemPrompt != "" {
+		systemBlocks = append([]provider.SystemBlock{{Text: l.systemPrompt}}, systemBlocks...)
 	}
 
 	req := provider.Request{
 		Model:        model,
 		System:       l.systemPrompt,
 		SystemBlocks: systemBlocks,
-		Messages:     l.messages,
+		Messages:     withTrailing(l.messages, trailingText(trailing)),
 		Tools:        toolDefs,
 		WebSearch:    webSearch,
 		Effort:       l.effort,
@@ -314,6 +337,45 @@ func (l *Loop) buildRequest(ctx context.Context, turn int, model string, prepare
 	l.setRequestModel(l.qualifiedModel(model))
 
 	return req, finalTurn
+}
+
+// trailingText joins the volatile per-call texts into the one
+// trailing block of the request. The parts carry their own "\n"
+// separators, as they did between system blocks; the first one is
+// dropped so the block does not start with a blank line.
+func trailingText(texts []string) string {
+	if len(texts) == 0 {
+		return ""
+	}
+	return strings.TrimPrefix(strings.Join(texts, ""), "\n")
+}
+
+// withTrailing returns a request-local copy of the conversation with
+// the trailing text appended: into the last user message when the
+// conversation ends with one, as a new user message otherwise. The
+// conversation itself is never touched — the trailing block is
+// per-call context, not a turn of the session, and reaches neither
+// the transcript nor compaction.
+func withTrailing(messages []provider.Message, trailing string) []provider.Message {
+	if trailing == "" {
+		return messages
+	}
+	out := make([]provider.Message, len(messages))
+	copy(out, messages)
+	block := provider.Content{Type: provider.BlockText, Text: trailing, Ephemeral: true}
+	if n := len(out); n > 0 && out[n-1].Role == provider.RoleUser {
+		// Merged into an existing user message, the block needs a
+		// separator of its own: wires that flatten a message's text
+		// blocks into one string (OpenAI-compatible) would otherwise
+		// run the trailing context straight into the prompt.
+		block.Text = "\n\n" + trailing
+		content := make([]provider.Content, 0, len(out[n-1].Content)+1)
+		content = append(content, out[n-1].Content...)
+		content = append(content, block)
+		out[n-1].Content = content
+		return out
+	}
+	return append(out, provider.Message{Role: provider.RoleUser, Content: []provider.Content{block}})
 }
 
 // runTurn executes one iteration of the turn loop: prepare, build

@@ -1177,11 +1177,11 @@ func TestRequestBlocksIncludesDeferredCatalog(t *testing.T) {
 				MemoryBlock:   func() string { return "memory" },
 				DeferredBlock: tc.deferredBlock,
 			})
-			blocks := loop.requestBlocks("skill body")
-			got := make([]string, len(blocks))
-			for i, block := range blocks {
-				got[i] = block.Text
+			var got []string
+			for _, block := range loop.systemBlocks {
+				got = append(got, block.Text)
 			}
+			got = append(got, loop.trailingTexts("skill body")...)
 			if len(got) != len(tc.want) {
 				t.Fatalf("blocks = %q, want %q", got, tc.want)
 			}

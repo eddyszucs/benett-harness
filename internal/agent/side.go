@@ -63,7 +63,7 @@ func (l *Loop) sideQuestion(ctx context.Context, question string) (string, error
 	})
 
 	// The static blocks and the aside's own block only: the skill block and
-	// the factory playbooks are per-turn machinery, and requestBlocks reads
+	// the factory playbooks are per-turn machinery, and trailingTexts reads
 	// stateful factory state that an aside must not touch.
 	systemBlocks := make([]provider.SystemBlock, 0, len(l.systemBlocks)+1)
 	systemBlocks = append(systemBlocks, l.systemBlocks...)

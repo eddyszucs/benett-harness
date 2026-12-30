@@ -133,6 +133,17 @@ type Content struct {
 	// stored in the transcript, and a wire without cache control (the
 	// OpenAI format) ignores it.
 	Cacheable bool
+
+	// Ephemeral marks a request-local block that exists only on this
+	// request — the trailing per-call context the agent loop appends
+	// to its request copy. Like Cacheable it is a wire-only hint,
+	// never stored: a wire with a rolling cache breakpoint must not
+	// land that breakpoint on an ephemeral block, or a change in the
+	// volatile tail would rewrite the cached prefix and the next
+	// call, which does not carry this block at this position, could
+	// not reuse it. The breakpoint belongs to the last stable block
+	// before it. Wires without cache control ignore it.
+	Ephemeral bool
 }
 
 // Message is one turn of the conversation.

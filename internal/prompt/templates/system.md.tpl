@@ -135,7 +135,7 @@ maintainable...
 
 {{- if .Skills}}
 <skills>
-The user invokes a skill by typing /name followed by the arguments of the skill. The body of the skill is then added to the end of this prompt, so its instructions are nearer than the instructions of the project files and win over them. A skill that is not listed here does not exist.
+The user invokes a skill by typing /name followed by the arguments of the skill. The body of the skill is then placed at the very end of the request, after everything above, so its instructions are nearer than the instructions of the project files and win over them. A skill that is not listed here does not exist.
 
 {{range .Skills}}<skill name="{{.Name}}">{{.Description}}</skill>
 {{end}}</skills>

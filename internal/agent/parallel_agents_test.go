@@ -714,6 +714,47 @@ func TestLoopSteerIsDeliveredOnlyAfterTheFirstTurn(t *testing.T) {
 	}
 }
 
+// TestLoopSteerSurvivesARunWithoutToolCalls checks the leftover
+// drain: a steer queued for a run whose model answers at once (no
+// tool round ever drains it) is delivered into the conversation as
+// the run ends, so the next run's first call carries it instead of
+// the queue stranding it unseen.
+func TestLoopSteerSurvivesARunWithoutToolCalls(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{
+		textResponse("first answer"),
+		textResponse("second answer"),
+	}}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(&fakeTool{name: "fake_tool"}),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+
+	loop.EnqueueSteer("steer for later")
+	if _, err := loop.Run(context.Background(), "do it"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if containsUserText(prov.requests[0], "steer for later") {
+		t.Fatal("the first request carries the steer, want it delivered only after the turn")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "steer for later" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the conversation = %+v, want the steer delivered at run end", loop.Messages())
+	}
+
+	if _, err := loop.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if !containsUserText(prov.requests[1], "steer for later") {
+		t.Error("the second request does not carry the delivered steer")
+	}
+}
+
 func TestLoopSteerQueueIsBounded(t *testing.T) {
 	prov := &parallelScriptedProvider{responses: []*provider.Response{
 		toolResponse("call-1", "fake_tool"),

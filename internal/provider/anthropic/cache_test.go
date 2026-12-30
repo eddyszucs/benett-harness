@@ -114,6 +114,9 @@ func checkMarks(t *testing.T, body map[string]any, wantPaths []string, wantTTL s
 // when the provider opts out.
 func TestRollingCacheBreakpointPlacement(t *testing.T) {
 	text := func(s string) provider.Content { return provider.Content{Type: provider.BlockText, Text: s} }
+	ephemeral := func(s string) provider.Content {
+		return provider.Content{Type: provider.BlockText, Text: s, Ephemeral: true}
+	}
 	user := func(contents ...provider.Content) provider.Message {
 		return provider.Message{Role: provider.RoleUser, Content: contents}
 	}
@@ -215,6 +218,26 @@ func TestRollingCacheBreakpointPlacement(t *testing.T) {
 				Messages: []provider.Message{
 					user(text("hi")),
 					assistant(text("thinking"), opaque),
+				},
+			},
+			wantPaths: []string{"messages[1][0]"},
+		},
+		{
+			name: "an ephemeral trailing block in the last user message is skipped for the stable block before it",
+			req: provider.Request{
+				Model:    "claude-sonnet-4-6",
+				Messages: []provider.Message{user(text("prompt"), ephemeral("volatile tail"))},
+			},
+			wantPaths: []string{"messages[0][0]"},
+		},
+		{
+			name: "an ephemeral trailing message is skipped for the last stable block before it",
+			req: provider.Request{
+				Model: "claude-sonnet-4-6",
+				Messages: []provider.Message{
+					user(text("prompt")),
+					assistant(text("reply")),
+					user(ephemeral("volatile tail")),
 				},
 			},
 			wantPaths: []string{"messages[1][0]"},

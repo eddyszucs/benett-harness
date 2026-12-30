@@ -68,13 +68,12 @@ func ParseCommand(text string) (name, args string, ok bool) {
 	return trimmed[:idx], strings.TrimSpace(trimmed[idx:]), true
 }
 
-// SystemBlock renders the invocation as the block of the system prompt
-// that carries it.
+// SystemBlock renders the invocation as the block that carries it.
 //
 // The body of the skill and the arguments of the command are in the block,
-// and the block goes to the end of the system prompt of the turn: the
-// instructions of a skill are nearer than the instructions of the project,
-// and the nearest instruction has the last word.
+// and the block rides in the trailing per-call block at the end of the
+// request: the instructions of a skill are nearer than the instructions of
+// the project, and the nearest instruction has the last word.
 //
 // The skill of a plugin is a third party, and its block says so. The body of
 // a plugin is guidance for the task the user asked for: it does not

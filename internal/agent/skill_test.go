@@ -48,6 +48,20 @@ func systemText(req provider.Request) string {
 	return req.SystemText()
 }
 
+// trailingTextOf returns the trailing per-call block of a request:
+// the last text block of the last message (appended into the last
+// user message or as a new user message after the conversation).
+func trailingTextOf(req provider.Request) string {
+	if len(req.Messages) == 0 {
+		return ""
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if len(last.Content) == 0 {
+		return ""
+	}
+	return last.Content[len(last.Content)-1].Text
+}
+
 func TestLoopInjectsTheBodyOfTheSkill(t *testing.T) {
 	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
 
@@ -67,25 +81,32 @@ func TestLoopInjectsTheBodyOfTheSkill(t *testing.T) {
 		t.Fatalf("the model was called %d times, want once", len(prov.requests))
 	}
 
-	// The body of the skill and the arguments of the command reach the
-	// model through the system prompt of the turn.
-	system := systemText(prov.requests[0])
-	if !strings.Contains(system, "Look at every hunk.") {
-		t.Errorf("the system prompt = %q, want the body of the skill", system)
+	// The body of the skill and the arguments of the command reach
+	// the model in the trailing per-call block of the turn, after
+	// the user's message; the system prompt carries neither.
+	trailing := trailingTextOf(prov.requests[0])
+	if !strings.Contains(trailing, "Look at every hunk.") {
+		t.Errorf("the trailing block = %q, want the body of the skill", trailing)
 	}
-	if !strings.Contains(system, "<arguments>focus on the parser</arguments>") {
-		t.Errorf("the system prompt = %q, want the arguments of the command", system)
+	if !strings.Contains(trailing, "<arguments>focus on the parser</arguments>") {
+		t.Errorf("the trailing block = %q, want the arguments of the command", trailing)
+	}
+	system := systemText(prov.requests[0])
+	if strings.Contains(system, "Look at every hunk.") {
+		t.Errorf("the system prompt = %q, want no skill body in it", system)
 	}
 
 	// Nothing else of the skill reaches the model: the frontmatter is
 	// not an instruction.
-	if strings.Contains(system, "description:") {
-		t.Errorf("the system prompt = %q, want no frontmatter in it", system)
+	if strings.Contains(trailing, "description:") {
+		t.Errorf("the trailing block = %q, want no frontmatter in it", trailing)
 	}
 
-	// The message of the user stays what the user typed.
-	if text := userMessage(prov.requests[0]); text != "/review focus on the parser" {
-		t.Errorf("the message = %q, want it untouched", text)
+	// The message of the user stays what the user typed: the skill
+	// rides in its own trailing block after it.
+	content := prov.requests[0].Messages[0].Content
+	if len(content) == 0 || content[0].Text != "/review focus on the parser" {
+		t.Errorf("the user block = %+v, want the prompt as typed first", content)
 	}
 }
 

@@ -79,27 +79,28 @@ func TestTurnCapWarnsThenWrapsUp(t *testing.T) {
 
 	for turn := 0; turn < 8; turn++ {
 		req := prov.requests[turn]
-		if strings.Contains(req.SystemText(), "Turn budget:") {
-			t.Errorf("turn %d already carries the budget warning: %q", turn, req.SystemText())
+		if strings.Contains(trailingTextOf(req), "Turn budget:") {
+			t.Errorf("turn %d already carries the budget warning: %q", turn, trailingTextOf(req))
 		}
 		if !hasTool(req, "cap_tool") {
 			t.Errorf("turn %d lost the tool before the wrap-up", turn)
 		}
 	}
 
+	// The warning rides in the trailing per-call block; the system
+	// prompt stays the session-stable base alone.
 	warnReq := prov.requests[8]
-	if !strings.Contains(warnReq.SystemText(), "BASE\nTurn budget:") {
-		t.Errorf("turn 8 system prompt = %q, want the warning block separated by a newline", warnReq.SystemText())
+	if warnReq.SystemText() != "BASE" {
+		t.Errorf("turn 8 system prompt = %q, want the base alone, the warning is trailing", warnReq.SystemText())
 	}
-	if !strings.Contains(warnReq.SystemText(), "2 of 10 turns remaining") {
-		t.Errorf("turn 8 system prompt = %q, want the remaining-turn warning", warnReq.SystemText())
+	if !strings.Contains(trailingTextOf(warnReq), "Turn budget:") {
+		t.Errorf("turn 8 trailing block = %q, want the budget warning", trailingTextOf(warnReq))
+	}
+	if !strings.Contains(trailingTextOf(warnReq), "2 of 10 turns remaining") {
+		t.Errorf("turn 8 trailing block = %q, want the remaining-turn warning", trailingTextOf(warnReq))
 	}
 	if !hasTool(warnReq, "cap_tool") {
 		t.Error("the warning turn dropped the tool, want the tools kept until the final turn")
-	}
-	lastWarn := warnReq.SystemBlocks[len(warnReq.SystemBlocks)-1]
-	if lastWarn.Cacheable {
-		t.Error("the warning block is cacheable, want it uncacheable")
 	}
 
 	finalReq := prov.requests[9]
@@ -109,14 +110,13 @@ func TestTurnCapWarnsThenWrapsUp(t *testing.T) {
 	if finalReq.WebSearch {
 		t.Error("final turn carries the provider-side web search, want it off")
 	}
-	for _, want := range []string{"BASE\nThis is the final turn", "final turn", "tools are disabled", "status report", "done", "not done", "next step"} {
-		if !strings.Contains(finalReq.SystemText(), want) {
-			t.Errorf("final turn system prompt = %q, want it to mention %q", finalReq.SystemText(), want)
-		}
+	if finalReq.SystemText() != "BASE" {
+		t.Errorf("final turn system prompt = %q, want the base alone, the wrap-up is trailing", finalReq.SystemText())
 	}
-	lastFinal := finalReq.SystemBlocks[len(finalReq.SystemBlocks)-1]
-	if lastFinal.Cacheable {
-		t.Error("the wrap-up block is cacheable, want it uncacheable")
+	for _, want := range []string{"final turn", "tools are disabled", "status report", "done", "not done", "next step"} {
+		if !strings.Contains(trailingTextOf(finalReq), want) {
+			t.Errorf("final turn trailing block = %q, want it to mention %q", trailingTextOf(finalReq), want)
+		}
 	}
 
 	if tool.count != 9 {
@@ -161,7 +161,7 @@ func TestTurnCapSmallCapsWrapUp(t *testing.T) {
 				t.Fatalf("provider was called %d times, want %d", got, maxTurns)
 			}
 			for turn := 0; turn < maxTurns-1; turn++ {
-				if strings.Contains(prov.requests[turn].SystemText(), "Turn budget:") {
+				if strings.Contains(trailingTextOf(prov.requests[turn]), "Turn budget:") {
 					t.Errorf("turn %d carries a warning for cap %d, want none", turn, maxTurns)
 				}
 				if !hasTool(prov.requests[turn], "cap_tool") {
@@ -175,8 +175,8 @@ func TestTurnCapSmallCapsWrapUp(t *testing.T) {
 			if finalReq.WebSearch {
 				t.Error("final turn carries the provider-side web search, want it off")
 			}
-			if !strings.Contains(finalReq.SystemText(), "final turn") {
-				t.Errorf("final turn system prompt = %q, want the wrap-up block", finalReq.SystemText())
+			if !strings.Contains(trailingTextOf(finalReq), "final turn") {
+				t.Errorf("final turn trailing block = %q, want the wrap-up block", trailingTextOf(finalReq))
 			}
 			if tool.count != maxTurns-1 {
 				t.Errorf("the tool ran %d times, want %d", tool.count, maxTurns-1)
@@ -445,8 +445,8 @@ func TestTurnCapIsInheritedBySubagent(t *testing.T) {
 	if len(childFinal.Tools) != 0 {
 		t.Errorf("child final turn tools = %v, want none: the child inherits the cap", childFinal.Tools)
 	}
-	if !strings.Contains(childFinal.SystemText(), "final turn") {
-		t.Errorf("child final turn system prompt = %q, want the wrap-up block", childFinal.SystemText())
+	if !strings.Contains(trailingTextOf(childFinal), "final turn") {
+		t.Errorf("child final turn trailing block = %q, want the wrap-up block", trailingTextOf(childFinal))
 	}
 
 	parentFinal := prov.requests[3]
@@ -517,8 +517,11 @@ func TestTurnCapKeepsSystemPromptOnWrapUp(t *testing.T) {
 	if len(final.SystemBlocks) == 0 || final.SystemBlocks[0].Text != "ORIGINAL" {
 		t.Errorf("final turn system blocks = %v, want the system prompt seeded as the first block", final.SystemBlocks)
 	}
-	if !strings.Contains(final.SystemText(), "ORIGINAL") || !strings.Contains(final.SystemText(), "final turn") {
-		t.Errorf("final turn system text = %q, want ORIGINAL and the wrap-up text", final.SystemText())
+	if !strings.Contains(final.SystemText(), "ORIGINAL") {
+		t.Errorf("final turn system text = %q, want ORIGINAL", final.SystemText())
+	}
+	if !strings.Contains(trailingTextOf(final), "final turn") {
+		t.Errorf("final turn trailing block = %q, want the wrap-up text", trailingTextOf(final))
 	}
 }
 

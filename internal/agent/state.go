@@ -58,7 +58,7 @@ const (
 	toolNameMaxBytes = 64
 
 	// stateMaxBytes caps the rendered state block plus the separator
-	// requestBlocks prepends to it.
+	// trailingTexts prepends to it.
 	stateMaxBytes = 4096
 
 	// stateGitTimeout bounds both git calls made for the state block
@@ -280,16 +280,17 @@ func (l *Loop) restoreState(messages []provider.Message) {
 // after a compaction. It returns "" before the first compaction and for a
 // subagent.
 //
-// The block sits among the system blocks, before the rolling cache
-// breakpoint on the conversation: the wire layout has no slot after that
-// breakpoint, so the state cannot ride the cached tail. It is deterministic
-// and has no timestamps, so while the state does not change it renders the
-// same bytes on every call and the static breakpoint before it still hits;
-// only a change of the state changes the block.
+// The block rides in the trailing per-call block at the end of the
+// request, after the conversation: a state change rewrites only that
+// tail, so the cached prefix (the system blocks and the conversation
+// before it) stays warm. It is deterministic and has no timestamps,
+// so while the state does not change it renders the same bytes on
+// every call.
 //
-// The rendered block leaves room for the separator requestBlocks prepends:
-// the block together with that "\n" stays within stateMaxBytes, and the
-// closing tag is always present even when the body had to be truncated.
+// The rendered block leaves room for the separator trailingTexts
+// prepends: the block together with that "\n" stays within
+// stateMaxBytes, and the closing tag is always present even when the
+// body had to be truncated.
 func (l *Loop) stateBlock() string {
 	if l.delegated || !l.state.compacted {
 		return ""
@@ -353,7 +354,7 @@ func (l *Loop) stateBlock() string {
 }
 
 // fitStateBlock keeps the rendered state block within stateMaxBytes together
-// with the separator requestBlocks prepends to it, while keeping the closing
+// with the separator trailingTexts prepends to it, while keeping the closing
 // tag. The body is redacted before it is truncated so a credential is never
 // cut into a shape the redactor no longer recognizes.
 func fitStateBlock(block string) string {
