@@ -429,28 +429,33 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 			}
 			if expectModule {
 				expectModule = false
-				expanded, _ := expandScriptToken(tok, workDir, merged(), mode)
-				addScriptCandidate(raw, expanded, cwd, true, addResolved)
-				addResolved(filepath.Join(cwd, expanded+".py"))
-				addResolved(filepath.Join(cwd, expanded, "__main__.py"))
+				expanded, resolved := expandScriptToken(tok, workDir, merged(), mode)
+				if resolved && !strings.Contains(expanded, "\x00") {
+					addScriptCandidate(raw, expanded, cwd, true, addResolved)
+					addResolved(filepath.Join(cwd, expanded+".py"))
+					addResolved(filepath.Join(cwd, expanded, "__main__.py"))
+				} else {
+					unpinnable = true
+				}
 				sawCommand = true
 				prevInterpreter = ""
 				continue
 			}
-			expanded, _ := expandScriptToken(tok, workDir, merged(), mode)
-			if mode != shellCmd && expanded != raw {
-				// Field splitting: whitespace (or other IFS
-				// characters) produced by an expansion in an
-				// unquoted segment splits this token into the
-				// words the shell runs — the $IFS shape, also
-				// across mixed quoted/unquoted segments. IFS
-				// characters that were literal in a quoted
-				// segment never split.
+			if raw == "" {
+				continue // an empty quoted word names no command or path
+			}
+			expandedSegs, expandedResolved := expandTokenSegments(tok, workDir, merged(), mode)
+			expanded := joinExpanded(expandedSegs)
+			if mode != shellCmd && expanded != raw && expandedResolved {
+				// Field splitting: IFS characters produced by an
+				// expansion in an unquoted segment split this
+				// token into the words the shell runs. Output of
+				// quoted segments never splits.
 				ifs := merged()["IFS"]
 				if ifs == "" {
 					ifs = " \t\n"
 				}
-				if pieces := splitOnIFS(expanded, ifs, tok); len(pieces) > 1 {
+				if pieces := splitExpandedSegments(expandedSegs, ifs); len(pieces) > 1 {
 					var split []scriptToken
 					for _, piece := range pieces {
 						split = append(split, scriptToken{segments: []scriptSegment{{text: piece, kind: segLiteral}}})
@@ -460,7 +465,7 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 					continue
 				}
 			}
-			hasSub := collectTokenSubstitutions(tok, cwd, mode, merged(), collect)
+			collectTokenSubstitutions(tok, cwd, mode, merged(), collect)
 			if raw == "cd" || (mode == shellCmd && strings.EqualFold(raw, "cd")) {
 				sawCommand = true
 				j := idx + 1
@@ -535,9 +540,13 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 					continue
 				}
 				// An interpreter's argument is a script by position,
-				// whatever its name looks like (`bash script`).
-				if !hasSub {
+				// whatever its name looks like (`bash script`). An
+				// evaluated substitution pins its resolved path; an
+				// unresolved one makes the hook unpinnable.
+				if expandedResolved && !strings.Contains(expanded, "\x00") {
 					addScriptCandidate(raw, expanded, cwd, true, addResolved)
+				} else if strings.Contains(expanded, "\x00") {
+					unpinnable = true
 				}
 				prevInterpreter = ""
 				continue
@@ -553,8 +562,10 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 				continue
 			}
 			sawCommand = true
-			if !hasSub {
+			if expandedResolved && !strings.Contains(expanded, "\x00") {
 				addScriptCandidate(raw, expanded, cwd, false, addResolved)
+			} else if strings.Contains(expanded, "\x00") && isScriptReference(expanded) {
+				unpinnable = true
 			}
 		}
 	}
@@ -674,24 +685,6 @@ func mergeScriptVars(vars, pending map[string]string) map[string]string {
 		out[name] = value
 	}
 	return out
-}
-
-// splitOnIFS splits an expanded token on its shell's IFS characters,
-// unless a quoted or literal segment already contained one (then
-// the whitespace was literal text, not a splitting boundary the
-// expansion introduced).
-func splitOnIFS(expanded, ifs string, tok scriptToken) []string {
-	for _, segment := range tok.segments {
-		if segment.kind == segUnquoted {
-			continue
-		}
-		if strings.ContainsAny(segment.text, ifs) {
-			return nil
-		}
-	}
-	return strings.FieldsFunc(expanded, func(r rune) bool {
-		return strings.ContainsRune(ifs, r)
-	})
 }
 
 // payloadVars builds the variable map a payload runs with: the
@@ -841,18 +834,77 @@ func topScriptShellMode() scriptShellMode {
 // replaced by a placeholder (their contents are collected
 // separately) and also mark the result unresolved.
 func expandScriptToken(token scriptToken, workDir string, vars map[string]string, mode scriptShellMode) (string, bool) {
+	segments, resolved := expandTokenSegments(token, workDir, vars, mode)
 	var b strings.Builder
+	for _, segment := range segments {
+		b.WriteString(segment.text)
+	}
+	return b.String(), resolved
+}
+
+// expandedSegment is one expanded token segment with its splitting
+// provenance: only output of an unquoted segment may field-split.
+type expandedSegment struct {
+	text       string
+	splittable bool
+}
+
+// expandTokenSegments expands a token segment by segment.
+func expandTokenSegments(token scriptToken, workDir string, vars map[string]string, mode scriptShellMode) ([]expandedSegment, bool) {
+	var out []expandedSegment
 	resolved := true
 	for i, segment := range token.segments {
 		if segment.kind == segSingle || segment.kind == segLiteral {
-			b.WriteString(segment.text)
+			out = append(out, expandedSegment{text: segment.text})
 			continue
 		}
 		text, segResolved := expandScriptSegment(segment.text, mode, workDir, vars, i == 0 && segment.kind == segUnquoted)
 		resolved = resolved && segResolved
-		b.WriteString(text)
+		out = append(out, expandedSegment{text: text, splittable: segment.kind == segUnquoted})
 	}
-	return b.String(), resolved
+	return out, resolved
+}
+
+// joinExpanded concatenates expanded segments back into one word.
+func joinExpanded(segments []expandedSegment) string {
+	var b strings.Builder
+	for _, segment := range segments {
+		b.WriteString(segment.text)
+	}
+	return b.String()
+}
+
+// splitExpandedSegments field-splits expanded segments on the IFS
+// characters: splittable (unquoted) output splits, quoted and
+// literal output joins without splitting.
+func splitExpandedSegments(segments []expandedSegment, ifs string) []string {
+	var fields []string
+	var cur strings.Builder
+	has := false
+	flush := func() {
+		if has {
+			fields = append(fields, cur.String())
+			cur.Reset()
+			has = false
+		}
+	}
+	for _, segment := range segments {
+		if !segment.splittable {
+			cur.WriteString(segment.text)
+			has = true
+			continue
+		}
+		for _, r := range segment.text {
+			if strings.ContainsRune(ifs, r) {
+				flush()
+			} else {
+				cur.WriteRune(r)
+				has = true
+			}
+		}
+	}
+	flush()
+	return fields
 }
 
 // expandScriptSegment expands one unquoted or double-quoted segment.
@@ -1063,49 +1115,66 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 		}
 		args = append(args, value)
 	}
-	if verb == "printf" && len(args) > 0 && strings.Contains(args[0], "%") {
+	if verb == "printf" {
+		if len(args) == 0 {
+			return "", false
+		}
 		format := args[0]
+		rest := args[1:]
 		var b strings.Builder
-		next := 1
-		for i := 0; i < len(format); i++ {
-			if format[i] == '\\' && i+1 < len(format) {
-				switch format[i+1] {
-				case 'n':
-					b.WriteByte('\n')
-				case 't':
-					b.WriteByte('\t')
-				case 'r':
-					b.WriteByte('\r')
-				case '\\':
-					b.WriteByte('\\')
-				case '%':
-					b.WriteByte('%')
-				default:
-					b.WriteByte(format[i+1])
+		next := 0
+		// The format is reused until every argument is consumed;
+		// backslash escapes in it are processed on every pass,
+		// whether or not it contains a % conversion.
+		for {
+			startNext := next
+			for i := 0; i < len(format); i++ {
+				if format[i] == '\\' && i+1 < len(format) {
+					switch format[i+1] {
+					case 'n':
+						b.WriteByte('\n')
+					case 't':
+						b.WriteByte('\t')
+					case 'r':
+						b.WriteByte('\r')
+					case '\\':
+						b.WriteByte('\\')
+					case '%':
+						b.WriteByte('%')
+					default:
+						b.WriteByte(format[i+1])
+					}
+					i++
+					continue
 				}
-				i++
-				continue
-			}
-			if format[i] != '%' {
-				b.WriteByte(format[i])
-				continue
-			}
-			if i+1 >= len(format) {
-				return "", false
-			}
-			switch format[i+1] {
-			case '%':
-				b.WriteByte('%')
-			case 's':
-				if next >= len(args) {
+				if format[i] != '%' {
+					b.WriteByte(format[i])
+					continue
+				}
+				if i+1 >= len(format) {
 					return "", false
 				}
-				b.WriteString(args[next])
-				next++
-			default:
-				return "", false
+				switch format[i+1] {
+				case '%':
+					b.WriteByte('%')
+				case 's':
+					if next >= len(rest) {
+						b.WriteString("")
+					} else {
+						b.WriteString(rest[next])
+						next++
+					}
+				default:
+					return "", false
+				}
+				i++
 			}
-			i++
+			if next >= len(rest) {
+				break
+			}
+			if next == startNext {
+				next++
+			}
 		}
 		return b.String(), true
 	}
