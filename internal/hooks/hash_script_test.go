@@ -33,6 +33,12 @@ func TestHookHashCoversReferencedScriptBytes(t *testing.T) {
 	if a, b := projectVarTest.HashForWorkDir(work), projectVarTest.HashForWorkDir(work); a == b {
 		t.Error("an unresolvable cd substitution produced a stable, approvable hash")
 	}
+	if runtime.GOOS != "windows" {
+		specialTest := Hook{Event: EventPreToolUse, Command: `false; cd "$?"scripts; ./run.sh`, Source: SourceProject}
+		if a, b := specialTest.HashForWorkDir(work), specialTest.HashForWorkDir(work); a == b {
+			t.Error("a special-parameter cd produced a stable, approvable hash")
+		}
+	}
 
 	// The project-dir spelling follows the platform shell: $VAR on
 	// POSIX, %VAR% under cmd.exe.
@@ -249,6 +255,8 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "literal colon is not an IFS split", platform: "posix", rel: "run.sh", command: "IFS=:; cd:scripts${NO_SUCH_VAR}\n./run.sh"},
 		{name: "quoted IFS does not split a command word", platform: "posix", rel: "run.sh", command: "\"cd${IFS}scripts\"\n./run.sh"},
 		{name: "evaluated substitution in script path is pinned", platform: "posix", rel: "scripts/run.sh", command: "./$(echo scripts)/run.sh"},
+		{name: "explicitly empty IFS disables splitting", platform: "posix", rel: "scripts extra/run.sh", command: "IFS=; X='scripts extra'; cd $X; ./run.sh"},
+		{name: "printf octal escape in cd substitution", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf 'script\163')"; ./run.sh`},
 	}
 
 	for _, tc := range tests {

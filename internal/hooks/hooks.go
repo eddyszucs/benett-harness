@@ -451,18 +451,21 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 				// expansion in an unquoted segment split this
 				// token into the words the shell runs. Output of
 				// quoted segments never splits.
-				ifs := merged()["IFS"]
-				if ifs == "" {
+				ifs, ifsSet := merged()["IFS"]
+				if !ifsSet {
 					ifs = " \t\n"
 				}
-				if pieces := splitExpandedSegments(expandedSegs, ifs); len(pieces) > 1 {
-					var split []scriptToken
-					for _, piece := range pieces {
-						split = append(split, scriptToken{segments: []scriptSegment{{text: piece, kind: segLiteral}}})
+				// An explicitly empty IFS disables field splitting.
+				if ifs != "" {
+					if pieces := splitExpandedSegments(expandedSegs, ifs); len(pieces) > 1 {
+						var split []scriptToken
+						for _, piece := range pieces {
+							split = append(split, scriptToken{segments: []scriptSegment{{text: piece, kind: segLiteral}}})
+						}
+						tokens = append(append(tokens[:idx:idx], split...), tokens[idx+1:]...)
+						idx--
+						continue
 					}
-					tokens = append(append(tokens[:idx:idx], split...), tokens[idx+1:]...)
-					idx--
-					continue
 				}
 			}
 			collectTokenSubstitutions(tok, cwd, mode, merged(), collect)
@@ -486,11 +489,13 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 						// the cd and leaves cwd where it was.
 						fields := []string{joinExpanded(operandSegs)}
 						if mode != shellCmd {
-							ifs := merged()["IFS"]
-							if ifs == "" {
+							ifs, ifsSet := merged()["IFS"]
+							if !ifsSet {
 								ifs = " \t\n"
 							}
-							fields = splitExpandedSegments(operandSegs, ifs)
+							if ifs != "" {
+								fields = splitExpandedSegments(operandSegs, ifs)
+							}
 						}
 						switch {
 						case len(fields) == 0:
@@ -1089,6 +1094,9 @@ func shellVarName(s string) (string, int) {
 		return name, end + 1
 	}
 	c := s[1]
+	if strings.IndexByte("?#*@-$!0", c) >= 0 {
+		return s[1:2], 2
+	}
 	if c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
 		j := 1
 		for j < len(s) && (s[j] == '_' || (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')) {
@@ -1102,6 +1110,12 @@ func shellVarName(s string) (string, int) {
 	return "", 0
 }
 
+// isSpecialParam reports whether name is a POSIX special parameter
+// (single-character shell state) rather than an ordinary variable.
+func isSpecialParam(name string) bool {
+	return len(name) == 1 && strings.IndexByte("?#*@-$!0", name[0]) >= 0
+}
+
 // lookupScriptVar resolves a variable from tracked assignments or
 // the hook environment. An unset variable expands empty, as it does
 // in the hook shell, and counts resolved; a tracked value carrying
@@ -1109,6 +1123,13 @@ func shellVarName(s string) (string, int) {
 func lookupScriptVar(name string, vars map[string]string) (string, bool) {
 	if value, ok := vars[name]; ok {
 		return value, !strings.Contains(value, "\x00")
+	}
+	if isSpecialParam(name) {
+		// $?, $#, $*, $@, $-, $$, $!, $0: their values depend on
+		// shell execution state this pin does not model, so the
+		// expansion stays unresolved (fail closed) instead of
+		// being treated as literal path text.
+		return "\x00", false
 	}
 	for _, allowed := range hookEnvNames {
 		if strings.EqualFold(allowed, name) {
@@ -1275,19 +1296,51 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 			startNext := next
 			for i := 0; i < len(format); i++ {
 				if format[i] == '\\' && i+1 < len(format) {
-					switch format[i+1] {
-					case 'n':
+					esc := format[i+1]
+					switch {
+					case esc == 'n':
 						b.WriteByte('\n')
-					case 't':
+					case esc == 't':
 						b.WriteByte('\t')
-					case 'r':
+					case esc == 'r':
 						b.WriteByte('\r')
-					case '\\':
+					case esc == 'a':
+						b.WriteByte('\a')
+					case esc == 'b':
+						b.WriteByte('\b')
+					case esc == 'f':
+						b.WriteByte('\f')
+					case esc == 'v':
+						b.WriteByte('\v')
+					case esc == '\\':
 						b.WriteByte('\\')
-					case '%':
+					case esc == '%':
 						b.WriteByte('%')
+					case esc == 'c':
+						// \c stops all output, format reuse included.
+						return b.String(), true
+					case esc >= '0' && esc <= '7':
+						// Octal: up to three digits, or a leading
+						// zero plus up to three more.
+						j := i + 1
+						limit := 3
+						if format[j] == '0' {
+							limit = 4
+						}
+						value := 0
+						for j < len(format) && format[j] >= '0' && format[j] <= '7' && j-(i+1) < limit {
+							value = value*8 + int(format[j]-'0')
+							j++
+						}
+						if value == 0 || value > 255 {
+							return "", false
+						}
+						b.WriteByte(byte(value))
+						i = j - 1
 					default:
-						b.WriteByte(format[i+1])
+						// An escape this evaluator does not model:
+						// fail closed instead of fabricating output.
+						return "", false
 					}
 					i++
 					continue
