@@ -332,7 +332,8 @@ from a per-tab `Files` function: `git ls-files --cached --others
 --exclude-standard` inside a repository, otherwise a bounded walk that skips
 `.git`, `vendor` and `node_modules` (capped at 5000 paths). The session
 caches the list and refreshes it in the background (stale-while-revalidate,
-30 s TTL): asking for it never spawns git on the typing path, and a refresh
+30 s TTL; the first call of a session computes it synchronously, after
+that asking for it never spawns git on the typing path, and a refresh
 that lands while the `@` token is open reaches the candidates on the next
 keystroke.
 

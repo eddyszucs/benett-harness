@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
@@ -184,25 +183,10 @@ type readSection struct {
 // through a bounded worker pool, keeping the sections in request
 // order. Rendering is byte-identical to the sequential loop.
 func (t *ReadFiles) readSections(ctx context.Context, paths []string) []readSection {
-	sections := make([]readSection, len(paths))
 	const workers = 8
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < workers && w < len(paths); w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				sections[i] = t.readSection(ctx, paths[i])
-			}
-		}()
-	}
-	for i := range paths {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	return sections
+	return mapOrdered(paths, workers, func(path string) readSection {
+		return t.readSection(ctx, path)
+	})
 }
 
 // readSection reads one file and renders its section.

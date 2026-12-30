@@ -93,6 +93,21 @@ func TestGitignoreMatching(t *testing.T) {
 			files: map[string]string{".gitignore": "..cache/\n"},
 			path:  "..cache", isDir: true, want: true,
 		},
+		{
+			name:  "a directory under an ignored directory is ignored",
+			files: map[string]string{".gitignore": "node_modules/\n"},
+			path:  "node_modules/pkg", isDir: true, want: true,
+		},
+		{
+			name:  "a file under an ignored directory is ignored",
+			files: map[string]string{".gitignore": "node_modules/\n"},
+			path:  "node_modules/pkg/x.txt", isDir: false, want: true,
+		},
+		{
+			name:  "a file negation under a non-ignored directory re-includes",
+			files: map[string]string{".gitignore": "*.log\n!keep.log\n"},
+			path:  "logs/keep.log", isDir: false, want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,6 +210,23 @@ func TestGrepEnginesAgreeWithOffsetContext(t *testing.T) {
 	args := map[string]any{
 		"pattern": "MATCH-", "output_mode": "content", "context": 1, "offset": 1,
 	}
+	limitArgs := map[string]any{
+		"pattern": "MATCH-", "output_mode": "content", "context": 1, "limit": 1,
+	}
+	limitWant, err := goTool.Run(context.Background(), limitArgs)
+	if err != nil {
+		t.Fatalf("go grep limit: %v", err)
+	}
+	limitGot, err := rg.Run(context.Background(), limitArgs)
+	if err != nil {
+		t.Fatalf("rg grep limit: %v", err)
+	}
+	if limitGot != limitWant {
+		t.Errorf("engines disagree at the limit:\nrg: %q\ngo: %q", limitGot, limitWant)
+	}
+	if strings.Contains(limitGot, "\nl5") || strings.Contains(limitGot, "l5:") || strings.Contains(limitGot, "-5-") {
+		t.Errorf("the next match's before-context leaked past the limit: %q", limitGot)
+	}
 	want, err := goTool.Run(context.Background(), args)
 	if err != nil {
 		t.Fatalf("go grep: %v", err)
@@ -234,6 +266,18 @@ func TestGlobHonoursGitignoreAboveThePatternPrefix(t *testing.T) {
 	}
 	if !strings.Contains(out, "y.go") {
 		t.Errorf("glob over a searched prefix lost its file: %q", out)
+	}
+
+	// An absolute pattern rooted under the ignored directory
+	// matches nothing either.
+	writeFixture(t, filepath.Join(root, "build", "sub", "z.go"), "package sub\n")
+	absPattern := filepath.ToSlash(filepath.Join(root, "build", "sub", "**", "*.go"))
+	out, err = NewGlob(WithWorkDir(root)).Run(context.Background(), map[string]any{"pattern": absPattern})
+	if err != nil {
+		t.Fatalf("glob absolute: %v", err)
+	}
+	if strings.Contains(out, "z.go") {
+		t.Errorf("glob under an ignored directory returned matches: %q", out)
 	}
 }
 

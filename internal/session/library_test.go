@@ -85,6 +85,30 @@ func TestListSummariesCacheServesRepeatedListings(t *testing.T) {
 	}
 }
 
+// TestListSummariesCacheIncompleteEntryRescans checks the cap: a
+// transcript whose search texts exceed maxCachedSearchBytes is
+// cached as a summary only, and a query that matches past the cap
+// still finds it by scanning fresh.
+func TestListSummariesCacheIncompleteEntryRescans(t *testing.T) {
+	store := testStore(t)
+	big := strings.Repeat("a", maxCachedSearchBytes+4096) + "needle-at-end"
+	seedTranscript(t, store, "20261122-153000-a3f1",
+		SessionInfo{Model: "m/one", WorkDir: "/work/one"},
+		[]Event{
+			{Type: EventUserMessage, Message: &MessageInfo{Blocks: []string{big}}},
+		})
+
+	for attempt := 0; attempt < 2; attempt++ {
+		got, err := store.ListSummaries(ListOptions{Query: "needle-at-end", IncludeArchived: true})
+		if err != nil {
+			t.Fatalf("ListSummaries attempt %d: %v", attempt, err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("attempt %d: query past the cache cap found %d sessions, want 1", attempt, len(got))
+		}
+	}
+}
+
 func TestListSummariesOrderAndFields(t *testing.T) {
 	store := testStore(t)
 	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)

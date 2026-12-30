@@ -131,7 +131,11 @@ func TestTheDiffStaysOutOfTheModelResult(t *testing.T) {
 	}
 
 	sink := &diffRecordingSink{}
-	loop := &Loop{maxResultBytes: 64 * 1024, loopDeps: loopDeps{sink: sink}}
+	loop := &Loop{
+		maxResultBytes: 64 * 1024,
+		loopDeps:       loopDeps{sink: sink},
+		tools:          tools.NewRegistry(tools.NewWriteFile(tools.WithWorkDir(dir))),
+	}
 	msg := loop.result(provider.Content{ID: "1", Name: "write_file"}, raw, false)
 	if len(msg.Content) != 1 {
 		t.Fatalf("the result has %d blocks, want 1", len(msg.Content))
@@ -151,6 +155,26 @@ func TestTheDiffStaysOutOfTheModelResult(t *testing.T) {
 	}
 	if strings.Contains(sink.outputs[0], "benett:tui-diff") {
 		t.Errorf("the sink shows the split marker: %q", sink.outputs[0])
+	}
+}
+
+// TestMarkerTextInArbitraryOutputIsNotSplit pins the capability
+// gate: marker-shaped text inside a non-diff-producing tool's
+// output is data and reaches the model untouched.
+func TestMarkerTextInArbitraryOutputIsNotSplit(t *testing.T) {
+	sink := &diffRecordingSink{}
+	loop := &Loop{
+		maxResultBytes: 64 * 1024,
+		loopDeps:       loopDeps{sink: sink},
+		tools:          tools.NewRegistry(&fakeTool{name: "echoer"}),
+	}
+	raw := "before\n\n<<benett:tui-diff>>\nafter"
+	msg := loop.result(provider.Content{ID: "1", Name: "echoer"}, raw, false)
+	if len(msg.Content) != 1 || msg.Content[0].Text != raw {
+		t.Errorf("model text = %+v, want the marker text untouched", msg.Content)
+	}
+	if len(sink.outputs) != 1 || sink.outputs[0] != raw {
+		t.Errorf("sink output = %v, want the raw text", sink.outputs)
 	}
 }
 

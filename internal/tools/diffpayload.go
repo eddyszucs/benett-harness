@@ -38,14 +38,46 @@ const tuiDiffSeparator = "\n\n" + tuiDiffMarker + "\n"
 // model text (the summary alone) and the display text (the summary
 // and the diff, as the user-facing sinks have always shown it). A
 // result without a diff section is its own model and display text.
+//
+// The split point is the last separator: the summary precedes it and
+// a diff line can never open with the marker at column zero, so the
+// real separator is the last occurrence even if a path in the
+// summary happened to contain the marker text.
 func SplitDiffPayload(output string) (modelText, displayText string) {
-	idx := strings.Index(output, tuiDiffSeparator)
+	idx := strings.LastIndex(output, tuiDiffSeparator)
 	if idx < 0 {
 		return output, output
 	}
 	modelText = output[:idx]
 	displayText = modelText + "\n\n" + output[idx+len(tuiDiffSeparator):]
 	return modelText, displayText
+}
+
+// DiffProducer is the optional capability a file-changing tool
+// declares to say its result carries a user-facing diff section
+// (see SplitDiffPayload). The agent loop splits only results of
+// tools that declare it: marker-shaped text inside arbitrary tool
+// output (a shell command echoing it, a fetched page containing it)
+// is data, never structure, and must reach the model untouched.
+type DiffProducer interface {
+	// ProducesDiff reports whether this tool's results carry a diff
+	// section behind tuiDiffMarker.
+	ProducesDiff() bool
+}
+
+// ProducesDiff implements DiffProducer.
+func (t *WriteFile) ProducesDiff() bool { return true }
+
+// ProducesDiff implements DiffProducer.
+func (t *EditFile) ProducesDiff() bool { return true }
+
+// ProducesDiff implements DiffProducer.
+func (t *ApplyPatch) ProducesDiff() bool { return true }
+
+// IsDiffProducer reports whether tool declares the diff capability.
+func IsDiffProducer(tool Tool) bool {
+	producer, ok := tool.(DiffProducer)
+	return ok && producer.ProducesDiff()
 }
 
 // diffPart is one changed file of a result: the path as the model wrote it

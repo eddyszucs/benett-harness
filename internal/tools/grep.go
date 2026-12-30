@@ -22,7 +22,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // Grep searches file contents with a regular expression.
@@ -448,29 +449,13 @@ func (s *grepSearch) candidates(ctx context.Context) ([]string, error) {
 // scanChunk scans one chunk of candidates with a bounded worker pool,
 // keeping the results in candidate order.
 func (s *grepSearch) scanChunk(ctx context.Context, chunk []string) []grepFileResult {
-	results := make([]grepFileResult, len(chunk))
 	const workers = 8
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < workers && w < len(chunk); w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				if ctx.Err() != nil {
-					results[i] = grepFileResult{display: displayPath(s.tool.workDir, chunk[i])}
-					continue
-				}
-				results[i] = s.scanFile(chunk[i])
-			}
-		}()
-	}
-	for i := range chunk {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	return results
+	return mapOrdered(chunk, workers, func(path string) grepFileResult {
+		if ctx.Err() != nil {
+			return grepFileResult{display: displayPath(s.tool.workDir, path)}
+		}
+		return s.scanFile(path)
+	})
 }
 
 // scanFile scans one file in a single open: the binary check peeks
@@ -549,16 +534,16 @@ func (s *grepSearch) scanFile(path string) grepFileResult {
 // displayPath renders an absolute walk path relative to the working
 // directory when it lies under it, so results travel as short paths
 // the model can open again. Outside paths stay absolute, as do all
-// paths when no working directory is known.
+// paths when no working directory is known. Containment is the
+// workspace package's (workspace.RelativeTo), case folding included.
 func displayPath(workDir, path string) string {
 	if workDir == "" {
 		return path
 	}
-	rel, err := filepath.Rel(workDir, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return path
+	if rel, ok := workspace.RelativeTo(workDir, path); ok {
+		return rel
 	}
-	return rel
+	return path
 }
 
 // fileMatchesFilter reports whether a file passes the name filter.
@@ -711,9 +696,11 @@ func (s *grepSearch) ripgrepResults(dir string, data []byte) []grepFileResult {
 		grouped := make([]grepEvent, 0, len(fr.events))
 		var pending []grepEvent
 		group := -1
+		lastMatchLine := 0
 		for _, ev := range fr.events {
 			if ev.matched {
 				group++
+				lastMatchLine = ev.line
 				for _, ctxLine := range pending {
 					// Only the lines within the context window
 					// before this match belong to its group: the
@@ -734,7 +721,12 @@ func (s *grepSearch) ripgrepResults(dir string, data []byte) []grepFileResult {
 				continue
 			}
 			pending = append(pending, ev)
-			if group >= 0 {
+			// Only the after-context window belongs to the current
+			// group; a context line past it is solely the next
+			// match's before-context (kept in pending), never this
+			// group's — otherwise it leaks past a limit boundary
+			// the Go engine does not cross.
+			if group >= 0 && ev.line <= lastMatchLine+s.contextLines {
 				ev.group = group
 				grouped = append(grouped, ev)
 			}

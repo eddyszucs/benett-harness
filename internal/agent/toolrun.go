@@ -82,7 +82,7 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 	// receive the summary alone — the model just produced the content
 	// the diff repeats.
 	redacted := session.Redact(output)
-	modelText, displayText := tools.SplitDiffPayload(redacted)
+	modelText, displayText := l.splitDiff(call, redacted)
 	if l.sink != nil {
 		l.sink.ToolResult(call.ID, call.Name, boundToolResult(displayText, l.maxResultBytes), isError)
 	}
@@ -97,6 +97,21 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 			IsError:   isError,
 		}},
 	}
+}
+
+// splitDiff splits a result's user-facing diff off for the model
+// text, but only for a tool that declares it produces one
+// (tools.DiffProducer): marker-shaped text in any other tool's
+// output is data and reaches the model untouched.
+func (l *Loop) splitDiff(call provider.Content, output string) (modelText, displayText string) {
+	if l.tools == nil {
+		return output, output
+	}
+	tool, ok := l.tools.Get(call.Name)
+	if !ok || !tools.IsDiffProducer(tool) {
+		return output, output
+	}
+	return tools.SplitDiffPayload(output)
 }
 
 // boundToolResult caps a tool result, keeping the head and the tail and

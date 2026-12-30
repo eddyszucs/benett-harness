@@ -58,9 +58,23 @@ func (s *ignoreSet) ignored(path string, isDir bool) bool {
 		return false
 	}
 	relSlash := filepath.ToSlash(rel)
-	// Ancestor directories of the path, root first: the directory
-	// itself for a directory can't ignore it, so a directory is judged
-	// by the rules above it, a file by the rules above and beside it.
+	// An ignored ancestor directory excludes everything under it:
+	// git does not re-include below an excluded directory, and a
+	// walk that starts under one (a glob pattern's static prefix)
+	// must not resurrect its contents. Ancestors are judged
+	// shallowest first, each by the rules above it.
+	segments := strings.Split(relSlash, "/")
+	for i := 1; i < len(segments); i++ {
+		if s.chainMatches(strings.Join(segments[:i], "/"), true) {
+			return true
+		}
+	}
+	return s.chainMatches(relSlash, isDir)
+}
+
+// chainMatches applies the .gitignore chain from the root down to
+// the target's directory: the last matching rule wins.
+func (s *ignoreSet) chainMatches(relSlash string, isDir bool) bool {
 	ancestors := []string{"."}
 	if dir := pathDirSlash(relSlash); dir != "." {
 		parts := strings.Split(dir, "/")

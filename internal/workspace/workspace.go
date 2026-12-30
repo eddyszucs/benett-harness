@@ -454,6 +454,22 @@ func Within(dir, path string) bool {
 	return within(dir, path)
 }
 
+// RelativeTo returns path relative to dir when path lies inside dir,
+// and ("", false) otherwise. Containment is Within's, so the case
+// folding of the host filesystem applies here too; callers that show
+// or store the relative form use this instead of hand-rolling a
+// filepath.Rel containment check.
+func RelativeTo(dir, path string) (string, bool) {
+	if !Within(dir, path) {
+		return "", false
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return "", false
+	}
+	return rel, true
+}
+
 // SamePath reports whether two paths name the same location.
 //
 // Both paths are cleaned first, the Windows extended-length prefix is

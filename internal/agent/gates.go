@@ -455,7 +455,7 @@ func (l *Loop) reportPending(ctx context.Context, pending []pendingCall, outputs
 		// as before the diff was split out of the model result);
 		// l.result below still receives the raw output so it can
 		// hand the diff to the sink and the summary to the model.
-		_, hookOutput := tools.SplitDiffPayload(output)
+		_, hookOutput := l.splitDiff(call, output)
 		l.observeTool(call, "after", hookOutput, false)
 		l.observeToolResult(call, hookOutput, false)
 		l.observeVerification(call, hookOutput)
