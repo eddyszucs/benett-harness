@@ -70,7 +70,8 @@ func TestLoadDefaultsCommitStartsWithTheGate(t *testing.T) {
 		t.Fatal("the default commit skill is missing")
 	}
 
-	first := strings.Split(strings.TrimLeft(commit.Body, "\n"), "\n")[0]
+	first := strings.Split(strings.TrimLeft(commit.Body, "\r\n"), "\n")[0]
+	first = strings.TrimRight(first, "\r")
 	for _, word := range []string{"never commit", "push", "tag", "merge", "pull request"} {
 		if !strings.Contains(first, word) {
 			t.Errorf("the first line of the commit skill = %q, want it to contain %q", first, word)
