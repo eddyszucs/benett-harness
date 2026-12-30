@@ -35,6 +35,56 @@ func setModTime(t *testing.T, store *Store, id string, when time.Time) {
 	}
 }
 
+// TestListSummariesCacheServesRepeatedListings checks the scan
+// cache: a second listing (the session picker's per-keystroke
+// reload) answers from memory with the same summaries and query
+// matches as a cold store, and a metadata write invalidates the
+// entry.
+func TestListSummariesCacheServesRepeatedListings(t *testing.T) {
+	store := testStore(t)
+	seedTranscript(t, store, "20261122-153000-a3f1",
+		SessionInfo{Model: "m/one", WorkDir: "/work/one"},
+		[]Event{
+			{Type: EventUserMessage, Message: &MessageInfo{Blocks: []string{"alpha wording here"}}},
+			{Type: EventAssistantMessage, Message: &MessageInfo{Blocks: []string{"answer"}}},
+		})
+
+	cold := NewStore(store.Dir())
+	for _, query := range []string{"", "alpha", "ALPHA", "missing"} {
+		want, err := cold.ListSummaries(ListOptions{Query: query, IncludeArchived: true})
+		if err != nil {
+			t.Fatalf("cold ListSummaries(%q): %v", query, err)
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			got, err := store.ListSummaries(ListOptions{Query: query, IncludeArchived: true})
+			if err != nil {
+				t.Fatalf("cached ListSummaries(%q) attempt %d: %v", query, attempt, err)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("query %q attempt %d: %d summaries, want %d", query, attempt, len(got), len(want))
+			}
+			for i := range want {
+				if got[i].ID != want[i].ID || got[i].Title != want[i].Title || got[i].Messages != want[i].Messages {
+					t.Errorf("query %q attempt %d entry %d = %+v, want %+v", query, attempt, i, got[i], want[i])
+				}
+			}
+		}
+	}
+
+	// A rename appends to the transcript: size and mtime move, the
+	// cache entry is invalidated, and the new name is found.
+	if err := store.Rename("20261122-153000-a3f1", "beta name"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	got, err := store.ListSummaries(ListOptions{Query: "beta", IncludeArchived: true})
+	if err != nil {
+		t.Fatalf("ListSummaries after rename: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "beta name" {
+		t.Errorf("after rename, query beta = %+v, want the renamed session", got)
+	}
+}
+
 func TestListSummariesOrderAndFields(t *testing.T) {
 	store := testStore(t)
 	base := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)

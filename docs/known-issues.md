@@ -116,6 +116,13 @@ its own block, and then the definition wins. The lesson generalizes: a
 position is a weak guarantee, and an instruction that has to win has to say
 that it wins.
 
+Since Tier 1 the body of an invoked skill rides in the trailing per-call
+block at the end of the request rather than at the end of the system
+prompt, so the system blocks stay byte-identical between calls. The
+precedence measurement above was made for the system-prompt placement;
+whether the trailing placement wins the same way against a contradicting
+project file has not been re-measured against a live model.
+
 ### A model that is offered a delegating tool delegates
 
 The first live run of the subagent runner had the subagent call `task` to
@@ -401,6 +408,41 @@ on.
 What is left: the blocks of a tool the provider ran are not in the
 transcript, so a resumed session does not carry the search.
 
+
+### A resumed session does not carry the TUI diff of a tool call
+
+The unified diff of a file change is shown by the interface but is not
+part of the model's result (Tier 1: the model just produced the content
+the diff repeats), so the transcript stores the summary line alone. A
+resumed session therefore shows the summary where the live session
+showed summary plus diff — the same family as the skill body above.
+
+### A steered prompt is delivered raw, and not always at once
+
+A prompt typed while a run is in flight is queued into the loop's steer
+queue and delivered as a user message before a later model call of the
+same run — or, when the model is already finishing its answer, into the
+conversation as the run ends, so the next run's first call carries it.
+Two limits ride along: the delivery is the text as typed (no
+`@`-reference expansion runs on a steered prompt), and the loop drains
+the queue only after the first call of a run, so a steer never precedes
+the prompt it steers.
+
+### The two grep engines do not ignore exactly the same files
+
+`grep` prefers ripgrep when it is on the PATH and no sensitive-path
+predicate is wired (the production wiring always wires one, and ripgrep
+cannot be given the predicate's exclusions, so production searches run
+the Go engine). Ripgrep also honors `.ignore`/`.rgignore` files, a
+repository's global ignore files, `.git/info/exclude` and ignore files
+above the search root; the Go fallback reads only the `.gitignore`
+chain from the search root down, and ripgrep never reports the skipped
+(binary/oversize) files the Go engine counts. A user ripgrep config
+file is deliberately not read (`--no-config`). On a machine without
+ripgrep a search can therefore surface a file that the same search on a
+ripgrep machine skips (and the reverse for a global rule). Both engines
+are pinned to the same output by `TestGrepEnginesAgree` on the cases
+they share.
 
 ---
 

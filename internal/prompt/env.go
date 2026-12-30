@@ -1,10 +1,12 @@
 package prompt
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,8 +57,27 @@ func Detect(workDir string) Environment {
 		Date:       time.Now().Format("2006-01-02"),
 	}
 
-	root, err := gitOutput(workDir, "rev-parse", "--show-toplevel")
-	if err == nil && root != "" {
+	// The three probes are independent facts about the same
+	// directory, so they run concurrently: the branch and status
+	// probes are simply discarded when the directory turns out not
+	// to be a repository (they fail there anyway). Serially, cold
+	// start paid three process spawns one after another.
+	var (
+		root      string
+		rootErr   error
+		branch    string
+		branchErr error
+		status    string
+		statusErr error
+		wg        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() { defer wg.Done(); root, rootErr = gitOutput(workDir, "rev-parse", "--show-toplevel") }()
+	go func() { defer wg.Done(); branch, branchErr = gitOutput(workDir, "rev-parse", "--abbrev-ref", "HEAD") }()
+	go func() { defer wg.Done(); status, statusErr = gitOutput(workDir, "status", "--short", "--branch") }()
+	wg.Wait()
+
+	if rootErr == nil && root != "" {
 		env.IsGitRepo = true
 		env.WorkspaceRoot = root
 	} else {
@@ -64,10 +85,10 @@ func Detect(workDir string) Environment {
 	}
 
 	if env.IsGitRepo {
-		if branch, err := gitOutput(workDir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		if branchErr == nil {
 			env.Branch = branch
 		}
-		if status, err := gitOutput(workDir, "status", "--short", "--branch"); err == nil {
+		if statusErr == nil {
 			env.GitStatus = capLines(status, maxStatusLines)
 		}
 	}
@@ -78,9 +99,13 @@ func Detect(workDir string) Environment {
 // gitOutput runs a git command in the directory and returns its output.
 //
 // The error is returned so the caller can tell "not a repository" from
-// "the repository is quiet".
+// "the repository is quiet". A hung git (a dead network drive, a
+// stuck index lock) must not hang session start, so every probe
+// carries a timeout.
 func gitOutput(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 
 	out, err := cmd.Output()

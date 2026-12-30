@@ -143,6 +143,28 @@ func (m wireResponseMessage) reasoningText() string {
 type wireUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
+
+	// PromptTokensDetails carries the cached share of the prompt
+	// tokens (OpenAI prompt caching). PromptTokens includes it.
+	PromptTokensDetails *wirePromptTokensDetails `json:"prompt_tokens_details"`
+
+	// PromptCacheHitTokens is the cached share under the name
+	// DeepSeek-compatible gateways report instead.
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+}
+
+// wirePromptTokensDetails is the cached-token breakdown of a usage.
+type wirePromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+// cachedTokens returns the cache-read share of the prompt tokens,
+// by whichever name the gateway reported it.
+func (u wireUsage) cachedTokens() int {
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		return u.PromptTokensDetails.CachedTokens
+	}
+	return u.PromptCacheHitTokens
 }
 
 // wireChunk is one server-sent event of a streamed response.

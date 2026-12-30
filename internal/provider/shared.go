@@ -402,10 +402,13 @@ type PostConfig struct {
 	// Payload is the request body of the first attempt.
 	Payload []byte
 
-	// FallbackPayload, when set, is the body without the optional
-	// part a gateway may refuse. It is sent when FallbackRefused
+	// FallbackPayload, when set, builds the body without the
+	// optional part a gateway may refuse. It is lazy: a request
+	// whose encoding costs a full rebuild pays for the fallback
+	// only when a refusal actually happens, and Post memoizes the
+	// result across attempts. It is sent when FallbackRefused
 	// recognizes that refusal.
-	FallbackPayload []byte
+	FallbackPayload func() []byte
 
 	// Streaming selects the stream client and the stream retry
 	// classification.
@@ -441,6 +444,18 @@ type PostConfig struct {
 // payload is in flight.
 func Post(ctx context.Context, cfg PostConfig, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error) error {
 	refusedOptional := false
+	var fallback []byte
+	fallbackBuilt := false
+	buildFallback := func() []byte {
+		if cfg.FallbackPayload == nil {
+			return nil
+		}
+		if !fallbackBuilt {
+			fallback = cfg.FallbackPayload()
+			fallbackBuilt = true
+		}
+		return fallback
+	}
 	return Do(ctx, cfg.RetryPolicy, func(attemptCtx context.Context, cancelIdle func()) (bool, error) {
 		resetIdle := func() {}
 		if cfg.Streaming && cfg.StreamIdleTimeout > 0 {
@@ -451,9 +466,11 @@ func Post(ctx context.Context, cfg PostConfig, fn func(attemptCtx context.Contex
 
 		requestPayload := cfg.Payload
 		fellBack := false
-		if refusedOptional && len(cfg.FallbackPayload) > 0 {
-			requestPayload = cfg.FallbackPayload
-			fellBack = true
+		if refusedOptional {
+			if fb := buildFallback(); len(fb) > 0 {
+				requestPayload = fb
+				fellBack = true
+			}
 		}
 
 		for {
@@ -516,17 +533,19 @@ func Post(ctx context.Context, cfg PostConfig, fn func(attemptCtx context.Contex
 			}
 			var statusErr *HTTPStatusError
 			if errors.As(err, &statusErr) {
-				if cfg.FallbackRefused != nil && !fellBack && len(cfg.FallbackPayload) > 0 && cfg.Tracker != nil && !cfg.Tracker.Emitted() && cfg.FallbackRefused(err) {
+				if cfg.FallbackRefused != nil && !fellBack && cfg.FallbackPayload != nil && cfg.Tracker != nil && !cfg.Tracker.Emitted() && cfg.FallbackRefused(err) {
 					// The gateway refused the optional part of
 					// the payload. Rerun inside this attempt
-					// without it while nothing was emitted, and
-					// remember the refusal for the remaining
-					// attempts.
-					refusedOptional = true
-					requestPayload = cfg.FallbackPayload
-					fellBack = true
-					resetIdle()
-					continue
+					// without it (building it now, lazily)
+					// while nothing was emitted, and remember
+					// the refusal for the remaining attempts.
+					if fb := buildFallback(); len(fb) > 0 {
+						refusedOptional = true
+						requestPayload = fb
+						fellBack = true
+						resetIdle()
+						continue
+					}
 				}
 				return false, err
 			}
