@@ -182,6 +182,95 @@ func TestShellRedirectTargetsAreWriteScope(t *testing.T) {
 	}
 }
 
+// TestShellRedirectSinkAndContinuationTraps checks that look-alike
+// sinks and line continuations cannot smuggle a target past the
+// guard: only a clean /dev/fd/<number> is a sink, a continued line
+// joins before tokenization, and a substitution does not leak quote
+// state onto the operator after it.
+func TestShellRedirectSinkAndContinuationTraps(t *testing.T) {
+	work := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "evil.txt")
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	newPolicy := func() *Policy {
+		return NewPolicy(PolicyOptions{
+			Tables:    derivedTestTables,
+			Mode:      ModeDefault,
+			WorkDir:   work,
+			Workspace: resolver,
+			Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+		})
+	}
+	decide := func(command string) Decision {
+		got, _, err := newPolicy().DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": command}})
+		if err != nil {
+			t.Fatalf("DecideWithReason: %v", err)
+		}
+		return got
+	}
+
+	// /dev/fd/<digits> is a descriptor, not a path: still a sink where
+	// the platform has /dev (POSIX only; on Windows it is a rooted
+	// path outside the workdir and must prompt).
+	if runtime.GOOS != "windows" {
+		if got := decide("echo hi > /dev/fd/3"); got != Allow {
+			t.Errorf("a clean /dev/fd/3 redirect = %v, want Allow", got)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{"fd traversal is no sink", "echo hi > /dev/fd/../../evil.txt", Prompt},
+		{"fd with expansion is no sink", "echo hi > /dev/fd/$X", Prompt},
+		{"substitution quote leak outside", `echo "$(echo '"')">` + outside, Prompt},
+		{"substitution quote leak protected", `echo "$(echo '"')">` + protectedGit, Deny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decide(tc.command); got != tc.want {
+				t.Errorf("Decide(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+
+	if runtime.GOOS == "windows" {
+		for _, tc := range []struct {
+			name    string
+			command string
+			want    Decision
+		}{
+			{"caret continuation joins the target", "echo hi >^\n" + outside, Prompt},
+			{"caret continuation joins a protected target", "echo hi >^\n" + protectedGit, Deny},
+			{"delayed expansion target is uncertain", "echo hi > !TEMP!evil.txt", Prompt},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := decide(tc.command); got != tc.want {
+					t.Errorf("Decide(%q) = %v, want %v", tc.command, got, tc.want)
+				}
+			})
+		}
+	} else {
+		for _, tc := range []struct {
+			name    string
+			command string
+			want    Decision
+		}{
+			{"backslash continuation joins the target", "echo hi >\\\n" + outside, Prompt},
+			{"backslash continuation joins a protected target", "echo hi >\\\n" + protectedGit, Deny},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := decide(tc.command); got != tc.want {
+					t.Errorf("Decide(%q) = %v, want %v", tc.command, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // TestSinkDevicesArePlatformSpecific checks that the device sinks are
 // sinks only on the platform that has them: cmd.exe reads /dev/null
 // as a path on the current drive (outside the area), and POSIX reads

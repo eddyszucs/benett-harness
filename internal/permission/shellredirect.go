@@ -80,14 +80,20 @@ func (p *Policy) shellRedirectClass(call ToolCall) redirectClass {
 
 // redirectTargetClass classifies one decoded redirection target.
 func (p *Policy) redirectTargetClass(raw string, cmdStyle bool) redirectClass {
+	if uncertainRedirectTarget(raw, cmdStyle) {
+		return redirectOutside
+	}
 	if sinkRedirectTarget(raw, cmdStyle) {
 		return redirectInside
 	}
-	if uncertainRedirectTarget(raw) {
-		return redirectOutside
-	}
 
 	lexical := p.lexicalAbsolute(raw)
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) {
+		// A rooted spelling (`\outside` under cmd.exe): joining it
+		// to the workdir would invent an inside path. Resolve it
+		// against the drive root instead.
+		lexical = workspace.LexicalAbsolute("", raw)
+	}
 	resolved := lexical
 	if p.workspace != nil {
 		resolvedPath, err := p.workspace.Resolve(raw)
@@ -153,28 +159,42 @@ func (p *Policy) isProtectedRedirectTarget(resolved, lexical string) bool {
 // passthrough that writes no file, on the platform that has it:
 // /dev/null and its kin on POSIX, the nul device under cmd.exe. Each
 // spelling is an ordinary path on the other platform and is judged as
-// one there.
+// one there. The comparisons are case-sensitive where the filesystem
+// is (/DEV/NULL is a file there), and a descriptor sink is only a
+// clean /dev/fd/<number>: /dev/fd/../.. traverses out of the sink.
 func sinkRedirectTarget(raw string, cmdStyle bool) bool {
-	lower := strings.ToLower(filepath.ToSlash(raw))
 	if cmdStyle {
-		return lower == "nul"
+		return strings.EqualFold(raw, "nul")
 	}
-	switch lower {
+	switch raw {
 	case "/dev/null", "/dev/stdout", "/dev/stderr":
 		return true
 	}
-	return strings.HasPrefix(lower, "/dev/fd/")
+	rest, ok := strings.CutPrefix(raw, "/dev/fd/")
+	if !ok || rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // uncertainRedirectTarget reports whether the target cannot be resolved
 // to one path the policy can judge: an empty target, a tilde, an
-// expansion, or a glob or brace pattern. An eager prompt is the safe
-// answer for all of them.
-func uncertainRedirectTarget(raw string) bool {
+// expansion (dollar, backtick, percent or — under cmd.exe delayed
+// expansion — bang), a glob or brace pattern, or a leftover line
+// continuation. An eager prompt is the safe answer for all of them.
+func uncertainRedirectTarget(raw string, cmdStyle bool) bool {
 	if raw == "" || strings.HasPrefix(raw, "~") {
 		return true
 	}
-	return strings.ContainsAny(raw, "$`%*?[{")
+	if strings.ContainsAny(raw, "$`%*?[{\n\r") {
+		return true
+	}
+	return cmdStyle && strings.ContainsRune(raw, '!')
 }
 
 // outputRedirectTargets extracts the decoded targets of the output
@@ -268,6 +288,13 @@ func findOutputOperators(source string, cmdStyle bool) []redirectOperator {
 			}
 			continue
 		}
+		// A substitution is its own parsing context: its quotes must
+		// not leak quote state onto the word around it, or a real
+		// operator after `"$(echo '"')"` looks quoted. Skip the span.
+		if isExpansionStart(source, i) {
+			i = skipExpansion(source, i, cmdStyle) - 1
+			continue
+		}
 		if quote == '"' {
 			if !cmdStyle && c == '\\' {
 				i++
@@ -299,6 +326,92 @@ func findOutputOperators(source string, cmdStyle bool) []redirectOperator {
 		}
 	}
 	return operators
+}
+
+// isExpansionStart reports whether a command substitution, backtick
+// span or process substitution starts at i.
+func isExpansionStart(source string, i int) bool {
+	if i >= len(source) {
+		return false
+	}
+	switch source[i] {
+	case '`':
+		return true
+	case '$':
+		return i+1 < len(source) && source[i+1] == '('
+	case '<', '>':
+		return i+1 < len(source) && source[i+1] == '('
+	}
+	return false
+}
+
+// skipExpansion returns the index just past the expansion starting at
+// i, balancing nested spans and honouring quotes inside it. An
+// unterminated span consumes the rest of the word.
+func skipExpansion(source string, i int, cmdStyle bool) int {
+	if source[i] == '`' {
+		for j := i + 1; j < len(source); j++ {
+			if !cmdStyle && source[j] == '\\' {
+				j++
+				continue
+			}
+			if source[j] == '`' {
+				return j + 1
+			}
+		}
+		return len(source)
+	}
+	depth := 0
+	var quote byte
+	for j := i + 1; j < len(source); j++ {
+		c := source[j]
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			if isExpansionStart(source, j) {
+				j = skipExpansion(source, j, cmdStyle)
+				continue
+			}
+			if !cmdStyle && c == '\\' {
+				j++
+				continue
+			}
+			if c == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if isExpansionStart(source, j) {
+			j = skipExpansion(source, j, cmdStyle)
+			continue
+		}
+		if !cmdStyle && c == '\\' {
+			j++
+			continue
+		}
+		if cmdStyle && c == '^' {
+			j++
+			continue
+		}
+		switch {
+		case c == '\'' && !cmdStyle:
+			quote = '\''
+		case c == '"':
+			quote = '"'
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return len(source)
 }
 
 // outputOperatorAt reports the output redirection operator starting at i:
@@ -334,6 +447,21 @@ func outputOperatorAt(source string, i int) (string, bool) {
 func decodeRedirectFragment(fragment string, cmdStyle bool) string {
 	var b strings.Builder
 	var quote byte
+	// continuationLen is the byte count of a line continuation at i
+	// (escape plus newline, LF or CRLF), or 0: the shell removes the
+	// pair before tokenizing, so it contributes nothing to the path.
+	continuationLen := func(at int) int {
+		if at+1 >= len(fragment) {
+			return 0
+		}
+		if fragment[at+1] == '\n' {
+			return 2
+		}
+		if fragment[at+1] == '\r' && at+2 < len(fragment) && fragment[at+2] == '\n' {
+			return 3
+		}
+		return 0
+	}
 	for i := 0; i < len(fragment); i++ {
 		c := fragment[i]
 		if quote == '\'' {
@@ -345,6 +473,10 @@ func decodeRedirectFragment(fragment string, cmdStyle bool) string {
 			continue
 		}
 		if quote == '"' {
+			if !cmdStyle && c == '\\' && continuationLen(i) > 0 {
+				i += continuationLen(i) - 1
+				continue
+			}
 			if !cmdStyle && c == '\\' && i+1 < len(fragment) {
 				next := fragment[i+1]
 				if strings.IndexByte("$`\"\\\n", next) >= 0 {
@@ -361,6 +493,10 @@ func decodeRedirectFragment(fragment string, cmdStyle bool) string {
 			continue
 		}
 		if !cmdStyle && c == '\\' {
+			if n := continuationLen(i); n > 0 {
+				i += n - 1
+				continue
+			}
 			if i+1 < len(fragment) {
 				i++
 				b.WriteByte(fragment[i])
@@ -368,6 +504,10 @@ func decodeRedirectFragment(fragment string, cmdStyle bool) string {
 			continue
 		}
 		if cmdStyle && c == '^' {
+			if n := continuationLen(i); n > 0 {
+				i += n - 1
+				continue
+			}
 			if i+1 < len(fragment) {
 				i++
 				b.WriteByte(fragment[i])
