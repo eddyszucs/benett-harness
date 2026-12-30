@@ -100,11 +100,14 @@ func TestShellRedirectTargetsAreWriteScope(t *testing.T) {
 			want:    Allow,
 		},
 		{
+			// The target word concatenates an expansion with literal
+			// text, so the scanner cannot classify the command and
+			// the substitution guard prompts it.
 			name:    "an unexpanded redirect target prompts",
 			mode:    ModeDefault,
 			command: "echo hi > $HOME/evil.txt",
 			want:    Prompt,
-			reason:  ReasonShellRedirect,
+			reason:  ReasonShellSubstitution,
 		},
 		{
 			name:    "a tilde redirect target prompts",
