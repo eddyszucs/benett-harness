@@ -501,9 +501,9 @@ func TestAuthorizeDoesNotPersistEnvClientSecret(t *testing.T) {
 		Type: "http",
 		URL:  a.srv.URL + "/mcp",
 		OAuth: &OAuthConfig{
-			ClientID:         "pre-registered",
-			ClientSecretEnv:  "BENNETT_MCP_DOCS_CLIENT_SECRET",
-			AuthServerURL:    a.srv.URL,
+			ClientID:        "pre-registered",
+			ClientSecretEnv: "BENNETT_MCP_DOCS_CLIENT_SECRET",
+			AuthServerURL:   a.srv.URL,
 		},
 	}
 	store := NewTokenStore(t.TempDir())

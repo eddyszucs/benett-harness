@@ -346,7 +346,7 @@ func isExpansionStart(source string, i int) bool {
 }
 
 // skipExpansion returns the index just past the expansion starting at
-// i, balancing nested spans and honouring quotes inside it. An
+// i, balancing nested spans and honoring quotes inside it. An
 // unterminated span consumes the rest of the word.
 func skipExpansion(source string, i int, cmdStyle bool) int {
 	if source[i] == '`' {
