@@ -2,6 +2,7 @@ package tools
 
 import (
 	"path/filepath"
+	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/memory"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
@@ -18,6 +19,7 @@ type toolOptions struct {
 	workDir           string
 	shellEnvAllow     []string
 	shellEnv          map[string]string
+	promoteAfter      time.Duration
 	sandbox           *sandbox.Sandbox
 	snapshot          func(paths []string) error
 	sensitivePath     func(string) bool
@@ -145,6 +147,15 @@ func WithShellEnv(allow []string, values map[string]string) Option {
 		for name, value := range values {
 			opts.shellEnv[name] = value
 		}
+	}
+}
+
+// WithPromoteAfter sets how long a foreground shell command may run before
+// the shell promotes it to a background job the model reads with
+// shell_output. Zero, the default, disables promotion.
+func WithPromoteAfter(d time.Duration) Option {
+	return func(opts *toolOptions) {
+		opts.promoteAfter = d
 	}
 }
 

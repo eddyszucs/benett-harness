@@ -91,7 +91,9 @@ func TestSessionOpenerAppliesTrustFromTheStore(t *testing.T) {
 		t.Error("opening the session trusted the project in the store")
 	}
 	for _, skill := range opened.Skills {
-		if skill.Name == "review" {
+		// The embedded default review is always there; the project file
+		// of the same name is told apart by its body and must not load.
+		if skill.Name == "review" && strings.Contains(skill.Body, "Review carefully.") {
 			t.Error("an untrusted project skill was loaded into the tab")
 		}
 	}

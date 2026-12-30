@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -85,22 +86,34 @@ func TestParseIsInvocableUnlessItSaysOtherwise(t *testing.T) {
 	}
 }
 
-func TestParseIgnoresUnknownFields(t *testing.T) {
-	content := `---
-name: review
-description: Review a diff
-allowed-tools: read_file, grep
----
-
-Body.
-`
-
-	skill, err := Parse("skills/review/SKILL.md", []byte(content))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
+func TestParseReadsAllowedTools(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+		want  []string
+	}{
+		{name: "no field", field: "", want: nil},
+		{name: "hyphen spelling", field: "allowed-tools: read_file, grep", want: []string{"read_file", "grep"}},
+		{name: "underscore spelling", field: "allowed_tools: read_file, grep", want: []string{"read_file", "grep"}},
+		{name: "brackets", field: "allowed-tools: [read_file, grep]", want: []string{"read_file", "grep"}},
 	}
-	if skill.Name != "review" {
-		t.Errorf("name = %q, want %q", skill.Name, "review")
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "---\nname: review\ndescription: Review a diff\n"
+			if tc.field != "" {
+				content += tc.field + "\n"
+			}
+			content += "---\n\nBody.\n"
+
+			skill, err := Parse("skills/review/SKILL.md", []byte(content))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if !slices.Equal(skill.AllowedTools, tc.want) {
+				t.Errorf("allowed tools = %v, want %v", skill.AllowedTools, tc.want)
+			}
+		})
 	}
 }
 

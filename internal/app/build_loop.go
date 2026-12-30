@@ -10,6 +10,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/cli"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
@@ -100,6 +101,16 @@ func (b *sessionBuilder) buildLoop() error {
 		}
 	}
 
+	// The skill tool is registered after the loop is built, because the
+	// loop resolves the name and carries the body into the next request.
+	// It is excluded from subagents by its policy declaration, so a
+	// child never receives it.
+	if len(b.skillRegistry.List()) > 0 {
+		if err := b.registry.Register(tools.NewSkill(b.loop)); err != nil {
+			return fmt.Errorf("register the skill tool: %w", err)
+		}
+	}
+
 	// The background agent tools are always registered on the main
 	// session: agent_list reports an empty list, and agent_spawn with an
 	// unknown name refuses with the agents of the session. A child never
@@ -134,6 +145,19 @@ func (b *sessionBuilder) buildLoop() error {
 	return nil
 }
 
+// invokedSkillsHistory converts the transcript's skill invocations to
+// the loop's restore input, keeping the door each skill came through.
+func invokedSkillsHistory(details []session.SkillInfo) []agent.InvokedSkill {
+	if len(details) == 0 {
+		return nil
+	}
+	out := make([]agent.InvokedSkill, 0, len(details))
+	for _, detail := range details {
+		out = append(out, agent.InvokedSkill{Name: detail.Name, Via: detail.Via})
+	}
+	return out
+}
+
 // finish restores the resumed conversation state and assembles
 // the Session the composition root built.
 func (b *sessionBuilder) finish() (*Session, error) {
@@ -151,6 +175,7 @@ func (b *sessionBuilder) finish() (*Session, error) {
 			Usage:         b.transcript.Usage(),
 			UsageByModel:  b.transcript.UsageByModel(),
 			ContextTokens: b.transcript.ContextTokens(),
+			InvokedSkills: invokedSkillsHistory(b.transcript.InvokedSkillDetails()),
 		})
 
 		// The task list of the model is rebuilt from the transcript: the
@@ -188,6 +213,7 @@ func (b *sessionBuilder) finish() (*Session, error) {
 		Scheduler:         b.scheduler,
 		Mode:              func() string { return string(b.policy.Mode()) },
 		PlanApprover:      b.planApprover,
+		Asker:             b.asker,
 		Warnings:          b.warnings,
 		SystemPrompt:      b.systemPrompt.Text(),
 		ModelName:         b.modelName,

@@ -136,6 +136,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case planRequestMsg:
 		return m, m.applyPlanRequest(m.tab, msg)
 
+	case askUserRequestMsg:
+		return m, m.applyAskUserRequest(m.tab, msg)
+
 	case textDeltaMsg, thinkingMsg, toolCallStartedMsg, toolCallDeltaMsg, toolCallCompletedMsg,
 		toolResultMsg, tokenUsageMsg, errorMsg, compactedMsg, noticeMsg,
 		runFinishedMsg, subagentStartedMsg, subagentActivityMsg,
@@ -213,6 +216,7 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 	case errorMsg:
 		t.running = false
 		drainApprovals(t)
+		drainAskUser(t)
 		// A canceled run already has its note from the cancel action: the
 		// bare context error would be a second line for one event.
 		if !errors.Is(msg.err, context.Canceled) {
@@ -241,6 +245,7 @@ func (m *model) applySinkEvent(t *tab, msg tea.Msg) tea.Cmd {
 	case runFinishedMsg:
 		t.running = false
 		drainApprovals(t)
+		drainAskUser(t)
 		if t != m.tab {
 			t.unread = true
 			if t.hookNotifyFn != nil {
@@ -286,6 +291,8 @@ func (m *model) applyRequestEvent(t *tab, msg tea.Msg) tea.Cmd {
 		return m.applyApprovalRequest(t, msg)
 	case planRequestMsg:
 		return m.applyPlanRequest(t, msg)
+	case askUserRequestMsg:
+		return m.applyAskUserRequest(t, msg)
 	}
 	return nil
 }
@@ -383,6 +390,58 @@ func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) tea.Cmd {
 	return m.notify(notifyKindApproval, "benett", "a plan is ready to review")
 }
 
+// applyAskUserRequest opens the question modal of a tab, or refuses a
+// question whose work is already over. A question counts as an
+// approval-class notification.
+func (m *model) applyAskUserRequest(t *tab, msg askUserRequestMsg) tea.Cmd {
+	if t.askRequest != nil {
+		// A question is already on screen: refuse this one at once
+		// instead of replacing it — the replaced caller would wait on
+		// its respond channel forever, the trap the approval queue
+		// exists to avoid. The model can ask again once the first
+		// question is answered.
+		select {
+		case msg.respond <- askResult{refused: true}:
+		default:
+		}
+		return nil
+	}
+	if !m.tabHasLiveWork(t) {
+		// No run and no background agent is alive, so the question is
+		// stale: refused, never answered by invention.
+		select {
+		case msg.respond <- askResult{refused: true}:
+		default:
+		}
+		return nil
+	}
+	t.askRequest = &msg
+	t.askUser = newAskUserState(msg)
+	t.input.blur()
+	if t != m.tab {
+		t.needsInput = true
+	}
+	if t.hookNotifyFn != nil {
+		t.hookNotifyFn("question")
+	}
+	return m.notify(notifyKindApproval, "benett", "a question is ready to answer")
+}
+
+// drainAskUser refuses a question still pending on a tab and clears the
+// modal: the run is over, so nobody can use an answer any more.
+func drainAskUser(t *tab) {
+	if t == nil || t.askRequest == nil {
+		return
+	}
+	select {
+	case t.askRequest.respond <- askResult{refused: true}:
+	default:
+	}
+	t.askRequest = nil
+	t.askUser = nil
+	t.needsInput = false
+}
+
 // refuseStaleRequest answers a request that arrived for a tab that was
 // already closed, so the tool goroutine waiting for it is released.
 func (m *model) refuseStaleRequest(t *tab, msg tea.Msg) {
@@ -395,6 +454,11 @@ func (m *model) refuseStaleRequest(t *tab, msg tea.Msg) {
 	case planRequestMsg:
 		select {
 		case msg.respond <- false:
+		default:
+		}
+	case askUserRequestMsg:
+		select {
+		case msg.respond <- askResult{refused: true}:
 		default:
 		}
 	}

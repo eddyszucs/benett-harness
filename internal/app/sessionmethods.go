@@ -320,6 +320,7 @@ func (s *Session) finishRewind(prompt, scope string, rebuild bool) (tui.RewindRe
 			Usage:         transcript.Usage(),
 			UsageByModel:  transcript.UsageByModel(),
 			ContextTokens: transcript.ContextTokens(),
+			InvokedSkills: invokedSkillsHistory(transcript.InvokedSkillDetails()),
 		})
 		s.Loop.SetUserTurns(cli.LiveUserTurns(live))
 	}

@@ -79,10 +79,10 @@ func TestBuildSucceedsWithAnAPIKey(t *testing.T) {
 		"read_file", "read_files", "write_file", "edit_file", "apply_patch",
 		"ls", "glob", "grep", "shell",
 		"shell_output", "shell_stop",
-		"web_fetch", "todo", "plan",
+		"web_fetch", "todo", "plan", "ask_user",
 		"memory_write", "memory_read",
 		"factory_step", "factory_show", "factory_brief",
-		"search_tools",
+		"search_tools", "task", "skill",
 		"agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list",
 		"loop_create", "loop_list", "loop_delete", "loop_mark_done",
 	}

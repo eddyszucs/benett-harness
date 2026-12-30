@@ -228,11 +228,32 @@ from the trailing position has not been re-measured — see known issues.)
 The message of the user stays what the user typed, so the transcript
 holds the words of the user and not a copy of the skill.
 
-**Who may invoke a skill.** The user invokes it by typing `/name` in the
-prompt. The model may not: there is no tool that invokes a skill, so a
-skill the user did not ask for does not run. A skill with
-`user-invocable: false` is listed in the system prompt and cannot be
-invoked at all; the harness says so instead of running it.
+**Who may invoke a skill.** Both, by different doors. The user invokes it
+by typing `/name` in the prompt; a skill with `user-invocable: false` is
+refused there. The model invokes it with the `skill` tool, which takes the
+name (and optional arguments) and hands the resolution to the loop: the
+loop records the invocation and appends the rendered block to the trailing
+per-call texts of the next request — never as a tool result, and never in
+the static half, so the system blocks stay byte-identical. That door is
+open to every skill, including one the user may not invoke by name. A
+model-loaded block states its place: it is the procedure for the task,
+within the rules of the session and the instructions of the project files,
+and those win where they contradict; a skill of a plugin keeps its plugin
+provenance line in the block as before. The `skill` tool is excluded from
+subagents by its policy declaration, so a child cannot load skills; a
+subagent still runs the skills its definition preloads. A skill may
+declare `allowed-tools:`; while it is active, calls outside that list are
+refused in the gate.
+
+**The shipped defaults.** The binary embeds six skills (`verify`,
+`debug`, `review`, `tdd`, `security-review`, `commit`) and two read-only
+subagents (`plan`, `explore`), registered below the user and project
+roots: a file of the user or of the project with the same name shadows
+the embedded one, and nothing is written to the home directory. The
+bodies are procedures, not authority overrides — the `commit` default
+opens with the gate that nothing is committed, pushed, tagged, merged or
+opened as a pull request unless it was explicitly asked for in this
+conversation.
 
 **What `model:` does.** It is the model of that turn, not of the session:
 the request of the invocation carries the model of the skill, and the window
@@ -256,7 +277,9 @@ harness cannot do is not something the model should answer.
 
 The catalog of the skills — the name and the description of every skill and
 nothing else — is part of the static half of the system prompt, so it is
-read once and served from the cache.
+read once and served from the cache. With the skill tool shipped, the
+catalog also carries the one-line nudge that the model may load a skill by
+name with that tool; the nudge exists only because the tool does.
 
 ### The decisions of the custom commands
 

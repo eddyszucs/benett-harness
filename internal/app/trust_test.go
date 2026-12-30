@@ -37,7 +37,10 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 	}
 	defer sess.Close("test")
 
-	if _, ok := sess.Skills.Get("review"); ok {
+	// The embedded default review skill is always present; what must not
+	// load untrusted is the project file of the same name, told apart by
+	// its body.
+	if skill, ok := sess.Skills.Get("review"); ok && strings.Contains(skill.Body, "Review carefully.") {
 		t.Error("an untrusted project skill was loaded")
 	}
 	if _, ok := sess.Commands.Get("proj-only"); ok {
@@ -100,8 +103,8 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 	}
 	defer trusted.Close("test")
 
-	if _, ok := trusted.Skills.Get("review"); !ok {
-		t.Error("a trusted project skill was not loaded")
+	if skill, ok := trusted.Skills.Get("review"); !ok || !strings.Contains(skill.Body, "Review carefully.") {
+		t.Error("a trusted project skill was not loaded (it must shadow the embedded default)")
 	}
 	if _, ok := trusted.Commands.Get("proj-only"); !ok {
 		t.Error("a trusted project command was not loaded")

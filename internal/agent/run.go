@@ -157,7 +157,7 @@ func (l *Loop) preparePrompt(ctx context.Context, prompt, origin string) (*prepa
 		// what a resumed session keeps.
 		if err := l.record(session.Event{
 			Type:  session.EventSkillInvocation,
-			Skill: &session.SkillInfo{Name: invocation.Skill.Name},
+			Skill: &session.SkillInfo{Name: invocation.Skill.Name, Via: "name"},
 		}); err != nil {
 			return nil, nil, false, err
 		}
@@ -183,7 +183,7 @@ func (l *Loop) preparePrompt(ctx context.Context, prompt, origin string) (*prepa
 		}
 	}
 
-	userContent, err := l.userContent(ctx, prompt, promptOrigin)
+	userContent, err := l.userContent(ctx, prompt, promptOrigin, model)
 	if err != nil {
 		return nil, nil, false, err
 	}

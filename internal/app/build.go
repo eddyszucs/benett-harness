@@ -93,6 +93,7 @@ type sbShared struct {
 	themeCustoms  map[string]tui.ThemeSpec
 	planApprover  *tui.PlanApprover
 	planDecider   *planDecider
+	asker         *tui.Asker
 }
 
 // sbProjectDirs are the per-kind project directories loadRegistries
@@ -384,11 +385,19 @@ func (b *sessionBuilder) registerSessionTools() error {
 	b.planDecider = planDecider
 	b.planApprover = tui.NewPlanApprover()
 
+	// The ask_user tool asks the user in a modal of its own. In an
+	// unattended run no program answers, so the asker refuses and the
+	// tool reports the refusal instead of inventing an answer.
+	b.asker = tui.NewAsker()
+
 	if err := b.registry.Register(tools.NewTodo(b.taskList)); err != nil {
 		return fmt.Errorf("register the todo tool: %w", err)
 	}
 	if err := b.registry.Register(tools.NewPlan(b.planApprover, planDecider)); err != nil {
 		return fmt.Errorf("register the plan tool: %w", err)
+	}
+	if err := b.registry.Register(tools.NewAskUser(&askUserAdapter{asker: b.asker})); err != nil {
+		return fmt.Errorf("register the ask_user tool: %w", err)
 	}
 
 	// The memory tools exist only when memory is on for the session: with
@@ -467,6 +476,21 @@ func (b *sessionBuilder) loadRegistries() error {
 		return err
 	}
 
+	// The embedded default skills sit below the user and project roots:
+	// a skill of the user or of the project with the same name shadows
+	// the embedded one, because the nearest file wins. They are added
+	// into the loaded registry — never over it — so the warnings of the
+	// filesystem load survive.
+	defaultSkills, err := skills.LoadDefaults()
+	if err != nil {
+		return fmt.Errorf("load the embedded skills: %w", err)
+	}
+	for _, skill := range defaultSkills.List() {
+		if _, exists := b.skillRegistry.Get(skill.Name); !exists {
+			b.skillRegistry.Add(skill)
+		}
+	}
+
 	// The skills of the plugins are mounted into the registry of the
 	// session, under the namespace of their plugin.
 	b.pluginSet.MountSkills(b.skillRegistry)
@@ -485,6 +509,18 @@ func (b *sessionBuilder) loadRegistries() error {
 	b.agentRegistry, err = subagent.Load(b.projectAgentsDir, b.paths.UserAgentsDir(), b.skillRegistry)
 	if err != nil {
 		return err
+	}
+
+	// The embedded default subagents sit below the user and project
+	// roots, with the same shadow rule as the skills.
+	defaultAgents, err := subagent.LoadDefaults(b.skillRegistry)
+	if err != nil {
+		return fmt.Errorf("load the embedded subagents: %w", err)
+	}
+	for _, agent := range defaultAgents.List() {
+		if _, exists := b.agentRegistry.Get(agent.Name); !exists {
+			b.agentRegistry.Add(agent)
+		}
 	}
 
 	// The agents of the plugins are mounted the same way.

@@ -59,47 +59,34 @@ What is left is the look, and it is deliberately not done yet:
 That is a design task, not a bug hunt: it needs a designer and a human at a
 terminal, not a test.
 
-### The approval modal shows a diff, but not a real one
+### The approval modal shows a real multi-hunk diff (resolved)
 
 The modal renders what a call would change, so the user decides on the
-change and not only on the arguments. The diff is built from the common
-prefix and the common suffix of the two texts, which is the shape of nearly
-every change a model makes. A file with several scattered changes shows one
-block, not several hunks.
+change and not only on the arguments. The preview is a true multi-hunk
+unified diff: one LCS edit script (shared with the diff payload of a file
+change result, with the old prefix/suffix shape as the bounded fallback
+for very large inputs) groups scattered changes into hunks with `@@`
+headers and context lines, per file. The preview is still computed by the
+tool, not by the TUI, and a tool without a `Preview` implementation shows
+no diff at all.
 
-The preview is also computed by the tool, not by the TUI: the TUI asks the
-tool what it would do. That keeps the diff logic in one place, and it means
-a tool without a `Preview` implementation shows no diff at all.
+### The model can invoke a skill (resolved)
 
-### The model cannot invoke a skill yet
-
-A skill is invoked by the user, with `/name` in the prompt. There is no tool
-that invokes a skill, so a skill with `user-invocable: false` is listed in
-the system prompt and cannot be run at all: the model may ask the user for
-it, and nothing more.
-
-**The decision: the tool is not built yet, and it waits for a later
-phase.** The plan allows the current phase to take it, and it is the one item
-of the past that the phase may take. It is left out on purpose: the
-condition on it is not negotiable, and the condition is that the body of the
-skill has to reach the **system prompt** of the next turn and not the result
-of the tool. A tool result is a message in the conversation, and a live run
-measured that a body injected as a message loses against the rule of a
-project `AGENTS.md` that is already in the system prompt. The tool therefore
-needs the loop to rebuild the system blocks of the request after the call,
-and a loop that rebuilds its own system prompt in the middle of a turn is a
-change to the part of the harness that the skills and the subagents both
-had to fix by hand. The web tools, the task list, the plan and the keymap do
-not depend on it, and a change of that weight wants a phase of its own with
-a live check of its own.
-
-What it takes, when it is built: the tool returns the name of the skill, the
-loop resolves the name in the registry of the skills and appends the body to
-the system blocks of the next request, and the body is placed at the end of
-the system prompt and states that it wins over the rules of the session and
-over the instructions of the project files. The skill has to be hidden from
-the model of a subagent for the same reason the `task` tool is hidden from
-it.
+The `skill` tool is built. The model calls it with a name; the tool returns
+only a confirmation, and the loop resolves the name, records the
+invocation, and appends the rendered body to the trailing per-call texts
+of the next request — the condition the entry above waited for, met
+without rebuilding the static system blocks, which stay byte-identical
+for prompt caching. The body is therefore not a tool result in the
+conversation. Two deliberate differences from the `/name` path: a
+model-loaded block states that it applies within the rules of the session
+and the instructions of the project files (a procedure the model asked
+for, not an authority the user granted), and a skill's `allowed-tools:`
+binds the calls that follow it in the gate. The tool is excluded from
+subagents by its policy declaration. Whether the trailing placement
+carries the same weight with a live model as the old end-of-system-prompt
+placement remains unmeasured — see "The nearest instruction does not
+always win".
 
 ### The nearest instruction does not always win
 
@@ -211,38 +198,21 @@ static half of the system prompt, so it is read once and served from the
 cache. A skill that is written while the session runs is seen by the next
 session, not by the running one.
 
-### A resumed session does not carry the body of a skill
+### A resumed session reloads the body of a skill by name
 
-The transcript holds the conversation, not the system prompt, and the body of
-a skill is part of the system prompt of the turn it was invoked in. A
-resumed session therefore knows what the user asked and what the skill
-answered, but not what the skill said. The project instructions are read
-again on resume; a skill is not.
+The transcript holds the conversation, not the system prompt, and the body
+of a skill is not put into the transcript: it is a document, it is large,
+and a transcript that carries every body of every skill grows with the
+documents a session happened to read. What the transcript records is the
+name, as a skill-invocation event.
 
-**The decision: the name only, and the session says what it lost.** The body
-of a skill is not put into the transcript: it is a document, it is large, and
-a transcript that carries every body of every skill is a transcript that
-grows with the documents a session happened to read.
-
-The name of the skill is enough to know what happened, and the session
-tells the model that the body is not in the context. The transcript
-records the invocation of a skill as an event, the resume reads the
-events, and the names of the skills go into the dynamic half of the system
-prompt of the resumed session:
-
-```
-<resumed_skills>
-The skills review, audit were invoked in this session before it was
-resumed. Their bodies are not part of this context: the transcript holds
-the conversation and not the system prompt. Invoke a skill again if you
-need what it says.
-</resumed_skills>
-```
-
-A skill that was invoked twice is named once: the session lost the body,
-not the number of the times it was used. The model may invoke the skill
-again, and it is the tool of the model-side skill — when it is built —
-that lets it do so.
+On resume the names are read twice over: they go into the dynamic half of
+the system prompt (the `<resumed_skills>` notice), and the loop resolves
+each name again against the registry of the new session and rebuilds the
+block into the trailing texts of every request, with a provenance line
+that says the body was reloaded by name. A skill that no longer exists is
+skipped — its body is genuinely lost, and the notice is the record of
+that. A skill invoked twice is named and reloaded once.
 
 ### A message that starts with a slash is a command
 
@@ -454,6 +424,24 @@ ripgrep a search can therefore surface a file that the same search on a
 ripgrep machine skips (and the reverse for a global rule). Both engines
 are pinned to the same output by `TestGrepEnginesAgree` on the cases
 they share.
+
+### Clipboard images do not arrive, and vision gating is a family table
+
+An image enters a session by @-mention of an image file (PNG, JPEG, GIF or
+WebP, capped at 10 MiB); the bytes ride in the request and the transcript
+keeps a path placeholder, so a resumed session sees the placeholder and
+not the image (block-exact transcript v2 is deferred). Terminal clipboard
+image paste does not arrive: the paste events the terminal library
+delivers carry text, not image bytes, so there is nothing to attach — the
+supported path is pasting or typing the image's path as an @-mention.
+
+Whether the configured model can see images is decided by a small family
+table (`provider.KnownVision`) over the bare model id: families known to
+accept images, and families known to be text-only. An image for a known
+text-only model is refused loudly before the call; a model the table does
+not know is sent to the provider, whose own error is the failure. The
+table is conservative and will be wrong at its edges until the capability
+snapshot learns modalities.
 
 ---
 

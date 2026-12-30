@@ -1,11 +1,5 @@
-# Editor / OS noise
-.DS_Store
-Thumbs.db
-*.swp
-
-# Go build output
-/dist/
-/benett
-/benett.exe
-*.test
-coverage.*
+# Embedded defaults are parsed at startup and their first lines carry
+# meaning (the commit skill gate), so they check out with LF on every
+# platform instead of inheriting a CRLF checkout.
+internal/skills/defaults/** text eol=lf
+internal/subagent/defaults/** text eol=lf

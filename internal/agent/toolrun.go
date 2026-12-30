@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -32,6 +33,29 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 	if call.InputError != "" {
 		return "", errors.New(inputErrorRefusalText(call.InputError))
 	}
+
+	// A tool that streams output (the foreground shell) announces its
+	// lines through the context sink: each chunk is redacted like a
+	// result and shown as a remark of the session while the command is
+	// still running. Streaming is presentation only — the permission
+	// decision was already taken before the call ran.
+	// The stream is capped per call: a verbose command must not turn
+	// into an unbounded run of conversation notices. The bounded
+	// result of the call is unaffected.
+	const maxStreamNotices = 64 * 1024
+	streamBudget := maxStreamNotices
+	var streamMu sync.Mutex
+	ctx = tools.WithOutputSink(ctx, func(text string) {
+		streamMu.Lock()
+		if len(text) > streamBudget {
+			text = limit.Prefix(text, streamBudget)
+		}
+		streamBudget -= len(text)
+		streamMu.Unlock()
+		if text != "" {
+			l.notice(session.Redact(text))
+		}
+	})
 
 	output, err := tool.Run(ctx, call.Input)
 	if err != nil {

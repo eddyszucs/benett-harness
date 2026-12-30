@@ -8,6 +8,40 @@ import (
 	"unicode/utf8"
 )
 
+// TestMultiHunkDiffPayload checks the result payload emits the same hunks
+// as the approval preview and still leaves an unchanged part out.
+func TestMultiHunkDiffPayload(t *testing.T) {
+	for _, tc := range multiHunkCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			const path = "sample.go"
+			wantLines := []string{"--- " + path, "+++ " + path}
+			if tc.wantBody != "" {
+				wantLines = append(wantLines, strings.Split(strings.TrimSuffix(tc.wantBody, "\n"), "\n")...)
+			}
+			gotLines := unifiedDiffLines(path, tc.oldText, tc.newText)
+			if strings.Join(gotLines, "\n") != strings.Join(wantLines, "\n") {
+				t.Errorf("unifiedDiffLines:\n got %q\nwant %q", gotLines, wantLines)
+			}
+
+			gotPayload := renderDiffPayload([]diffPart{{
+				path:    path,
+				oldText: tc.oldText,
+				newText: tc.newText,
+			}}, diffPayloadBudget)
+			if tc.oldText == tc.newText {
+				if gotPayload != "" {
+					t.Errorf("payload = %q, want empty for unchanged text", gotPayload)
+				}
+				return
+			}
+			wantPayload := strings.Join(wantLines, "\n") + "\n"
+			if gotPayload != wantPayload {
+				t.Errorf("renderDiffPayload:\n got %q\nwant %q", gotPayload, wantPayload)
+			}
+		})
+	}
+}
+
 // TestApplyPatchDeleteCarriesTheRemovedLines checks the diff of a deleted
 // file: the summary is the D line and the diff shows what was removed.
 func TestApplyPatchDeleteCarriesTheRemovedLines(t *testing.T) {

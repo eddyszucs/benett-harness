@@ -19,8 +19,8 @@ func builtinRosterForTest() []Tool {
 // policy — or declares a new one carelessly — fails here.
 func TestEveryBuiltinDeclaresACompletePolicy(t *testing.T) {
 	roster := builtinRosterForTest()
-	if len(roster) != 31 {
-		t.Fatalf("the roster has %d tools, want the 31 built-ins", len(roster))
+	if len(roster) != 33 {
+		t.Fatalf("the roster has %d tools, want the 33 built-ins", len(roster))
 	}
 
 	sets := map[string][]string{}
@@ -85,17 +85,17 @@ func TestEveryBuiltinDeclaresACompletePolicy(t *testing.T) {
 	wantSets := map[string][]string{
 		"readOnly":          {"read_file", "read_files", "ls", "glob", "grep", "shell_output", "memory_read"},
 		"edit":              {"write_file", "edit_file", "apply_patch"},
-		"selfApproved":      {"task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"},
-		"planAllowed":       {"todo", "plan", "factory_show", "factory_brief", "loop_list", "search_tools"},
+		"selfApproved":      {"task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "ask_user", "skill", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"},
+		"planAllowed":       {"todo", "plan", "ask_user", "skill", "factory_show", "factory_brief", "loop_list", "search_tools"},
 		"unscopedApproval":  {"web_search"},
 		"readPath":          {"read_file", "read_files", "ls", "glob", "grep"},
 		"memoryWrite":       {"memory_write"},
 		"polling":           {"shell_output", "agent_wait"},
 		"check":             {"shell"},
 		"readsDirectory":    {"grep"},
-		"subagentExcluded":  {"factory_step", "factory_show", "factory_brief", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "loop_create", "loop_list", "loop_delete", "loop_mark_done"},
+		"subagentExcluded":  {"factory_step", "factory_show", "factory_brief", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "skill"},
 		"subagentReplaced":  {"task", "search_tools", "memory_write", "memory_read"},
-		"subagentInherited": {"read_file", "read_files", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep", "shell", "shell_output", "shell_stop", "web_fetch", "web_search", "todo", "plan"},
+		"subagentInherited": {"read_file", "read_files", "write_file", "edit_file", "apply_patch", "ls", "glob", "grep", "shell", "shell_output", "shell_stop", "web_fetch", "web_search", "todo", "plan", "ask_user"},
 	}
 	for set, want := range wantSets {
 		got := append([]string(nil), sets[set]...)
@@ -117,7 +117,7 @@ func TestEveryBuiltinDeclaresACompletePolicy(t *testing.T) {
 	wantCategories := map[string][]string{
 		"shell": {"shell", "shell_output", "shell_stop"},
 		"web":   {"web_fetch", "web_search"},
-		"other": {"read_file", "read_files", "ls", "glob", "grep", "todo", "plan", "memory_read", "task", "search_tools", "factory_step", "factory_show", "factory_brief", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "loop_create", "loop_list", "loop_delete", "loop_mark_done"},
+		"other": {"read_file", "read_files", "ls", "glob", "grep", "todo", "plan", "ask_user", "skill", "memory_read", "task", "search_tools", "factory_step", "factory_show", "factory_brief", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "loop_create", "loop_list", "loop_delete", "loop_mark_done"},
 	}
 	if len(categories) != len(wantCategories) {
 		t.Errorf("categories = %v, want the keys of %v", categories, wantCategories)

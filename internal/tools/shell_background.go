@@ -122,13 +122,7 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 		t.mu.Unlock()
 		return nil, fmt.Errorf("shell: the shell is closed")
 	}
-	if len(t.jobs) >= maxBackgroundJobs {
-		for handle, job := range t.jobs {
-			if !job.running() {
-				delete(t.jobs, handle)
-			}
-		}
-	}
+	t.pruneFinishedLocked()
 	if len(t.jobs) >= maxBackgroundJobs {
 		t.mu.Unlock()
 		return nil, fmt.Errorf("shell: %d background jobs are already running, stop one before starting another", maxBackgroundJobs)
@@ -171,10 +165,46 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.addJobLocked(job)
+	return job, nil
+}
+
+// pruneFinishedLocked drops finished jobs from the table when it is full.
+// The caller holds t.mu.
+func (t *Shell) pruneFinishedLocked() {
+	if len(t.jobs) < maxBackgroundJobs {
+		return
+	}
+	for handle, job := range t.jobs {
+		if !job.running() {
+			delete(t.jobs, handle)
+		}
+	}
+}
+
+// addJobLocked assigns the next handle to job and stores it in the table.
+// The caller holds t.mu.
+func (t *Shell) addJobLocked(job *backgroundJob) string {
 	t.seq++
 	job.handle = fmt.Sprintf("shell_%d", t.seq)
 	t.jobs[job.handle] = job
-	return job, nil
+	return job.handle
+}
+
+// promoteBackground registers a running foreground command as a background
+// job when the shell is open and the table has room. It reports false
+// otherwise, leaving the caller to keep waiting in the foreground.
+func (t *Shell) promoteBackground(job *backgroundJob) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return "", false
+	}
+	t.pruneFinishedLocked()
+	if len(t.jobs) >= maxBackgroundJobs {
+		return "", false
+	}
+	return t.addJobLocked(job), true
 }
 
 // Close stops every background job, removes the spilled outputs of
