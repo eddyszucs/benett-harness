@@ -497,6 +497,17 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 								fields = splitExpandedSegments(operandSegs, ifs)
 							}
 						}
+						if len(fields) == 0 {
+							// An explicitly empty quoted operand
+							// (cd "") is one empty field, not the
+							// zero-field no-operand cd home.
+							for _, segment := range tokens[j].segments {
+								if segment.kind == segSingle || segment.kind == segDouble {
+									fields = []string{""}
+									break
+								}
+							}
+						}
 						switch {
 						case len(fields) == 0:
 							if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -923,7 +934,9 @@ func splitExpandedSegments(segments []expandedSegment, ifs string) []string {
 	for _, segment := range segments {
 		if !segment.splittable {
 			cur.WriteString(segment.text)
-			has = true
+			if segment.text != "" {
+				has = true
+			}
 			continue
 		}
 		for _, r := range segment.text {
@@ -1091,7 +1104,13 @@ func shellVarName(s string) (string, int) {
 		if name == "" {
 			return "", 0
 		}
-		return name, end + 1
+		if isPlainVarName(name) || isAllDigits(name) || (len(name) == 1 && strings.IndexByte("?#*@-$!", name[0]) >= 0) {
+			return name, end + 1
+		}
+		// A compound expansion (${VAR:-default}, ${#VAR}, ...):
+		// name it with the placeholder marker so the lookup fails
+		// closed instead of expanding empty.
+		return "\x00compound", end + 1
 	}
 	c := s[1]
 	if strings.IndexByte("?#*@-$!0", c) >= 0 {
@@ -1116,11 +1135,41 @@ func isSpecialParam(name string) bool {
 	return len(name) == 1 && strings.IndexByte("?#*@-$!0", name[0]) >= 0
 }
 
+// isPlainVarName reports whether name is a plain shell identifier.
+func isPlainVarName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isAllDigits reports whether name is a positional parameter number.
+func isAllDigits(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // lookupScriptVar resolves a variable from tracked assignments or
 // the hook environment. An unset variable expands empty, as it does
 // in the hook shell, and counts resolved; a tracked value carrying
 // the substitution placeholder taints the result unresolved.
 func lookupScriptVar(name string, vars map[string]string) (string, bool) {
+	if strings.Contains(name, "\x00") {
+		return "\x00", false
+	}
 	if value, ok := vars[name]; ok {
 		return value, !strings.Contains(value, "\x00")
 	}

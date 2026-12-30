@@ -38,6 +38,10 @@ func TestHookHashCoversReferencedScriptBytes(t *testing.T) {
 		if a, b := specialTest.HashForWorkDir(work), specialTest.HashForWorkDir(work); a == b {
 			t.Error("a special-parameter cd produced a stable, approvable hash")
 		}
+		compoundTest := Hook{Event: EventPreToolUse, Command: `cd "${NO_SUCH_VAR:-scripts}"; ./run.sh`, Source: SourceProject}
+		if a, b := compoundTest.HashForWorkDir(work), compoundTest.HashForWorkDir(work); a == b {
+			t.Error("a compound-expansion cd produced a stable, approvable hash")
+		}
 	}
 
 	// The project-dir spelling follows the platform shell: $VAR on
@@ -257,6 +261,8 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "evaluated substitution in script path is pinned", platform: "posix", rel: "scripts/run.sh", command: "./$(echo scripts)/run.sh"},
 		{name: "explicitly empty IFS disables splitting", platform: "posix", rel: "scripts extra/run.sh", command: "IFS=; X='scripts extra'; cd $X; ./run.sh"},
 		{name: "printf octal escape in cd substitution", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf 'script\163')"; ./run.sh`},
+		{name: "empty quoted prefix before leading IFS expansion", platform: "posix", rel: "scripts/run.sh", command: "X=' scripts'; cd ''$X; ./run.sh"},
+		{name: "empty quoted cd operand stays", platform: "posix", rel: "run.sh", command: `cd ""; ./run.sh`},
 	}
 
 	for _, tc := range tests {
