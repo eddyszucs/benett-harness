@@ -127,6 +127,16 @@ provider/MCP conformance and session recovery.
 Race detector clean, context compaction quality pass, error-message audit,
 documentation pass, a second opinion on the permission model.
 **Exit:** a fresh clone builds, tests, and runs on all three platforms.
+**Status:** the compaction quality pass is built on
+`feat/compaction-quality-pass`: a reserve-based ceiling (an explicit
+`agent.compaction_threshold` fraction keeps its meaning), growth-aware
+preflight estimation with an estimate fallback for usage-less providers, a
+token-budgeted verbatim tail, a cache-safe forked summary call with an
+iterative structured template and heading validation, budgeted state
+restoration from the live registries, reactive overflow recovery with a
+shrink ladder and a circuit breaker, `/compact [focus]`, and `/context` in
+headless runs. The race-detector, error-message and permission-model items
+of this phase remain open.
 
 ### Phase 10 - Factories ✅ built
 The playbooks of a repeatable job: three libraries, the intent and state

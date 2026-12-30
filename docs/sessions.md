@@ -491,13 +491,32 @@ counters of the cache are part of it — the Anthropic format counts the
 tokens that were read from the cache apart from the input tokens, so a
 session whose prefix is cached is not an empty one.
 
-The compaction fires when the measured context crosses a fraction of the
-window of the model (70% by default, `agent.compaction_threshold`). It
-summarizes the head of the conversation in one call that **cannot use a
-tool**, and the summary replaces the messages it summarizes. The tail is kept
-verbatim, and it never starts with the result of a tool: the call that
-produced it would be in the head, and a result without its call is a request
-the API rejects.
+The compaction fires when the context crosses the ceiling of the model:
+the window minus a reserve of the larger of 16,000 tokens and 15% of the
+window by default, or an explicit fraction when `agent.compaction_threshold`
+is set (that configuration key keeps its old meaning). The provider's
+measurement is the anchor, with the growth since it estimated on top; a
+provider that reports no usage is measured by the local full-request
+estimate instead, once it has been seen to report none. The summary call
+is a fork of the parent request — same system blocks and tool
+definitions, the conversation as its prefix, the compaction instruction
+last — and it **executes no tool**: only its text is read, and a reply
+that is only a tool call, or that misses a required heading, earns one
+nudge retry before the compaction fails. The summary replaces the
+messages it summarizes. The tail is kept verbatim — the most recent
+~20,000 estimated tokens by default, or an explicit
+`agent.compaction_keep_tail` message count when one is set — and it never
+starts with the result of a tool: the call that produced it would be in
+the head, and a result without its call is a request the API rejects. The
+latest unanswered user prompt is never summarized away. The project
+instructions need no restoration after a compaction: they ride in the
+system blocks, which are built once per session and are not part of the
+conversation the summary replaces. A request a provider nevertheless
+rejects for size is compacted and retried, then shrunk along a ladder
+(0.85, 0.7, 0.5, 0.35 of the rejected size, oldest groups first, the
+newest exchange never omitted); repeated failures trip a circuit breaker
+that stops auto-compaction and reports the size breakdown instead of
+spiralling, while a manual `/compact` keeps working and resets it.
 
 The summary is a record, not a turn: it enters the conversation as a user
 message, it is not an answer of the model, and it is recorded as a
@@ -516,8 +535,9 @@ baseline as unknown (`-1`) and establishes it on its first measured call, so
 it never immediately re-summarizes the summary. The iteration that compacted
 does not prune; every later request of a compacted session also carries the
 structured state block in its system prompt (see Context management): the
-todo list, files changed, the last successful checks, unresolved failures,
-the permission mode and the git state. The block is request-only and never
+todo list, files changed, the most recently changed files, the live
+background subagents and background shell jobs, the last successful checks,
+unresolved failures, the permission mode and the git state. The block is request-only and never
 enters the transcript, so the transcript format is unchanged; on resume the
 tracker is rebuilt from the restored messages and the block returns once the
 restored conversation begins with a fully framed compaction summary.
@@ -525,15 +545,23 @@ restored conversation begins with a fully framed compaction summary.
 The spend of a session is the sum of the whole input and the output of every
 call, the summarization call included.
 
-`/compact` (and the exact `/compact` prompt through `Run`) asks for the same
-compaction on demand, whether or not the threshold has been reached. It shares
+`/compact [focus]` (and the exact `/compact` prompt through `Run`) asks for
+the same compaction on demand, whether or not the ceiling has been reached.
+The words after the command are the focus: they reach the summarization
+instruction as a preservation priority above everything else. It shares
 `compactNow` in `internal/agent/compact.go` with the automatic trigger: the
 PreCompact and PostCompact hooks see `trigger: "manual"` instead of `"auto"`,
 a PreCompact refusal is surfaced as `ErrCompactionSkipped` (the automatic path
 keeps its notice and continues), and a conversation no longer than the kept
-tail is a no-op that does not call the summarizer. `Loop.Compact` takes the
-running slot of the loop; the fallback inside `Run` already holds it and calls
-the unlocked helper directly.
+tail is a no-op that does not call the summarizer. `Loop.Compact` (and
+`Loop.CompactWithFocus`) takes the running slot of the loop; the fallback
+inside `Run` already holds it and calls the unlocked helper directly.
+
+In a headless run, `/context` answers with the estimated size breakdown —
+system, tool definitions, messages, and the largest tool results by name —
+and the same breakdown is what the circuit breaker reports. In the
+interactive interface `/context` stays the context-window picker, which is
+handled before a prompt reaches the loop.
 
 ### The configuration of a session
 
@@ -549,9 +577,11 @@ the unlocked helper directly.
 ```
 
 - `compaction_threshold` is the fraction of the context window that triggers
-  a compaction. Zero means the built-in default.
+  a compaction, when set. Zero means the reserve rule: the window minus
+  max(16,000, 15% of the window), never below half the window.
 - `compaction_keep_tail` is the number of messages that are kept verbatim
-  after a compaction. Zero means the built-in default.
+  after a compaction, when set. Zero means a token budget: the most recent
+  ~20,000 estimated tokens.
 - `verify_command` is the check the verification gate (§3) runs when source
   files were edited and no successful check followed the last edit. Empty
   keeps the gate to reminders. A trusted project may set it; an untrusted

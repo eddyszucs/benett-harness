@@ -503,12 +503,14 @@ type AgentConfig struct {
 	ShellEnv map[string]string `json:"shell_env,omitempty"`
 
 	// CompactionThreshold is the fraction of the context window that
-	// triggers a compaction. It is a number between 0 and 1, and zero
-	// means the built-in default.
+	// triggers a compaction. It is a number between 0 and 1. Zero means
+	// the reserve rule instead of a fraction: the ceiling is the window
+	// minus max(16,000, 15% of the window).
 	CompactionThreshold float64 `json:"compaction_threshold"`
 
 	// CompactionKeepTail is the number of messages that are kept
-	// verbatim after a compaction. Zero means the built-in default.
+	// verbatim after a compaction. Zero means a token budget (the most
+	// recent ~20,000 estimated tokens) instead of a message count.
 	CompactionKeepTail int `json:"compaction_keep_tail"`
 
 	// MaxToolResultBytes caps one tool result before it reaches the model

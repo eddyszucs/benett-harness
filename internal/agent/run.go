@@ -393,6 +393,13 @@ func (l *Loop) runTurn(ctx context.Context, turn int, prepared *preparedPrompt) 
 		callSink = &finalTurnSink{EventSink: callSink}
 	}
 	resp, err := l.callWithSink(ctx, req, callSink)
+	if err != nil && isContextOverflowError(err) {
+		// The provider rejected the request for size anyway: compact
+		// and retry (then shrink), instead of ending the run on an
+		// overflow the loop can recover from. One attempt per turn
+		// iteration; the ladder inside is bounded.
+		resp, err = l.compactAndRetryOverflow(ctx, req, callSink, model, prepared.window, err)
+	}
 	if err != nil {
 		return turnResult{}, err
 	}
@@ -419,14 +426,24 @@ func (l *Loop) runTurn(ctx context.Context, turn int, prepared *preparedPrompt) 
 	l.usage.mu.Lock()
 	l.addUsageLocked(resp.Usage)
 	l.addModelUsageLocked(l.qualifiedModel(model), resp.Usage)
+	// Every model response counts toward the rapid-refill guard. A
+	// measured response re-anchors the growth estimate: what the loop
+	// appends from here (the answer, the tool results) is growth the
+	// measurement does not hold yet. An unmeasured response teaches the
+	// loop that this provider reports no usage, so the estimate takes
+	// over as the compaction signal from the next call on.
+	l.usage.responsesSinceCompaction++
 	if !resp.Usage.Unmeasured {
 		l.usage.contextTokens = resp.Usage.TotalInputTokens()
+		l.usage.anchor = len(l.messages)
+	} else {
+		l.usage.unmeasuredSeen = true
 	}
 	l.usage.mu.Unlock()
 	if resp.Usage.Unmeasured {
 		if !l.usageWarned {
 			l.usageWarned = true
-			l.notice("the provider did not report token usage; context measurement and compaction are unavailable for this session")
+			l.notice("the provider did not report token usage; the context size is estimated locally and compaction still runs")
 		}
 	}
 
@@ -506,16 +523,26 @@ func (l *Loop) applyPromptCommands(ctx context.Context, prompt, origin string) (
 		return "", "", "", false, commandResponse(answer), true, nil
 	}
 
+	// /context answers with the size breakdown in a headless run. In
+	// the interactive interface the same name is the context-window
+	// picker and is handled there before a prompt reaches the loop.
+	if args, ok := ParseContextCommand(prompt); ok {
+		switch strings.TrimSpace(args) {
+		case "", "breakdown":
+			return "", "", "", false, commandResponse(l.ContextBreakdown()), true, nil
+		default:
+			return "", "", "", false, nil, false, fmt.Errorf("usage: /context [breakdown]")
+		}
+	}
+
 	// An exact /compact command summarizes the conversation now and
 	// never becomes a turn. It is a builtin and shadows a skill or a
-	// custom command of the same name. Run already holds the running
-	// slot, so the fallback calls the unlocked helper and does not
-	// acquire the slot again.
+	// custom command of the same name. Its arguments are the focus:
+	// what the summary must preserve above all else. Run already holds
+	// the running slot, so the fallback calls the unlocked helper and
+	// does not acquire the slot again.
 	if args, ok := ParseCompactCommand(prompt); ok {
-		if strings.TrimSpace(args) != "" {
-			return "", "", "", false, nil, false, fmt.Errorf("usage: /compact")
-		}
-		replaced, kept, err := l.compactManual(ctx)
+		replaced, kept, err := l.compactManual(ctx, strings.TrimSpace(args))
 		if err != nil {
 			return "", "", "", false, nil, false, err
 		}

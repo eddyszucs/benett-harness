@@ -184,12 +184,24 @@ type Options struct {
 	ContextWindowOverride int
 
 	// CompactionThreshold is the fraction of the context window that
-	// triggers a compaction. Zero means DefaultCompactionThreshold.
+	// triggers a compaction, when one is set explicitly (the
+	// configuration key `agent.compaction_threshold`). Zero means the
+	// reserve rule: the ceiling is the window minus a reserve of
+	// max(16,000, 15% of the window), so the answer of the model always
+	// has room. DefaultCompactionThreshold is not applied as a silent
+	// default any more.
 	CompactionThreshold float64
 
 	// KeepTail is the number of messages kept verbatim after a
-	// compaction. Zero means DefaultKeepTail.
+	// compaction, when one is set explicitly. Zero means the tail is a
+	// token budget (KeepTailTokens) instead of a message count.
 	KeepTail int
+
+	// KeepTailTokens is the estimated number of recent tokens kept
+	// verbatim after a compaction, walking backwards from the newest
+	// message. Zero means DefaultKeepTailTokens. An explicit KeepTail
+	// (messages) takes precedence over it.
+	KeepTailTokens int
 
 	// MaxToolResultBytes caps one tool result. Zero means the built-in
 	// default; an absurd value is capped at the maximum.
@@ -447,6 +459,28 @@ type usageState struct {
 	contextTokens  int
 	lastCompaction int
 	requestModel   string
+
+	// anchor is the index of the first message that arrived after the
+	// last measurement (a measured response, a restore or a compaction):
+	// the messages from there on are the growth the measurement does
+	// not yet hold, and the preflight estimate counts only them.
+	anchor int
+
+	// unmeasuredSeen records that a provider answered without usage, so
+	// the local estimate of the whole request becomes the compaction
+	// signal instead of a measurement that will never arrive.
+	unmeasuredSeen bool
+
+	// The compaction circuit breaker: consecutive failures, rapid
+	// refills (the ceiling reached again within three measured
+	// responses of a compaction), the responses since the last
+	// compaction, and whether auto-compaction has stopped. A manual
+	// /compact is not breaker-gated and a successful one resets it.
+	consecCompactionFailures int
+	rapidRefills             int
+	responsesSinceCompaction int
+	breakerTripped           bool
+	breakerNoticed           bool
 }
 
 // Loop runs requests against a model. Its flat state is grouped
@@ -587,6 +621,7 @@ type loopModel struct {
 	baseContextWindow int
 	threshold         float64
 	keepTail          int
+	keepTailTokens    int
 	minGrowth         int
 	compactionPrompt  string
 }
@@ -598,14 +633,27 @@ func New(opts Options) *Loop {
 		maxTurns = DefaultMaxTurns
 	}
 
+	// Zero threshold is the reserve rule, not the legacy fraction: an
+	// unset configuration must reach the reserve ceiling, while an
+	// explicit fraction keeps the meaning it always had.
 	threshold := opts.CompactionThreshold
-	if threshold <= 0 {
-		threshold = DefaultCompactionThreshold
+	if threshold < 0 {
+		threshold = 0
 	}
 
+	// Zero keep-tail on both knobs means the token budget. An explicit
+	// message count (the configuration key) still wins, so a session
+	// that named its tail keeps the tail it named.
 	keepTail := opts.KeepTail
-	if keepTail <= 0 {
-		keepTail = DefaultKeepTail
+	if keepTail < 0 {
+		keepTail = 0
+	}
+	keepTailTokens := opts.KeepTailTokens
+	if keepTail <= 0 && keepTailTokens <= 0 {
+		keepTailTokens = DefaultKeepTailTokens
+	}
+	if keepTail > 0 {
+		keepTailTokens = 0
 	}
 
 	maxResultBytes := opts.MaxToolResultBytes
@@ -691,6 +739,7 @@ func New(opts Options) *Loop {
 			baseContextWindow: opts.ContextWindow,
 			threshold:         threshold,
 			keepTail:          keepTail,
+			keepTailTokens:    keepTailTokens,
 			minGrowth:         contextWindow / 10,
 			compactionPrompt:  opts.CompactionPrompt,
 		},
@@ -750,6 +799,7 @@ func New(opts Options) *Loop {
 		maxTurns:         maxTurns,
 		threshold:        threshold,
 		keepTail:         keepTail,
+		keepTailTokens:   keepTailTokens,
 		maxResultBytes:   maxResultBytes,
 		compactionPrompt: opts.CompactionPrompt,
 		systemBlocks:     opts.SubagentBlocks,
@@ -794,6 +844,13 @@ func (l *Loop) Reset() {
 	l.usage.mu.Lock()
 	l.usage.contextTokens = 0
 	l.usage.lastCompaction = 0
+	l.usage.anchor = 0
+	l.usage.unmeasuredSeen = false
+	l.usage.consecCompactionFailures = 0
+	l.usage.rapidRefills = 0
+	l.usage.responsesSinceCompaction = 0
+	l.usage.breakerTripped = false
+	l.usage.breakerNoticed = false
 	l.usage.mu.Unlock()
 
 	l.resetGitCache()

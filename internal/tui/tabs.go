@@ -65,7 +65,7 @@ type tabCallbacks struct {
 	// tab runs.
 	diffFn func(scope DiffScope) (*DiffView, error)
 	// compactFn summarizes the head of the conversation now for /compact.
-	compactFn func(ctx context.Context) (replaced, kept int, err error)
+	compactFn func(ctx context.Context, focus string) (replaced, kept int, err error)
 	// factoryFn answers a /factory command of the session.
 	factoryFn func(text string) (output, runPrompt string, err error)
 	// approveLastFn overrides the last auto-review denial of the tab.

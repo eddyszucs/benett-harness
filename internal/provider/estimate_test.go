@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +83,57 @@ func TestEstimateTokens(t *testing.T) {
 		}}
 		if got := EstimateTokens(defs); got != 0 {
 			t.Errorf("EstimateTokens = %d, want 0 on a marshal error", got)
+		}
+	})
+}
+
+func TestEstimateRequestBreakdown(t *testing.T) {
+	t.Run("components sum to the total", func(t *testing.T) {
+		req := Request{
+			System: "s" + strings.Repeat("s", 100),
+			Messages: []Message{
+				{Role: RoleUser, Content: []Content{{Type: BlockText, Text: strings.Repeat("u", 400)}}},
+				{Role: RoleTool, Content: []Content{{Type: BlockToolResult, ToolUseID: "c1", Text: strings.Repeat("r", 8000)}}},
+			},
+			Tools: []ToolDefinition{{Name: "read_file", Description: strings.Repeat("d", 400)}},
+		}
+		bd := BreakdownRequest(req)
+		if bd.SystemTokens <= 0 || bd.ToolTokens <= 0 || bd.MessageTokens <= 0 {
+			t.Errorf("breakdown = %+v, want every component positive", bd)
+		}
+		if bd.Total != bd.SystemTokens+bd.ToolTokens+bd.MessageTokens {
+			t.Errorf("total %d is not the component sum %d", bd.Total, bd.SystemTokens+bd.ToolTokens+bd.MessageTokens)
+		}
+		if got := EstimateRequestTokens(req); got != bd.Total {
+			t.Errorf("EstimateRequestTokens = %d, want the breakdown total %d", got, bd.Total)
+		}
+		if len(bd.LargestToolResults) != 1 || bd.LargestToolResults[0].ToolUseID != "c1" {
+			t.Errorf("largest results = %+v, want the one result", bd.LargestToolResults)
+		}
+	})
+
+	t.Run("largest tool results are capped at five, largest first", func(t *testing.T) {
+		var messages []Message
+		for i := 0; i < 7; i++ {
+			messages = append(messages, Message{
+				Role:    RoleTool,
+				Content: []Content{{Type: BlockToolResult, ToolUseID: string(rune('a' + i)), Text: strings.Repeat("r", 400*(i+1))}},
+			})
+		}
+		bd := BreakdownRequest(Request{Messages: messages})
+		if len(bd.LargestToolResults) != 5 {
+			t.Fatalf("largest results = %d, want 5", len(bd.LargestToolResults))
+		}
+		for i := 1; i < len(bd.LargestToolResults); i++ {
+			if bd.LargestToolResults[i].Tokens > bd.LargestToolResults[i-1].Tokens {
+				t.Errorf("largest results are not descending: %+v", bd.LargestToolResults)
+			}
+		}
+	})
+
+	t.Run("empty request estimates zero", func(t *testing.T) {
+		if got := EstimateRequestTokens(Request{}); got != 0 {
+			t.Errorf("EstimateRequestTokens(empty) = %d, want 0", got)
 		}
 	})
 }

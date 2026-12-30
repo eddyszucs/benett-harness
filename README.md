@@ -116,14 +116,19 @@ What works today:
   pinned sessions are never pruned. A session can be resumed by name. In
   the TUI several live sessions stay open at once as tabs; tabs are
   runtime-only and sessions persist as transcripts exactly as before.
-- Compaction: the context is measured when the provider reports usage, and
-  the oldest messages are summarized when the window fills up; old tool
-  results are first pruned in memory once the context comes under pressure.
-  `/compact` summarizes on demand, whether or not the threshold has been
-  reached, and reports how many messages were summarized and how many were
-  kept. The task, the decisions, the paths, the plan, the verification and
-  the failed attempts survive the summary, and the next requests carry the
-  task list, files changed, checks, open failures, mode and git state.
+- Compaction: the context is measured when the provider reports usage
+  (estimated in between, and taken from the estimate alone when a
+  provider reports none), and the oldest messages are summarized when the
+  window — minus a reserve for the answer — fills up; old tool results
+  are first pruned in memory once the context comes under pressure, and a
+  request a provider still rejects for size is compacted and retried
+  instead of ending the run. `/compact [focus]` summarizes on demand,
+  whether or not the ceiling has been reached, and reports how many
+  messages were summarized and how many were kept; the focus is preserved
+  above all else. The task, the decisions, the paths, the plan, the
+  verification and the failed attempts survive the summary, and the next
+  requests carry the task list, files changed, recent files, checks, open
+  failures, live subagents and background jobs, mode and git state.
 
 The v0.1.0 release is tagged. This branch is the hardening pass: project
 trust, path confinement, bounded tool results, provider/MCP conformance, and

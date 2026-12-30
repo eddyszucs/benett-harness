@@ -26,11 +26,11 @@ const (
 	// kept whole, so the model still sees what the tools just returned.
 	pruneKeepRecent = 5
 
-	// prunePressureRatio is the fraction of the compaction threshold at which
+	// prunePressureRatio is the fraction of the compaction ceiling at which
 	// old tool results are pruned in memory. Below it the conversation is
 	// left alone, so the cached prefix stays warm; from it up to the
-	// compaction threshold the old large results are replaced with bounded
-	// metadata to delay or avoid a compaction.
+	// ceiling the old large results are replaced with bounded metadata to
+	// delay or avoid a compaction.
 	prunePressureRatio = 0.75
 
 	// pruneArgBytes caps the argument summary of a pruned result.
@@ -50,7 +50,7 @@ const (
 //
 // It prunes only when the context is measured (contextTokens > 0) and the
 // model has a compaction window, and the measurement has reached
-// prunePressureRatio of the compaction threshold. A provider that reports
+// prunePressureRatio of the compaction ceiling. A provider that reports
 // no usage leaves the context unmeasured and never prunes: without a
 // measurement there is no way to tell pressure from a small conversation.
 func (l *Loop) shouldPrune(window int) bool {
@@ -61,7 +61,7 @@ func (l *Loop) shouldPrune(window int) bool {
 	if tokens <= 0 {
 		return false
 	}
-	return tokens >= int(float64(window)*l.threshold*prunePressureRatio)
+	return tokens >= int(float64(compactionCeiling(window, l.threshold))*prunePressureRatio)
 }
 
 // pruneToolUse is what the conversation recorded about a tool call, read by

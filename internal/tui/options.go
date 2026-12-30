@@ -251,10 +251,11 @@ type Options struct {
 	// It may be nil, and then /diff says it is not available.
 	Diff func(scope DiffScope) (*DiffView, error)
 
-	// CompactNow summarizes the head of the conversation now for /compact.
-	// It is implemented by the composition root and is nil when the
-	// session cannot compact.
-	CompactNow func(ctx context.Context) (replaced, kept int, err error)
+	// CompactNow summarizes the head of the conversation now for /compact,
+	// with the focus the user typed after the command ("" for none). It
+	// is implemented by the composition root and is nil when the session
+	// cannot compact.
+	CompactNow func(ctx context.Context, focus string) (replaced, kept int, err error)
 
 	// FactoryCommand answers a /factory command of the session: it returns
 	// the text to show and, when the command asks the model to work, the
@@ -512,8 +513,9 @@ type OpenedSession struct {
 	// Diff reads what a scope of the session's working directory changed.
 	Diff func(scope DiffScope) (*DiffView, error)
 
-	// CompactNow summarizes the head of the conversation now for /compact.
-	CompactNow func(ctx context.Context) (replaced, kept int, err error)
+	// CompactNow summarizes the head of the conversation now for /compact,
+	// with the focus the user typed after the command ("" for none).
+	CompactNow func(ctx context.Context, focus string) (replaced, kept int, err error)
 
 	// FactoryCommand answers a /factory command of the session.
 	FactoryCommand func(text string) (output, runPrompt string, err error)

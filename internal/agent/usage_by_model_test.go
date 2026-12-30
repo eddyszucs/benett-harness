@@ -35,7 +35,7 @@ func (p *modelUsageFake) Complete(_ context.Context, req provider.Request) (*pro
 	if req.System != "" {
 		return &provider.Response{
 			Model:      req.Model,
-			Content:    []provider.Content{{Type: provider.BlockText, Text: "the summary"}},
+			Content:    []provider.Content{{Type: provider.BlockText, Text: headedSummary("the summary")}},
 			StopReason: "end_turn",
 			Usage:      provider.Usage{InputTokens: 30, OutputTokens: 3},
 		}, nil

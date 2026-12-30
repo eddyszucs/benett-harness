@@ -12,7 +12,7 @@ import (
 func TestCompactCommandSuccessReportsThroughTheSink(t *testing.T) {
 	m := newTestModel(t)
 	called := false
-	m.compactFn = func(context.Context) (int, int, error) {
+	m.compactFn = func(context.Context, string) (int, int, error) {
 		called = true
 		return 2, 3, nil
 	}
@@ -54,7 +54,7 @@ func TestCompactCommandSuccessReportsThroughTheSink(t *testing.T) {
 func TestCompactCommandNotesNothingToCompactAndErrors(t *testing.T) {
 	t.Run("nothing to compact", func(t *testing.T) {
 		m := newTestModel(t)
-		m.compactFn = func(context.Context) (int, int, error) {
+		m.compactFn = func(context.Context, string) (int, int, error) {
 			return 0, 4, nil
 		}
 		cmd := sendPrompt(t, m, "/compact")
@@ -66,7 +66,7 @@ func TestCompactCommandNotesNothingToCompactAndErrors(t *testing.T) {
 
 	t.Run("failure", func(t *testing.T) {
 		m := newTestModel(t)
-		m.compactFn = func(context.Context) (int, int, error) {
+		m.compactFn = func(context.Context, string) (int, int, error) {
 			return 0, 0, errors.New("the model is down")
 		}
 		cmd := sendPrompt(t, m, "/compact")
@@ -84,15 +84,23 @@ func TestCompactCommandNotesNothingToCompactAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("arguments", func(t *testing.T) {
+	t.Run("arguments are the focus", func(t *testing.T) {
 		m := newTestModel(t)
-		m.compactFn = func(context.Context) (int, int, error) {
-			t.Error("compaction ran with arguments")
-			return 0, 0, nil
+		var gotFocus string
+		m.compactFn = func(_ context.Context, focus string) (int, int, error) {
+			gotFocus = focus
+			return 2, 3, nil
 		}
-		sendPrompt(t, m, "/compact now")
-		if view := m.View(); !strings.Contains(view, "usage: /compact") {
-			t.Errorf("the view does not show the usage:\n%s", view)
+		cmd := sendPrompt(t, m, "/compact keep the plan")
+		if cmd == nil {
+			t.Fatal("sending /compact with a focus produced no command")
+		}
+		m.Update(cmd())
+		if gotFocus != "keep the plan" {
+			t.Errorf("focus = %q, want the words after /compact", gotFocus)
+		}
+		if view := m.View(); !strings.Contains(view, "compacting…") {
+			t.Errorf("the view does not say the compaction started:\n%s", view)
 		}
 	})
 }
@@ -100,7 +108,7 @@ func TestCompactCommandNotesNothingToCompactAndErrors(t *testing.T) {
 func TestCompactRefusesWhileARequestIsRunning(t *testing.T) {
 	m := newTestModel(t)
 	called := false
-	m.compactFn = func(context.Context) (int, int, error) {
+	m.compactFn = func(context.Context, string) (int, int, error) {
 		called = true
 		return 0, 0, nil
 	}
