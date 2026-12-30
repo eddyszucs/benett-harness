@@ -134,7 +134,14 @@ type eventSink struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
+	// mu guards pending and timer only and is never held across a
+	// channel send. sendMu serializes sends so event order is
+	// preserved without holding mu: a sender blocked on a full
+	// channel therefore never blocks close (which signals done
+	// first, lock-free) — holding mu across the send deadlocked
+	// exactly there.
 	mu      sync.Mutex
+	sendMu  sync.Mutex
 	pending strings.Builder
 	timer   *time.Timer
 }
@@ -149,65 +156,78 @@ func newEventSink() *eventSink {
 
 // close ends the reader of the sink. It is safe to call more than once.
 //
-// Pending text flushes before done closes, under the lock, with a
-// bounded wait: closing done first would let the flush's select
-// drop the last coalesced delta even with channel room to spare.
+// Done closes first, without any lock: a sender blocked on a full
+// channel wakes on done and releases sendMu, so close can never
+// deadlock against it. Pending text then flushes best-effort —
+// delivered when the channel has room at shutdown, dropped when it
+// does not (the session is ending either way).
 func (s *eventSink) close() {
+	s.closeOnce.Do(func() { close(s.done) })
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	if s.pending.Len() > 0 {
-		text := s.pending.String()
-		s.pending.Reset()
-		select {
-		case s.ch <- textDeltaMsg{text: text}:
-		case <-time.After(100 * time.Millisecond):
-		}
+	text := s.pending.String()
+	s.pending.Reset()
+	s.mu.Unlock()
+	if text == "" {
+		return
 	}
-	s.closeOnce.Do(func() { close(s.done) })
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	select {
+	case s.ch <- textDeltaMsg{text: text}:
+	default:
+	}
 }
 
 // push hands an event to the program.
 //
 // The push gives up when the session ends, so a late event cannot block
-// the loop that produced it. Pending text flushes first, under the
-// same lock the timer flush takes, so events keep their order.
+// the loop that produced it. Pending text flushes first, under
+// sendMu, so events keep their order.
 func (s *eventSink) push(msg tea.Msg) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.flushTextLocked()
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if !s.sendPendingText() {
+		return
+	}
 	select {
 	case s.ch <- msg:
 	case <-s.done:
 	}
 }
 
-// flushTextLocked sends the gathered text deltas as one message.
-// The caller holds s.mu; the send gives up when the sink is closed.
-func (s *eventSink) flushTextLocked() {
+// sendPendingText sends the gathered text deltas as one message.
+// The caller holds sendMu; mu is held only to drain the buffer,
+// never across the send. It reports false when the sink is closing
+// (done fired mid-send), in which case the caller drops its event.
+func (s *eventSink) sendPendingText() bool {
+	s.mu.Lock()
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	if s.pending.Len() == 0 {
-		return
-	}
 	text := s.pending.String()
 	s.pending.Reset()
+	s.mu.Unlock()
+	if text == "" {
+		return true
+	}
 	select {
 	case s.ch <- textDeltaMsg{text: text}:
+		return true
 	case <-s.done:
+		return false
 	}
 }
 
 // flushText sends the gathered deltas now (the coalesce timer).
 func (s *eventSink) flushText() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.flushTextLocked()
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	s.sendPendingText()
 }
 
 // TextDelta implements provider.EventSink.

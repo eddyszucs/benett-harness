@@ -61,32 +61,25 @@ type fileListCache struct {
 func (s *Session) Files() []string {
 	cache := &s.files
 	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	if cache.loaded && time.Since(cache.at) < fileListTTL {
-		list := cache.list
-		cache.mu.Unlock()
-		return list
+		return cache.list
 	}
-	if cache.refreshing {
-		list := cache.list
-		cache.mu.Unlock()
-		return list
-	}
-	cache.refreshing = true
 	if cache.loaded {
-		go s.refreshFiles(cache)
-		list := cache.list
-		cache.mu.Unlock()
-		return list
+		// Stale: serve it now, refresh in the background.
+		if !cache.refreshing {
+			cache.refreshing = true
+			go s.refreshFiles(cache)
+		}
+		return cache.list
 	}
-	cache.mu.Unlock()
-
+	// Cold: compute under the lock (singleflight). A concurrent
+	// caller waits for this one listing instead of computing its
+	// own or being served an empty list.
 	list := listFiles(s.WorkDir)
-	cache.mu.Lock()
 	cache.list = list
 	cache.loaded = true
 	cache.at = time.Now()
-	cache.refreshing = false
-	cache.mu.Unlock()
 	return list
 }
 

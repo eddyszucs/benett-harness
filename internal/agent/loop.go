@@ -909,3 +909,12 @@ func (l *Loop) runAs(ctx context.Context, prompt, origin string) (*provider.Resp
 func (l *Loop) Busy() bool {
 	return l.running.Load()
 }
+
+// FlushSteer delivers any queued steers into the conversation and
+// the transcript now. The run loop drains at its own boundaries;
+// this is the session-close path, for a steer that landed in the
+// last moment of a run (accepted while Busy, enqueued after the
+// final drain) so a displayed steer is never lost unrecorded.
+func (l *Loop) FlushSteer() (int, error) {
+	return l.drainSteer()
+}

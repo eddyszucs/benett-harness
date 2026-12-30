@@ -43,33 +43,40 @@ func TestListFilesWalksWhenNotARepository(t *testing.T) {
 	}
 }
 
-// TestSessionFilesRefreshInTheBackground checks the cache
-// contract: the first call computes the list (one listing, as
-// before) and later calls serve it from the cache without
-// re-walking the tree.
-func TestSessionFilesRefreshInTheBackground(t *testing.T) {
+// TestSessionFilesCacheAndRefresh checks the cache contract: the
+// first call computes the list and serves it, a call inside the TTL
+// serves the cached list without seeing new files, and a call after
+// the TTL serves the stale list at once while the background
+// refresh picks the new file up for the next call.
+func TestSessionFilesCacheAndRefresh(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sess := &Session{WorkDir: dir}
 
-	done := make(chan []string, 1)
-	go func() { done <- sess.Files() }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the first Files call blocked instead of returning the stale list")
+	if got := sess.Files(); len(got) != 1 || got[0] != "a.go" {
+		t.Fatalf("first Files = %v, want [a.go]", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.Files(); len(got) != 1 {
+		t.Fatalf("cached Files = %v, want the stale [a.go] inside the TTL", got)
 	}
 
-	want := []string{"a.go"}
-	if got := listFiles(dir); len(got) != 1 || got[0] != want[0] {
-		t.Fatalf("listFiles = %v, want %v (fixture sanity)", got, want)
+	// Expire the cache: the next call serves stale immediately,
+	// the background refresh then publishes both files.
+	sess.files.mu.Lock()
+	sess.files.at = time.Now().Add(-2 * fileListTTL)
+	sess.files.mu.Unlock()
+	if got := sess.Files(); len(got) != 1 {
+		t.Fatalf("stale Files = %v, want the stale list served at once", got)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		got := sess.Files()
-		if len(got) == 1 && got[0] == want[0] {
+		if len(got) == 2 && got[0] == "a.go" && got[1] == "b.go" {
 			return
 		}
 		if time.Now().After(deadline) {

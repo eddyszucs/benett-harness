@@ -11,7 +11,8 @@ Views:
   live streaming, tool calls with a live status line, tool results collapsible.
 - **Input** — multi-line editor with history and slash-command completion.
   `@file` completion lists from a per-session cached file list that
-  refreshes in the background, so asking never spawns git on the typing
+  refreshes in the background: the first `@` token of a session lists
+  synchronously once, after that asking never spawns git on the typing
   path. Sending a prompt while a run is in flight queues it as a steer
   for the loop's next call (shown in the conversation at once) instead
   of refusing it; without a steer seam the prompt stays in the input

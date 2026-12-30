@@ -510,11 +510,12 @@ func TestSendDoesNotArmASecondSinkReader(t *testing.T) {
 				continue
 			}
 			delta, ok := event.msg.(textDeltaMsg)
-			// The two deltas coalesce into one event ("onetwo"):
-			// what matters here is that exactly one reader delivers
-			// it, once.
-			if !ok || delta.text != "onetwo" {
-				t.Fatalf("first event is %#v, want the coalesced deltas", event.msg)
+			// The two deltas coalesce into one event ("onetwo"), or
+			// arrive in order as two if the timer fired between
+			// pushes under load: what matters here is that exactly
+			// one reader delivers, in order, with no duplicate.
+			if !ok || (delta.text != "one" && delta.text != "onetwo") {
+				t.Fatalf("first event is %#v, want the first delta(s)", event.msg)
 			}
 			// Do not re-arm. Wait briefly for a second reader to deliver the
 			// other delta.
