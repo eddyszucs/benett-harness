@@ -167,7 +167,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Redo:            sess.Redo,
 		RewindTo:        sess.RewindTo,
 		Diff:            sess.Diff,
-		CompactNow:      sess.Loop.Compact,
+		CompactNow:      sess.Loop.CompactWithFocus,
 		FactoryCommand: func(text string) (string, string, error) {
 			result, err := sess.Factories.Command(text)
 			return result.Output, result.Prompt, err

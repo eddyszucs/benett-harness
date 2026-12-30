@@ -257,17 +257,22 @@ unless the harness knows the name of a skill.
 race detector runs only in CI, on Linux. With MinGW-w64 installed the whole
 tree passes with `-race` on Windows as well.
 
-### The size of the context is measured at the last call, not between two calls
+### The size of the context is measured at the last call, estimated between two calls
 
-The compaction fires on the measurement of the last call. The messages that
-are added between two calls — the results of the tools, mostly — are not
-counted until the call that carries them reports its own size, so the
-context can grow past the threshold by one turn before the compaction
-fires. The threshold is 70% for that reason: the 30% that are left are the
-headroom the unmeasured growth needs.
+The compaction trigger anchors to the measurement of the last call and
+estimates the growth since it — the answer and the tool results appended
+after it — on top, so one turn of tool results no longer sails past the
+ceiling uncounted. The reserve rule (the window minus the larger of
+16,000 tokens and 15% of the window) is the headroom that growth, and the
+answer itself, need.
 
-A provider that does not report the input size of a call cannot be measured
-at all, and the context of such a session stays at zero.
+A provider that does not report the input size of a call is measured by
+the local full-request estimate instead, once it has been seen to report
+none; its first call still goes out uncompacted, because nothing is known
+about it yet. And a request a provider nevertheless rejects for size is
+recovered reactively — compact, retry, then shrink — rather than ending
+the run, with a circuit breaker that stops auto-compaction if the window
+keeps refilling.
 
 ### The spend of a session counts the tokens that came from the cache
 

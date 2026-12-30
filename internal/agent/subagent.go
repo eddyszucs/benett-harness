@@ -159,6 +159,7 @@ type SubagentRunner struct {
 	maxTurns         int
 	threshold        float64
 	keepTail         int
+	keepTailTokens   int
 	maxResultBytes   int
 	compactionPrompt string
 
@@ -353,6 +354,7 @@ func (r *SubagentRunner) newChild(ctx context.Context, def subagent.Agent, model
 		ContextWindowOverride: r.contextWindowOverride(),
 		CompactionThreshold:   r.threshold,
 		KeepTail:              r.keepTail,
+		KeepTailTokens:        r.keepTailTokens,
 		MaxToolResultBytes:    r.maxResultBytes,
 		CompactionPrompt:      r.compactionPrompt,
 		ProviderName:          r.providerName(),

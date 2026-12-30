@@ -77,7 +77,7 @@ func TestTheStateBlockFollowsCompaction(t *testing.T) {
 	prov := &scriptedProvider{responses: []*provider.Response{
 		first,
 		withUsage(finalResponse("done"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("second done"), 200, 10),
 		withUsage(finalResponse("third done"), 200, 10),
 	}}
@@ -444,7 +444,7 @@ func TestResetAndRestoreClearCompactionState(t *testing.T) {
 	}
 
 	prov := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("done"), 100, 10),
 	}}
 	loop := New(Options{
@@ -482,7 +482,7 @@ func TestResetAndRestoreClearCompactionState(t *testing.T) {
 	}
 
 	prov2 := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY AGAIN"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY AGAIN")), 100, 20),
 		withUsage(finalResponse("done again"), 100, 10),
 	}}
 	loop.provider = prov2
@@ -699,7 +699,7 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		prov := &scriptedProvider{responses: []*provider.Response{
 			withUsage(finalResponse("first answer"), 600, 10),
 			withUsage(finalResponse("second answer"), 700, 10),
-			withUsage(finalResponse("THE SECOND SUMMARY"), 100, 20),
+			withUsage(finalResponse(headedSummary("THE SECOND SUMMARY")), 100, 20),
 			withUsage(finalResponse("third answer"), 200, 10),
 		}}
 		loop := New(Options{
@@ -728,8 +728,10 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		if got := len(summaryCalls(prov.requests)); got != 0 {
 			t.Fatalf("the first measured call re-compacted the restored summary: %d summaries", got)
 		}
-		if loop.usage.lastCompaction != 600 {
-			t.Errorf("baseline after the first measured call = %d, want 600", loop.usage.lastCompaction)
+		// The baseline is the effective size now — the 600 measured
+		// tokens plus the estimated answer and prompt appended since.
+		if loop.usage.lastCompaction < 600 || loop.usage.lastCompaction >= 700 {
+			t.Errorf("baseline after the first measured call = %d, want the effective size in [600,700)", loop.usage.lastCompaction)
 		}
 
 		// contextTokens is now 700: 700 >= 600 + minGrowth (100), so the
@@ -744,10 +746,10 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 
 	t.Run("manual compaction before any measurement", func(t *testing.T) {
 		prov := &scriptedProvider{responses: []*provider.Response{
-			withUsage(finalResponse("THE MANUAL SUMMARY"), 100, 20),
+			withUsage(finalResponse(headedSummary("THE MANUAL SUMMARY")), 100, 20),
 			withUsage(finalResponse("first answer"), 600, 10),
 			withUsage(finalResponse("second answer"), 700, 10),
-			withUsage(finalResponse("THE AUTO SUMMARY"), 100, 20),
+			withUsage(finalResponse(headedSummary("THE AUTO SUMMARY")), 100, 20),
 			withUsage(finalResponse("third answer"), 200, 10),
 		}}
 		loop := New(Options{
@@ -791,8 +793,10 @@ func TestTheCompactionGrowthBaseline(t *testing.T) {
 		if got := len(summaryCalls(prov.requests)); got != 1 {
 			t.Fatalf("the first measured run after manual compaction re-compacted: %d summaries, want 1", got)
 		}
-		if loop.usage.lastCompaction != 600 {
-			t.Errorf("baseline after the first measured call = %d, want 600", loop.usage.lastCompaction)
+		// The baseline is the effective size now — the 600 measured
+		// tokens plus the estimated answer and prompt appended since.
+		if loop.usage.lastCompaction < 600 || loop.usage.lastCompaction >= 700 {
+			t.Errorf("baseline after the first measured call = %d, want the effective size in [600,700)", loop.usage.lastCompaction)
 		}
 
 		// The context grew past the baseline, so the next run compacts.

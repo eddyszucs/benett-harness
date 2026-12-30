@@ -237,6 +237,10 @@ func (l *Loop) Restore(history History) {
 		l.usage.byModel[model] = usage
 	}
 	l.usage.contextTokens = history.ContextTokens
+	// The restored conversation is the growth anchor: everything in it
+	// is already inside the restored measurement's conversation, and
+	// only what arrives after the restore counts as growth.
+	l.usage.anchor = len(l.messages)
 	// The growth guard follows the restored conversation. A live
 	// compaction records the measurement from before the summary was
 	// written; a resumed one only has the transcript, which measures the

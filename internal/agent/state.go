@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/provider"
 	"github.com/eddyszucs/benett-harness/internal/session"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
 // This file is the structured state of the session that follows a
@@ -48,6 +50,14 @@ const (
 	// stateMaxGitLines caps the lines of the rendered git state, the branch
 	// line and the truncation marker included.
 	stateMaxGitLines = 20
+
+	// stateMaxRecentFiles caps the most-recently-changed paths the state
+	// block restores after a compaction.
+	stateMaxRecentFiles = 5
+
+	// restorationMaxEntries caps each of the live-registry sections
+	// (subagents, background jobs) the state block restores.
+	restorationMaxEntries = 5
 
 	// stateMaxEntry caps a single command, failure summary, path or git
 	// line.
@@ -88,6 +98,10 @@ type stateFailure struct {
 type loopState struct {
 	filesChanged []string
 	fileKeys     map[string]bool
+	// recentFiles holds the changed paths in last-change order (most
+	// recent last), moved to the end on every rewrite, capped at
+	// stateMaxFiles entries.
+	recentFiles  []string
 	lastChecks   []string
 	openFailures []stateFailure
 
@@ -109,7 +123,9 @@ func (s *loopState) reset() {
 	*s = loopState{}
 }
 
-// recordFile records a successful write to a path, in order and once.
+// recordFile records a successful write to a path, in order and once in
+// the changed list; the recent list moves the path to the end on every
+// write, so its tail is the most recently modified files.
 func (s *loopState) recordFile(path string) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -120,11 +136,20 @@ func (s *loopState) recordFile(path string) {
 	if s.fileKeys == nil {
 		s.fileKeys = make(map[string]bool)
 	}
-	if s.fileKeys[key] {
-		return
+	if !s.fileKeys[key] {
+		s.fileKeys[key] = true
+		s.filesChanged = append(s.filesChanged, display)
 	}
-	s.fileKeys[key] = true
-	s.filesChanged = append(s.filesChanged, display)
+	for i, existing := range s.recentFiles {
+		if normalizePrunePath(existing) == key {
+			s.recentFiles = append(s.recentFiles[:i], s.recentFiles[i+1:]...)
+			break
+		}
+	}
+	s.recentFiles = append(s.recentFiles, display)
+	if len(s.recentFiles) > stateMaxFiles {
+		s.recentFiles = s.recentFiles[len(s.recentFiles)-stateMaxFiles:]
+	}
 }
 
 // recordCheck records a successful foreground shell command, keeping the
@@ -341,6 +366,22 @@ func (l *Loop) stateBlock() string {
 		}
 	}
 
+	if len(l.state.recentFiles) > 0 {
+		b.WriteString("Most recently changed:\n")
+		recent := l.state.recentFiles
+		for i := len(recent) - 1; i >= 0 && len(recent)-1-i < stateMaxRecentFiles; i-- {
+			entry := limit.Ellipsis(oneLine(session.Redact(recent[i])), stateMaxEntry)
+			fmt.Fprintf(&b, "- %s\n", entry)
+		}
+	}
+
+	if block := l.subagentsStateBlock(); block != "" {
+		b.WriteString(block)
+	}
+	if block := l.backgroundStateBlock(); block != "" {
+		b.WriteString(block)
+	}
+
 	fmt.Fprintf(&b, "Mode: %s\n", l.mode())
 
 	if git := l.gitStatusBlock(); git != "" {
@@ -351,6 +392,76 @@ func (l *Loop) stateBlock() string {
 
 	b.WriteString(stateClose)
 	return fitStateBlock(b.String())
+}
+
+// subagentsStateBlock restores the live background subagents into the
+// state block: running first, capped, from the runner's registry — never
+// from the summary's memory, so the model neither forgets the work nor
+// spawns it again. It returns "" when none are registered.
+func (l *Loop) subagentsStateBlock() string {
+	views := l.AgentHandles()
+	if len(views) == 0 {
+		return ""
+	}
+	rank := func(state string) int {
+		if state == agentStateWorking || state == agentStateNeedsInput {
+			return 0
+		}
+		return 1
+	}
+	sort.SliceStable(views, func(i, j int) bool { return rank(views[i].State) < rank(views[j].State) })
+
+	var b strings.Builder
+	b.WriteString("<subagents>\n")
+	for i, view := range views {
+		if i == restorationMaxEntries {
+			fmt.Fprintf(&b, "- … and %d more\n", len(views)-restorationMaxEntries)
+			break
+		}
+		line := limit.Ellipsis(oneLine(session.Redact(view.Agent+" ["+view.State+"] "+view.Brief)), stateMaxEntry)
+		fmt.Fprintf(&b, "- %s (%s)\n", line, limit.Ellipsis(oneLine(session.Redact(view.ID)), 64))
+	}
+	b.WriteString("</subagents>\n")
+	return b.String()
+}
+
+// backgroundStateBlock restores the live background shell jobs into the
+// state block, running first and capped, from the job tables of the
+// tools that keep them (the BackgroundLister seam — no tool is named).
+// It returns "" when no tool lists jobs or none exist.
+func (l *Loop) backgroundStateBlock() string {
+	if l.tools == nil {
+		return ""
+	}
+	var jobs []tools.BackgroundJobView
+	for _, tool := range l.tools.List() {
+		if lister, ok := tool.(tools.BackgroundLister); ok {
+			jobs = append(jobs, lister.BackgroundJobs()...)
+		}
+	}
+	if len(jobs) == 0 {
+		return ""
+	}
+	sort.SliceStable(jobs, func(i, j int) bool {
+		return jobs[i].Running && !jobs[j].Running
+	})
+
+	var b strings.Builder
+	b.WriteString("<background-work>\n")
+	for i, job := range jobs {
+		if i == restorationMaxEntries {
+			fmt.Fprintf(&b, "- … and %d more\n", len(jobs)-restorationMaxEntries)
+			break
+		}
+		state := fmt.Sprintf("exit %d", job.Exit)
+		if job.Running {
+			state = "running"
+		}
+		handle := limit.Ellipsis(oneLine(session.Redact(job.Handle)), 64)
+		fmt.Fprintf(&b, "- %s [%s]\n", handle, state)
+	}
+	b.WriteString("</background-work>\n")
+	return b.String()
 }
 
 // fitStateBlock keeps the rendered state block within stateMaxBytes together

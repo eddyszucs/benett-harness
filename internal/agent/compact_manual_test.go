@@ -28,7 +28,7 @@ func compactConversation() []provider.Message {
 // event and the sink is told.
 func TestCompactSummarizesTheHeadNow(t *testing.T) {
 	prov := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 	}}
 	sink := &compactionSink{}
 	recorder := &recordingRecorder{}
@@ -228,7 +228,7 @@ func TestCompactSurfacesAPreCompactRefusal(t *testing.T) {
 func TestRunCompactCommand(t *testing.T) {
 	t.Run("summarizes", func(t *testing.T) {
 		prov := &scriptedProvider{responses: []*provider.Response{
-			withUsage(finalResponse("THE SUMMARY"), 100, 20),
+			withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		}}
 		loop := New(Options{Provider: prov, Model: "test-model", KeepTail: 1})
 		loop.messages = compactConversation()
@@ -266,23 +266,26 @@ func TestRunCompactCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("arguments are a usage error", func(t *testing.T) {
-		prov := &fakeProvider{}
+	t.Run("arguments are the focus", func(t *testing.T) {
+		prov := &scriptedProvider{responses: []*provider.Response{
+			withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
+		}}
 		loop := New(Options{Provider: prov, Model: "test-model", KeepTail: 1})
 		loop.messages = compactConversation()
 
-		_, err := loop.Run(context.Background(), "/compact now")
-		if err == nil {
-			t.Fatal("Run returned no error for /compact with arguments")
+		resp, err := loop.Run(context.Background(), "/compact keep the deployment plan")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
 		}
-		if !strings.Contains(err.Error(), "usage: /compact") {
-			t.Errorf("error = %q, want the usage", err)
+		if !strings.Contains(resp.Text(), "context compacted") {
+			t.Errorf("answer = %q, want the compaction report", resp.Text())
 		}
-		if len(prov.requests) != 0 {
-			t.Errorf("the provider was called %d times, want none", len(prov.requests))
+		if len(prov.requests) != 1 {
+			t.Fatalf("the provider was called %d times, want once", len(prov.requests))
 		}
-		if got := len(loop.Messages()); got != 4 {
-			t.Errorf("the conversation holds %d messages, want 4", got)
+		last := prov.requests[0].Messages[len(prov.requests[0].Messages)-1]
+		if !strings.Contains(last.Text(), "keep the deployment plan") {
+			t.Errorf("the summary instruction = %q, want the focus in it", last.Text())
 		}
 	})
 }

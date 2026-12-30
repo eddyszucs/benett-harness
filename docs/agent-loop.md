@@ -468,9 +468,50 @@ calls.
 - The size of the context is measured, not guessed: the provider reports the
   size of the input of every call, and the counters of the cache are part of
   it.
-- Reserved budget for system prompt + tool schemas + the next response.
-- When history crosses the threshold, **compact**: summarize the oldest
-  messages into a single summary message, keep the recent tail verbatim.
+- Reserved budget for system prompt + tool schemas + the next response:
+  the compaction ceiling is the window minus a reserve of
+  `max(16,000, 15% of the window)` (never below half the window), so the
+  answer always has room. An explicit `agent.compaction_threshold` keeps
+  its old meaning — a fraction of the window — and only an unset one
+  uses the reserve rule.
+- When history crosses the ceiling, **compact**: summarize the oldest
+  messages into a single summary message and keep the recent tail
+  verbatim — the most recent ~20,000 estimated tokens by default (an
+  explicit `agent.compaction_keep_tail` message count still wins when
+  one is set). The tail never starts with a tool result, and the latest
+  unanswered user prompt is never summarized away.
+- The measurement is anchored to the provider's report, with the growth
+  since that report (the answer and tool results appended after it)
+  estimated on top by the full-request estimator (`internal/provider`
+  `EstimateRequestTokens`: system + messages + tool schemas). A provider
+  that reports no usage falls back to that estimate as the compaction
+  signal once it has been seen to report none; the first call of such a
+  session still goes out uncompacted, as it always did.
+- The summary call is a fork of the parent request shape — the same
+  system blocks with the compaction template appended last, the same
+  tool definitions, the conversation itself as the message prefix, and
+  the summarization instruction (with any `/compact` focus) last. The
+  identical tools are a deliberate trade: they keep the provider's
+  cached prefix valid for the summary call, and nothing the summary
+  call names is ever executed — the loop reads only its text, and a
+  tool-only or heading-less reply earns one nudge retry before the
+  compaction fails (not the session). When the fork itself overflows,
+  the oldest round groups are dropped whole (at most three) and the
+  call falls back to the rendered transcript with tool results clipped
+  head-and-tail. A reply that begins from a previous
+  `<conversation_summary>` updates it: newer history wins, resolved
+  items are dropped. The summary body has any framing tags it quoted
+  neutralised, so it cannot close its own `<conversation_summary>`.
+- A provider rejection for size anyway (context-length, 413, media
+  limit) is recovered reactively: one real compaction and retry, then a
+  shrink ladder aiming at 0.85, 0.7, 0.5 and 0.35 of the rejected size —
+  oldest round groups dropped whole, then oldest texts clipped, the
+  newest exchange never omitted — and a classified error with the size
+  breakdown when nothing fits. Auto-compaction has a circuit breaker:
+  three consecutive failures, or three refills to the ceiling within
+  three model responses of a compaction, stop it (the run continues
+  uncompacted, the breakdown is reported once, and a manual `/compact`
+  still works and resets it).
 - Compaction must preserve: the user's original task, decisions made, file
   paths touched, the current plan, the verification that passed and the
   failed attempts that were abandoned. A summary that drops the active task
@@ -480,8 +521,8 @@ calls.
   than silently cut.
 - Old tool results are micro-pruned in memory (`internal/agent/prune.go`)
   **only under context pressure**: when the measured context is at least
-  75% of the compaction threshold (`prunePressureRatio`, so 0.525 of the
-  window at the 70% default threshold) and below it the conversation is
+  75% of the compaction ceiling (`prunePressureRatio`) and below it the
+  conversation is
   left byte-identical and the cached prefix stays warm. A provider that
   reports no usage, or a model without a window, never prunes. A compaction
   clears the measured context to zero and the iteration that just compacted
@@ -512,7 +553,10 @@ calls.
   `trailingTexts` after the
   deferred-tools catalog and before the skill and factory blocks, never for
   a subagent): the todo list (status + content, capped at 20), files changed
-  (ordered, deduplicated, capped at 20 plus the count), the last 3
+  (ordered, deduplicated, capped at 20 plus the count), the 5 most recently
+  changed files, the live background subagents and background shell jobs
+  (running first, capped at 5 each, read from their registries — never
+  from the summary), the last 3
   successful foreground shell checks (exit 0), up to 5 unresolved failures
   (a later success of the same tool clears them; a non-zero shell exit
   carries the redacted capped command), the permission mode, and the git

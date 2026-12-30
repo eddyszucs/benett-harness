@@ -241,7 +241,7 @@ func seededTailConversation() []provider.Message {
 func TestManualCompactionClearsTheMeasurementUntilTheNextCall(t *testing.T) {
 	seeded := seededTailConversation()
 	prov := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("done"), 600, 10),
 		withUsage(finalResponse("done again"), 200, 10),
 	}}
@@ -306,7 +306,7 @@ func TestAutoCompactionWithUnmeasuredUsageDoesNotPruneStale(t *testing.T) {
 	unmeasured.Usage = provider.Usage{InputTokens: 200, OutputTokens: 10, Unmeasured: true}
 
 	prov := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		unmeasured,
 		withUsage(finalResponse("next done"), 100, 10),
 	}}
@@ -391,7 +391,7 @@ func TestTheCompactingIterationDoesNotPruneTheTail(t *testing.T) {
 	}
 
 	prov := &scriptedProvider{responses: []*provider.Response{
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("done"), 100, 10),
 	}}
 	loop := pressureLoop(prov, 1000, 0.5, 2, 600)

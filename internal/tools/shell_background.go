@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -208,6 +210,55 @@ func (t *Shell) Close() error {
 		}
 	}
 	return nil
+}
+
+// BackgroundJobView is one background job as a reader of the job table
+// sees it: its handle, whether it still runs, and how it ended when it
+// did. The command line is not part of the view: the job table never
+// stored it, and a restoration block names handles, not commands.
+type BackgroundJobView struct {
+	Handle  string
+	Running bool
+	Exit    int
+}
+
+// BackgroundLister is implemented by a tool that keeps background jobs a
+// reader can list: the shell, with its background mode. Listing is
+// read-only metadata, like the deferred catalog the loop already reads
+// from its tools.
+type BackgroundLister interface {
+	BackgroundJobs() []BackgroundJobView
+}
+
+// BackgroundJobs lists the background jobs of the shell in handle order.
+func (t *Shell) BackgroundJobs() []BackgroundJobView {
+	t.mu.Lock()
+	jobs := make([]*backgroundJob, 0, len(t.jobs))
+	for _, job := range t.jobs {
+		jobs = append(jobs, job)
+	}
+	t.mu.Unlock()
+
+	views := make([]BackgroundJobView, 0, len(jobs))
+	for _, job := range jobs {
+		_, _, running, exit := job.snapshot()
+		views = append(views, BackgroundJobView{Handle: job.handle, Running: running, Exit: exit})
+	}
+	sortBackgroundJobs(views)
+	return views
+}
+
+// sortBackgroundJobs orders job views by their numeric handle suffix, so
+// shell_2 precedes shell_10.
+func sortBackgroundJobs(views []BackgroundJobView) {
+	seq := func(handle string) int {
+		n, err := strconv.Atoi(strings.TrimPrefix(handle, "shell_"))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	sort.Slice(views, func(i, j int) bool { return seq(views[i].Handle) < seq(views[j].Handle) })
 }
 
 // job returns the background job with the given handle.

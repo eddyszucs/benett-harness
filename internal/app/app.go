@@ -540,7 +540,7 @@ func tuiOptionsFor(sess *Session, ctx context.Context, opener *sessionOpener, ru
 		Redo:               sess.Redo,
 		RewindTo:           sess.RewindTo,
 		Diff:               sess.Diff,
-		CompactNow:         sess.Loop.Compact,
+		CompactNow:         sess.Loop.CompactWithFocus,
 		FactoryCommand: func(text string) (string, string, error) {
 			result, err := sess.Factories.Command(text)
 			return result.Output, result.Prompt, err

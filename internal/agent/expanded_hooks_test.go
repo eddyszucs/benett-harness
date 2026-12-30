@@ -661,7 +661,7 @@ func TestPostCompactFiresAfterTheCompaction(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "compacted")
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 500, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 	loop := New(Options{

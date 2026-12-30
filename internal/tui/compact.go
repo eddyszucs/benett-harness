@@ -32,13 +32,10 @@ func (m *model) runCompact(args string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	t := m.tab
-	if strings.TrimSpace(args) != "" {
-		m.input.pushHistory(m.input.value())
-		m.input.reset()
-		m.conv.addNote("usage: /compact")
-		m.scroll = 0
-		return m, nil
-	}
+	// The words after /compact are the focus: what the summary must
+	// preserve above all else. They travel to the summarizer, not to a
+	// usage error.
+	focus := strings.TrimSpace(args)
 	if t == nil || t.compactFn == nil {
 		m.conv.addNote("compaction is not available in this session")
 		m.scroll = 0
@@ -55,7 +52,7 @@ func (m *model) runCompact(args string) (tea.Model, tea.Cmd) {
 	fn := t.compactFn
 	ctx := m.ctx
 	return m, func() tea.Msg {
-		replaced, kept, err := fn(ctx)
+		replaced, kept, err := fn(ctx, focus)
 		return compactResultMsg{tab: t, replaced: replaced, kept: kept, err: err}
 	}
 }

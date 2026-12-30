@@ -117,7 +117,7 @@ func (m *model) helpBox(width int) []string {
 		content = append(content, m.helpRow(command, desc, keyWidth, inner))
 	}
 	addCommand("/btw <question>", "side question answered from context, not kept in the thread")
-	addCommand("/compact", "summarize the conversation now and keep the recent tail")
+	addCommand("/compact [focus]", "summarize the conversation now and keep the recent tail; the focus is preserved above all")
 	addCommand("/factory [list|status|why|<id>|new|mine]", "manage factory playbooks: list, show, status, why, pause, resume, skip, off, check, approve, revoke, new, mine, report, export or forget; /factory <id> loads one")
 	addCommand("/sessions [query]", "browse, search and resume past sessions")
 	addCommand("/fork", "branch the conversation here; files on disk are not rolled back")

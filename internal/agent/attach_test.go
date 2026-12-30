@@ -922,7 +922,7 @@ func TestScheduledRunDoesNotExpandAttachments(t *testing.T) {
 func TestCompactionHandlesImageBlocks(t *testing.T) {
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 
@@ -951,9 +951,20 @@ func TestCompactionHandlesImageBlocks(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("got %d summary calls, want 1", len(calls))
 	}
-	text := calls[0].Messages[0].Text()
+	// The summarization call is a fork of the parent request, so the
+	// image block travels structured, with its placeholder text, to the
+	// same model — it is not flattened into the rendered transcript any
+	// more. The placeholder is what a text rendering of the block shows.
 	want := fmt.Sprintf(`<image path="shot.png" media_type="image/png" bytes="%d">`, len(png))
-	if !strings.Contains(text, want) {
-		t.Errorf("the summarizer input = %q, want the image placeholder %q", text, want)
+	found := false
+	for _, msg := range calls[0].Messages {
+		for _, block := range msg.Content {
+			if block.Type == provider.BlockImage && imagePlaceholder(block) == want {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the summarizer input carries no image block with placeholder %q", want)
 	}
 }

@@ -78,6 +78,13 @@ func (p *failingProvider) Complete(_ context.Context, req provider.Request) (*pr
 // ContextWindow implements provider.Provider.
 func (p *failingProvider) ContextWindow(string) int { return 1000 }
 
+// headedSummary wraps a scripted summary text with every required
+// heading, so a fixture summary passes compaction's heading validation.
+// The marker text stays searchable for the assertions that look for it.
+func headedSummary(text string) string {
+	return text + "\n\n## Task\nx\n## Decisions\nx\n## Files\nx\n## Plan\nx\n## Open questions\nx\n## Verification\nx\n## Failed attempts\nx\n## User messages\nx\n## Errors\nx\n## Where work stopped\nx"
+}
+
 // summaryCalls returns the calls that asked for a summary.
 //
 // The summary is a call of its own, and it carries the compaction prompt, so
@@ -105,7 +112,10 @@ func TestTheCompactionStartsAtTheThreshold(t *testing.T) {
 		// wantSummary says whether the conversation has to be compacted.
 		wantSummary bool
 	}{
-		{name: "below the threshold", tokens: 499, wantSummary: false},
+		// Below by a margin, not by one token: the trigger now adds the
+		// estimated growth since the measurement (the answer and the
+		// next prompt) to the measured 499, which correctly crosses.
+		{name: "below the threshold", tokens: 400, wantSummary: false},
 		{name: "at the threshold", tokens: 500, wantSummary: true},
 	}
 
@@ -115,7 +125,7 @@ func TestTheCompactionStartsAtTheThreshold(t *testing.T) {
 				withUsage(finalResponse("the first answer"), tc.tokens, 10),
 			}
 			if tc.wantSummary {
-				responses = append(responses, withUsage(finalResponse("THE SUMMARY"), 100, 20))
+				responses = append(responses, withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20))
 			}
 			responses = append(responses, withUsage(finalResponse("the second answer"), 200, 10))
 
@@ -222,10 +232,10 @@ func TestTheCompactionKeepsTheTailOutOfAToolResult(t *testing.T) {
 func TestTheCompactionDoesNotRunTwiceInARow(t *testing.T) {
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE FIRST SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE FIRST SUMMARY")), 100, 20),
 		withUsage(finalResponse("the second answer"), 650, 10),
 		withUsage(finalResponse("the third answer"), 800, 10),
-		withUsage(finalResponse("THE SECOND SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SECOND SUMMARY")), 100, 20),
 		withUsage(finalResponse("the fourth answer"), 200, 10),
 	}}
 
@@ -298,13 +308,18 @@ func TestTheCompactionFailsWhenTheSummaryFails(t *testing.T) {
 // A summary that says nothing would replace the head of the conversation with
 // nothing, and the model would start the work over.
 func TestTheCompactionFailsWhenTheModelReturnsNoSummary(t *testing.T) {
+	// Both the summary and its one nudge retry come back empty: the
+	// nudge consumes the second scripted response, so it is empty too.
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
 		{
 			Content:    []provider.Content{{Type: provider.BlockText, Text: "   "}},
 			StopReason: "end_turn",
 		},
-		withUsage(finalResponse("the second answer"), 200, 10),
+		{
+			Content:    []provider.Content{{Type: provider.BlockText, Text: "   "}},
+			StopReason: "end_turn",
+		},
 	}}
 
 	loop := New(Options{
@@ -377,7 +392,7 @@ func TestTheCompactionSkipsAConversationShorterThanTheTail(t *testing.T) {
 func TestTheCompactionThatCannotBeRecordedFailsTheRun(t *testing.T) {
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 
@@ -427,7 +442,7 @@ func TestTheCompactionIsReportedToTheSink(t *testing.T) {
 
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 20),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 

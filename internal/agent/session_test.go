@@ -273,7 +273,7 @@ func TestTheCompactionSummarizesTheHeadOfTheConversation(t *testing.T) {
 			"content": "hello\n",
 		}), 400, 30),
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 50),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 50),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 
@@ -305,8 +305,12 @@ func TestTheCompactionSummarizesTheHeadOfTheConversation(t *testing.T) {
 	}
 
 	summaryRequest := prov.requests[2]
-	if len(summaryRequest.Tools) != 0 {
-		t.Errorf("the summary call carries %d tools, want none", len(summaryRequest.Tools))
+	// The summary call is a fork of the parent request shape, tool
+	// definitions included, so the provider cache carries the
+	// conversation into it. Nothing the summary call names is executed:
+	// summarize reads only its text, and a tool-only reply is malformed.
+	if len(summaryRequest.Tools) != 1 || summaryRequest.Tools[0].Name != "write_file" {
+		t.Errorf("the summary call carries %d tools, want the parent's write_file fork", len(summaryRequest.Tools))
 	}
 	if summaryRequest.System == "" {
 		t.Error("the summary call carries no system prompt")
@@ -395,7 +399,7 @@ func TestTheCompactionKeepsTheTailVerbatim(t *testing.T) {
 
 	prov := &scriptedProvider{responses: []*provider.Response{
 		withUsage(finalResponse("the first answer"), 600, 10),
-		withUsage(finalResponse("THE SUMMARY"), 100, 50),
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 50),
 		withUsage(finalResponse("the second answer"), 200, 10),
 	}}
 
