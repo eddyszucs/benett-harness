@@ -81,17 +81,11 @@ func (p *Policy) redirectTargetClass(raw string, cmdStyle bool) redirectClass {
 	}
 
 	lexical := p.lexicalAbsolute(raw)
-	resolved := lexical
-	if p.workspace != nil {
-		resolvedPath, err := p.workspace.Resolve(raw)
-		if err != nil {
-			return redirectOutside
-		}
-		resolved = resolvedPath
-	} else if lexical == "" {
-		resolved = workspace.LexicalAbsolute("", raw)
-		lexical = resolved
-	}
+	// canonicalPath, not a bare resolver walk: it expands Windows
+	// 8.3 short names (RUNNER~1) the same way the sensitive entries
+	// were canonicalized when the policy was built, so a short
+	// spelling of a protected directory still compares inside it.
+	resolved := p.canonicalPath(raw)
 	if resolved == "" {
 		return redirectOutside
 	}
