@@ -197,6 +197,11 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "tracked assignment in cd", platform: "posix", rel: "scripts/check.sh", command: `DIR=scripts && cd "$DIR" && ./check.sh`},
 		{name: "cmd /c payload", platform: "windows", rel: `scripts\run.bat`, command: `cmd /c "cd scripts && run.bat"`},
 		{name: "powershell -Command payload", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -Command "cd scripts; ./run.ps1"`},
+		{name: "bash -o takes a value before -c", platform: "posix", rel: "scripts/check.sh", command: "bash -o pipefail -c 'scripts/check.sh --flag'"},
+		{name: "cmd slash-value flag before /c", platform: "windows", rel: `scripts\run.bat`, command: `cmd /v:on /c "cd scripts && run.bat"`},
+		{name: "powershell noninteractive before -Command", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -NonInteractive -Command "cd scripts; ./run.ps1"`},
+		{name: "cd with no operand keeps the base", platform: "windows", rel: `scripts\run.bat`, command: `cd & scripts\run.bat`},
+		{name: "cd with no operand before separator", platform: "posix", rel: "scripts/check.sh", command: "cd; scripts/check.sh"},
 	}
 
 	for _, tc := range tests {

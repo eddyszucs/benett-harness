@@ -31,6 +31,7 @@ package hooks
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
@@ -281,75 +283,237 @@ func scriptDigests(command, workDir string) []scriptDigest {
 		digest.Path = digestPath(workDir, path)
 		digests = append(digests, digest)
 	}
-	var collect func(tokens []string, cwd string, vars map[string]string)
-	collect = func(tokens []string, cwd string, vars map[string]string) {
-		prevInterpreter := false
+	var collect func(tokens []scriptToken, cwd string, allowPercent bool, vars map[string]string)
+	collect = func(tokens []scriptToken, cwd string, allowPercent bool, vars map[string]string) {
+		prevInterpreter := ""
+		pendingAssign := map[string]string{}
+		sawCommand := false
 		expectPayload := false
+		expectEncoded := false
+		expectValue := false
 		payloadGroupSingle := false
+		payloadAllowPercent := false
+		merged := func() map[string]string { return mergeScriptVars(vars, pendingAssign) }
 		for idx := 0; idx < len(tokens); idx++ {
-			raw := tokens[idx]
-			if expectPayload {
-				expectPayload = false
-				collect(scriptTokensFor(raw, payloadGroupSingle), cwd, cloneScriptVars(vars))
+			tok := tokens[idx]
+			raw := tok.text
+			if expectEncoded {
+				expectEncoded = false
+				collectEncoded(raw, cwd, vars, collect, addResolved)
+				sawCommand = true
 				continue
 			}
-			token := expandScriptToken(raw, workDir, vars)
+			if expectPayload {
+				expectPayload = false
+				collect(scriptTokensFor(raw, payloadGroupSingle), cwd, payloadAllowPercent, cloneScriptVars(merged()))
+				continue
+			}
+			if expectValue {
+				expectValue = false
+				continue
+			}
+			if raw == scriptSeparator {
+				// A simple command ended: its prefix assignments
+				// lapse unless it named no command at all, in
+				// which case they persist in this shell.
+				if !sawCommand {
+					for name, value := range pendingAssign {
+						vars[name] = value
+					}
+				}
+				pendingAssign = map[string]string{}
+				sawCommand = false
+				prevInterpreter = ""
+				continue
+			}
+			expanded, _ := expandScriptToken(tok, workDir, merged(), allowPercent)
 			if raw == "cd" || (cmdStyle && strings.EqualFold(raw, "cd")) {
+				sawCommand = true
 				j := idx + 1
-				for j < len(tokens) && isCdFlag(tokens[j], cmdStyle) {
+				for j < len(tokens) && isCdFlag(tokens[j].text, cmdStyle) {
 					j++
 				}
-				if j < len(tokens) {
-					if dir := expandScriptToken(tokens[j], workDir, vars); !strings.ContainsAny(dir, "$%") {
+				if j < len(tokens) && tokens[j].text != scriptSeparator {
+					if dir, resolved := expandScriptToken(tokens[j], workDir, merged(), allowPercent); resolved {
 						cwd = resolveScriptDir(dir, cwd)
 					}
 					// An unresolvable cd target leaves the base
 					// where the hook shell would stay: it cannot
 					// cd to a variable the hook env does not carry.
+					// The separator after it is not consumed, so
+					// the next command is still processed.
 					idx = j
 				}
-				prevInterpreter = false
+				prevInterpreter = ""
 				continue
 			}
-			if name, value, ok := scriptAssignment(raw); ok && !prevInterpreter {
-				vars[name] = expandScriptToken(value, workDir, vars)
-				continue
-			}
-			if prevInterpreter {
+			if prevInterpreter != "" {
+				sawCommand = true
 				low := strings.ToLower(raw)
-				if isPayloadFlag(raw, cmdStyle) {
+				if prevInterpreter == "pwsh" || prevInterpreter == "powershell" {
+					if low == "-encodedcommand" {
+						expectEncoded = true
+						prevInterpreter = ""
+						continue
+					}
+				}
+				if kind, isPayload := payloadFlagFor(prevInterpreter, raw, cmdStyle); isPayload {
 					expectPayload = true
-					// The payload is grouped by the shell that
-					// runs it: POSIX sh and PowerShell group
-					// single quotes, cmd.exe does not.
-					payloadGroupSingle = low != "/c"
-					prevInterpreter = false
+					payloadGroupSingle = kind != payloadCmd
+					payloadAllowPercent = kind == payloadCmd
+					prevInterpreter = ""
 					continue
 				}
-				if strings.HasPrefix(raw, "-") || (cmdStyle && strings.HasPrefix(raw, "/") && len(raw) <= 3) {
+				if takesOptionValue(prevInterpreter, raw) {
+					expectValue = true
+					continue
+				}
+				if isFlagToken(raw, prevInterpreter, cmdStyle) {
 					continue // an interpreter flag: still waiting for the script
 				}
-				if strings.Contains(raw, "=") && !isScriptReference(token) {
+				if strings.Contains(raw, "=") && !isScriptReference(expanded) {
 					continue // an env assignment: still waiting for the script
 				}
-				if isScriptInterpreter(token) {
-					continue // a chained interpreter (`env FOO=1 bash script`)
+				if name := scriptInterpreterName(expanded); name != "" {
+					prevInterpreter = name // a chained interpreter (`env FOO=1 bash script`)
+					continue
 				}
 				// An interpreter's argument is a script by position,
 				// whatever its name looks like (`bash script`).
-				addScriptCandidate(raw, token, cwd, true, addResolved)
-				prevInterpreter = false
+				addScriptCandidate(raw, expanded, cwd, true, addResolved)
+				prevInterpreter = ""
 				continue
 			}
-			if isScriptInterpreter(token) {
-				prevInterpreter = true
+			if name, value, ok := scriptAssignment(raw); ok {
+				expandedValue, _ := expandScriptToken(scriptToken{text: value}, workDir, merged(), allowPercent)
+				pendingAssign[name] = expandedValue
 				continue
 			}
-			addScriptCandidate(raw, token, cwd, false, addResolved)
+			if name := scriptInterpreterName(expanded); name != "" {
+				prevInterpreter = name
+				sawCommand = true
+				continue
+			}
+			sawCommand = true
+			addScriptCandidate(raw, expanded, cwd, false, addResolved)
 		}
 	}
-	collect(scriptTokensFor(command, !cmdStyle), workDir, map[string]string{})
+	collect(scriptTokensFor(command, !cmdStyle), workDir, cmdStyle, map[string]string{})
 	return digests
+}
+
+// payloadKind classifies an interpreter payload flag by the shell
+// that runs the payload.
+type payloadKind int
+
+const (
+	payloadNone payloadKind = iota
+	payloadPosix
+	payloadCmd
+	payloadPowershell
+)
+
+// payloadFlagFor reports whether a token after an interpreter carries
+// the command payload, and which shell runs it. PowerShell options
+// are matched case-insensitively by exact name (a substring test
+// would mistake -NonInteractive for -Command); POSIX combined short
+// flags are recognized only for the sh family and python.
+func payloadFlagFor(interpreter, token string, cmdStyle bool) (payloadKind, bool) {
+	low := strings.ToLower(token)
+	switch interpreter {
+	case "pwsh", "powershell":
+		if low == "-command" {
+			return payloadPowershell, true
+		}
+	case "cmd":
+		if cmdStyle && low == "/c" {
+			return payloadCmd, true
+		}
+	case "python", "python3":
+		if token == "-c" {
+			return payloadPosix, true
+		}
+	default:
+		if strings.HasPrefix(token, "-") && !strings.HasPrefix(token, "--") && strings.Contains(token[1:], "c") {
+			return payloadPosix, true
+		}
+	}
+	return payloadNone, false
+}
+
+// takesOptionValue reports whether an interpreter option consumes the
+// next token as its value (`bash -o pipefail`, PowerShell's
+// -ExecutionPolicy).
+func takesOptionValue(interpreter, token string) bool {
+	switch interpreter {
+	case "sh", "bash", "zsh", "dash":
+		return token == "-o"
+	case "python", "python3":
+		return token == "-W" || token == "-X" || token == "-m"
+	case "pwsh", "powershell":
+		switch strings.ToLower(token) {
+		case "-executionpolicy", "-workingdirectory", "-windowstyle", "-outputformat", "-inputformat", "-configurationname":
+			return true
+		}
+	}
+	return false
+}
+
+// isFlagToken reports whether a token after an interpreter is one of
+// its flags rather than its script: a dash option anywhere, or a
+// slash option of cmd/PowerShell.
+func isFlagToken(token, interpreter string, cmdStyle bool) bool {
+	if strings.HasPrefix(token, "-") {
+		return true
+	}
+	if !cmdStyle || (interpreter != "cmd" && interpreter != "pwsh" && interpreter != "powershell") {
+		return false
+	}
+	return len(token) >= 2 && token[0] == '/' && ((token[1] >= 'a' && token[1] <= 'z') || (token[1] >= 'A' && token[1] <= 'Z'))
+}
+
+// collectEncoded handles a PowerShell -EncodedCommand value: decode
+// the base64 UTF-16LE payload and collect it as PowerShell tokens;
+// when it does not decode, pin the encoded text itself so editing
+// the script behind it still changes the hash.
+func collectEncoded(encoded, cwd string, vars map[string]string, collect func([]scriptToken, string, bool, map[string]string), addResolved func(string)) {
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err == nil {
+		if text, ok := decodeUTF16LE(decoded); ok {
+			collect(scriptTokensFor(text, true), cwd, false, cloneScriptVars(vars))
+			return
+		}
+	}
+	addResolved(encoded)
+}
+
+// decodeUTF16LE decodes a UTF-16LE payload, rejecting NULs and lone
+// surrogates the way a mangled base64 blob would present.
+func decodeUTF16LE(data []byte) (string, bool) {
+	if len(data)%2 != 0 {
+		return "", false
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = uint16(data[2*i]) | uint16(data[2*i+1])<<8
+	}
+	if len(units) > 0 && units[0] == 0xFEFF {
+		units = units[1:]
+	}
+	text := string(utf16.Decode(units))
+	if strings.ContainsRune(text, '\x00') {
+		return "", false
+	}
+	return text, true
+}
+
+// mergeScriptVars overlays pending assignments on the tracked ones.
+func mergeScriptVars(vars, pending map[string]string) map[string]string {
+	out := cloneScriptVars(vars)
+	for name, value := range pending {
+		out[name] = value
+	}
+	return out
 }
 
 // cloneScriptVars copies the tracked assignments for a payload, whose
@@ -369,17 +533,6 @@ func isCdFlag(token string, cmdStyle bool) bool {
 		return true
 	}
 	return cmdStyle && strings.HasPrefix(token, "/") && len(token) <= 3
-}
-
-// isPayloadFlag reports whether a token after an interpreter carries
-// the command payload: a POSIX -c (alone or combined, `-lc`), cmd's
-// /c, or PowerShell's -Command.
-func isPayloadFlag(token string, cmdStyle bool) bool {
-	low := strings.ToLower(token)
-	if low == "-command" || (cmdStyle && low == "/c") {
-		return true
-	}
-	return strings.HasPrefix(token, "-") && !strings.HasPrefix(token, "--") && strings.Contains(token[1:], "c")
 }
 
 // scriptAssignment splits a NAME=value token.
@@ -435,21 +588,30 @@ func addScriptCandidate(raw, expanded, cwd string, force bool, addResolved func(
 // broad pattern cannot make every hook fire re-read a large tree.
 const maxGlobPins = 128
 
-// expandScriptToken expands the project-dir spellings, a leading
-// tilde, tracked assignments and the variables the hook environment
-// actually carries (hookEnvNames plus the hook contract). A variable
-// the hook env does not carry is left spelled out, never expanded
-// from the harness environment the hook cannot see.
-func expandScriptToken(token, workDir string, vars map[string]string) string {
-	s := strings.ReplaceAll(token, "${CLAUDE_PROJECT_DIR}", workDir)
+// expandScriptToken expands a token the way the shell that runs it
+// would: the project-dir spellings, a leading tilde (unquoted only),
+// tracked assignments, and the variables the hook environment
+// actually carries (hookEnvNames plus the hook contract) — never
+// from the harness environment the hook cannot see. A single-quoted
+// token expands nothing. The bool reports whether every variable in
+// the token resolved; an unresolved one stays spelled out and marks
+// the result unresolvable, so callers (cd handling) can decline to
+// chase it. Percent vars expand only where allowPercent says the
+// shell is cmd.exe.
+func expandScriptToken(token scriptToken, workDir string, vars map[string]string, allowPercent bool) (string, bool) {
+	if token.singleQuoted {
+		return token.text, true
+	}
+	s := strings.ReplaceAll(token.text, "${CLAUDE_PROJECT_DIR}", workDir)
 	s = strings.ReplaceAll(s, "$env:CLAUDE_PROJECT_DIR", workDir)
 	s = strings.ReplaceAll(s, "$CLAUDE_PROJECT_DIR", workDir)
 	s = strings.ReplaceAll(s, "%CLAUDE_PROJECT_DIR%", workDir)
-	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+	if !token.doubleQuoted && (s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`)) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			s = filepath.Join(home, s[1:])
 		}
 	}
+	resolved := true
 	s = os.Expand(s, func(name string) string {
 		if value, ok := vars[name]; ok {
 			return value
@@ -459,14 +621,19 @@ func expandScriptToken(token, workDir string, vars map[string]string) string {
 				return os.Getenv(name)
 			}
 		}
+		resolved = false
 		return "${" + name + "}"
 	})
-	return expandPercentVars(s, vars)
+	if allowPercent {
+		s, resolved = expandPercentVars(s, vars, resolved)
+	}
+	return s, resolved
 }
 
 // expandPercentVars expands cmd-style %NAME% pairs from the tracked
-// assignments and the hook environment.
-func expandPercentVars(s string, vars map[string]string) string {
+// assignments and the hook environment, reporting whether every pair
+// resolved.
+func expandPercentVars(s string, vars map[string]string, resolved bool) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		if s[i] != '%' {
@@ -490,11 +657,12 @@ func expandPercentVars(s string, vars map[string]string) string {
 		} else if hookCarries(name) {
 			b.WriteString(os.Getenv(name))
 		} else {
+			resolved = false
 			b.WriteString(s[i : i+2+end])
 		}
 		i += 2 + end
 	}
-	return b.String()
+	return b.String(), resolved
 }
 
 // hookCarries reports whether the hook environment passes the named
@@ -519,18 +687,16 @@ func resolveScriptDir(target, cwd string) string {
 	return filepath.Clean(filepath.Join(cwd, target))
 }
 
-// isScriptInterpreter reports whether a token names a command that
-// runs its next argument as a script or payload. The interpreter
-// itself is never pinned: a system upgrade must not invalidate hook
-// approvals.
-func isScriptInterpreter(token string) bool {
+// scriptInterpreterName returns the interpreter name of a token (its
+// lowercased base without a .exe suffix), or "" when it names none.
+func scriptInterpreterName(token string) string {
 	base := strings.ToLower(filepath.Base(token))
 	base = strings.TrimSuffix(base, ".exe")
 	switch base {
 	case "sh", "bash", "zsh", "dash", "env", "python", "python3", "pwsh", "powershell", "cmd", "source", ".":
-		return true
+		return base
 	}
-	return false
+	return ""
 }
 
 // digestPath is the path stored in a digest: relative to the workdir
@@ -547,16 +713,34 @@ func digestPath(workDir, path string) string {
 	return rel
 }
 
+// scriptToken is one token of a hook command with its quote
+// provenance: a token carrying any single-quoted segment expands
+// nothing (the shell treats it literally), and a double-quoted one
+// expands variables but not a leading tilde.
+type scriptToken struct {
+	text         string
+	singleQuoted bool
+	doubleQuoted bool
+}
+
+// scriptSeparator is the token text emitted for a command separator
+// (`;`, `|`, `&`, a newline, a grouping byte): it ends one simple
+// command, so the collector can tell a missing cd operand from the
+// next command's first token.
+const scriptSeparator = ";"
+
 // scriptTokensFor splits a hook command into tokens the way the
 // shell that runs it groups them for the paths that matter here:
 // quoted spans stay one token with the quotes removed — double
-// quotes everywhere, single quotes on POSIX and inside a PowerShell
-// payload (cmd.exe has no single quoting, so an apostrophe there
-// must not swallow the rest of the line) — an escaped separator
-// joins its token, a line continuation joins the lines it splits,
-// and whitespace and grouping characters outside quotes separate. A
-// backslash is an ordinary byte under cmd.exe, a caret escape there.
-func scriptTokensFor(command string, groupSingle bool) []string {
+// quotes everywhere, single quotes only where groupSingle says the
+// shell groups them (POSIX, and inside a PowerShell payload;
+// cmd.exe has no single quoting, so an apostrophe there must not
+// swallow the rest of the line) — an escaped separator joins its
+// token, a line continuation joins the lines it splits, whitespace
+// separates tokens within a command, and command separators are
+// emitted as scriptSeparator tokens. A backslash is an ordinary
+// byte under cmd.exe, a caret escape there.
+func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 	cmdStyle := runtime.GOOS == "windows"
 	continuationLen := func(at int) int {
 		if at+1 >= len(command) {
@@ -570,12 +754,16 @@ func scriptTokensFor(command string, groupSingle bool) []string {
 		}
 		return 0
 	}
-	var tokens []string
+	var tokens []scriptToken
 	var cur strings.Builder
+	curSingle := false
+	curDouble := false
 	flush := func() {
 		if cur.Len() > 0 {
-			tokens = append(tokens, cur.String())
+			tokens = append(tokens, scriptToken{text: cur.String(), singleQuoted: curSingle, doubleQuoted: curDouble})
 			cur.Reset()
+			curSingle = false
+			curDouble = false
 		}
 	}
 	var quote byte
@@ -612,10 +800,17 @@ func scriptTokensFor(command string, groupSingle bool) []string {
 			continue
 		}
 		switch {
-		case c == '"' || (groupSingle && c == '\''):
+		case c == '"':
 			quote = c
+			curDouble = true
+		case groupSingle && c == '\'':
+			quote = c
+			curSingle = true
 		case isScriptTokenSeparator(c):
 			flush()
+			if c != ' ' && c != '\t' && c != '\r' {
+				tokens = append(tokens, scriptToken{text: scriptSeparator})
+			}
 		default:
 			cur.WriteByte(c)
 		}

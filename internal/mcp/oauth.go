@@ -721,16 +721,21 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 	}
 
 	// An env-sourced secret was never stored with the token: re-read
-	// it from its BENNETT_MCP_* variable for this exchange. A legacy
-	// stored value from before that guarantee is superseded by the
-	// variable when it is set, and cleared below when saved again.
+	// it from its BENNETT_MCP_* variable for this exchange. Only a
+	// configured client (client_id and client_secret_env both set)
+	// sources its secret that way; a dynamically registered client's
+	// stored secret is used as-is. A legacy stored value from before
+	// the no-persist guarantee is superseded by the variable when it
+	// is set and cleared below when saved again.
 	clientSecret := ts.ClientSecret
 	clearStoredSecret := false
-	if secret, fromEnv, err := envClientSecret(server); fromEnv && err == nil && secret != "" {
-		clientSecret = secret
+	if server.OAuth != nil && strings.TrimSpace(server.OAuth.ClientID) != "" && strings.TrimSpace(server.OAuth.ClientSecretEnv) != "" {
 		clearStoredSecret = true
-	} else if clientSecret == "" && err != nil {
-		return TokenSet{}, err
+		if secret, _, err := envClientSecret(server); err == nil && secret != "" {
+			clientSecret = secret
+		} else if clientSecret == "" && err != nil {
+			return TokenSet{}, err
+		}
 	}
 
 	form := url.Values{}
