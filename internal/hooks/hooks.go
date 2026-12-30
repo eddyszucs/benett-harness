@@ -446,7 +446,7 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 			}
 			expandedSegs, expandedResolved := expandTokenSegments(tok, workDir, merged(), mode)
 			expanded := joinExpanded(expandedSegs)
-			if mode != shellCmd && expanded != raw && expandedResolved {
+			if mode == shellPosix && expanded != raw && expandedResolved {
 				// Field splitting: IFS characters produced by an
 				// expansion in an unquoted segment split this
 				// token into the words the shell runs. Output of
@@ -488,7 +488,7 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 						// zero fields go home, more than one fails
 						// the cd and leaves cwd where it was.
 						fields := []string{joinExpanded(operandSegs)}
-						if mode != shellCmd {
+						if mode == shellPosix {
 							ifs, ifsSet := merged()["IFS"]
 							if !ifsSet {
 								ifs = " \t\n"

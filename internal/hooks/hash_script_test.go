@@ -360,6 +360,35 @@ func TestEvalEchoPrintfOctalEscapes(t *testing.T) {
 	}
 }
 
+// TestHookHashPowerShellPayloadKeepsSpacedPathsWhole checks that a
+// PowerShell payload does not get POSIX field splitting: a project
+// path containing a space stays one cd operand. Windows only (the
+// hook shell there is cmd.exe and the payload shell is PowerShell).
+func TestHookHashPowerShellPayloadKeepsSpacedPathsWhole(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("PowerShell payload forms")
+	}
+	base := t.TempDir()
+	work := filepath.Join(base, "first last", "repo")
+	script := filepath.Join(work, "scripts", "run.ps1")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(script, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("echo approved\n")
+	hook := Hook{Event: EventPreToolUse, Command: `powershell -Command "cd $env:CLAUDE_PROJECT_DIR\scripts; ./run.ps1"`, Source: SourceProject}
+	first := hook.HashForWorkDir(work)
+	write("echo edited\n")
+	if edited := hook.HashForWorkDir(work); edited == first {
+		t.Error("editing the script behind a spaced PowerShell cd left the trust hash the same")
+	}
+}
+
 // TestHookHashWithoutScriptsStaysTheCommandHash checks that a hook
 // whose command references no file keeps the historical hash, so
 // approvals of inline hooks do not churn.
