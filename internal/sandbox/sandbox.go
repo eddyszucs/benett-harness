@@ -8,7 +8,10 @@
 //
 //   - Linux runs the command through a Landlock ruleset. The shell is
 //     re-executed as a hidden launcher subcommand of this binary, which
-//     applies the ruleset and replaces itself with the command.
+//     applies the ruleset and replaces itself with the command. The
+//     rules travel signed over an inherited pipe (see sandbox_auth.go),
+//     never in the environment, and the launcher refuses re-invocation
+//     from an already-sandboxed payload.
 //   - macOS runs the command under sandbox-exec with a Seatbelt profile.
 //   - Windows restricts the token of the process (DISABLE_MAX_PRIVILEGE).
 //     This is degraded: it strips privileges, it does not fence the
@@ -68,10 +71,6 @@ type Config struct {
 // the shell command to run this binary with Subcommand, and the launcher
 // applies the rules and executes the original command.
 const Subcommand = "__sandbox"
-
-// EnvRules carries the sandbox rules from the parent to the Linux launcher as
-// JSON. It is removed from the environment before the command is executed.
-const EnvRules = "BENNETT_SANDBOX_RULES"
 
 // ParseLevel parses a sandbox level name. "readonly" is accepted as an alias
 // of the canonical "read-only"; the flag and the configuration both use it.
