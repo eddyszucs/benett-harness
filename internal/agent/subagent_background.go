@@ -329,7 +329,12 @@ func (r *SubagentRunner) Steer(handleID, message string) error {
 		return fmt.Errorf("the agent %s has no loop to steer", handleID)
 	}
 
-	child.EnqueueSteer(message)
+	// The child may finish between the state check above and this
+	// enqueue: its final drain closes acceptance, and a refused
+	// steer must be reported, not silently dropped under a success.
+	if !child.EnqueueSteer(message) {
+		return fmt.Errorf("the agent %s is already finished; it cannot be steered", handleID)
+	}
 	h.addActivity("steer: " + limit.FirstLine(message))
 	return nil
 }

@@ -8,6 +8,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -939,6 +940,23 @@ func (l *Loop) runAs(ctx context.Context, prompt, origin string) (*provider.Resp
 	l.steerMu.Lock()
 	l.steerOpen = true
 	l.steerMu.Unlock()
+	// Close acceptance on every exit path — including run's early
+	// returns from preparePrompt (a handled command, a hook refusal,
+	// a missing provider), which never reach run's own final drain —
+	// and deliver whatever was accepted into the conversation, so
+	// no accepted steer is stranded in a queue no run will drain.
+	// On the normal path run's drainSteerClosing already closed and
+	// emptied the queue under the same lock; this pop is then empty.
+	defer func() {
+		l.steerMu.Lock()
+		l.steerOpen = false
+		queue := l.steerQueue
+		l.steerQueue = nil
+		l.steerMu.Unlock()
+		if _, err := l.deliverSteers(queue); err != nil {
+			l.notice(fmt.Sprintf("agent: deliver a steered prompt: %v", err))
+		}
+	}()
 	return l.run(ctx, prompt, origin)
 }
 

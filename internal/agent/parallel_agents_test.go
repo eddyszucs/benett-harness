@@ -816,6 +816,36 @@ func TestLoopSteerAcceptanceClosesAtRunEnd(t *testing.T) {
 	}
 }
 
+// TestLoopSteerGateClosesOnEarlyRunReturn checks the gate on the
+// paths that never reach the turn loop: a run that fails in
+// preparePrompt (here: no provider) still closes acceptance on the
+// way out, and a steer accepted before that run is delivered into
+// the conversation rather than stranded in the queue.
+func TestLoopSteerGateClosesOnEarlyRunReturn(t *testing.T) {
+	loop := New(Options{
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+	if !loop.EnqueueSteer("queued before the failed run") {
+		t.Fatal("the pre-run steer was not accepted on a fresh loop")
+	}
+	if _, err := loop.Run(context.Background(), "do it"); err == nil {
+		t.Fatal("Run without a provider succeeded, want the prepare error")
+	}
+	if loop.EnqueueSteer("too late") {
+		t.Error("a steer offered after the failed run was accepted")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "queued before the failed run" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the conversation = %+v, want the accepted steer delivered on the early return", loop.Messages())
+	}
+}
+
 func TestLoopSteerQueueIsBounded(t *testing.T) {
 	prov := &parallelScriptedProvider{responses: []*provider.Response{
 		toolResponse("call-1", "fake_tool"),

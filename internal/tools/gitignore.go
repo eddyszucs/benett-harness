@@ -209,11 +209,18 @@ func (r ignoreRule) matches(relSlash string, isDir bool) bool {
 		return false
 	}
 	// A trailing "/**" matches what is inside the directory, not the
-	// directory itself: foo/** must not match foo, or the ancestor
-	// exclusion would block git's re-inclusion of foo/keep.txt.
-	// (A lone "**" pattern still matches everything.)
-	if n := len(r.segments); n >= 2 && r.segments[n-1] == "**" &&
-		matchSegments(r.segments[:n-1], segments) {
+	// directory itself: the trailing "**" must consume at least one
+	// segment, i.e. the prefix before it must match a proper prefix
+	// of the path (foo/** does not match foo, so !foo/keep.txt can
+	// re-include; a/**/b/** matches a/b/b). A lone "**" pattern
+	// still matches everything.
+	if n := len(r.segments); n >= 2 && r.segments[n-1] == "**" {
+		prefix := r.segments[:n-1]
+		for k := 0; k < len(segments); k++ {
+			if matchSegments(prefix, segments[:k]) {
+				return true
+			}
+		}
 		return false
 	}
 	return true
