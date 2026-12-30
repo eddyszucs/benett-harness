@@ -33,8 +33,9 @@ const DefaultMaxTurns = 25
 
 // The bounds of a tool result before it reaches the model or the transcript.
 const (
-	// DefaultMaxToolResultBytes is the ordinary cap.
-	DefaultMaxToolResultBytes = 256 * 1024
+	// DefaultMaxToolResultBytes is the ordinary cap. It is the
+	// default only: agent.max_tool_result_bytes overrides it.
+	DefaultMaxToolResultBytes = 64 * 1024
 	// MaxToolResultBytes is the largest value a configuration may set.
 	MaxToolResultBytes = 4 * 1024 * 1024
 )

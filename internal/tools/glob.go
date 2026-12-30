@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
 
 // Glob finds files by name pattern.
@@ -45,7 +47,7 @@ func (t *Glob) Policy() ToolPolicy {
 func (t *Glob) Description() string {
 	return "Find files by pattern, e.g. \"**/*.go\" or \"app/code/**/OrderExporter.php\". " +
 		"Patterns use forward slashes; \"**\" matches zero or more path segments. " +
-		"The matching file paths are returned one per line, newest first. The .git directory is never matched."
+		"The matching file paths are returned one per line, newest first. The .git directory and files ignored by .gitignore are never matched."
 }
 
 // ConcurrencySafe reports that the tool may run in parallel with others: it
@@ -100,6 +102,19 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 		matches   []globMatch
 		truncated bool
 	)
+	// The ignore chain is rooted at the search base, not at the
+	// pattern's static prefix: a pattern like "build/**/*.go" walks
+	// from base/build, and the "build/" rule lives in base/.gitignore,
+	// above the walk root. When the walk root itself is ignored by
+	// the base chain, nothing under it can match.
+	ignoreRoot := root
+	if workspace.Within(base, root) || workspace.SamePath(base, root) {
+		ignoreRoot = base
+	}
+	ignores := newIgnoreSet(ignoreRoot)
+	if ignoreRoot != root && ignores.ignored(root, true) {
+		return "", nil
+	}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -121,6 +136,12 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 			if d.Name() == gitDirName {
 				return fs.SkipDir
 			}
+			if p != root && ignores.ignored(p, true) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if ignores.ignored(p, false) {
 			return nil
 		}
 		// A file whose relative path or metadata cannot be read is
@@ -147,7 +168,7 @@ func (t *Glob) Run(ctx context.Context, args map[string]any) (string, error) {
 
 	var b strings.Builder
 	for _, m := range matches {
-		b.WriteString(m.path)
+		b.WriteString(displayPath(t.workDir, m.path))
 		b.WriteByte('\n')
 	}
 	if truncated {

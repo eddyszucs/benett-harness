@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
@@ -257,17 +258,19 @@ func TestReadRegistryDeleteForgetsEntry(t *testing.T) {
 	}
 }
 
-// cancelOnNthErr is a context whose Err reports cancellation on the Nth
-// call, so a test can cancel between the iterations of a tool loop.
+// cancelOnNthErr is a context whose Err reports cancellation from
+// the Nth call on, so a test can cancel between the iterations of a
+// tool loop. The counter is atomic because a parallel tool (read_files)
+// calls Err from its worker goroutines.
 type cancelOnNthErr struct {
 	context.Context
 	cancelAt int
-	calls    int
+	calls    atomic.Int32
 }
 
 func (c *cancelOnNthErr) Err() error {
-	c.calls++
-	if c.cancelAt > 0 && c.calls >= c.cancelAt {
+	n := c.calls.Add(1)
+	if c.cancelAt > 0 && int(n) >= c.cancelAt {
 		return context.Canceled
 	}
 	return nil

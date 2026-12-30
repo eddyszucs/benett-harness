@@ -6,7 +6,6 @@ package tools
 // in-place replacement the read/write/edit tools share.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -169,22 +168,6 @@ func isSensitiveRoot(root, walk func(string) bool, path string) bool {
 		return root(path)
 	}
 	return isSensitivePath(walk, path)
-}
-
-// isBinary reports whether the file looks binary: a NUL byte in the first
-// 8000 bytes is the same heuristic git uses.
-func isBinary(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, 8000)
-	n, err := f.Read(buf)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
-	}
-	return bytes.IndexByte(buf[:n], 0) >= 0, nil
 }
 
 // readRawFile reads at most max bytes of a regular file without changing its

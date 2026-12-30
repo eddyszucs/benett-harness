@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -174,7 +175,8 @@ func (t *Shell) startBackground(command string) (*backgroundJob, error) {
 	return job, nil
 }
 
-// Close stops every background job and refuses new ones.
+// Close stops every background job, removes the spilled outputs of
+// truncated runs, and refuses new work.
 func (t *Shell) Close() error {
 	t.mu.Lock()
 	if t.closed {
@@ -187,7 +189,12 @@ func (t *Shell) Close() error {
 		jobs = append(jobs, job)
 	}
 	t.jobs = map[string]*backgroundJob{}
+	spills := t.spills
+	t.spills = nil
 	t.mu.Unlock()
+	for _, path := range spills {
+		_ = os.Remove(path)
+	}
 
 	for _, job := range jobs {
 		if job.running() {

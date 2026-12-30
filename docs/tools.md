@@ -40,6 +40,25 @@ The memory tools are registered only when memory is on for the session; a
 session that switches memory off with `/memory` keeps them, and they answer
 `memory is off for this session (see /memory)`.
 
+### Search (`grep` and `glob`)
+
+Both walks skip `.git` and everything the `.gitignore` chain ignores
+(`internal/tools/gitignore.go`: comments, negation, directory-only and
+anchored patterns, `**` segments, per-directory files from the search
+root down). `grep` prefers ripgrep when it is on the PATH and no
+sensitive-path predicate is wired — ripgrep cannot be handed the
+predicate's exclusions, and filtering its output afterwards would still
+mean it read the protected files, so the production wiring (which
+always wires a predicate) runs the Go walk: single open per file,
+buffered line scanner, bounded worker pool. Both engines render
+through the same emitter, so results — walk order, paging, context
+lines — are identical either way. Paths are reported relative to the
+working directory when they lie under it. Engine differences that
+remain: ripgrep also honors `.ignore` files, a repository's global
+ignore files and `.git/info/exclude` and ignore files above the search
+root, and never reports skipped files; the Go fallback only reads the
+chain from the search root down.
+
 The three factory tools are offered only while a factory is active: a tool
 that says "no factory is active" is a call the model wastes. They change
 the state of the session and nothing else, so they are in the class of
@@ -268,8 +287,12 @@ func shellCommand(ctx context.Context, cmd string) (string, error)
 - Linux/macOS: `/bin/sh -c`, with `bash -c` as an option.
 - The tool description states the active shell, so the model emits correct
   syntax instead of guessing.
-- Timeout is configurable (default 120s), output is capped, and the process
-  tree is killed on timeout.
+- Timeout is configurable (default 120s), and the process tree is killed
+  on timeout. Foreground output is capped at 64 KiB as a head and a tail
+  (the tail is where errors live); the dropped middle is counted, and the
+  full output is spilled to a temp file whose path the truncation marker
+  names, so a follow-up read can recover it. Spill files are removed when
+  the session's shell closes.
 
 The choice of the shell lives in `internal/shell`, because two features run
 command lines now: the shell tool of the model and the hooks of the session.
@@ -414,25 +437,30 @@ without saying so reads as the whole change.
 ### Diffs in the tool results
 
 A successful `write_file`, `edit_file` or `apply_patch` result starts with
-the same summary line it always had (`wrote <path> (<n> bytes)`, `edited
-<path> (<n> replacement[s])`, or the per-file `M`/`A`/`D` lines) and then,
-after a blank line, carries a compact unified diff of what changed: the old
-content against the new, per file for `apply_patch`. `write_file` reads the
-old content best effort; an unreadable or unchanged file adds no diff. Line
-endings are normalized to LF for display. The whole diff payload is capped at
-6 KiB (`diffPayloadBudget`), including a `… [diff truncated]` marker when it
-is cut, and the cut is made on a UTF-8 rune boundary. The diff is produced
-only on success.
+the summary line (`wrote <path> (<n> bytes)`, `edited <path> (<n>
+replacement[s])`, or the per-file `M`/`A`/`D` lines). The compact unified
+diff of what changed — the old content against the new, per file for
+`apply_patch`, capped at 6 KiB (`diffPayloadBudget`) with a `…
+[diff truncated]` marker on a UTF-8 boundary — is **not** part of the
+model's result: the model just produced the content the diff repeats.
+The tools append it behind a marker (`tools.SplitDiffPayload`) and the
+agent loop splits it out: the sink (and with it the TUI, which shows it
+with the expanded tool output) receives the display text with the diff,
+while the conversation and the transcript carry the summary alone.
+`write_file` reads the old content best effort; an unreadable or
+unchanged file adds no diff. Line endings are normalized to LF for
+display. The diff is produced only on success.
 
-The diff is omitted entirely for a sensitive target, so the result cannot
-hand back old contents the read tools are forbidden to return: the three
-tools receive the same sensitive-path predicate and root options as `ls`,
-`glob` and `grep`. `write_file` does not even read the old content of a
-sensitive file, `edit_file` returns the summary only, and `apply_patch`
-leaves out the sensitive file's diff block while keeping the blocks of the
-other files; the summary line is unchanged in every case. `Preview` (the
-approval modal) is unchanged: its own 40-line cap and shape stay as they
-are.
+The diff is omitted entirely for a sensitive target, so the display
+cannot hand back old contents the read tools are forbidden to return:
+the three tools receive the same sensitive-path predicate and root
+options as `ls`, `glob` and `grep`. `write_file` does not even read the
+old content of a sensitive file, `edit_file` returns the summary only,
+and `apply_patch` leaves out the sensitive file's diff block while
+keeping the blocks of the other files; the summary line is unchanged in
+every case. `Preview` (the approval modal, and the seam a later
+approval-preview feature builds on) is unchanged: its own 40-line cap
+and shape stay as they are.
 
 ### Tool results
 
@@ -440,6 +468,8 @@ Every result is a string plus optional structured metadata. A large result is
 bounded after redaction: `boundToolResult` keeps the head (about two thirds)
 and the tail (about one third) and omits the middle, with an explicit
 `… [truncated N bytes, middle omitted]` marker, cut on UTF-8 boundaries.
+The default cap is 64 KiB (`agent.max_tool_result_bytes` overrides it, up
+to 4 MiB); `read_files` caps its whole answer at the same 64 KiB.
 Errors returned to the model are phrased as actionable facts, not stack
 traces. Old tool results in the conversation are additionally micro-pruned
 before a model call once the context comes under pressure (§3, Context

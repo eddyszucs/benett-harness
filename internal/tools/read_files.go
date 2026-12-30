@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/eddyszucs/benett-harness/internal/workspace"
 )
@@ -25,7 +26,7 @@ const (
 	maxReadFileLines = 500
 
 	// maxReadFilesBytes caps the whole answer.
-	maxReadFilesBytes = 256 * 1024
+	maxReadFilesBytes = 64 * 1024
 )
 
 // ReadFiles reads several files in one call.
@@ -99,76 +100,61 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 		return "", fmt.Errorf("read_files: %d files requested, at most %d are read at a time", len(paths), maxReadFiles)
 	}
 
+	// The files are read in parallel (bounded workers, results kept
+	// in request order) and rendered exactly as the sequential loop
+	// rendered them, cap break included. Reading happens in small
+	// chunks ahead of rendering, so a request whose answer crosses
+	// the byte cap stops reading there instead of holding every
+	// requested file's section in memory: at most one chunk past
+	// the cap is ever in flight, and sections past the break are
+	// neither shown nor registered.
+	const readChunkSize = 4
+
 	var b strings.Builder
 	read := 0
 	failed := 0
 	truncated := false
+	capped := false
 
-	// Registrations are collected during the loop and applied only when the
-	// call returns success. A call canceled midway (ctx.Err) returns an error
-	// and discards what it collected: a section the model never received
-	// must not authorize a write.
+	// Registrations are collected during rendering and applied only
+	// when the call returns success. A call canceled midway
+	// (ctx.Err) returns an error and discards what it collected: a
+	// section the model never received must not authorize a write.
 	type pendingRead struct {
 		key  string
 		hash string
 	}
 	var pending []pendingRead
 
-	for _, path := range paths {
+	for start := 0; start < len(paths) && !capped; start += readChunkSize {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("read_files: %w", err)
 		}
-		path = resolveIn(t.workDir, path)
-
-		content, size, validUTF8, truncatedFile, rawHash, err := readNormalizedLimit("read_files", path, maxReadBytes)
-		if err != nil {
-			// A file that cannot be read is reported in its own
-			// section: a survey of ten files must not fail because one
-			// of them is gone.
-			failed++
-			fmt.Fprintf(&b, "--- %s | error: %s\n", path, messageOf(err))
-			continue
+		end := min(start+readChunkSize, len(paths))
+		sections := t.readSections(ctx, paths[start:end])
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("read_files: %w", err)
 		}
-		if truncatedFile && t.reads != nil {
-			if hash, hashErr := hashFileStream(path); hashErr == nil {
-				rawHash = hash
-			} else {
-				rawHash = ""
+		for _, section := range sections {
+			if section.err != nil {
+				// The section already carries its error line.
+				failed++
+				b.WriteString(section.text)
+				continue
 			}
-		}
-		if t.reads != nil && rawHash != "" {
-			pending = append(pending, pendingRead{key: canonicalToolKey(t.resolver, path), hash: rawHash})
-		}
-
-		read++
-		lines := splitLines(content)
-		fmt.Fprintf(&b, "--- %s | %d lines | %d bytes\n", path, len(lines), size)
-
-		shown := len(lines)
-		if shown > maxReadFileLines {
-			shown = maxReadFileLines
-			truncated = true
-		}
-		for i := 0; i < shown; i++ {
-			b.WriteString(strconv.Itoa(i + 1))
-			b.WriteByte('\t')
-			b.WriteString(lines[i])
-			b.WriteByte('\n')
-		}
-		if shown < len(lines) {
-			fmt.Fprintf(&b, "%s [%d lines omitted]\n", ellipsis, len(lines)-shown)
-		}
-		if truncatedFile {
-			fmt.Fprintf(&b, "%s [file truncated at %d bytes]\n", ellipsis, maxReadBytes)
-		}
-		if !validUTF8 {
-			b.WriteString("the file is not valid UTF-8: some bytes were replaced\n")
-		}
-		b.WriteByte('\n')
-
-		if b.Len() >= maxReadFilesBytes {
-			truncated = true
-			break
+			if section.pendingHash != "" {
+				pending = append(pending, pendingRead{key: section.pendingKey, hash: section.pendingHash})
+			}
+			read++
+			if section.lineCapped {
+				truncated = true
+			}
+			b.WriteString(section.text)
+			if b.Len() >= maxReadFilesBytes {
+				truncated = true
+				capped = true
+				break
+			}
 		}
 	}
 
@@ -183,6 +169,97 @@ func (t *ReadFiles) Run(ctx context.Context, args map[string]any) (string, error
 	b.WriteByte('\n')
 
 	return b.String(), nil
+}
+
+// readSection is one file's rendered section of a read_files answer.
+type readSection struct {
+	text        string
+	err         error // the read failed; text carries the error line
+	lineCapped  bool  // the file had more lines than one section shows
+	pendingKey  string
+	pendingHash string
+}
+
+// readSections reads and renders every requested file concurrently
+// through a bounded worker pool, keeping the sections in request
+// order. Rendering is byte-identical to the sequential loop.
+func (t *ReadFiles) readSections(ctx context.Context, paths []string) []readSection {
+	sections := make([]readSection, len(paths))
+	const workers = 8
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers && w < len(paths); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				sections[i] = t.readSection(ctx, paths[i])
+			}
+		}()
+	}
+	for i := range paths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	return sections
+}
+
+// readSection reads one file and renders its section.
+func (t *ReadFiles) readSection(ctx context.Context, path string) readSection {
+	if err := ctx.Err(); err != nil {
+		return readSection{err: err}
+	}
+	path = resolveIn(t.workDir, path)
+
+	content, size, validUTF8, truncatedFile, rawHash, err := readNormalizedLimit("read_files", path, maxReadBytes)
+	if err != nil {
+		// A file that cannot be read is reported in its own
+		// section: a survey of ten files must not fail because one
+		// of them is gone.
+		return readSection{err: err, text: fmt.Sprintf("--- %s | error: %s\n", path, messageOf(err))}
+	}
+	if truncatedFile && t.reads != nil {
+		if hash, hashErr := hashFileStream(path); hashErr == nil {
+			rawHash = hash
+		} else {
+			rawHash = ""
+		}
+	}
+
+	section := readSection{}
+	if t.reads != nil && rawHash != "" {
+		section.pendingKey = canonicalToolKey(t.resolver, path)
+		section.pendingHash = rawHash
+	}
+
+	var b strings.Builder
+	lines := splitLines(content)
+	fmt.Fprintf(&b, "--- %s | %d lines | %d bytes\n", path, len(lines), size)
+
+	shown := len(lines)
+	if shown > maxReadFileLines {
+		shown = maxReadFileLines
+		section.lineCapped = true
+	}
+	for i := 0; i < shown; i++ {
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteByte('\t')
+		b.WriteString(lines[i])
+		b.WriteByte('\n')
+	}
+	if shown < len(lines) {
+		fmt.Fprintf(&b, "%s [%d lines omitted]\n", ellipsis, len(lines)-shown)
+	}
+	if truncatedFile {
+		fmt.Fprintf(&b, "%s [file truncated at %d bytes]\n", ellipsis, maxReadBytes)
+	}
+	if !validUTF8 {
+		b.WriteString("the file is not valid UTF-8: some bytes were replaced\n")
+	}
+	b.WriteByte('\n')
+	section.text = b.String()
+	return section
 }
 
 // messageOf returns the message of an error without the tool name the

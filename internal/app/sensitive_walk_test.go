@@ -115,8 +115,10 @@ func TestBuiltWalkersSkipSensitiveHomeEntries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("grep: %v", err)
 		}
-		if !strings.Contains(out, filepath.Join(work, "notes.txt")) {
-			t.Errorf("grep output %q does not contain work notes.txt", out)
+		// Paths are reported relative to the working directory,
+		// which is work itself here.
+		if !strings.Contains(out, "notes.txt") || strings.Contains(out, work) {
+			t.Errorf("grep output %q does not contain the work-relative notes.txt", out)
 		}
 	})
 

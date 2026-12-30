@@ -1,9 +1,11 @@
-// The diff a file-changing tool hands back to the model.
+// The diff a file-changing tool hands back with its result.
 //
 // The summary line of a successful write_file, edit_file or apply_patch says
-// what was written; the diff under it says what changed, so the model can
-// see its own edit without reading the file back. The payload is capped as a
-// whole, announces a cut and never splits a UTF-8 rune.
+// what was written; the diff under it says what changed. The diff is for
+// the user, not the model — the model just produced the content — so it
+// travels behind tuiDiffMarker and the agent loop splits it out before
+// the result reaches the conversation (see SplitDiffPayload). The payload
+// is capped as a whole, announces a cut and never splits a UTF-8 rune.
 
 package tools
 
@@ -21,7 +23,30 @@ const (
 
 	// diffTruncatedMarker announces that the diff did not fit the budget.
 	diffTruncatedMarker = "… [diff truncated]"
+
+	// tuiDiffMarker opens the user-facing diff section of a result.
+	// It sits alone on its line after a blank line, a position no
+	// diff line can take (every diff line starts with '-', '+' or
+	// ' '), so the loop can split the section out reliably.
+	tuiDiffMarker = "<<benett:tui-diff>>"
 )
+
+// tuiDiffSeparator separates the summary line from the diff section.
+const tuiDiffSeparator = "\n\n" + tuiDiffMarker + "\n"
+
+// SplitDiffPayload splits a file-changing tool's raw result into the
+// model text (the summary alone) and the display text (the summary
+// and the diff, as the user-facing sinks have always shown it). A
+// result without a diff section is its own model and display text.
+func SplitDiffPayload(output string) (modelText, displayText string) {
+	idx := strings.Index(output, tuiDiffSeparator)
+	if idx < 0 {
+		return output, output
+	}
+	modelText = output[:idx]
+	displayText = modelText + "\n\n" + output[idx+len(tuiDiffSeparator):]
+	return modelText, displayText
+}
 
 // diffPart is one changed file of a result: the path as the model wrote it
 // and the text before and after the change.
@@ -32,19 +57,19 @@ type diffPart struct {
 }
 
 // appendDiff appends the compact unified diff of the changed parts to the
-// summary of a successful tool result.
+// summary of a successful tool result, behind tuiDiffMarker.
 //
-// The summary is kept byte for byte as the first line; the diff follows after
-// a blank line. A part that did not change is left out, so an unchanged write
-// adds nothing at all. Everything appended after the summary — the blank line,
-// the diff and the marker — stays within diffPayloadBudget bytes.
+// The summary is kept byte for byte as the first line; the diff follows
+// after a blank line and the marker. A part that did not change is left
+// out, so an unchanged write adds nothing at all. Everything appended
+// after the summary — the separator, the diff and the truncation
+// marker — stays within diffPayloadBudget bytes.
 func appendDiff(summary string, parts ...diffPart) string {
-	const separator = "\n\n"
-	payload := renderDiffPayload(parts, diffPayloadBudget-len(separator))
+	payload := renderDiffPayload(parts, diffPayloadBudget-len(tuiDiffSeparator))
 	if payload == "" {
 		return summary
 	}
-	return summary + separator + payload
+	return summary + tuiDiffSeparator + payload
 }
 
 // renderDiffPayload renders the differences of the parts as unified diffs
