@@ -268,6 +268,7 @@ var scriptExtensions = []string{".sh", ".bash", ".zsh", ".ps1", ".py", ".pl", ".
 // approval again sooner, but a missed pin would run edited code
 // under the old approval, so the tokenizer is quote-aware.
 func scriptDigests(command, workDir string) []scriptDigest {
+	cmdStyle := runtime.GOOS == "windows"
 	var digests []scriptDigest
 	seen := map[string]bool{}
 	addResolved := func(path string) {
@@ -280,33 +281,59 @@ func scriptDigests(command, workDir string) []scriptDigest {
 		digest.Path = digestPath(workDir, path)
 		digests = append(digests, digest)
 	}
-	var collect func(command, cwd string)
-	collect = func(command, cwd string) {
-		tokens := scriptTokens(command)
+	var collect func(tokens []string, cwd string, vars map[string]string)
+	collect = func(tokens []string, cwd string, vars map[string]string) {
 		prevInterpreter := false
 		expectPayload := false
-		for idx, raw := range tokens {
+		payloadGroupSingle := false
+		for idx := 0; idx < len(tokens); idx++ {
+			raw := tokens[idx]
 			if expectPayload {
 				expectPayload = false
-				collect(raw, cwd)
+				collect(scriptTokensFor(raw, payloadGroupSingle), cwd, cloneScriptVars(vars))
 				continue
 			}
-			token := expandScriptToken(raw, workDir)
-			if raw == "cd" {
-				if idx+1 < len(tokens) {
-					cwd = resolveScriptDir(expandScriptToken(tokens[idx+1], workDir), cwd)
+			token := expandScriptToken(raw, workDir, vars)
+			if raw == "cd" || (cmdStyle && strings.EqualFold(raw, "cd")) {
+				j := idx + 1
+				for j < len(tokens) && isCdFlag(tokens[j], cmdStyle) {
+					j++
+				}
+				if j < len(tokens) {
+					if dir := expandScriptToken(tokens[j], workDir, vars); !strings.ContainsAny(dir, "$%") {
+						cwd = resolveScriptDir(dir, cwd)
+					}
+					// An unresolvable cd target leaves the base
+					// where the hook shell would stay: it cannot
+					// cd to a variable the hook env does not carry.
+					idx = j
 				}
 				prevInterpreter = false
 				continue
 			}
+			if name, value, ok := scriptAssignment(raw); ok && !prevInterpreter {
+				vars[name] = expandScriptToken(value, workDir, vars)
+				continue
+			}
 			if prevInterpreter {
-				if raw == "-c" {
+				low := strings.ToLower(raw)
+				if isPayloadFlag(raw, cmdStyle) {
 					expectPayload = true
+					// The payload is grouped by the shell that
+					// runs it: POSIX sh and PowerShell group
+					// single quotes, cmd.exe does not.
+					payloadGroupSingle = low != "/c"
 					prevInterpreter = false
 					continue
 				}
+				if strings.HasPrefix(raw, "-") || (cmdStyle && strings.HasPrefix(raw, "/") && len(raw) <= 3) {
+					continue // an interpreter flag: still waiting for the script
+				}
 				if strings.Contains(raw, "=") && !isScriptReference(token) {
 					continue // an env assignment: still waiting for the script
+				}
+				if isScriptInterpreter(token) {
+					continue // a chained interpreter (`env FOO=1 bash script`)
 				}
 				// An interpreter's argument is a script by position,
 				// whatever its name looks like (`bash script`).
@@ -321,8 +348,53 @@ func scriptDigests(command, workDir string) []scriptDigest {
 			addScriptCandidate(raw, token, cwd, false, addResolved)
 		}
 	}
-	collect(command, workDir)
+	collect(scriptTokensFor(command, !cmdStyle), workDir, map[string]string{})
 	return digests
+}
+
+// cloneScriptVars copies the tracked assignments for a payload, whose
+// own assignments must not leak back into the outer command.
+func cloneScriptVars(vars map[string]string) map[string]string {
+	out := make(map[string]string, len(vars))
+	for name, value := range vars {
+		out[name] = value
+	}
+	return out
+}
+
+// isCdFlag reports whether a token after cd is an option to skip
+// (`cd -L dir`, `cd /d scripts`) rather than the directory.
+func isCdFlag(token string, cmdStyle bool) bool {
+	if strings.HasPrefix(token, "-") {
+		return true
+	}
+	return cmdStyle && strings.HasPrefix(token, "/") && len(token) <= 3
+}
+
+// isPayloadFlag reports whether a token after an interpreter carries
+// the command payload: a POSIX -c (alone or combined, `-lc`), cmd's
+// /c, or PowerShell's -Command.
+func isPayloadFlag(token string, cmdStyle bool) bool {
+	low := strings.ToLower(token)
+	if low == "-command" || (cmdStyle && low == "/c") {
+		return true
+	}
+	return strings.HasPrefix(token, "-") && !strings.HasPrefix(token, "--") && strings.Contains(token[1:], "c")
+}
+
+// scriptAssignment splits a NAME=value token.
+func scriptAssignment(token string) (string, string, bool) {
+	cut := strings.IndexByte(token, '=')
+	if cut <= 0 {
+		return "", "", false
+	}
+	name := token[:cut]
+	for i, r := range name {
+		if r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (i == 0 || r < '0' || r > '9') {
+			return "", "", false
+		}
+	}
+	return name, token[cut+1:], true
 }
 
 // addScriptCandidate pins one token if it references a file: a glob
@@ -338,6 +410,9 @@ func addScriptCandidate(raw, expanded, cwd string, force bool, addResolved func(
 		}
 		matches, err := filepath.Glob(pattern)
 		if err == nil && len(matches) > 0 {
+			if len(matches) > maxGlobPins {
+				matches = matches[:maxGlobPins]
+			}
 			for _, match := range matches {
 				addResolved(match)
 			}
@@ -356,9 +431,16 @@ func addScriptCandidate(raw, expanded, cwd string, force bool, addResolved func(
 	addResolved(path)
 }
 
+// maxGlobPins bounds how many glob matches one hook pin hashes, so a
+// broad pattern cannot make every hook fire re-read a large tree.
+const maxGlobPins = 128
+
 // expandScriptToken expands the project-dir spellings, a leading
-// tilde and the process $VARs of a token.
-func expandScriptToken(token, workDir string) string {
+// tilde, tracked assignments and the variables the hook environment
+// actually carries (hookEnvNames plus the hook contract). A variable
+// the hook env does not carry is left spelled out, never expanded
+// from the harness environment the hook cannot see.
+func expandScriptToken(token, workDir string, vars map[string]string) string {
 	s := strings.ReplaceAll(token, "${CLAUDE_PROJECT_DIR}", workDir)
 	s = strings.ReplaceAll(s, "$env:CLAUDE_PROJECT_DIR", workDir)
 	s = strings.ReplaceAll(s, "$CLAUDE_PROJECT_DIR", workDir)
@@ -368,7 +450,62 @@ func expandScriptToken(token, workDir string) string {
 			s = filepath.Join(home, s[1:])
 		}
 	}
-	return os.ExpandEnv(s)
+	s = os.Expand(s, func(name string) string {
+		if value, ok := vars[name]; ok {
+			return value
+		}
+		for _, allowed := range hookEnvNames {
+			if strings.EqualFold(allowed, name) {
+				return os.Getenv(name)
+			}
+		}
+		return "${" + name + "}"
+	})
+	return expandPercentVars(s, vars)
+}
+
+// expandPercentVars expands cmd-style %NAME% pairs from the tracked
+// assignments and the hook environment.
+func expandPercentVars(s string, vars map[string]string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '%' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], '%')
+		if end < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		name := s[i+1 : i+1+end]
+		if name == "" || strings.ContainsAny(name, " \t") {
+			b.WriteByte('%')
+			i++
+			continue
+		}
+		if value, ok := vars[name]; ok {
+			b.WriteString(value)
+		} else if hookCarries(name) {
+			b.WriteString(os.Getenv(name))
+		} else {
+			b.WriteString(s[i : i+2+end])
+		}
+		i += 2 + end
+	}
+	return b.String()
+}
+
+// hookCarries reports whether the hook environment passes the named
+// variable on to hook processes.
+func hookCarries(name string) bool {
+	for _, allowed := range hookEnvNames {
+		if strings.EqualFold(allowed, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveScriptDir resolves a cd target against the current base.
@@ -390,7 +527,7 @@ func isScriptInterpreter(token string) bool {
 	base := strings.ToLower(filepath.Base(token))
 	base = strings.TrimSuffix(base, ".exe")
 	switch base {
-	case "sh", "bash", "zsh", "dash", "env", "python", "python3", "pwsh", "powershell", "source", ".":
+	case "sh", "bash", "zsh", "dash", "env", "python", "python3", "pwsh", "powershell", "cmd", "source", ".":
 		return true
 	}
 	return false
@@ -400,29 +537,26 @@ func isScriptInterpreter(token string) bool {
 // when the file is under it, so identical bytes in a session checkout
 // and a worktree child pin the same hash; absolute otherwise.
 func digestPath(workDir, path string) string {
-	if !workspace.Within(workDir, path) {
+	if !workspace.Within(workDir, path) || len(path) < len(workDir) || !strings.EqualFold(path[:len(workDir)], workDir) {
 		return path
 	}
-	rel := strings.TrimPrefix(path, workDir)
-	if rel == path {
-		return path
-	}
-	rel = strings.TrimPrefix(rel, string(filepath.Separator))
+	rel := strings.TrimPrefix(path[len(workDir):], string(filepath.Separator))
 	if rel == "" {
 		return "."
 	}
 	return rel
 }
 
-// scriptTokens splits a hook command into tokens the way the platform
-// shell groups them for the paths that matter here: quoted spans
-// (either quote character — cmd.exe paths rarely carry one, and a
-// PowerShell single-quoted path must stay one token) stay one token
-// with the quotes removed, an escaped separator joins its token, a
-// line continuation joins the lines it splits, and whitespace and
-// grouping characters outside quotes separate. A backslash is an
-// ordinary byte under cmd.exe, a caret escape there.
-func scriptTokens(command string) []string {
+// scriptTokensFor splits a hook command into tokens the way the
+// shell that runs it groups them for the paths that matter here:
+// quoted spans stay one token with the quotes removed — double
+// quotes everywhere, single quotes on POSIX and inside a PowerShell
+// payload (cmd.exe has no single quoting, so an apostrophe there
+// must not swallow the rest of the line) — an escaped separator
+// joins its token, a line continuation joins the lines it splits,
+// and whitespace and grouping characters outside quotes separate. A
+// backslash is an ordinary byte under cmd.exe, a caret escape there.
+func scriptTokensFor(command string, groupSingle bool) []string {
 	cmdStyle := runtime.GOOS == "windows"
 	continuationLen := func(at int) int {
 		if at+1 >= len(command) {
@@ -478,7 +612,7 @@ func scriptTokens(command string) []string {
 			continue
 		}
 		switch {
-		case c == '"' || c == '\'':
+		case c == '"' || (groupSingle && c == '\''):
 			quote = c
 		case isScriptTokenSeparator(c):
 			flush()

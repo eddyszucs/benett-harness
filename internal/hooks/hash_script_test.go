@@ -176,6 +176,59 @@ func TestHookHashCoversCommonShellForms(t *testing.T) {
 	}
 }
 
+// TestHookHashCoversShellSpellingsRoundTwo checks the forms a
+// tokenizer can still miss: a cmd.exe apostrophe before a real
+// command, CD spellings, interpreter option lists before -c, chained
+// interpreters, tracked assignments, and cmd/PowerShell payloads.
+func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
+	tests := []struct {
+		name     string
+		platform string // "", "windows" or "posix"
+		rel      string
+		command  string
+	}{
+		{name: "cmd apostrophe does not swallow the next command", platform: "windows", rel: `scripts\run.bat`, command: `echo don't && scripts\run.bat`},
+		{name: "cmd CD uppercase", platform: "windows", rel: `scripts\run.bat`, command: `CD scripts && run.bat`},
+		{name: "cmd cd slash-d", platform: "windows", rel: `scripts\run.bat`, command: `cd /d scripts && run.bat`},
+		{name: "sh flags before -c", platform: "posix", rel: "scripts/check.sh", command: "sh -e -c 'scripts/check.sh --flag'"},
+		{name: "bash combined -lc payload", platform: "posix", rel: "scripts/check.sh", command: "bash -lc 'scripts/check.sh --flag'"},
+		{name: "bash -x extensionless script", platform: "posix", rel: "script", command: "bash -x script"},
+		{name: "env-assignment chained interpreter", platform: "posix", rel: "script", command: "env FOO=1 bash script"},
+		{name: "tracked assignment in cd", platform: "posix", rel: "scripts/check.sh", command: `DIR=scripts && cd "$DIR" && ./check.sh`},
+		{name: "cmd /c payload", platform: "windows", rel: `scripts\run.bat`, command: `cmd /c "cd scripts && run.bat"`},
+		{name: "powershell -Command payload", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -Command "cd scripts; ./run.ps1"`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.platform == "windows" && runtime.GOOS != "windows" {
+				t.Skip("Windows shell forms")
+			}
+			if tc.platform == "posix" && runtime.GOOS == "windows" {
+				t.Skip("POSIX shell forms")
+			}
+			work := t.TempDir()
+			script := filepath.Join(work, tc.rel)
+			if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(content string) {
+				t.Helper()
+				if err := os.WriteFile(script, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("echo approved\n")
+			hook := Hook{Event: EventPreToolUse, Command: tc.command, Source: SourceProject}
+			first := hook.HashForWorkDir(work)
+			write("echo edited\n")
+			if edited := hook.HashForWorkDir(work); edited == first {
+				t.Errorf("editing the script behind %q left the trust hash the same", tc.command)
+			}
+		})
+	}
+}
+
 // TestHookHashMatchesAcrossCheckouts checks that identical script
 // bytes under two checkout roots (a session checkout and a worktree)
 // pin the same hash, so a worktree child can match an approval given

@@ -577,10 +577,11 @@ func Authorize(ctx context.Context, store *TokenStore, server Server, opts Autho
 	}
 
 	// An env-sourced secret is never persisted: Refresh re-reads the
-	// variable. A dynamically registered secret is stored beside the
-	// token (docs/mcp.md, Storage).
+	// variable. Only the configured-client branch sources it from the
+	// environment — a dynamically registered secret (no client_id
+	// configured) is stored beside the token (docs/mcp.md, Storage).
 	storedSecret := clientSecret
-	if _, fromEnv, _ := envClientSecret(server); fromEnv {
+	if server.OAuth != nil && strings.TrimSpace(server.OAuth.ClientID) != "" && strings.TrimSpace(server.OAuth.ClientSecretEnv) != "" {
 		storedSecret = ""
 	}
 	base := TokenSet{
@@ -720,14 +721,16 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 	}
 
 	// An env-sourced secret was never stored with the token: re-read
-	// it from its BENNETT_MCP_* variable for this exchange.
+	// it from its BENNETT_MCP_* variable for this exchange. A legacy
+	// stored value from before that guarantee is superseded by the
+	// variable when it is set, and cleared below when saved again.
 	clientSecret := ts.ClientSecret
-	if clientSecret == "" {
-		secret, _, err := envClientSecret(server)
-		if err != nil {
-			return TokenSet{}, err
-		}
+	clearStoredSecret := false
+	if secret, fromEnv, err := envClientSecret(server); fromEnv && err == nil && secret != "" {
 		clientSecret = secret
+		clearStoredSecret = true
+	} else if clientSecret == "" && err != nil {
+		return TokenSet{}, err
 	}
 
 	form := url.Values{}
@@ -751,6 +754,9 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 	}
 
 	next := tokenSetFromResponse(answer, time.Now(), ts)
+	if clearStoredSecret {
+		next.ClientSecret = ""
+	}
 	next.TokenEndpoint = endpoint
 	next.ServerURL = server.URL
 	if store != nil {
