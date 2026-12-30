@@ -97,6 +97,8 @@ type tabCallbacks struct {
 	// steerAgentFn, closeAgentFn and spawnAgentFn reach them.
 	agentsFn     func() []AgentView
 	steerAgentFn func(handle, message string) error
+	// steerFn queues a prompt typed during a run (see Options.Steer).
+	steerFn      func(text string) bool
 	closeAgentFn func(handle string) error
 	spawnAgentFn func(agent, brief string) (string, error)
 	// loopsFn reads the scheduled loops of the tab for /loops, and
@@ -169,6 +171,11 @@ type tabView struct {
 	cacheWidth    int
 	cacheRevision int
 	cacheReady    bool
+	// cacheSpinner is the spinner frame the cached lines were
+	// rendered with: while a run is in flight the cache is reused
+	// only for the same frame, so ticks re-render (cheaply, through
+	// the per-entry cache) instead of being served a stale frame.
+	cacheSpinner string
 
 	// showThinking says whether the reasoning blocks of the tab are
 	// shown. It is a display switch of the tab: the configured default
@@ -279,6 +286,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 			hookNotifyFn:       opts.HookNotify,
 			agentsFn:           opts.Agents,
 			steerAgentFn:       opts.SteerAgent,
+			steerFn:            opts.Steer,
 			closeAgentFn:       opts.CloseAgent,
 			spawnAgentFn:       opts.SpawnAgent,
 			loopsFn:            opts.Loops,
@@ -388,6 +396,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 			hookNotifyFn:       opened.HookNotify,
 			agentsFn:           opened.Agents,
 			steerAgentFn:       opened.SteerAgent,
+			steerFn:            opened.Steer,
 			closeAgentFn:       opened.CloseAgent,
 			spawnAgentFn:       opened.SpawnAgent,
 			loopsFn:            opened.Loops,

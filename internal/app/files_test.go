@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestListFilesWalksWhenNotARepository checks the bounded fallback walk: the
@@ -39,6 +40,42 @@ func TestListFilesWalksWhenNotARepository(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("file %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// TestSessionFilesRefreshInTheBackground checks the cache
+// contract: the first call computes the list (one listing, as
+// before) and later calls serve it from the cache without
+// re-walking the tree.
+func TestSessionFilesRefreshInTheBackground(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{WorkDir: dir}
+
+	done := make(chan []string, 1)
+	go func() { done <- sess.Files() }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first Files call blocked instead of returning the stale list")
+	}
+
+	want := []string{"a.go"}
+	if got := listFiles(dir); len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("listFiles = %v, want %v (fixture sanity)", got, want)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := sess.Files()
+		if len(got) == 1 && got[0] == want[0] {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Files never served the refreshed list, last = %v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

@@ -9,8 +9,8 @@ package tui
 // would put a seam through every entry type. The separable
 // concerns already live elsewhere: text primitives and inline
 // markdown in text.go, tool-call argument summaries in
-// toolsummary.go. The largest functions here are render (140 lines)
-// and renderTool (103).
+// toolsummary.go. Per-entry rendering is cached (entryLines), so a
+// frame rebuilds only the entries that changed.
 
 import (
 	"fmt"
@@ -79,6 +79,62 @@ type entry struct {
 	text string
 	tool *toolEntry
 	sub  *subagentEntry
+
+	// stream accumulates the text of an assistant entry while it is
+	// still streaming, so appending a delta is O(delta) instead of
+	// copying the whole answer so far. It is a pointer because
+	// entries are copied when the slice grows. finalizeStreaming
+	// folds it into text when the next entry begins.
+	stream *strings.Builder
+
+	// gen counts the mutations of this entry; the render cache
+	// (entryLines) keys on it, so a finished entry renders once and
+	// only the entry being streamed or updated re-renders.
+	gen int
+
+	// The cached rendering of this entry and the conditions it was
+	// rendered under. spinner only distinguishes running entries.
+	cacheValid    bool
+	cacheLines    []string
+	cacheGen      int
+	cacheWidth    int
+	cacheProse    int
+	cacheSpinner  string
+	cacheThinking bool
+}
+
+// assistantText returns the text of an assistant entry as it stands:
+// the committed text plus whatever is still streaming in.
+func (e *entry) assistantText() string {
+	if e.stream != nil && e.stream.Len() > 0 {
+		return e.text + e.stream.String()
+	}
+	return e.text
+}
+
+// finalizeStreaming folds the streaming text of the last entry (when
+// it is an assistant entry still receiving deltas) into its text.
+// Every method that appends a different kind of entry calls it
+// first, so a streamed entry's builder never outlives its turn in
+// the stream.
+func (c *conversation) finalizeStreaming() {
+	if n := len(c.entries); n > 0 {
+		if e := &c.entries[n-1]; e.kind == entryAssistant && e.stream != nil {
+			e.text += e.stream.String()
+			e.stream = nil
+			e.gen++
+		}
+	}
+}
+
+// invalidateRenderCache drops every entry's cached rendering. A
+// theme switch changes what every line looks like without touching
+// any entry, so the per-entry cache cannot survive it.
+func (c *conversation) invalidateRenderCache() {
+	for i := range c.entries {
+		c.entries[i].cacheValid = false
+	}
+	c.touch()
 }
 
 // subagentEntry is one subagent of the stream.
@@ -146,6 +202,7 @@ func newConversation(th theme) *conversation {
 
 // addUser appends a message written by the human.
 func (c *conversation) addUser(text string) {
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{kind: entryUser, text: text})
 	c.touch()
 }
@@ -179,22 +236,32 @@ func (c *conversation) restore(messages []provider.Message) {
 // appendAssistant appends streamed text to the last assistant message.
 //
 // The model delivers its answer in fragments; they belong to one message,
-// so they are rendered as one block.
+// so they are rendered as one block. The fragments accumulate in the
+// entry's builder (see entry.stream); the renderer reads the
+// committed text plus the builder.
 func (c *conversation) appendAssistant(text string) {
 	if text == "" {
 		return
 	}
 	if last := len(c.entries) - 1; last >= 0 && c.entries[last].kind == entryAssistant {
-		c.entries[last].text += text
+		e := &c.entries[last]
+		if e.stream == nil {
+			e.stream = &strings.Builder{}
+		}
+		e.stream.WriteString(text)
+		e.gen++
 		c.touch()
 		return
 	}
-	c.entries = append(c.entries, entry{kind: entryAssistant, text: text})
+	builder := &strings.Builder{}
+	builder.WriteString(text)
+	c.entries = append(c.entries, entry{kind: entryAssistant, stream: builder})
 	c.touch()
 }
 
 // startTool records a tool call the model just began.
 func (c *conversation) startTool(id, name string) {
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{
 		kind: entryTool,
 		tool: &toolEntry{id: id, name: name, state: toolRunning},
@@ -213,6 +280,7 @@ func (c *conversation) completeTool(id, name string, args map[string]any) {
 		t.name = name
 	}
 	t.summary = summarizeArgsIn(c.workDir, t.name, args)
+	c.bumpToolGen(id)
 	if c.isPatch(t.name) {
 		// A patch can touch several files: all of them count towards the
 		// files-changed aggregate, while the summary keeps the first path.
@@ -242,6 +310,7 @@ func (c *conversation) finishTool(id, name, output string, isError bool) {
 	default:
 		t.state = toolFailed
 	}
+	c.bumpToolGen(id)
 	c.touch()
 }
 
@@ -250,6 +319,7 @@ func (c *conversation) addError(err error) {
 	if err == nil {
 		return
 	}
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{kind: entryError, text: err.Error()})
 	c.touch()
 }
@@ -262,6 +332,7 @@ func (c *conversation) addThinking(text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{kind: entryThinking, text: text})
 	c.touch()
 }
@@ -274,6 +345,7 @@ func (c *conversation) addNote(text string) {
 	if text == "" {
 		return
 	}
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{kind: entryNote, text: text})
 	c.touch()
 }
@@ -286,6 +358,7 @@ func (c *conversation) clear() {
 
 // startSubagent records a subagent that began to run.
 func (c *conversation) startSubagent(name string) {
+	c.finalizeStreaming()
 	c.entries = append(c.entries, entry{
 		kind: entrySubagent,
 		sub:  &subagentEntry{name: name, state: toolRunning},
@@ -303,6 +376,7 @@ func (c *conversation) subagentActivity(name, activity string) {
 		return
 	}
 	s.activity = activity
+	c.bumpSubagentGen(name)
 	c.touch()
 }
 
@@ -314,6 +388,7 @@ func (c *conversation) finishSubagent(name string, usage provider.Usage) {
 	}
 	s.state = toolSucceeded
 	s.usage = usage
+	c.bumpSubagentGen(name)
 	c.touch()
 }
 
@@ -327,6 +402,7 @@ func (c *conversation) failSubagent(name string, err error) {
 	if err != nil {
 		s.err = err.Error()
 	}
+	c.bumpSubagentGen(name)
 	c.touch()
 }
 
@@ -367,7 +443,33 @@ func (c *conversation) toggleLastOutput() {
 		return
 	}
 	t.expanded = !t.expanded
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entryTool && c.entries[i].tool == t {
+			c.entries[i].gen++
+			break
+		}
+	}
 	c.touch()
+}
+
+// bumpToolGen marks the entry of the named tool call re-renderable.
+func (c *conversation) bumpToolGen(id string) {
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entryTool && c.entries[i].tool.id == id {
+			c.entries[i].gen++
+			return
+		}
+	}
+}
+
+// bumpSubagentGen marks the entry of the named subagent re-renderable.
+func (c *conversation) bumpSubagentGen(name string) {
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].kind == entrySubagent && c.entries[i].sub.name == name {
+			c.entries[i].gen++
+			return
+		}
+	}
 }
 
 // blockKind groups the entry kinds into the blocks that the transcript
@@ -499,7 +601,7 @@ func (c *conversation) render(width int, spinner string) []string {
 			if rendered > 0 {
 				out = append(out, "")
 			}
-			out = append(out, c.renderUser(e.text, contentWidth)...)
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 		case entryAssistant, entryThinking:
 			if e.kind == entryAssistant && len(filesChangedOrder) > 0 && !laterWork(i) {
 				flushChanged()
@@ -507,22 +609,18 @@ func (c *conversation) render(width int, spinner string) []string {
 			if prev == "tool" || prev == "error" || prev == "note" {
 				out = append(out, "")
 			}
-			if e.kind == entryThinking {
-				out = append(out, c.renderThinking(e.text, contentWidth)...)
-			} else {
-				out = append(out, c.renderAssistant(e.text, contentWidth, prose)...)
-			}
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 		case entryTool:
 			if prev == "user" || prev == "assistant" {
 				out = append(out, "")
 			}
-			out = append(out, c.renderTool(e.tool, contentWidth, spinner)...)
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 			addChanged(e.tool)
 		case entrySubagent:
 			if prev == "user" || prev == "assistant" {
 				out = append(out, "")
 			}
-			out = append(out, c.renderSubagent(e.sub, contentWidth, spinner)...)
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 		case entryError:
 			if len(filesChangedOrder) > 0 && !laterWork(i) {
 				flushChanged()
@@ -530,12 +628,12 @@ func (c *conversation) render(width int, spinner string) []string {
 			if prev != "" && prev != "error" {
 				out = append(out, "")
 			}
-			out = append(out, c.renderError(e.text, contentWidth)...)
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 		case entryNote:
 			if prev != "" && prev != "note" {
 				out = append(out, "")
 			}
-			out = append(out, c.renderNote(e.text, contentWidth)...)
+			out = append(out, c.entryLines(i, contentWidth, prose, spinner)...)
 		}
 		prev = kind
 		rendered++
@@ -549,12 +647,67 @@ func (c *conversation) render(width int, spinner string) []string {
 	}
 	// A line is never wider than the width it was rendered for: a prefix
 	// or a name that cannot shrink below its minimum would otherwise wrap
-	// or be cut by the renderer, losing text.
+	// or be cut by the renderer, losing text. Lines already within the
+	// width (the ordinary case) are left untouched instead of paying a
+	// style render per line per frame.
 	clamp := lipgloss.NewStyle().MaxWidth(width)
 	for i := range out {
-		out[i] = clamp.Render(out[i])
+		if lipgloss.Width(out[i]) > width {
+			out[i] = clamp.Render(out[i])
+		}
 	}
 	return out
+}
+
+// entryLines returns the rendered lines of one entry, from the
+// per-entry cache when the entry has not changed since it was last
+// rendered under the same conditions. The inter-entry rhythm (blank
+// separators, the files-changed aggregate) stays in render: only the
+// expensive per-entry rendering is cached. While a run streams, the
+// finished entries hit the cache and only the active entry — the one
+// whose generation keeps moving — rebuilds.
+func (c *conversation) entryLines(index, contentWidth, prose int, spinner string) []string {
+	e := &c.entries[index]
+	spinKey := ""
+	switch e.kind {
+	case entryTool:
+		if e.tool.state == toolRunning {
+			spinKey = spinner
+		}
+	case entrySubagent:
+		if e.sub.state == toolRunning {
+			spinKey = spinner
+		}
+	}
+	if e.cacheValid && e.cacheGen == e.gen && e.cacheWidth == contentWidth &&
+		e.cacheProse == prose && e.cacheSpinner == spinKey && e.cacheThinking == c.showThinking {
+		return e.cacheLines
+	}
+	var lines []string
+	switch e.kind {
+	case entryUser:
+		lines = c.renderUser(e.text, contentWidth)
+	case entryAssistant:
+		lines = c.renderAssistant(e.assistantText(), contentWidth, prose)
+	case entryThinking:
+		lines = c.renderThinking(e.text, contentWidth)
+	case entryTool:
+		lines = c.renderTool(e.tool, contentWidth, spinner)
+	case entrySubagent:
+		lines = c.renderSubagent(e.sub, contentWidth, spinner)
+	case entryError:
+		lines = c.renderError(e.text, contentWidth)
+	case entryNote:
+		lines = c.renderNote(e.text, contentWidth)
+	}
+	e.cacheValid = true
+	e.cacheLines = lines
+	e.cacheGen = e.gen
+	e.cacheWidth = contentWidth
+	e.cacheProse = prose
+	e.cacheSpinner = spinKey
+	e.cacheThinking = c.showThinking
+	return lines
 }
 
 // renderFilesChanged renders the summary line of the files an edit tool

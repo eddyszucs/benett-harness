@@ -4,7 +4,9 @@
 package tui
 
 import (
+	"strings"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -114,14 +116,27 @@ type (
 	tabClosedMsg struct{ tab *tab }
 )
 
+// textCoalesceWindow is how long text deltas may gather before they
+// become one message. A streaming answer arrives token by token;
+// without coalescing every token is its own Bubble Tea message and
+// its own full redraw.
+const textCoalesceWindow = 16 * time.Millisecond
+
 // eventSink carries the events of a run into the Bubble Tea event loop.
 //
 // The loop calls the sink from its own goroutine, so every event is
-// pushed onto a channel and picked up by the program.
+// pushed onto a channel and picked up by the program. Text deltas are
+// the exception: they gather in a buffer for up to
+// textCoalesceWindow and flush as one message — immediately before
+// any other event, so the order of events never changes.
 type eventSink struct {
 	ch        chan tea.Msg
 	done      chan struct{}
 	closeOnce sync.Once
+
+	mu      sync.Mutex
+	pending strings.Builder
+	timer   *time.Timer
 }
 
 // newEventSink returns a sink with a buffered channel.
@@ -133,24 +148,79 @@ func newEventSink() *eventSink {
 }
 
 // close ends the reader of the sink. It is safe to call more than once.
+//
+// Pending text flushes before done closes, under the lock, with a
+// bounded wait: closing done first would let the flush's select
+// drop the last coalesced delta even with channel room to spare.
 func (s *eventSink) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.pending.Len() > 0 {
+		text := s.pending.String()
+		s.pending.Reset()
+		select {
+		case s.ch <- textDeltaMsg{text: text}:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 	s.closeOnce.Do(func() { close(s.done) })
 }
 
 // push hands an event to the program.
 //
 // The push gives up when the session ends, so a late event cannot block
-// the loop that produced it.
+// the loop that produced it. Pending text flushes first, under the
+// same lock the timer flush takes, so events keep their order.
 func (s *eventSink) push(msg tea.Msg) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushTextLocked()
 	select {
 	case s.ch <- msg:
 	case <-s.done:
 	}
 }
 
+// flushTextLocked sends the gathered text deltas as one message.
+// The caller holds s.mu; the send gives up when the sink is closed.
+func (s *eventSink) flushTextLocked() {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.pending.Len() == 0 {
+		return
+	}
+	text := s.pending.String()
+	s.pending.Reset()
+	select {
+	case s.ch <- textDeltaMsg{text: text}:
+	case <-s.done:
+	}
+}
+
+// flushText sends the gathered deltas now (the coalesce timer).
+func (s *eventSink) flushText() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushTextLocked()
+}
+
 // TextDelta implements provider.EventSink.
 func (s *eventSink) TextDelta(text string) {
-	s.push(textDeltaMsg{text: text})
+	if text == "" {
+		return
+	}
+	s.mu.Lock()
+	s.pending.WriteString(text)
+	if s.timer == nil {
+		s.timer = time.AfterFunc(textCoalesceWindow, s.flushText)
+	}
+	s.mu.Unlock()
 }
 
 // ThinkingBlock implements agent.ThinkingSink.

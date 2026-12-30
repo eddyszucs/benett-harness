@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/cli"
@@ -34,9 +35,71 @@ var skipWalkDirs = map[string]bool{
 	"node_modules": true,
 }
 
+// fileListTTL bounds how long a computed completion list is served
+// before the next Files call refreshes it in the background.
+const fileListTTL = 30 * time.Second
+
+// fileListCache is the session's cached @-completion list. The
+// listing spawns git and walks a tree; doing that on the UI
+// goroutine at every new @ token stalled typing. Files therefore
+// serves the cached list and refreshes it in the background
+// (stale-while-revalidate): after the TTL a call returns the stale
+// list at once while the refresh runs off the UI goroutine. The
+// very first call of a session computes synchronously instead —
+// one listing, as before, so the first @ token lists candidates
+// immediately rather than after a background round-trip nobody
+// wakes the interface for.
+type fileListCache struct {
+	mu         sync.Mutex
+	list       []string
+	loaded     bool
+	at         time.Time
+	refreshing bool
+}
+
 // Files lists the files of the session's working directory for @-completion.
 func (s *Session) Files() []string {
-	return listFiles(s.WorkDir)
+	cache := &s.files
+	cache.mu.Lock()
+	if cache.loaded && time.Since(cache.at) < fileListTTL {
+		list := cache.list
+		cache.mu.Unlock()
+		return list
+	}
+	if cache.refreshing {
+		list := cache.list
+		cache.mu.Unlock()
+		return list
+	}
+	cache.refreshing = true
+	if cache.loaded {
+		go s.refreshFiles(cache)
+		list := cache.list
+		cache.mu.Unlock()
+		return list
+	}
+	cache.mu.Unlock()
+
+	list := listFiles(s.WorkDir)
+	cache.mu.Lock()
+	cache.list = list
+	cache.loaded = true
+	cache.at = time.Now()
+	cache.refreshing = false
+	cache.mu.Unlock()
+	return list
+}
+
+// refreshFiles recomputes the completion list off the UI goroutine
+// and publishes it to the cache.
+func (s *Session) refreshFiles(cache *fileListCache) {
+	list := listFiles(s.WorkDir)
+	cache.mu.Lock()
+	cache.list = list
+	cache.loaded = true
+	cache.at = time.Now()
+	cache.refreshing = false
+	cache.mu.Unlock()
 }
 
 // listFiles returns the relative slash-separated paths of the files under

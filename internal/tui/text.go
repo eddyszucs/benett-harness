@@ -103,6 +103,9 @@ func wrapLine(line string, width int) []string {
 //
 // The pieces are measured in columns: a CJK character is two columns wide,
 // and splitting by rune count would leave a line the renderer has to cut.
+// The scan is a single pass: each rune is measured once and pieces are
+// cut when the next rune would pass the budget, which is exactly the
+// maximal-prefix cut the old re-measuring loop made, in linear time.
 func splitLongWord(word string, width int) []string {
 	if width < 1 {
 		return []string{word}
@@ -112,22 +115,35 @@ func splitLongWord(word string, width int) []string {
 	}
 
 	var out []string
-	runes := []rune(word)
-	for lipgloss.Width(string(runes)) > width {
-		head := cutToWidth(runes, width)
-		if head == "" {
-			// A single character that is wider than the budget: emit it
-			// alone and continue, so the rest of the word still fits its
-			// own lines and the loop makes progress.
-			out = append(out, string(runes[:1]))
-			runes = runes[1:]
+	var piece []rune
+	pieceWidth := 0
+	for _, r := range word {
+		rw := lipgloss.Width(string(r))
+		if pieceWidth+rw > width {
+			if len(piece) == 0 {
+				// A single character wider than the budget: emit
+				// it alone so the rest of the word still makes
+				// progress on its own lines.
+				out = append(out, string(r))
+				continue
+			}
+			out = append(out, string(piece))
+			piece = []rune{r}
+			pieceWidth = rw
+			if pieceWidth > width {
+				// The rune alone is wider than the budget: it
+				// forms a piece of its own.
+				out = append(out, string(r))
+				piece = piece[:0]
+				pieceWidth = 0
+			}
 			continue
 		}
-		out = append(out, head)
-		runes = runes[len([]rune(head)):]
+		piece = append(piece, r)
+		pieceWidth += rw
 	}
-	if len(runes) > 0 {
-		out = append(out, string(runes))
+	if len(piece) > 0 {
+		out = append(out, string(piece))
 	}
 	return out
 }

@@ -155,15 +155,20 @@ func (m *model) refreshCompletion() {
 		m.input.dismissedToken = -1
 	}
 
+	// The file list comes from a cache that refreshes in the
+	// background (see app.Session.Files), so asking on every key is
+	// cheap — and necessary: a refresh that lands while the token
+	// is open must reach the candidates without the token restarting.
 	c := m.input.completion
-	if c == nil || c.tokenStart != start {
-		files := m.filesFn()
-		if len(files) == 0 {
-			m.input.completion = nil
-			return
-		}
-		c = &completionState{tokenStart: start, files: files, lastQuery: query}
+	files := m.filesFn()
+	if len(files) == 0 {
+		m.input.completion = nil
+		return
 	}
+	if c == nil || c.tokenStart != start {
+		c = &completionState{tokenStart: start, lastQuery: query}
+	}
+	c.files = files
 
 	if c.lastQuery != query {
 		c.lastQuery = query

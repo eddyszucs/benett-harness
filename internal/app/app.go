@@ -548,6 +548,7 @@ func tuiOptionsFor(sess *Session, ctx context.Context, opener *sessionOpener, ru
 		ApproveLast:      sess.ApproveLast,
 		Agents:           agentsFn,
 		SteerAgent:       steerAgentFn,
+		Steer:            sess.Steer,
 		CloseAgent:       closeAgentFn,
 		SpawnAgent:       spawnAgentFn,
 		Loops:            loopsFn,
@@ -999,6 +1000,9 @@ type Session struct {
 	Transcript *session.Transcript
 
 	writer *session.Writer
+
+	// files is the cached @-completion list (see files.go).
+	files fileListCache
 
 	// checkpointer is the snapshot store of the session, bound to its id
 	// and working directory.

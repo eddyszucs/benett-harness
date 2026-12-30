@@ -160,6 +160,36 @@ func TestPromptWhileARunIsActiveIsNoted(t *testing.T) {
 	}
 }
 
+// TestPromptWhileARunIsActiveIsSteered checks the Tier 1 wiring:
+// with a steer seam, a prompt sent during a run is queued for the
+// loop's next call (and shown in the conversation) instead of
+// being refused.
+func TestPromptWhileARunIsActiveIsSteered(t *testing.T) {
+	m := newTestModel(t)
+	m.running = true
+	var steered []string
+	m.steerFn = func(text string) bool {
+		steered = append(steered, text)
+		return true
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("focus on the tests")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	if len(steered) != 1 || steered[0] != "focus on the tests" {
+		t.Fatalf("steered = %v, want the typed prompt queued once", steered)
+	}
+	if got := m.input.value(); got != "" {
+		t.Errorf("input = %q, want it cleared after steering", got)
+	}
+	if view := m.View(); !strings.Contains(view, "focus on the tests") {
+		t.Errorf("the steered prompt is not shown in the conversation:\n%s", view)
+	}
+	if view := m.View(); strings.Contains(view, "the prompt was not sent") {
+		t.Errorf("the refusal note is shown although the prompt was queued:\n%s", view)
+	}
+}
+
 func TestEnterStartsRequest(t *testing.T) {
 	m := newTestModel(t)
 
@@ -422,8 +452,13 @@ func TestSinkEventsArriveInPushOrderAcrossTrials(t *testing.T) {
 	for trial := 0; trial < trials; trial++ {
 		m, deliver := armInitAndSend(t)
 
+		// Flush between the deltas: the sink coalesces bursts into
+		// one message, and this trial is about delivery order, not
+		// coalescing.
 		m.sink.TextDelta(first)
+		m.sink.flushText()
 		m.sink.TextDelta(second)
+		m.sink.flushText()
 
 		got := make([]string, 0, 2)
 		deadline := time.After(5 * time.Second)
@@ -475,8 +510,11 @@ func TestSendDoesNotArmASecondSinkReader(t *testing.T) {
 				continue
 			}
 			delta, ok := event.msg.(textDeltaMsg)
-			if !ok || delta.text != "one" {
-				t.Fatalf("first event is %#v, want the first delta", event.msg)
+			// The two deltas coalesce into one event ("onetwo"):
+			// what matters here is that exactly one reader delivers
+			// it, once.
+			if !ok || delta.text != "onetwo" {
+				t.Fatalf("first event is %#v, want the coalesced deltas", event.msg)
 			}
 			// Do not re-arm. Wait briefly for a second reader to deliver the
 			// other delta.
