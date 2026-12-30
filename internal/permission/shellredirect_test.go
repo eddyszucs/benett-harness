@@ -435,6 +435,17 @@ func TestHeredocBodyIsConsumedByScanner(t *testing.T) {
 	if len(continuedTexts) != 2 || continuedTexts[1] != "echo pwned >/tmp/x" {
 		t.Errorf("continued-delimiter segments = %q, want the cat command and the echo command", continuedTexts)
 	}
+
+	// An escaped quote inside a double-quoted delimiter is part of
+	// the delimiter, not its end.
+	escaped := scanShell("cat <<\"E\\\"F\"\n\"\nE\"F\necho pwned >/tmp/x", false)
+	var escapedTexts []string
+	for _, segment := range escaped.Segments {
+		escapedTexts = append(escapedTexts, segment.Text)
+	}
+	if len(escapedTexts) != 2 || escapedTexts[1] != "echo pwned >/tmp/x" {
+		t.Errorf("escaped-delimiter segments = %q, want the cat command and the echo command", escapedTexts)
+	}
 }
 
 // TestShellRedirectNestedSubstitution checks that a redirection

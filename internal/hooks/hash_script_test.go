@@ -228,6 +228,10 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "unset variable in cd expands empty", platform: "posix", rel: "scripts/run.sh", command: `cd "$NO_SUCH_VAR"scripts; ./run.sh`},
 		{name: "escaped dollar is a literal directory", platform: "posix", rel: "$DIR/run.sh", command: `\$DIR/run.sh`},
 		{name: "escaped dollar in double quotes is literal", platform: "posix", rel: "$DIR/run.sh", command: `"\$DIR/run.sh"`},
+		{name: "grouping subshell cd does not leak", platform: "posix", rel: "run.sh", command: "(cd scripts); ./run.sh"},
+		{name: "unquoted substitution cd does not leak", platform: "posix", rel: "run.sh", command: "echo $( cd scripts); ./run.sh"},
+		{name: "IFS field splitting reaches the script", platform: "posix", rel: "scripts/run.sh", command: "sh${IFS}scripts/run.sh"},
+		{name: "cd through echo substitution", platform: "posix", rel: "scripts/run.sh", command: `cd "$(echo scripts)"; ./run.sh`},
 	}
 
 	for _, tc := range tests {

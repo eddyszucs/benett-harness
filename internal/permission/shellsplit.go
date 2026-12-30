@@ -559,9 +559,14 @@ func parseHeredocDelimiter(text string, i int) (string, bool, bool) {
 			quote := c
 			j++
 			for j < len(text) && text[j] != quote {
-				if quote == '"' && text[j] == '\\' && continuationLen(j) > 0 {
-					j += continuationLen(j)
-					continue
+				if quote == '"' && text[j] == '\\' {
+					if n := continuationLen(j); n > 0 {
+						j += n
+						continue
+					}
+					if j+1 < len(text) && strings.IndexByte("$`\"\\", text[j+1]) >= 0 {
+						j++
+					}
 				}
 				b.WriteByte(text[j])
 				j++

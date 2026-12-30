@@ -287,6 +287,9 @@ func scriptDigests(command, workDir string) []scriptDigest {
 	var collect func(tokens []scriptToken, cwd string, mode scriptShellMode, vars map[string]string)
 	collect = func(tokens []scriptToken, cwd string, mode scriptShellMode, vars map[string]string) {
 		vars["PWD"] = cwd
+		if _, ok := vars["IFS"]; !ok {
+			vars["IFS"] = " \t\n"
+		}
 		prevInterpreter := ""
 		prevCwd := ""
 		pendingAssign := map[string]string{}
@@ -360,7 +363,10 @@ func scriptDigests(command, workDir string) []scriptDigest {
 					cmdStart = snapshot()
 				case "|":
 					if pipelineSnap == nil {
-						s := snapshot()
+						// The pipeline base is the state the first
+						// element started from (cmdStart), not the
+						// state it left behind.
+						s := scriptScope{cwd: cmdStart.cwd, prevCwd: cmdStart.prevCwd, vars: cloneScriptVars(cmdStart.vars)}
 						pipelineSnap = &s
 					} else {
 						restore(*pipelineSnap)
@@ -414,6 +420,20 @@ func scriptDigests(command, workDir string) []scriptDigest {
 				continue
 			}
 			expanded, _ := expandScriptToken(tok, workDir, merged(), mode)
+			if mode != shellCmd && len(tok.segments) == 1 && tok.segments[0].kind == segUnquoted && strings.ContainsAny(expanded, " \t\n") {
+				// Field splitting: an unquoted expansion that
+				// produced whitespace (the $IFS shape) splits
+				// this token into the words the shell runs.
+				if pieces := strings.Fields(expanded); len(pieces) > 1 {
+					var split []scriptToken
+					for _, piece := range pieces {
+						split = append(split, scriptToken{segments: []scriptSegment{{text: piece, kind: segLiteral}}})
+					}
+					tokens = append(append(tokens[:idx:idx], split...), tokens[idx+1:]...)
+					idx--
+					continue
+				}
+			}
 			hasSub := collectTokenSubstitutions(tok, cwd, mode, merged(), collect)
 			if raw == "cd" || (mode == shellCmd && strings.EqualFold(raw, "cd")) {
 				sawCommand = true
@@ -791,6 +811,7 @@ func expandScriptToken(token scriptToken, workDir string, vars map[string]string
 
 // expandScriptSegment expands one unquoted or double-quoted segment.
 func expandScriptSegment(s string, mode scriptShellMode, workDir string, vars map[string]string, allowTilde bool) (string, bool) {
+	s = evalEchoSubstitutions(s, workDir, vars, mode)
 	s, hasSub := replaceSubstitutions(s)
 	resolved := !hasSub
 	switch mode {
@@ -916,6 +937,110 @@ func matchingParenEnd(text string, open int) int {
 		}
 	}
 	return len(text)
+}
+
+// isSubstitutionStart reports whether a command substitution,
+// backtick span or process substitution starts at i in the given
+// quote state (process substitutions are active only unquoted).
+func isSubstitutionStart(text string, i int, quote byte) bool {
+	if i >= len(text) {
+		return false
+	}
+	switch text[i] {
+	case '`':
+		return true
+	case '$':
+		return i+1 < len(text) && text[i+1] == '('
+	case '<', '>':
+		return quote == 0 && i+1 < len(text) && text[i+1] == '('
+	}
+	return false
+}
+
+// substitutionSpanEnd returns the index just past the substitution
+// span starting at i.
+func substitutionSpanEnd(text string, i int) int {
+	if text[i] == '`' {
+		for j := i + 1; j < len(text); j++ {
+			if text[j] == '\\' {
+				j++
+				continue
+			}
+			if text[j] == '`' {
+				return j + 1
+			}
+		}
+		return len(text)
+	}
+	return matchingParenEnd(text, i+1)
+}
+
+// evalEchoSubstitutions replaces every substitution in s whose inner
+// command is a literal echo/printf of resolvable words with its
+// output text, leaving the rest for the placeholder pass. Evaluating
+// an echo computes a path like $(echo scripts) without executing
+// anything.
+func evalEchoSubstitutions(s, workDir string, vars map[string]string, mode scriptShellMode) string {
+	spans, inners := substitutionSpans(s)
+	for k := len(spans) - 1; k >= 0; k-- {
+		if value, ok := evalEchoCommand(inners[k], workDir, vars, mode); ok {
+			s = s[:spans[k][0]] + value + s[spans[k][1]:]
+		}
+	}
+	return s
+}
+
+// evalEchoCommand evaluates an inner command that is exactly an
+// echo or printf of resolvable words.
+func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptShellMode) (string, bool) {
+	tokens := scriptTokensFor(inner, mode != shellCmd)
+	if len(tokens) == 0 {
+		return "", false
+	}
+	verb := tokens[0].Text()
+	if verb != "echo" && verb != "printf" {
+		return "", false
+	}
+	var args []string
+	for _, tok := range tokens[1:] {
+		if verb == "echo" && strings.HasPrefix(tok.Text(), "-") && strings.Trim(tok.Text(), "-neE") == "" {
+			continue
+		}
+		value, resolved := expandScriptToken(tok, workDir, vars, mode)
+		if !resolved {
+			return "", false
+		}
+		args = append(args, value)
+	}
+	if verb == "printf" && len(args) > 0 && strings.Contains(args[0], "%") {
+		format := args[0]
+		var b strings.Builder
+		next := 1
+		for i := 0; i < len(format); i++ {
+			if format[i] != '%' {
+				b.WriteByte(format[i])
+				continue
+			}
+			if i+1 >= len(format) {
+				return "", false
+			}
+			switch format[i+1] {
+			case '%':
+				b.WriteByte('%')
+			case 's':
+				if next >= len(args) {
+					return "", false
+				}
+				b.WriteString(args[next])
+				next++
+			default:
+				return "", false
+			}
+			i++
+		}
+		return b.String(), true
+	}
+	return strings.Join(args, " "), true
 }
 
 // replaceSubstitutions replaces every substitution span in s with a
@@ -1138,6 +1263,17 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 	var quote byte
 	for i := 0; i < len(command); i++ {
 		c := command[i]
+		if !cmdStyle && quote != '\'' && isSubstitutionStart(command, i, quote) {
+			// A substitution span belongs to this token whole:
+			// consume it raw so its inner separators and quotes
+			// cannot leak into the parent token stream.
+			end := substitutionSpanEnd(command, i)
+			for ; i < end; i++ {
+				write(command[i])
+			}
+			i--
+			continue
+		}
 		if quote != 0 {
 			if quote == '"' && !cmdStyle && c == '\\' {
 				if n := continuationLen(i); n > 0 {
