@@ -123,11 +123,25 @@ func (t *tool) Schema() map[string]any {
 func (t *tool) Run(ctx context.Context, args map[string]any) (string, error) {
 	out, err := t.client.Call(ctx, t.def.Name, args)
 	if err != nil {
-		return "", fmt.Errorf("%s", t.fence(err.Error()))
+		return "", &fencedError{text: t.fence(err.Error()), err: err}
 	}
 
 	return t.fence(out), nil
 }
+
+// fencedError reads as the fenced failure text while keeping the
+// original error reachable through Unwrap (a canceled transport still
+// matches errors.Is(err, context.Canceled)).
+type fencedError struct {
+	text string
+	err  error
+}
+
+// Error implements the error interface.
+func (e *fencedError) Error() string { return e.text }
+
+// Unwrap returns the original failure.
+func (e *fencedError) Unwrap() error { return e.err }
 
 // fence wraps one text of the server in the output marker of the
 // harness, preceded by the third-party notice. The names in the header

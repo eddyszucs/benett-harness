@@ -26,9 +26,11 @@ const tokenDirMode os.FileMode = 0o755
 //
 // It is what the authorization server issued: the access token, the refresh
 // token when one was issued, when the access token expires and the client
-// that asked for it. The client credentials are kept beside the token so a
-// refresh happens without another registration, and the token endpoint is
-// kept so a refresh happens without another discovery.
+// that asked for it. A dynamically registered client secret is kept beside
+// the token so a refresh happens without another registration; a secret
+// sourced from a BENNETT_MCP_* environment variable is never stored here
+// and is re-read on refresh. The token endpoint is kept so a refresh
+// happens without another discovery.
 //
 // ServerURL is the URL of the MCP server the token was issued for. A stored
 // token is bound to that URL: a server that keeps its name but now points at

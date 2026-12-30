@@ -99,6 +99,11 @@ var credentialLastSegments = map[string]bool{
 // ("monkey", "secretary", "API_KEYSTORE") is not a credential name.
 func IsCredentialName(name string) bool {
 	upper := strings.ToUpper(name)
+	// The dedicated MCP secret namespace: every variable under it
+	// holds a client secret by construction, whatever its suffix.
+	if strings.HasPrefix(upper, "BENNETT_MCP_") {
+		return true
+	}
 	if credentialNames[upper] {
 		return true
 	}

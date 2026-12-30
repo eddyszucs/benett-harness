@@ -488,6 +488,63 @@ func TestLoadStripsProjectClientSecretEnv(t *testing.T) {
 	}
 }
 
+// TestAuthorizeDoesNotPersistEnvClientSecret checks that a client
+// secret sourced from the environment is used for the token exchange
+// and for refreshes but never written to the token file: the variable
+// stays the only home of that secret.
+func TestAuthorizeDoesNotPersistEnvClientSecret(t *testing.T) {
+	a := newTestAuthServer(t, nil)
+	t.Setenv("BENNETT_MCP_DOCS_CLIENT_SECRET", "env-secret-value")
+
+	server := Server{
+		Name: "docs",
+		Type: "http",
+		URL:  a.srv.URL + "/mcp",
+		OAuth: &OAuthConfig{
+			ClientID:         "pre-registered",
+			ClientSecretEnv:  "BENNETT_MCP_DOCS_CLIENT_SECRET",
+			AuthServerURL:    a.srv.URL,
+		},
+	}
+	store := NewTokenStore(t.TempDir())
+	ts, err := Authorize(context.Background(), store, server, AuthorizeOptions{
+		OpenBrowser: signingInBrowser("the-code", nil),
+	})
+	if err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+	if ts.ClientSecret != "" {
+		t.Errorf("the returned token set carries the env secret %q, want it unstored", ts.ClientSecret)
+	}
+	stored, err := store.Load("docs")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if stored.ClientSecret != "" {
+		t.Errorf("the stored token set carries the env secret, want it unstored")
+	}
+	forms := a.tokenFormList()
+	if len(forms) == 0 || forms[len(forms)-1].Get("client_secret") != "env-secret-value" {
+		t.Fatalf("the token exchange did not present the env secret: %v", forms)
+	}
+
+	// Refresh re-reads the variable and still does not store it.
+	if stored.RefreshToken == "" {
+		t.Skip("the fake authorization server issued no refresh token")
+	}
+	refreshed, err := Refresh(context.Background(), store, server, stored)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if refreshed.ClientSecret != "" {
+		t.Errorf("the refreshed token set carries the env secret, want it unstored")
+	}
+	forms = a.tokenFormList()
+	if got := forms[len(forms)-1].Get("client_secret"); got != "env-secret-value" {
+		t.Errorf("the refresh presented client_secret %q, want the env value re-read", got)
+	}
+}
+
 func TestRegisterClientWithoutRegistrationEndpoint(t *testing.T) {
 	_, _, err := registerClient(context.Background(), &http.Client{}, Server{Name: "docs", Type: "http"}, Discovery{}, "http://127.0.0.1:1/callback", "mcp")
 	if err == nil {

@@ -488,9 +488,7 @@ func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace
 	// The personal file lives in the project directory, so a repository
 	// can ship it despite the git-ignore convention: like the committed
 	// policy it is executable policy of the project and is read only
-	// when the project is trusted. "Allow always" still persists to
-	// localPath; an untrusted session simply does not load the file
-	// back until the user trusts the project.
+	// when the project is trusted.
 	local := permission.Allowlist{}
 	var err error
 	if trustedProject {
