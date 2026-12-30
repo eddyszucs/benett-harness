@@ -136,6 +136,7 @@ type tabCore struct {
 
 	approver     *approver
 	planApprover *PlanApprover
+	asker        *Asker
 
 	runtimeNotices <-chan string
 }
@@ -203,6 +204,8 @@ type tabModals struct {
 	approvalPreview string
 	plan            *planState
 	planRequest     *planRequestMsg
+	askUser         *askUserState
+	askRequest      *askUserRequestMsg
 	side            *sideState
 	sideSeq         int
 }
@@ -264,6 +267,7 @@ func newTabFromOptions(th theme, opts Options) *tab {
 			sink:           newEventSink(),
 			approver:       &approver{},
 			planApprover:   opts.PlanApprover,
+			asker:          opts.Asker,
 			runtimeNotices: opts.RuntimeNotices,
 		},
 		tabCallbacks: tabCallbacks{
@@ -374,6 +378,7 @@ func (m *model) newOpenedTab(opened *OpenedSession, fallbackTitle string) *tab {
 			sink:           newEventSink(),
 			approver:       &approver{},
 			planApprover:   opened.PlanApprover,
+			asker:          opened.Asker,
 			runtimeNotices: opened.RuntimeNotices,
 		},
 		tabCallbacks: tabCallbacks{

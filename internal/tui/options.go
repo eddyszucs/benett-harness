@@ -222,6 +222,11 @@ type Options struct {
 	// it cannot approve a plan.
 	PlanApprover *PlanApprover
 
+	// Asker asks the user a structured question for the ask_user tool.
+	// It is the same object the tool holds. It may be nil, and a session
+	// without it refuses every question instead of inventing an answer.
+	Asker *Asker
+
 	// OpenSession opens a session of the library as a new tab in this
 	// interface. It is implemented by the composition root, which owns
 	// the provider, the tools and the trust store.
@@ -500,6 +505,10 @@ type OpenedSession struct {
 	// PlanApprover asks the user about a plan. It belongs to this session
 	// alone.
 	PlanApprover *PlanApprover
+
+	// Asker asks the user a structured question. It belongs to this
+	// session alone.
+	Asker *Asker
 
 	// Undo rolls back the last turn of the session.
 	Undo func() (RewindResult, error)

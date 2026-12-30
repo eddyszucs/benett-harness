@@ -105,8 +105,8 @@ func expectedClassification() permission.ToolTables {
 	return permission.ToolTables{
 		ReadOnly:         set("read_file", "read_files", "ls", "glob", "grep", "shell_output", "memory_read"),
 		Edit:             set("write_file", "edit_file", "apply_patch"),
-		SelfApproved:     set("task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"),
-		PlanAllowed:      set("todo", "plan", "factory_show", "factory_brief", "loop_list", "search_tools"),
+		SelfApproved:     set("task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "ask_user", "skill", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"),
+		PlanAllowed:      set("todo", "plan", "ask_user", "skill", "factory_show", "factory_brief", "loop_list", "search_tools"),
 		UnscopedApproval: set("web_search"),
 		ReadPath:         set("read_file", "read_files", "ls", "glob", "grep"),
 		MemoryWrite:      set("memory_write"),
@@ -222,6 +222,7 @@ func TestDerivedTablesMatchThePinnedClassification(t *testing.T) {
 func otherCategoryNames() []string {
 	return []string{
 		"read_file", "read_files", "ls", "glob", "grep", "todo", "plan",
+		"ask_user", "skill",
 		"memory_read", "task", "search_tools", "factory_step", "factory_show",
 		"factory_brief", "agent_spawn", "agent_steer", "agent_wait",
 		"agent_close", "agent_list", "loop_create", "loop_list", "loop_delete",

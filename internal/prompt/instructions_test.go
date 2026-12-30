@@ -293,8 +293,9 @@ func write(t *testing.T, path, content string) {
 }
 
 // TestThePromptNamesTheSkillsTheSessionLost checks that a resumed session
-// says which skills it lost the body of: the transcript holds the
-// conversation and not the system prompt.
+// names the skills it invoked before the resume and says their bodies
+// were reloaded by name where they still exist: the transcript holds
+// the names, not the bodies.
 func TestThePromptNamesTheSkillsTheSessionLost(t *testing.T) {
 	prompt, err := System(Options{ResumedSkills: []string{"review", "audit"}})
 	if err != nil {
@@ -308,8 +309,8 @@ func TestThePromptNamesTheSkillsTheSessionLost(t *testing.T) {
 	if !strings.Contains(text, "review, audit") {
 		t.Fatalf("the prompt = %q, want the names of the skills", text)
 	}
-	if !strings.Contains(text, "not part of this context") {
-		t.Fatalf("the prompt = %q, want the session to say what it lost", text)
+	if !strings.Contains(text, "reloaded by name") {
+		t.Fatalf("the prompt = %q, want the session to say how the bodies came back", text)
 	}
 }
 

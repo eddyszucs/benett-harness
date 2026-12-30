@@ -532,6 +532,7 @@ func tuiOptionsFor(sess *Session, ctx context.Context, opener *sessionOpener, ru
 		StatusLineInterval: statusLineInterval(sess.Config.UI.StatusLine),
 		Notifications:      resolveNotificationOptions(sess.Config.UI.Notifications),
 		PlanApprover:       sess.PlanApprover,
+		Asker:              sess.Asker,
 		History:            resumedHistory(sess.Transcript),
 		Notices:            sessionNotices(sess),
 		RuntimeNotices:     runtimeNotices,
@@ -948,6 +949,10 @@ type Session struct {
 	// PlanApprover asks the user about a plan. The plan tool holds the
 	// same object.
 	PlanApprover *tui.PlanApprover
+
+	// Asker asks the user a structured question for the ask_user tool.
+	// The tool holds an adapter over the same object.
+	Asker *tui.Asker
 
 	// Warnings are the problems found while the session was built.
 	Warnings []error

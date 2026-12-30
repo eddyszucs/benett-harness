@@ -33,6 +33,15 @@ func (l *Loop) runTool(ctx context.Context, call provider.Content) (string, erro
 		return "", errors.New(inputErrorRefusalText(call.InputError))
 	}
 
+	// A tool that streams output (the foreground shell) announces its
+	// lines through the context sink: each chunk is redacted like a
+	// result and shown as a remark of the session while the command is
+	// still running. Streaming is presentation only — the permission
+	// decision was already taken before the call ran.
+	ctx = tools.WithOutputSink(ctx, func(text string) {
+		l.notice(session.Redact(text))
+	})
+
 	output, err := tool.Run(ctx, call.Input)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", call.Name, err)

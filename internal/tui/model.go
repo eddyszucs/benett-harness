@@ -403,6 +403,11 @@ func (m *model) wireTab(t *tab) {
 			send(tabRequestMsg{tab: t, msg: msg})
 		})
 	}
+	if t.asker != nil {
+		t.asker.setSend(func(msg tea.Msg) {
+			send(tabRequestMsg{tab: t, msg: msg})
+		})
+	}
 }
 
 // hasTab reports whether a tab still belongs to the model.

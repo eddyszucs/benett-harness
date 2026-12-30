@@ -162,6 +162,10 @@ var modals = []modalEntry{
 		clear: func(m *model) { m.plan = nil },
 	},
 	{
+		get:   func(m *model) modal { return modalOf(m.askUser) },
+		clear: func(m *model) { m.askUser = nil },
+	},
+	{
 		get:   func(m *model) modal { return modalOf(m.side) },
 		clear: func(m *model) { m.side = nil },
 	},

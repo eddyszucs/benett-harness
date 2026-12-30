@@ -10,7 +10,6 @@
 package tools
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/eddyszucs/benett-harness/internal/limit"
@@ -158,36 +157,19 @@ func renderDiffPayload(parts []diffPart, budget int) string {
 }
 
 // unifiedDiffLines renders the difference between two LF texts as the lines
-// of a unified diff without trailing newlines. The changed region is the part
-// between the common prefix and the common suffix, the shape of nearly every
-// change a model makes.
+// of a unified diff without trailing newlines. The hunks come from the same
+// line diff the approval preview uses; texts that match render as the file
+// headers alone.
 func unifiedDiffLines(path, oldText, newText string) []string {
-	oldLines := splitLines(oldText)
-	newLines := splitLines(newText)
+	hunks := diffHunks(splitLines(oldText), splitLines(newText), previewContextLines)
 
-	prefix := commonPrefix(oldLines, newLines)
-	suffix := commonSuffix(oldLines, newLines, prefix)
-
-	removed := oldLines[prefix : len(oldLines)-suffix]
-	added := newLines[prefix : len(newLines)-suffix]
-
-	lines := make([]string, 0, len(removed)+len(added)+previewContextLines*2+3)
-	lines = append(lines,
-		"--- "+path,
-		"+++ "+path,
-		fmt.Sprintf("@@ -%d,%d +%d,%d @@", prefix+1, len(removed), prefix+1, len(added)),
-	)
-	for _, line := range contextBefore(oldLines, prefix) {
-		lines = append(lines, " "+line)
-	}
-	for _, line := range removed {
-		lines = append(lines, "-"+line)
-	}
-	for _, line := range added {
-		lines = append(lines, "+"+line)
-	}
-	for _, line := range contextAfter(oldLines, len(oldLines)-suffix) {
-		lines = append(lines, " "+line)
+	lines := make([]string, 0, 2+len(hunks))
+	lines = append(lines, "--- "+path, "+++ "+path)
+	for _, h := range hunks {
+		lines = append(lines, hunkHeader(h))
+		for _, l := range h.lines {
+			lines = append(lines, string(l.kind)+l.text)
+		}
 	}
 	return lines
 }

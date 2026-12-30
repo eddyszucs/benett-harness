@@ -100,6 +100,16 @@ func (b *sessionBuilder) buildLoop() error {
 		}
 	}
 
+	// The skill tool is registered after the loop is built, because the
+	// loop resolves the name and carries the body into the next request.
+	// It is excluded from subagents by its policy declaration, so a
+	// child never receives it.
+	if len(b.skillRegistry.List()) > 0 {
+		if err := b.registry.Register(tools.NewSkill(b.loop)); err != nil {
+			return fmt.Errorf("register the skill tool: %w", err)
+		}
+	}
+
 	// The background agent tools are always registered on the main
 	// session: agent_list reports an empty list, and agent_spawn with an
 	// unknown name refuses with the agents of the session. A child never
@@ -151,6 +161,7 @@ func (b *sessionBuilder) finish() (*Session, error) {
 			Usage:         b.transcript.Usage(),
 			UsageByModel:  b.transcript.UsageByModel(),
 			ContextTokens: b.transcript.ContextTokens(),
+			InvokedSkills: b.transcript.InvokedSkills(),
 		})
 
 		// The task list of the model is rebuilt from the transcript: the
@@ -188,6 +199,7 @@ func (b *sessionBuilder) finish() (*Session, error) {
 		Scheduler:         b.scheduler,
 		Mode:              func() string { return string(b.policy.Mode()) },
 		PlanApprover:      b.planApprover,
+		Asker:             b.asker,
 		Warnings:          b.warnings,
 		SystemPrompt:      b.systemPrompt.Text(),
 		ModelName:         b.modelName,

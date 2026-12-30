@@ -163,6 +163,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		Files:           sess.Files,
 		Mode:            sess.Mode,
 		PlanApprover:    sess.PlanApprover,
+		Asker:           sess.Asker,
 		Undo:            sess.Undo,
 		Redo:            sess.Redo,
 		RewindTo:        sess.RewindTo,

@@ -250,6 +250,11 @@ func (l *Loop) Restore(history History) {
 	// messages: the transcript holds the tool calls and their results.
 	l.restoreState(history.Messages)
 
+	// The skills the previous session invoked come back by name: the
+	// transcript holds the names, the registry of this session holds
+	// the bodies, and the blocks are rebuilt from there.
+	l.restoreInvokedSkills(history.InvokedSkills)
+
 	l.usage.mu.Lock()
 	l.usage.total = history.Usage
 	l.usage.byModel = make(map[string]provider.Usage, len(history.UsageByModel))

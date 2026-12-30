@@ -174,6 +174,8 @@ func builtinRoster() []Tool {
 		NewWebSearch(nil, 0),
 		NewTodo(nil),
 		NewPlan(nil, nil),
+		NewAskUser(nil),
+		NewSkill(nil),
 		NewMemoryWrite(),
 		NewMemoryRead(),
 		NewFactoryStep(nil),

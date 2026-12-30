@@ -51,6 +51,10 @@ type Skill struct {
 	// the session.
 	Model string
 
+	// AllowedTools is the list of tools the skill limits the model to
+	// while it is active. Empty means no restriction.
+	AllowedTools []string
+
 	// Path is the file the skill was read from.
 	Path string
 
@@ -94,11 +98,17 @@ func Parse(path string, data []byte) (Skill, error) {
 		name = filepath.Base(filepath.Dir(path))
 	}
 
+	allowedTools := fields["allowed-tools"]
+	if allowedTools == "" {
+		allowedTools = fields["allowed_tools"]
+	}
+
 	skill := Skill{
 		Name:          name,
 		Description:   fields["description"],
 		UserInvocable: frontmatter.Bool(fields, true, "user-invocable", "user_invocable"),
 		Model:         fields["model"],
+		AllowedTools:  frontmatter.List(allowedTools),
 		Path:          path,
 		Body:          body,
 	}

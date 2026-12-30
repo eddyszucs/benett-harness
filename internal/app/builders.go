@@ -320,6 +320,11 @@ func buildTools(cfg config.Config, resolver *workspace.Resolver, snapshot func(p
 	shellOptions := []tools.Option{
 		tools.WithShellEnv(cfg.Agent.ShellEnvAllow, cfg.Agent.ShellEnv),
 		tools.WithWorkDir(workDir),
+		// A foreground command that outruns thirty seconds is promoted
+		// to a background job: its output keeps streaming to the
+		// interface and the model re-attaches with shell_output instead
+		// of waiting on a spinner.
+		tools.WithPromoteAfter(30 * time.Second),
 	}
 	if sandboxEnv != nil {
 		shellOptions = append(shellOptions, tools.WithSandbox(sandboxEnv))

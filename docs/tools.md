@@ -29,6 +29,8 @@
 | `agent_list` | List the background agents with their handles and states |
 | `todo` | Write the task list of the model |
 | `plan` | Present a plan and wait for the decision of the user |
+| `ask_user` | Ask the user one structured question (options, optional multi-select and free text) and return the answer |
+| `skill` | Load the body of a skill by name into the instructions of the next request |
 | `search_tools` | Load the schemas of deferred MCP tools by name or description |
 | `factory_step` | Record progress on a step of an active factory playbook |
 | `factory_show` | Return a playbook and force a full injection of it |
@@ -284,6 +286,26 @@ survives the session: the harness cannot know when the plan is done. The
 approval of one plan is not the approval of the next one — the tool asks
 every time, whatever the mode is.
 
+### Asking the user and loading a skill
+
+`ask_user` presents one question with two to six options in a modal of its
+own (through the TUI modal registry) and returns the chosen text — joined
+with `, ` for a multi-select, plus any free text after a `: `. The tool is
+self-approved and allowed in the plan mode, because asking changes
+nothing. An unanswered question is a refusal, never a fabricated answer:
+with nobody to ask (an unattended run), on escape, or on cancellation the
+call fails and the model reads the refusal in its result.
+
+`skill` loads a skill by name when the task matches its description. The
+body is not the tool result: the loop resolves the name, records the
+invocation, and appends the rendered block to the trailing per-call texts
+of the next request, so the static system blocks stay byte-identical. A
+model-loaded block states that it applies within the rules of the session
+and the instructions of the project files. A skill may declare
+`allowed-tools:` in its frontmatter; while it is active, calls outside
+that list (and the `skill` tool itself) are refused in the gate. The tool
+is never offered to a subagent (`SubagentExcluded` in its policy).
+
 ### Shell portability
 
 ```go
@@ -433,6 +455,16 @@ one table. The output is capped at 256 KB and the tail is kept: the last
 lines of a server log are the interesting ones. A background job runs until
 it exits or is stopped; the timeout does not apply to it.
 
+A foreground command streams its output live: complete lines reach the
+session sink as they are produced (redacted, each chunk capped), so a long
+build shows its progress instead of a spinner. A foreground command that
+outruns the promotion threshold (thirty seconds in the composition root)
+is moved to a background job of the same table and the call returns the
+started-in-background message; the model reads the rest with
+`shell_output` and still receives one final bounded result. Streaming is
+presentation only: the permission decision for the call is taken before
+the command starts, exactly as without it.
+
 ### Previews
 
 The tools that change files implement `Previewer`:
@@ -445,7 +477,10 @@ type Previewer interface {
 
 `Preview` returns the change the call would make, as a diff, without
 changing anything. The approval modal renders it, so the user decides on
-the change and not only on the arguments of the call. The preview is capped
+the change and not only on the arguments of the call. The preview is a
+true multi-hunk unified diff: an LCS edit script groups changes into
+hunks (merged when the unchanged gap is at most twice the context), each
+with its `@@` header and three context lines, per file. The preview is capped
 at 40 lines and says when it was cut: a diff that stops in the middle
 without saying so reads as the whole change.
 
@@ -464,7 +499,9 @@ with the expanded tool output) receives the display text with the diff,
 while the conversation and the transcript carry the summary alone.
 `write_file` reads the old content best effort; an unreadable or
 unchanged file adds no diff. Line endings are normalized to LF for
-display. The diff is produced only on success.
+display. The diff is a multi-hunk unified diff from the same LCS script
+the preview uses (with the old prefix/suffix shape kept as the bounded
+fallback for very large inputs). The diff is produced only on success.
 
 The diff is omitted entirely for a sensitive target, so the display
 cannot hand back old contents the read tools are forbidden to return:

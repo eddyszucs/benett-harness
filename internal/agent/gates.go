@@ -318,6 +318,13 @@ func (l *Loop) preCheckCall(slot callSlot, hookCall provider.Content) *pendingCa
 		return refusedCall(slot, hookCall, errText, true, false)
 	}
 
+	// The allowed-tools of a skill the model invoked binds the calls
+	// that follow it: a call outside the restriction is refused before
+	// hooks and permission see it, like a malformed call.
+	if refusal := l.skillToolRefusal(call.Name); refusal != "" {
+		return refusedCall(slot, hookCall, refusal, true, false)
+	}
+
 	// Read-before-write: a file-modifying tool that implements
 	// ReadGuarded refuses an existing file the session has not read
 	// (or that changed since) before any hook, permission prompt,

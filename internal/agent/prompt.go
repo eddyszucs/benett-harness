@@ -64,10 +64,23 @@ func (l *Loop) userContent(ctx context.Context, prompt, origin string) ([]provid
 		denySensitive = reader.SensitiveReadPath
 	}
 
-	attachments, _, err := ExpandAttachments(ctx, l.workDir, prompt, denySensitive)
+	blocks, reports, err := ExpandAttachments(ctx, l.workDir, prompt, denySensitive)
 	if err != nil {
 		return nil, err
 	}
+
+	// An image for a model the capability table knows is text-only is
+	// refused loudly instead of being sent to a backend that will reject
+	// it opaquely — or worse, silently dropped. A model the table does
+	// not know goes to the provider as it always has.
+	if vision, known := provider.KnownVision(l.model); known && !vision {
+		for _, report := range reports {
+			if report.Image {
+				return nil, fmt.Errorf("image input: the model %q does not accept images (text-only model), so %s was not attached; switch to a vision-capable model to send it", l.model, report.Path)
+			}
+		}
+	}
+	attachments := blocks
 
 	content := make([]provider.Content, 0, 1+len(attachments))
 	content = append(content, provider.Content{Type: provider.BlockText, Text: prompt})

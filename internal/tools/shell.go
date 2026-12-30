@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -35,12 +37,13 @@ const (
 
 // Shell runs a command in the platform shell.
 type Shell struct {
-	timeout     time.Duration
-	description string
-	workDir     string
-	envAllow    []string
-	envValues   map[string]string
-	sandbox     *sandbox.Sandbox
+	timeout      time.Duration
+	promoteAfter time.Duration
+	description  string
+	workDir      string
+	envAllow     []string
+	envValues    map[string]string
+	sandbox      *sandbox.Sandbox
 
 	// mu guards the background job table.
 	mu sync.Mutex
@@ -76,13 +79,14 @@ func NewShell(timeout time.Duration, options ...Option) *Shell {
 		"immediately, and shell_output reads what the command has written since.",
 		runtime.GOOS, shellName, timeout)
 	return &Shell{
-		timeout:     timeout,
-		description: description,
-		workDir:     opts.workDir,
-		envAllow:    opts.shellEnvAllow,
-		envValues:   opts.shellEnv,
-		sandbox:     opts.sandbox,
-		jobs:        map[string]*backgroundJob{},
+		timeout:      timeout,
+		promoteAfter: opts.promoteAfter,
+		description:  description,
+		workDir:      opts.workDir,
+		envAllow:     opts.shellEnvAllow,
+		envValues:    opts.shellEnv,
+		sandbox:      opts.sandbox,
+		jobs:         map[string]*backgroundJob{},
 	}
 }
 
@@ -168,8 +172,26 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 	}
 	cmd.Env = env.Safe(t.envAllow, t.envValues)
 	capture := newShellCapture()
+	var stream *streamWriter
+	if sink := OutputSinkFrom(ctx); sink != nil {
+		stream = newStreamWriter(sink)
+	}
+	if t.promoteAfter > 0 {
+		return t.runPromotable(ctx, cmd, command, capture, stream, timeout)
+	}
+	return t.runForeground(ctx, cmd, command, capture, stream, timeout)
+}
+
+// runForeground runs the command to completion, or stops it on timeout or
+// cancel, and returns its bounded result. stream may be nil.
+func (t *Shell) runForeground(ctx context.Context, cmd *exec.Cmd, command string, capture *shellCapture, stream *streamWriter, timeout time.Duration) (string, error) {
 	cmd.Stdout = capture
 	cmd.Stderr = capture
+	if stream != nil {
+		out := io.MultiWriter(capture, stream)
+		cmd.Stdout = out
+		cmd.Stderr = out
+	}
 	if t.sandbox != nil {
 		if err := t.sandbox.Wrap(cmd); err != nil {
 			capture.discard()
@@ -196,33 +218,123 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 
 	select {
 	case err := <-done:
-		out := capture.result(err)
-		if capture.truncated() {
-			if path := capture.keep(); path != "" {
-				t.mu.Lock()
-				if t.closed {
-					// Close already drained the spill list:
-					// remove this file instead of leaking it.
-					_ = os.Remove(path)
-				} else {
-					t.spills = append(t.spills, path)
-				}
-				t.mu.Unlock()
-			}
-		} else {
-			capture.discard()
-		}
-		return out, nil
+		stream.Flush()
+		return t.finishCapture(capture, err), nil
 	case <-ctx.Done():
 		shell.Kill(cmd)
 		waitForKill(done)
+		stream.Flush()
 		capture.discard()
 		return "", fmt.Errorf("command canceled after %dms: %w", time.Since(start).Milliseconds(), ctx.Err())
 	case <-timer.C:
 		shell.Kill(cmd)
 		waitForKill(done)
+		stream.Flush()
 		capture.discard()
 		return "", fmt.Errorf("command timed out after %dms", timeout.Milliseconds())
+	}
+}
+
+// finishCapture renders the result of a finished foreground command and
+// keeps or discards its spill file, as the foreground path always did.
+func (t *Shell) finishCapture(capture *shellCapture, err error) string {
+	out := capture.result(err)
+	if capture.truncated() {
+		if path := capture.keep(); path != "" {
+			t.mu.Lock()
+			if t.closed {
+				// Close already drained the spill list:
+				// remove this file instead of leaking it.
+				_ = os.Remove(path)
+			} else {
+				t.spills = append(t.spills, path)
+			}
+			t.mu.Unlock()
+		}
+	} else {
+		capture.discard()
+	}
+	return out
+}
+
+// runPromotable runs a foreground command that becomes a background job when
+// it outlives t.promoteAfter. The command writes to the foreground capture
+// and the background job at once, so the job holds every byte whether the
+// promotion happens or not. stream may be nil.
+func (t *Shell) runPromotable(ctx context.Context, cmd *exec.Cmd, command string, capture *shellCapture, stream *streamWriter, timeout time.Duration) (string, error) {
+	job := &backgroundJob{cmd: cmd, done: make(chan struct{})}
+	writers := []io.Writer{capture, &jobWriter{job: job}}
+	if stream != nil {
+		writers = append(writers, stream)
+	}
+	out := io.MultiWriter(writers...)
+	cmd.Stdout = out
+	cmd.Stderr = out
+
+	if t.sandbox != nil {
+		if err := t.sandbox.Wrap(cmd); err != nil {
+			capture.discard()
+			return "", fmt.Errorf("sandbox: %w", err)
+		}
+	}
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		capture.discard()
+		if t.sandbox != nil {
+			t.sandbox.Release(cmd)
+		}
+		return "", fmt.Errorf("start %q: %w", command, err)
+	}
+	if t.sandbox != nil {
+		t.sandbox.Release(cmd)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		job.mu.Lock()
+		job.err = err
+		job.mu.Unlock()
+		close(job.done)
+		done <- err
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	promoteTimer := time.NewTimer(t.promoteAfter)
+	defer promoteTimer.Stop()
+	promote := promoteTimer.C
+
+	for {
+		select {
+		case err := <-done:
+			stream.Flush()
+			return t.finishCapture(capture, err), nil
+		case <-ctx.Done():
+			shell.Kill(cmd)
+			waitForKill(done)
+			stream.Flush()
+			capture.discard()
+			return "", fmt.Errorf("command canceled after %dms: %w", time.Since(start).Milliseconds(), ctx.Err())
+		case <-timer.C:
+			shell.Kill(cmd)
+			waitForKill(done)
+			stream.Flush()
+			capture.discard()
+			return "", fmt.Errorf("command timed out after %dms", timeout.Milliseconds())
+		case <-promote:
+			promote = nil
+			handle, ok := t.promoteBackground(job)
+			if !ok {
+				// The shell is closed or the table is full: the
+				// command stays in the foreground.
+				continue
+			}
+			stream.Flush()
+			capture.discard()
+			return fmt.Sprintf("started %s in the background (pid %d)\nread its output with shell_output",
+				handle, job.cmd.Process.Pid), nil
+		}
 	}
 }
 

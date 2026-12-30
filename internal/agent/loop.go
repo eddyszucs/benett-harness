@@ -109,6 +109,13 @@ type History struct {
 	// ContextTokens is the measured size of the context of the previous
 	// session. Zero when the session never called a model.
 	ContextTokens int
+
+	// InvokedSkills are the names of the skills the previous session
+	// invoked (by /name or through the skill tool), in invocation
+	// order. Restore resolves each against the registry of this
+	// session and rebuilds its block; a name that no longer resolves
+	// is skipped.
+	InvokedSkills []string
 }
 
 // Options configures a Loop.
@@ -553,6 +560,11 @@ type Loop struct {
 
 	// usageWarned says the unmeasured-usage remark was already reported.
 	usageWarned bool
+
+	// invoked holds the skills the model activated through the skill
+	// tool: their blocks ride in the trailing texts of every request
+	// until the loop ends, and Restore rebuilds them by name.
+	invoked invokedSkillState
 
 	// running guards the conversation: Run acquires it at entry and
 	// releases it at exit, and a second concurrent Run returns
