@@ -25,6 +25,15 @@ func (p *searchingProvider) ServerWebSearch() bool {
 type searchRecordingManager struct {
 	decision permission.Decision
 	calls    []permission.ToolCall
+	mode     permission.Mode
+}
+
+// Mode implements the mode seam the loop asks about.
+func (m *searchRecordingManager) Mode() permission.Mode {
+	if m.mode == "" {
+		return permission.ModeDefault
+	}
+	return m.mode
 }
 
 func (m *searchRecordingManager) Decide(_ context.Context, call permission.ToolCall) (permission.Decision, error) {
@@ -131,6 +140,62 @@ func TestTheSearchOfTheProviderIsAskedAboutOnce(t *testing.T) {
 		if !req.WebSearch {
 			t.Fatal("a request of the session did not carry the search of the provider")
 		}
+	}
+}
+
+// TestTheSearchOfTheProviderIsOffInPlanMode checks that an approval of
+// the server search given in another mode does not carry into plan mode:
+// the request built in plan mode forces the search off, and resetting
+// the decision on a mode change makes the session ask again afterwards.
+func TestTheSearchOfTheProviderIsOffInPlanMode(t *testing.T) {
+	prov := &searchingProvider{
+		fakeProvider: fakeProvider{responses: []*provider.Response{
+			textResponse("one"),
+			textResponse("two"),
+			textResponse("three"),
+		}},
+		offers: true,
+	}
+	manager := &searchRecordingManager{decision: permission.Allow}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: manager,
+	})
+
+	if _, err := loop.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !prov.requests[0].WebSearch {
+		t.Fatal("the first request does not carry the approved server search")
+	}
+
+	manager.mode = permission.ModePlan
+	if _, err := loop.Run(context.Background(), "plan this"); err != nil {
+		t.Fatalf("Run in plan mode: %v", err)
+	}
+	if prov.requests[1].WebSearch {
+		t.Fatal("a request in plan mode carries the server search approved in another mode")
+	}
+
+	// Leaving plan mode through a mode change invalidates the cached
+	// approval: the session is asked again, and asks once.
+	loop.ResetServerSearchDecision()
+	manager.mode = permission.ModeDefault
+	if _, err := loop.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("Run after plan mode: %v", err)
+	}
+	if !prov.requests[2].WebSearch {
+		t.Fatal("the request after leaving plan mode does not carry the re-approved server search")
+	}
+	var searches int
+	for _, call := range manager.calls {
+		if call.Name == "web_search" {
+			searches++
+		}
+	}
+	if searches != 2 {
+		t.Fatalf("the session asked about the search %d times, want 2 (once per mode epoch)", searches)
 	}
 }
 

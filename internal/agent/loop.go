@@ -510,9 +510,12 @@ type Loop struct {
 
 	// serverSearchAllowed is the answer of the user about the web search
 	// of the provider, and serverSearchDecided says that the question was
-	// already asked. The question is asked once per session.
-	serverSearchAllowed bool
-	serverSearchDecided bool
+	// already asked. The question is asked once per session. They are
+	// atomic because a mode change resets them from another goroutine:
+	// a background subagent can leave plan mode through the shared plan
+	// decider while the parent loop is building a request.
+	serverSearchAllowed atomic.Bool
+	serverSearchDecided atomic.Bool
 
 	// usageWarned says the unmeasured-usage remark was already reported.
 	usageWarned bool

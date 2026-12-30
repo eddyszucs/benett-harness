@@ -34,10 +34,18 @@ func (l *Loop) IsLoaded(name string) bool {
 // decision of the session, so the rule that allows it is a rule of the
 // allowlist and not a special case of the loop.
 func (l *Loop) allowServerSearch(ctx context.Context) bool {
-	if l.serverSearchDecided {
-		return l.serverSearchAllowed
+	// Plan mode is read-only: the search of the provider runs on the
+	// servers of the provider and brings third-party pages into the
+	// context, so it is off there whatever the session answered in
+	// another mode. The cached answer is not touched: leaving plan
+	// mode re-asks through the mode change that reset it.
+	if l.mode() == permission.ModePlan {
+		return false
 	}
-	l.serverSearchDecided = true
+	if l.serverSearchDecided.Load() {
+		return l.serverSearchAllowed.Load()
+	}
+	l.serverSearchDecided.Store(true)
 
 	searcher, ok := l.provider.(provider.WebSearcher)
 	if !ok || !searcher.ServerWebSearch() {
@@ -64,12 +72,24 @@ func (l *Loop) allowServerSearch(ctx context.Context) bool {
 		return false
 	}
 
-	l.serverSearchAllowed = verdict.Decision == permission.Allow
-	if !l.serverSearchAllowed {
+	allowed := verdict.Decision == permission.Allow
+	l.serverSearchAllowed.Store(allowed)
+	if !allowed {
 		l.notice("the web search of the provider is off for this session.")
 	}
 
-	return l.serverSearchAllowed
+	return allowed
+}
+
+// ResetServerSearchDecision forgets the cached answer about the search
+// of the provider.
+//
+// A mode change calls it: the answer was given under the old mode's
+// rules, and the next request that can search asks again instead of
+// reusing it.
+func (l *Loop) ResetServerSearchDecision() {
+	l.serverSearchAllowed.Store(false)
+	l.serverSearchDecided.Store(false)
 }
 
 // subagentSink returns the sink of the session when it reports the life of
@@ -476,8 +496,7 @@ func (l *Loop) SetModel(model string) (prev string, window int, err error) {
 	if switched {
 		// The search of a provider is a capability of that provider: the
 		// answer the user gave for the previous one does not carry over.
-		l.serverSearchAllowed = false
-		l.serverSearchDecided = false
+		l.ResetServerSearchDecision()
 	}
 
 	window = l.contextWindow
