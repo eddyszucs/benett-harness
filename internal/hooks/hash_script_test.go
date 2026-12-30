@@ -26,12 +26,20 @@ func TestHookHashCoversReferencedScriptBytes(t *testing.T) {
 	}
 	write("#!/bin/sh\necho approved\n")
 
+	// The project-dir spelling follows the platform shell: $VAR on
+	// POSIX, %VAR% under cmd.exe.
+	projectVar := "$CLAUDE_PROJECT_DIR/scripts/check.sh"
+	bracedVar := "${CLAUDE_PROJECT_DIR}/scripts/check.sh"
+	if runtime.GOOS == "windows" {
+		projectVar = `%CLAUDE_PROJECT_DIR%\scripts\check.sh`
+		bracedVar = projectVar
+	}
 	tests := []struct {
 		name    string
 		command string
 	}{
-		{name: "project dir variable", command: "$CLAUDE_PROJECT_DIR/scripts/check.sh"},
-		{name: "braced project dir variable", command: "${CLAUDE_PROJECT_DIR}/scripts/check.sh"},
+		{name: "project dir variable", command: projectVar},
+		{name: "braced project dir variable", command: bracedVar},
 		{name: "relative script path", command: "scripts/check.sh"},
 		{name: "script as shell argument", command: "sh scripts/check.sh"},
 	}
@@ -160,6 +168,9 @@ func TestHookHashCoversCommonShellForms(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "home variable path" && runtime.GOOS == "windows" {
+				t.Skip("POSIX $HOME spelling")
+			}
 			// Reset every fixture: an earlier subtest edited some of
 			// them, and the hash must be taken from the approved bytes.
 			write(script, "echo approved\n")
@@ -202,6 +213,14 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "powershell noninteractive before -Command", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -NonInteractive -Command "cd scripts; ./run.ps1"`},
 		{name: "cd with no operand keeps the base", platform: "windows", rel: `scripts\run.bat`, command: `cd & scripts\run.bat`},
 		{name: "cd with no operand before separator", platform: "posix", rel: "scripts/check.sh", command: "cd; scripts/check.sh"},
+		{name: "substitution inside double quotes", platform: "posix", rel: "scripts/run.sh", command: `echo "$(sh scripts/run.sh)"`},
+		{name: "mixed quote concatenation expands", platform: "posix", rel: "scripts/run.sh", command: `DIR=scripts; ''"$DIR"/run.sh`},
+		{name: "PWD variable path", platform: "posix", rel: "scripts/run.sh", command: `"$PWD/scripts/run.sh"`},
+		{name: "cd dash returns to previous directory", platform: "posix", rel: "scripts/run.sh", command: "cd scripts; cd ..; cd -; ./run.sh"},
+		{name: "bare -c does not consume the next command", platform: "posix", rel: "scripts/run.sh", command: "bash -c; cd scripts; ./run.sh"},
+		{name: "bash -O option value before -c", platform: "posix", rel: "scripts/check.sh", command: "bash -O extglob -c 'scripts/check.sh --flag'"},
+		{name: "node extensionless script", platform: "posix", rel: "runner", command: "node runner"},
+		{name: "powershell -c alias payload", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -c "cd scripts; ./run.ps1"`},
 	}
 
 	for _, tc := range tests {
@@ -250,7 +269,11 @@ func TestHookHashMatchesAcrossCheckouts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hook := Hook{Event: EventPreToolUse, Command: "$CLAUDE_PROJECT_DIR/scripts/check.sh", Source: SourceProject}
+	projectVar := "$CLAUDE_PROJECT_DIR/scripts/check.sh"
+	if runtime.GOOS == "windows" {
+		projectVar = `%CLAUDE_PROJECT_DIR%\scripts\check.sh`
+	}
+	hook := Hook{Event: EventPreToolUse, Command: projectVar, Source: SourceProject}
 	if hook.HashForWorkDir(main) != hook.HashForWorkDir(worktree) {
 		t.Error("identical scripts in two checkouts pinned different hashes")
 	}
