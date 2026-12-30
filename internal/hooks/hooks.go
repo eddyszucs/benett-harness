@@ -30,6 +30,7 @@
 package hooks
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -196,6 +197,11 @@ type canonicalEntry struct {
 	Timeout int64          `json:"timeout,omitempty"`
 	Async   bool           `json:"async,omitempty"`
 	Scripts []scriptDigest `json:"scripts,omitempty"`
+	// Unpinnable carries a fresh random value when the command
+	// contains a cd or script path the pin cannot resolve: the hash
+	// must never stabilize into an approval for a hook whose real
+	// script bytes the pin cannot see (fail closed).
+	Unpinnable string `json:"unpinnable,omitempty"`
 }
 
 // scriptDigest is the pinned state of one file a hook command
@@ -217,7 +223,7 @@ type scriptDigest struct {
 // text only; HashForWorkDir additionally pins the bytes of the scripts
 // the command runs, and is the hash the trust store uses.
 func (h Hook) Hash() string {
-	return h.hashWithScripts(nil)
+	return h.hashWithScripts(nil, false)
 }
 
 // HashForWorkDir returns the trust hash of the hook in a working
@@ -231,10 +237,11 @@ func (h Hook) HashForWorkDir(workDir string) string {
 	if workDir == "" {
 		return h.Hash()
 	}
-	return h.hashWithScripts(scriptDigests(h.Command, workDir))
+	scripts, unpinnable := scriptDigests(h.Command, workDir)
+	return h.hashWithScripts(scripts, unpinnable)
 }
 
-func (h Hook) hashWithScripts(scripts []scriptDigest) string {
+func (h Hook) hashWithScripts(scripts []scriptDigest, unpinnable bool) string {
 	entry := canonicalEntry{
 		Event:   string(h.Event),
 		Matcher: h.Matcher,
@@ -243,6 +250,12 @@ func (h Hook) hashWithScripts(scripts []scriptDigest) string {
 		Timeout: int64(h.Timeout / time.Second),
 		Async:   h.Async,
 		Scripts: scripts,
+	}
+	if unpinnable {
+		var rnd [16]byte
+		if _, err := rand.Read(rnd[:]); err == nil {
+			entry.Unpinnable = hex.EncodeToString(rnd[:])
+		}
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -270,11 +283,15 @@ var scriptExtensions = []string{".sh", ".bash", ".zsh", ".ps1", ".py", ".pl", ".
 // trust pin, not a shell parse: an eager extra pin only asks for
 // approval again sooner, but a missed pin would run edited code
 // under the old approval, so the tokenizer is quote-aware.
-func scriptDigests(command, workDir string) []scriptDigest {
+func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 	cmdStyle := runtime.GOOS == "windows"
 	var digests []scriptDigest
+	unpinnable := false
 	seen := map[string]bool{}
 	addResolved := func(path string) {
+		if strings.Contains(path, "\x00") {
+			unpinnable = true
+		}
 		path = filepath.Clean(path)
 		if seen[path] {
 			return
@@ -368,9 +385,10 @@ func scriptDigests(command, workDir string) []scriptDigest {
 						// state it left behind.
 						s := scriptScope{cwd: cmdStart.cwd, prevCwd: cmdStart.prevCwd, vars: cloneScriptVars(cmdStart.vars)}
 						pipelineSnap = &s
-					} else {
-						restore(*pipelineSnap)
 					}
+					// Every element starts from the pipeline base,
+					// including the second one.
+					restore(*pipelineSnap)
 					resetPending()
 					sawCommand = false
 					cmdStart = *pipelineSnap
@@ -420,11 +438,19 @@ func scriptDigests(command, workDir string) []scriptDigest {
 				continue
 			}
 			expanded, _ := expandScriptToken(tok, workDir, merged(), mode)
-			if mode != shellCmd && len(tok.segments) == 1 && tok.segments[0].kind == segUnquoted && strings.ContainsAny(expanded, " \t\n") {
-				// Field splitting: an unquoted expansion that
-				// produced whitespace (the $IFS shape) splits
-				// this token into the words the shell runs.
-				if pieces := strings.Fields(expanded); len(pieces) > 1 {
+			if mode != shellCmd && expanded != raw {
+				// Field splitting: whitespace (or other IFS
+				// characters) produced by an expansion in an
+				// unquoted segment splits this token into the
+				// words the shell runs — the $IFS shape, also
+				// across mixed quoted/unquoted segments. IFS
+				// characters that were literal in a quoted
+				// segment never split.
+				ifs := merged()["IFS"]
+				if ifs == "" {
+					ifs = " \t\n"
+				}
+				if pieces := splitOnIFS(expanded, ifs, tok); len(pieces) > 1 {
 					var split []scriptToken
 					for _, piece := range pieces {
 						split = append(split, scriptToken{segments: []scriptSegment{{text: piece, kind: segLiteral}}})
@@ -442,7 +468,14 @@ func scriptDigests(command, workDir string) []scriptDigest {
 					j++
 				}
 				if j < len(tokens) && !isSeparatorToken(tokens[j]) {
-					if dir, resolved := expandScriptToken(tokens[j], workDir, merged(), mode); resolved {
+					dir, resolved := expandScriptToken(tokens[j], workDir, merged(), mode)
+					if !resolved {
+						// The shell may still cd there (through
+						// a substitution this pin cannot evaluate):
+						// the hook is unpinnable rather than
+						// silently pinned at the wrong base.
+						unpinnable = true
+					} else {
 						prevCwd, cwd = cwd, func() string {
 							if dir == "-" {
 								if prevCwd != "" {
@@ -455,11 +488,6 @@ func scriptDigests(command, workDir string) []scriptDigest {
 						vars["PWD"] = cwd
 						vars["OLDPWD"] = prevCwd
 					}
-					// An unresolvable cd target leaves the base
-					// where the hook shell would stay: it cannot
-					// cd to a variable the hook env does not carry.
-					// The separator after it is not consumed, so
-					// the next command is still processed.
 					idx = j
 				}
 				prevInterpreter = ""
@@ -531,7 +559,7 @@ func scriptDigests(command, workDir string) []scriptDigest {
 		}
 	}
 	collect(scriptTokensFor(command, !cmdStyle), workDir, topScriptShellMode(), map[string]string{})
-	return digests
+	return digests, unpinnable
 }
 
 // payloadKind classifies an interpreter payload flag by the shell
@@ -646,6 +674,24 @@ func mergeScriptVars(vars, pending map[string]string) map[string]string {
 		out[name] = value
 	}
 	return out
+}
+
+// splitOnIFS splits an expanded token on its shell's IFS characters,
+// unless a quoted or literal segment already contained one (then
+// the whitespace was literal text, not a splitting boundary the
+// expansion introduced).
+func splitOnIFS(expanded, ifs string, tok scriptToken) []string {
+	for _, segment := range tok.segments {
+		if segment.kind == segUnquoted {
+			continue
+		}
+		if strings.ContainsAny(segment.text, ifs) {
+			return nil
+		}
+	}
+	return strings.FieldsFunc(expanded, func(r rune) bool {
+		return strings.ContainsRune(ifs, r)
+	})
 }
 
 // payloadVars builds the variable map a payload runs with: the
@@ -984,6 +1030,8 @@ func evalEchoSubstitutions(s, workDir string, vars map[string]string, mode scrip
 	spans, inners := substitutionSpans(s)
 	for k := len(spans) - 1; k >= 0; k-- {
 		if value, ok := evalEchoCommand(inners[k], workDir, vars, mode); ok {
+			// Command substitution strips trailing newlines.
+			value = strings.TrimRight(value, "\n")
 			s = s[:spans[k][0]] + value + s[spans[k][1]:]
 		}
 	}
@@ -1003,6 +1051,9 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 	}
 	var args []string
 	for _, tok := range tokens[1:] {
+		if isSeparatorToken(tok) {
+			return "", false
+		}
 		if verb == "echo" && strings.HasPrefix(tok.Text(), "-") && strings.Trim(tok.Text(), "-neE") == "" {
 			continue
 		}
@@ -1017,6 +1068,24 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 		var b strings.Builder
 		next := 1
 		for i := 0; i < len(format); i++ {
+			if format[i] == '\\' && i+1 < len(format) {
+				switch format[i+1] {
+				case 'n':
+					b.WriteByte('\n')
+				case 't':
+					b.WriteByte('\t')
+				case 'r':
+					b.WriteByte('\r')
+				case '\\':
+					b.WriteByte('\\')
+				case '%':
+					b.WriteByte('%')
+				default:
+					b.WriteByte(format[i+1])
+				}
+				i++
+				continue
+			}
 			if format[i] != '%' {
 				b.WriteByte(format[i])
 				continue
@@ -1238,7 +1307,9 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 			segOpen = false
 		}
 	}
+	atWordStart := true
 	startSegment := func(kind segKind) {
+		atWordStart = false
 		if segOpen && curKind != kind {
 			endSegment()
 		}
@@ -1246,10 +1317,12 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 		segOpen = true
 	}
 	write := func(c byte) {
+		atWordStart = false
 		startSegment(curKind)
 		cur.WriteByte(c)
 	}
 	writeLiteral := func(c byte) {
+		atWordStart = false
 		endSegment()
 		segments = append(segments, scriptSegment{text: string(c), kind: segLiteral})
 	}
@@ -1263,6 +1336,15 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 	var quote byte
 	for i := 0; i < len(command); i++ {
 		c := command[i]
+		if !cmdStyle && quote == 0 && c == '#' && atWordStart {
+			// A POSIX comment runs to the newline: nothing in it
+			// is command text (the newline itself separates).
+			for i < len(command) && command[i] != '\n' {
+				i++
+			}
+			i--
+			continue
+		}
 		if !cmdStyle && quote != '\'' && isSubstitutionStart(command, i, quote) {
 			// A substitution span belongs to this token whole:
 			// consume it raw so its inner separators and quotes
@@ -1327,6 +1409,7 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 			write(c)
 		case isScriptTokenSeparator(c):
 			flush()
+			atWordStart = true
 			switch c {
 			case ' ', '\t', '\r':
 				// plain whitespace: no token

@@ -26,6 +26,14 @@ func TestHookHashCoversReferencedScriptBytes(t *testing.T) {
 	}
 	write("#!/bin/sh\necho approved\n")
 
+	// A cd through a substitution the evaluator cannot resolve makes
+	// the hook unpinnable: its hash must never stabilize into an
+	// approval (fail closed), unlike a resolvable echo substitution.
+	projectVarTest := Hook{Event: EventPreToolUse, Command: `cd "$(eval echo scripts)"; ./run.sh`, Source: SourceProject}
+	if a, b := projectVarTest.HashForWorkDir(work), projectVarTest.HashForWorkDir(work); a == b {
+		t.Error("an unresolvable cd substitution produced a stable, approvable hash")
+	}
+
 	// The project-dir spelling follows the platform shell: $VAR on
 	// POSIX, %VAR% under cmd.exe.
 	projectVar := "$CLAUDE_PROJECT_DIR/scripts/check.sh"
@@ -232,6 +240,11 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "unquoted substitution cd does not leak", platform: "posix", rel: "run.sh", command: "echo $( cd scripts); ./run.sh"},
 		{name: "IFS field splitting reaches the script", platform: "posix", rel: "scripts/run.sh", command: "sh${IFS}scripts/run.sh"},
 		{name: "cd through echo substitution", platform: "posix", rel: "scripts/run.sh", command: `cd "$(echo scripts)"; ./run.sh`},
+		{name: "commented cd does not move the base", platform: "posix", rel: "run.sh", command: "# cd scripts\n./run.sh"},
+		{name: "pipeline right side starts at the base", platform: "posix", rel: "run.sh", command: "cd scripts | ./run.sh"},
+		{name: "mixed-quote IFS splitting", platform: "posix", rel: "scripts/run.sh", command: "''sh${IFS}scripts/run.sh"},
+		{name: "custom IFS splitting", platform: "posix", rel: "scripts/run.sh", command: "IFS=:; X=sh:scripts/run.sh; $X"},
+		{name: "printf newline substitution in cd", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf 'scripts\n')"; ./run.sh`},
 	}
 
 	for _, tc := range tests {
