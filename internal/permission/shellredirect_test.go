@@ -397,7 +397,7 @@ func TestShellRedirectAfterHeredoc(t *testing.T) {
 		want    Decision
 	}{
 		{"heredoc quote body then protected redirect", "cat <<EOF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
-		{"continued heredoc delimiter then protected redirect", "cat <<EO\\\nF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
+		{"continued heredoc delimiter then protected redirect", "cat <<EO" + string('\\') + "\nF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
 		{"comment after closing paren in substitution", "echo $( (echo hi)# \"\n)>" + protectedGit, Deny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,7 +427,7 @@ func TestHeredocBodyIsConsumedByScanner(t *testing.T) {
 
 	// A line continuation inside the delimiter word joins it (EO\F is
 	// EOF) before tokenization.
-	continued := scanShell("cat <<EO\\\nF\n\"\nEOF\necho pwned >/tmp/x", false)
+	continued := scanShell("cat <<EO"+string('\\')+"\nF\n\"\nEOF\necho pwned >/tmp/x", false)
 	var continuedTexts []string
 	for _, segment := range continued.Segments {
 		continuedTexts = append(continuedTexts, segment.Text)
