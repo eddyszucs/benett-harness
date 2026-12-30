@@ -271,6 +271,106 @@ func TestShellRedirectSinkAndContinuationTraps(t *testing.T) {
 	}
 }
 
+// TestShellRedirectQuotedProcessSubstitution checks that a process
+// substitution spelling inside double quotes is ordinary quoted text:
+// the redirection after the closing quote is real.
+func TestShellRedirectQuotedProcessSubstitution(t *testing.T) {
+	work := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "evil.txt")
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Tables:    derivedTestTables,
+		Mode:      ModeDefault,
+		WorkDir:   work,
+		Workspace: resolver,
+		Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+	})
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{"quoted process substitution then outside redirect", `echo "a >(b">` + outside, Prompt},
+		{"quoted process substitution then protected redirect", `echo "a >(b">` + protectedGit, Deny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := p.DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": tc.command}})
+			if err != nil {
+				t.Fatalf("DecideWithReason: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestShellRedirectCommentInSubstitution checks that a comment inside
+// a substitution does not swallow the closing paren (and the real
+// redirection after it) in the guard's scan. POSIX only: cmd.exe has
+// no comments and no substitutions.
+func TestShellRedirectCommentInSubstitution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX comment and substitution forms")
+	}
+	work := t.TempDir()
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Tables:    derivedTestTables,
+		Mode:      ModeDefault,
+		WorkDir:   work,
+		Workspace: resolver,
+		Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+	})
+	command := "echo $(echo hi # \"\n)>" + protectedGit
+	got, reason, err := p.DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": command}})
+	if err != nil {
+		t.Fatalf("DecideWithReason: %v", err)
+	}
+	if got != Deny {
+		t.Errorf("Decide(%q) = %v (reason %q), want Deny for the protected redirect after the substitution", command, got, reason)
+	}
+}
+
+// TestShellRedirectCmdLiteralSubstitution checks that under cmd.exe a
+// `$(` inside single quotes is literal text (cmd.exe has no
+// substitutions and no single quoting), so the redirection after it
+// is real. Windows only.
+func TestShellRedirectCmdLiteralSubstitution(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe literal substitution forms")
+	}
+	work := t.TempDir()
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Tables:    derivedTestTables,
+		Mode:      ModeDefault,
+		WorkDir:   work,
+		Workspace: resolver,
+		Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+	})
+	command := "echo '$(x'>" + protectedGit
+	got, reason, err := p.DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": command}})
+	if err != nil {
+		t.Fatalf("DecideWithReason: %v", err)
+	}
+	if got != Deny {
+		t.Errorf("Decide(%q) = %v (reason %q), want Deny", command, got, reason)
+	}
+}
+
 // TestSinkDevicesArePlatformSpecific checks that the device sinks are
 // sinks only on the platform that has them: cmd.exe reads /dev/null
 // as a path on the current drive (outside the area), and POSIX reads

@@ -88,7 +88,7 @@ func (p *Policy) redirectTargetClass(raw string, cmdStyle bool) redirectClass {
 	}
 
 	lexical := p.lexicalAbsolute(raw)
-	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) {
+	if cmdStyle && (strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`)) {
 		// A rooted spelling (`\outside` under cmd.exe): joining it
 		// to the workdir would invent an inside path. Resolve it
 		// against the drive root instead.
@@ -130,18 +130,18 @@ func (p *Policy) isProtectedRedirectTarget(resolved, lexical string) bool {
 		workspace.IsProtectedPath(canonicalRoots, lexical) {
 		return true
 	}
-	for _, root := range append(append([]string{}, canonicalRoots...), lexicalRoots...) {
-		configDir := filepath.Join(root, ".benett")
-		if workspace.Within(configDir, resolved) || workspace.Within(configDir, lexical) {
-			return true
-		}
-	}
 	// The sensitive entries were canonicalized with short names
 	// expanded when the policy was built; expand the target the same
-	// way for this comparison only (RUNNER~1 on a CI runner), while
+	// way for these comparisons only (RUNNER~1 on a CI runner), while
 	// containment above keeps the resolver's own spelling.
 	expandedResolved := workspace.ExpandShortPath(resolved)
 	expandedLexical := workspace.ExpandShortPath(lexical)
+	for _, root := range append(append([]string{}, canonicalRoots...), lexicalRoots...) {
+		configDir := filepath.Join(root, ".benett")
+		if workspace.Within(configDir, expandedResolved) || workspace.Within(configDir, expandedLexical) {
+			return true
+		}
+	}
 	for _, allowed := range p.sensitiveAllowCanon {
 		if workspace.Within(allowed, expandedResolved) || workspace.Within(allowed, expandedLexical) {
 			return false
@@ -291,7 +291,10 @@ func findOutputOperators(source string, cmdStyle bool) []redirectOperator {
 		// A substitution is its own parsing context: its quotes must
 		// not leak quote state onto the word around it, or a real
 		// operator after `"$(echo '"')"` looks quoted. Skip the span.
-		if isExpansionStart(source, i) {
+		// POSIX only: cmd.exe has no substitutions, and a process
+		// substitution inside double quotes is literal text there
+		// and on POSIX alike (isExpansionStart gates both).
+		if isExpansionStart(source, i, quote, cmdStyle) {
 			i = skipExpansion(source, i, cmdStyle) - 1
 			continue
 		}
@@ -328,10 +331,13 @@ func findOutputOperators(source string, cmdStyle bool) []redirectOperator {
 	return operators
 }
 
-// isExpansionStart reports whether a command substitution, backtick
-// span or process substitution starts at i.
-func isExpansionStart(source string, i int) bool {
-	if i >= len(source) {
+// isExpansionStart reports whether a command substitution or backtick
+// span starts at i (active outside quotes and inside double quotes),
+// or a process substitution starts there (active only outside
+// quotes). cmd.exe has none of these forms, so nothing is an
+// expansion start under it: its text is tracked by quote state alone.
+func isExpansionStart(source string, i int, quote byte, cmdStyle bool) bool {
+	if cmdStyle || i >= len(source) {
 		return false
 	}
 	switch source[i] {
@@ -340,7 +346,7 @@ func isExpansionStart(source string, i int) bool {
 	case '$':
 		return i+1 < len(source) && source[i+1] == '('
 	case '<', '>':
-		return i+1 < len(source) && source[i+1] == '('
+		return quote == 0 && i+1 < len(source) && source[i+1] == '('
 	}
 	return false
 }
@@ -372,7 +378,7 @@ func skipExpansion(source string, i int, cmdStyle bool) int {
 			continue
 		}
 		if quote == '"' {
-			if isExpansionStart(source, j) {
+			if isExpansionStart(source, j, quote, cmdStyle) {
 				j = skipExpansion(source, j, cmdStyle)
 				continue
 			}
@@ -385,9 +391,23 @@ func skipExpansion(source string, i int, cmdStyle bool) int {
 			}
 			continue
 		}
-		if isExpansionStart(source, j) {
+		if isExpansionStart(source, j, quote, cmdStyle) {
 			j = skipExpansion(source, j, cmdStyle)
 			continue
+		}
+		// A POSIX comment runs to the newline: a quote inside it
+		// opens nothing, and the closing paren after it still closes.
+		if c == '#' && !cmdStyle && (j == 0 || strings.ContainsRune(" \t\r\n;|&(", rune(source[j-1]))) {
+			for j < len(source) && source[j] != '\n' {
+				j++
+			}
+			continue
+		}
+		// A here-document marker: stop skipping here and let the
+		// outer scan resume — the body lines are not word text the
+		// guard can trust, and an eager prompt is the safe answer.
+		if c == '<' && j+1 < len(source) && source[j+1] == '<' {
+			return j
 		}
 		if !cmdStyle && c == '\\' {
 			j++
