@@ -1,5 +1,13 @@
 package session
 
+// This file stays above the 800-line target on purpose (2026-12-30):
+// the library operations — listing, scanning, summaries, metadata
+// writes and import/export — are one cohesive concern over the
+// transcript format, and every operation reads through the same
+// scan. The separable pieces already live elsewhere: the listing
+// scan cache in summary_cache.go, the transcript store and writer
+// in store.go, rewind in rewind.go.
+
 import (
 	"bufio"
 	"encoding/json"
@@ -107,13 +115,15 @@ func (s *Store) ListSummaries(opts ListOptions) ([]Summary, error) {
 
 	needle := strings.ToLower(strings.TrimSpace(opts.Query))
 	out := make([]Summary, 0, len(ids))
+	listed := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		summary, matched, err := scanTranscript(s.Path(id), opts.Query)
+		summary, matched, err := s.scanForList(id, opts.Query)
 		if err != nil {
 			// A transcript that cannot be read is skipped in a listing;
 			// the single-session operations report its error.
 			continue
 		}
+		listed[s.Path(id)] = true
 		summary.ID = id
 		if summary.Archived && !opts.IncludeArchived {
 			continue
@@ -130,6 +140,16 @@ func (s *Store) ListSummaries(opts ListOptions) ([]Summary, error) {
 		}
 		return out[i].ID > out[j].ID
 	})
+
+	// Forget the scans of transcripts that are gone, so a long
+	// session's cache tracks the library it lists.
+	s.summaryMu.Lock()
+	for path := range s.summaryCache {
+		if !listed[path] {
+			delete(s.summaryCache, path)
+		}
+	}
+	s.summaryMu.Unlock()
 
 	return out, nil
 }
@@ -171,18 +191,42 @@ func (s *Store) GetSummary(id string) (Summary, error) {
 // query is matched case-insensitively against the name, the title and
 // every block of every user message. An empty query matches everything.
 func scanTranscript(path, query string) (Summary, bool, error) {
+	summary, matched, _, _, err := scanTranscriptBlocks(path, query)
+	return summary, matched, err
+}
+
+// maxCachedSearchBytes caps the lowercased search blocks a cached
+// summary retains for query filtering: past it the entry keeps the
+// summary but reports itself incomplete, and queries scan fresh.
+const maxCachedSearchBytes = 256 * 1024
+
+// scanEntry is one folded conversation entry of a transcript scan:
+// a user message (with its blocks) or another event, kept so a
+// rewind can hide the entries after its target.
+type scanEntry struct {
+	seq    int
+	user   bool
+	blocks []string
+}
+
+// scanTranscriptBlocks is scanTranscript plus the lowercased texts
+// the query matched against (the live user blocks, the name, the
+// title), so ListSummaries can cache a scan and answer later
+// queries from memory. The fourth result reports whether the blocks
+// are complete (not cut by maxCachedSearchBytes).
+func scanTranscriptBlocks(path, query string) (Summary, bool, []string, bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return Summary{}, false, fmt.Errorf("session: open the transcript %s: %w", path, err)
+		return Summary{}, false, nil, false, fmt.Errorf("session: open the transcript %s: %w", path, err)
 	}
 	defer file.Close()
 
 	info, err := file.Stat()
 	if err != nil {
-		return Summary{}, false, fmt.Errorf("session: stat the transcript %s: %w", path, err)
+		return Summary{}, false, nil, false, fmt.Errorf("session: stat the transcript %s: %w", path, err)
 	}
 	if info.Size() > maxTranscriptBytes {
-		return Summary{}, false, fmt.Errorf(
+		return Summary{}, false, nil, false, fmt.Errorf(
 			"session: the transcript %s is larger than the %d-byte read limit",
 			path, maxTranscriptBytes)
 	}
@@ -191,17 +235,11 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 	summary.Updated = info.ModTime()
 
 	needle := strings.ToLower(strings.TrimSpace(query))
-	matched := needle == ""
 
 	// The conversation of the summary is folded like LiveEvents: a rewind
 	// hides the entries after its target and a redo brings them back. The
 	// metadata and the session info are applied over the raw stream, so a
 	// name survives a rollback of the conversation.
-	type scanEntry struct {
-		seq    int
-		user   bool
-		blocks []string
-	}
 	var (
 		live         []scanEntry
 		pendingTail  []scanEntry
@@ -228,7 +266,7 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 		line, readErr := reader.ReadBytes('\n')
 		total += len(line)
 		if total > maxTranscriptBytes {
-			return Summary{}, false, fmt.Errorf(
+			return Summary{}, false, nil, false, fmt.Errorf(
 				"session: the transcript %s is larger than the %d-byte read limit",
 				path, maxTranscriptBytes)
 		}
@@ -300,12 +338,38 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return Summary{}, false, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
+			return Summary{}, false, nil, false, fmt.Errorf("session: read the transcript %s: %w", path, readErr)
 		}
 	}
 
+	summary, matched, blocks, complete := finishTranscriptScan(live, needle, summary)
+	return summary, matched, blocks, complete, nil
+}
+
+// finishTranscriptScan folds the scanned entries into the summary's
+// message count and title, evaluates the query against the live
+// user blocks, the name and the title, and collects the lowercased
+// search texts (complete=false past maxCachedSearchBytes).
+func finishTranscriptScan(live []scanEntry, needle string, summary Summary) (Summary, bool, []string, bool) {
+	matched := needle == ""
 	summary.Messages = len(live)
 	hasTitle := false
+	var blocks []string
+	searchBytes := 0
+	complete := true
+	addBlock := func(text string) {
+		if !complete {
+			return
+		}
+		lower := strings.ToLower(text)
+		searchBytes += len(lower)
+		if searchBytes > maxCachedSearchBytes {
+			complete = false
+			blocks = nil
+			return
+		}
+		blocks = append(blocks, lower)
+	}
 	for _, entry := range live {
 		if !entry.user {
 			continue
@@ -316,27 +380,30 @@ func scanTranscript(path, query string) (Summary, bool, error) {
 				summary.Title = truncateSummaryTitle(entry.blocks[0], summaryTitleRunes)
 			}
 		}
-		if !matched {
-			for _, block := range entry.blocks {
-				if containsFold(block, needle) {
-					matched = true
-					break
-				}
+		for _, block := range entry.blocks {
+			addBlock(block)
+			if !matched && containsFold(block, needle) {
+				matched = true
 			}
 		}
 	}
 
 	// The name is metadata and can be written after the messages, so it
 	// is matched once the whole readable transcript has been scanned.
-	if !matched {
-		if summary.Name != "" && containsFold(summary.Name, needle) {
+	if summary.Name != "" {
+		addBlock(summary.Name)
+		if !matched && containsFold(summary.Name, needle) {
 			matched = true
-		} else if summary.Title != "" && containsFold(summary.Title, needle) {
+		}
+	}
+	if summary.Title != "" {
+		addBlock(summary.Title)
+		if !matched && containsFold(summary.Title, needle) {
 			matched = true
 		}
 	}
 
-	return summary, matched, nil
+	return summary, matched, blocks, complete
 }
 
 // containsFold reports whether s contains needle, both already compared in
@@ -841,6 +908,12 @@ func (s *Store) writeTranscript(id string, info SessionInfo, events []Event) err
 			cleanup()
 			return err
 		}
+	}
+	// The copy bypasses Writer.Close, so flush the interval-batched
+	// sync here: the copied transcript must be durable when it lands.
+	if err := w.flush(); err != nil {
+		cleanup()
+		return err
 	}
 
 	if err := file.Close(); err != nil {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestListFilesWalksWhenNotARepository checks the bounded fallback walk: the
@@ -39,6 +40,49 @@ func TestListFilesWalksWhenNotARepository(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("file %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// TestSessionFilesCacheAndRefresh checks the cache contract: the
+// first call computes the list and serves it, a call inside the TTL
+// serves the cached list without seeing new files, and a call after
+// the TTL serves the stale list at once while the background
+// refresh picks the new file up for the next call.
+func TestSessionFilesCacheAndRefresh(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{WorkDir: dir}
+
+	if got := sess.Files(); len(got) != 1 || got[0] != "a.go" {
+		t.Fatalf("first Files = %v, want [a.go]", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.Files(); len(got) != 1 {
+		t.Fatalf("cached Files = %v, want the stale [a.go] inside the TTL", got)
+	}
+
+	// Expire the cache: the next call serves stale immediately,
+	// the background refresh then publishes both files.
+	sess.files.mu.Lock()
+	sess.files.at = time.Now().Add(-2 * fileListTTL)
+	sess.files.mu.Unlock()
+	if got := sess.Files(); len(got) != 1 {
+		t.Fatalf("stale Files = %v, want the stale list served at once", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := sess.Files()
+		if len(got) == 2 && got[0] == "a.go" && got[1] == "b.go" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Files never served the refreshed list, last = %v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

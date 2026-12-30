@@ -451,11 +451,16 @@ func (l *Loop) reportPending(ctx context.Context, pending []pendingCall, outputs
 		}
 
 		output := outputs[i]
-		l.observeTool(call, "after", output, false)
-		l.observeToolResult(call, output, false)
-		l.observeVerification(call, output)
-		l.trackToolOutcome(call, output, false)
-		l.fire(ctx, hooks.EventPostToolUse, hookCall, output)
+		// Hooks and evidence see the display text (summary and diff,
+		// as before the diff was split out of the model result);
+		// l.result below still receives the raw output so it can
+		// hand the diff to the sink and the summary to the model.
+		_, hookOutput := l.splitDiff(call, output)
+		l.observeTool(call, "after", hookOutput, false)
+		l.observeToolResult(call, hookOutput, false)
+		l.observeVerification(call, hookOutput)
+		l.trackToolOutcome(call, hookOutput, false)
+		l.fire(ctx, hooks.EventPostToolUse, hookCall, hookOutput)
 
 		// A call of the todo tool that changed the list is a task created
 		// or completed. The payload carries the raw input and output: the
@@ -463,12 +468,12 @@ func (l *Loop) reportPending(ctx context.Context, pending []pendingCall, outputs
 		// itself. The tool is identified by instance, not name: the
 		// events are read only from the todo tool's own output shape.
 		if l.isTodoTool(hookCall.Name) || l.isTodoTool(call.Name) {
-			for _, event := range todoTaskEvents(output) {
+			for _, event := range todoTaskEvents(hookOutput) {
 				l.fireRequest(ctx, hooks.Request{
 					Event:      event,
 					ToolName:   hookCall.Name,
 					ToolInput:  call.Input,
-					ToolOutput: output,
+					ToolOutput: hookOutput,
 				})
 			}
 		}

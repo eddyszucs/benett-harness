@@ -8,6 +8,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,8 +34,9 @@ const DefaultMaxTurns = 25
 
 // The bounds of a tool result before it reaches the model or the transcript.
 const (
-	// DefaultMaxToolResultBytes is the ordinary cap.
-	DefaultMaxToolResultBytes = 256 * 1024
+	// DefaultMaxToolResultBytes is the ordinary cap. It is the
+	// default only: agent.max_tool_result_bytes overrides it.
+	DefaultMaxToolResultBytes = 64 * 1024
 	// MaxToolResultBytes is the largest value a configuration may set.
 	MaxToolResultBytes = 4 * 1024 * 1024
 )
@@ -493,9 +495,14 @@ type Loop struct {
 
 	// steerMu guards the steer queue of the loop. A steer arrives from
 	// the parent or the user while the loop runs its turn, and the loop
-	// drains the queue between turns.
+	// drains the queue between turns. steerOpen is the acceptance
+	// gate: it is true from New (a parent may steer a child before it
+	// starts) and from each run's start until the run's final drain
+	// closes it under steerMu, atomically with popping the queue —
+	// acceptance and the last drain can never race past each other.
 	steerMu    sync.Mutex
 	steerQueue []string
+	steerOpen  bool
 
 	// stuck is the failure streak of the run in flight. It is reset at the
 	// start of every run and when a steer arrives between turns.
@@ -637,7 +644,8 @@ func New(opts Options) *Loop {
 	}
 
 	l := &Loop{
-		tools: opts.Tools,
+		tools:     opts.Tools,
+		steerOpen: true,
 		loopDeps: loopDeps{
 			provider:   opts.Provider,
 			permission: opts.Permission,
@@ -828,17 +836,25 @@ const maxSteerQueue = 32
 // The message is delivered as a user message before the next model call
 // that follows the current turn. Blank text is ignored; the queue is
 // bounded so a child that never comes back cannot grow it without end.
-func (l *Loop) EnqueueSteer(text string) {
+// It reports whether the queue accepted the steer: acceptance closes
+// atomically with the run's final drain, so a steer offered after that
+// drain (the run already over) is refused — false — instead of landing
+// in a queue nobody will drain in this run.
+func (l *Loop) EnqueueSteer(text string) bool {
 	if strings.TrimSpace(text) == "" {
-		return
+		return false
 	}
 	l.steerMu.Lock()
 	defer l.steerMu.Unlock()
+	if !l.steerOpen {
+		return false
+	}
 	if len(l.steerQueue) >= maxSteerQueue {
 		copy(l.steerQueue, l.steerQueue[1:])
 		l.steerQueue = l.steerQueue[:len(l.steerQueue)-1]
 	}
 	l.steerQueue = append(l.steerQueue, text)
+	return true
 }
 
 // drainSteer moves the queued steers into the conversation as user
@@ -849,7 +865,24 @@ func (l *Loop) drainSteer() (int, error) {
 	queue := l.steerQueue
 	l.steerQueue = nil
 	l.steerMu.Unlock()
+	return l.deliverSteers(queue)
+}
 
+// drainSteerClosing is the run's final drain: it closes acceptance
+// under the same lock that pops the queue, so no steer can be
+// accepted after the pop it missed.
+func (l *Loop) drainSteerClosing() (int, error) {
+	l.steerMu.Lock()
+	l.steerOpen = false
+	queue := l.steerQueue
+	l.steerQueue = nil
+	l.steerMu.Unlock()
+	return l.deliverSteers(queue)
+}
+
+// deliverSteers appends popped steers to the conversation and
+// records them when the loop has a recorder.
+func (l *Loop) deliverSteers(queue []string) (int, error) {
 	for _, text := range queue {
 		l.messages = append(l.messages, provider.Message{
 			Role:    provider.RoleUser,
@@ -872,9 +905,9 @@ func (l *Loop) drainSteer() (int, error) {
 // the next request continues where the previous one stopped.
 //
 // A request that starts with a slash invokes a skill: the body of the
-// skill is added to the end of the system prompt of the turn, so its
-// instructions are nearer than the instructions of the project and win over
-// them.
+// skill rides in the trailing per-call block at the end of the request,
+// so its instructions are nearer than the instructions of the project and
+// win over them.
 //
 // Only one request runs on a loop at a time. The scheduler of the session
 // fires a scheduled prompt through the same Run, and a user prompt that
@@ -901,10 +934,42 @@ func (l *Loop) runAs(ctx context.Context, prompt, origin string) (*provider.Resp
 		return nil, errLoopBusy
 	}
 	defer l.running.Store(false)
+	// Reopen steer acceptance for this run (the previous run's final
+	// drain closed it). The lock makes the reopen atomic against a
+	// concurrent EnqueueSteer.
+	l.steerMu.Lock()
+	l.steerOpen = true
+	l.steerMu.Unlock()
+	// Close acceptance on every exit path — including run's early
+	// returns from preparePrompt (a handled command, a hook refusal,
+	// a missing provider), which never reach run's own final drain —
+	// and deliver whatever was accepted into the conversation, so
+	// no accepted steer is stranded in a queue no run will drain.
+	// On the normal path run's drainSteerClosing already closed and
+	// emptied the queue under the same lock; this pop is then empty.
+	defer func() {
+		l.steerMu.Lock()
+		l.steerOpen = false
+		queue := l.steerQueue
+		l.steerQueue = nil
+		l.steerMu.Unlock()
+		if _, err := l.deliverSteers(queue); err != nil {
+			l.notice(fmt.Sprintf("agent: deliver a steered prompt: %v", err))
+		}
+	}()
 	return l.run(ctx, prompt, origin)
 }
 
 // Busy reports whether a turn is in flight on the loop.
 func (l *Loop) Busy() bool {
 	return l.running.Load()
+}
+
+// FlushSteer delivers any queued steers into the conversation and
+// the transcript now. The run loop drains at its own boundaries;
+// this is the session-close path, for a steer queued before a run
+// started (a parent steering a child) that no run ever drained, so
+// a displayed steer is never lost unrecorded.
+func (l *Loop) FlushSteer() (int, error) {
+	return l.drainSteer()
 }

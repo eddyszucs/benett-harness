@@ -46,21 +46,20 @@ one request, including the wrap-up turn. The cap wraps a run up instead of
 cutting it off:
 
 - **Warning turns**: `warnTurn = MaxTurns*4/5` (integer, turns 0-based). From
-  turn `warnTurn` through the turn before the last, every request carries a
-  non-cacheable system block (prefixed with a newline separator like the
-  other turn blocks) that tells the model how many turns remain
+  turn `warnTurn` through the turn before the last, every request carries
+  the budget warning in its trailing per-call block (see Context
+  management) that tells the model how many turns remain
   (`MaxTurns-turn` of `MaxTurns`) and asks it to converge on the final status
   report. It is added to every such turn, not once. When `warnTurn` falls on
   the final turn (small caps such as 1, 2, 3 or 5), there is no warning turn.
   A loop configured with the `SystemPrompt` string alone keeps it as the
-  first block of the requests that carry these blocks, while its other turns
-  stay on the `System` string.
+  first system block of the requests that carry a trailing block, while its
+  other turns stay on the `System` string.
 - **The final turn** (index `MaxTurns-1`) is the wrap-up: the request carries
   no tools and `WebSearch` is off (neither `toolDefinitions` nor
-  `allowServerSearch` runs), and a non-cacheable system block (prefixed with
-  a newline separator) states that it is the final turn, the tools are
-  disabled, and asks for a concise status report (done / not done / next
-  step) with no tool calls.
+  `allowServerSearch` runs), and its trailing per-call block states that it
+  is the final turn, the tools are disabled, and asks for a concise status
+  report (done / not done / next step) with no tool calls.
 - **Tool calls on the final turn** are dropped from `resp.Content` before the
   assistant message enters the conversation or the transcript, no tool from
   that turn runs, and the sink of that one call suppresses the tool-call
@@ -168,9 +167,10 @@ what a playbook is worth. The seam is four calls of `internal/factories`:
   before the first request. A prompt that implies a job puts the playbook in
   the system prompt of the call that follows.
 - **Every request** — the active playbooks are rendered again for every
-  call, last in the system prompt, after the rules, the project files and
-  the body of an invoked skill. A state trigger that fired in the middle of
-  the turn reaches the call after it, and the digest window is computed from
+  call, last in the trailing per-call block (after the rules, the project
+  files and the body of an invoked skill, which ride there too; see
+  Context management). A state trigger that fired in the middle of the
+  turn reaches the call after it, and the digest window is computed from
   the calls that were made.
 - **Every tool** — a call that is about to run is an observation, once the
   hooks and the permission layer allowed it and before the tool runs. A
@@ -330,7 +330,12 @@ The parser (`ParseReferences`) is shared by the expansion and the TUI
 preview line, so the two cannot drift. The TUI lists completion candidates
 from a per-tab `Files` function: `git ls-files --cached --others
 --exclude-standard` inside a repository, otherwise a bounded walk that skips
-`.git`, `vendor` and `node_modules` (capped at 5000 paths).
+`.git`, `vendor` and `node_modules` (capped at 5000 paths). The session
+caches the list and refreshes it in the background (stale-while-revalidate,
+30 s TTL; the first call of a session computes it synchronously, after
+that asking for it never spawns git on the typing path, and a refresh
+that lands while the `@` token is open reaches the candidates on the next
+keystroke.
 
 ### Deferred tools and `search_tools`
 
@@ -364,8 +369,9 @@ refresh of its server (§8, a `tools/list_changed` notification) is pruned
 from the set on the next request.
 
 **The catalog.** `Loop.Options.DeferredBlock` — `mcp.Manager.CatalogBlock`
-and `tools.DeferredCatalog`, wired by the composition root — is appended by
-`requestBlocks` before every model call, the same pattern as `MemoryBlock`.
+and `tools.DeferredCatalog`, wired by the composition root — rides in the
+trailing per-call block before every model call (`trailingTexts`), the
+same pattern as `MemoryBlock`.
 It has one line per not-yet-loaded deferred tool:
 `server/tool —` and the first sentence of the description (third-party
 notice stripped, whitespace collapsed, capped at 120 runes). Loading is not
@@ -431,16 +437,33 @@ calls.
 
 - Every request carries the full message list; providers that support prompt
   caching reuse the cached prefix.
+- The system blocks are built once per session (the static half and the
+  dynamic half) and never change between calls. Everything volatile —
+  the memory recollection, the deferred-tools catalog, the compacted
+  state block, an invoked skill's body, the factory injection, the
+  `UserPromptSubmit` hook context and the turn-cap warnings — rides in
+  one trailing text block at the very end of the request, built fresh
+  per call on a request-local copy of the conversation
+  (`Loop.trailingTexts`, `withTrailing`): it is never appended to the
+  stored conversation or the transcript. The order inside the trailing
+  block keeps the old precedence (recollection first, the turn's
+  instructions last), but a change there — a todo update, a factory
+  digest — rewrites only the tail of the request. The trailing block is
+  marked `Content.Ephemeral`, and the Anthropic rolling cache breakpoint
+  steps over ephemeral blocks to land on the last stable block before
+  them, so a trailing change does not cool the cached prefix either.
 - Prompt caching on the Anthropic format places one rolling `cache_control`
   breakpoint on the last markable content block of the last message (text,
   image, tool_use or tool_result); the system prompt keeps its own static
   block and the request stays within the API limit of four breakpoints. An
   explicit `Content.Cacheable` on a message block suppresses the rolling
   mark. The cache covers the prefix up to the breakpoint, so anything that
-  rewrites the head of the request — micro-pruning an old tool result,
-  compaction, or a dynamic system block that changes between calls — cools
-  the cached prefix and the next call writes it again; editing the tail after
-  the breakpoint does not. The OpenAI format ignores the flag.
+  rewrites the head of the request — micro-pruning an old tool result or
+  compaction — cools the cached prefix and the next call writes it again;
+  editing the tail after the breakpoint does not, and neither does a
+  trailing-block change, which sits at the very end. The OpenAI format
+  ignores the flag but gets the same prefix stability for its automatic
+  prompt caching.
 - Per-model context window from config, with a conservative default.
 - The size of the context is measured, not guessed: the provider reports the
   size of the input of every call, and the counters of the cache are part of
@@ -484,8 +507,9 @@ calls.
   path searches the working directory and its result stays whole when a
   changed file is the grep path or lies under that directory. The transcript
   on disk is untouched.
-- After the first compaction, the system prompt carries a structured state
-  block (`internal/agent/state.go`, rendered by `requestBlocks` after the
+- After the first compaction, the trailing per-call block carries a
+  structured state block (`internal/agent/state.go`, rendered by
+  `trailingTexts` after the
   deferred-tools catalog and before the skill and factory blocks, never for
   a subagent): the todo list (status + content, capped at 20), files changed
   (ordered, deduplicated, capped at 20 plus the count), the last 3
@@ -494,7 +518,7 @@ calls.
   carries the redacted capped command), the permission mode, and the git
   branch plus porcelain status lines capped at 20 rendered lines in total
   (branch + status + truncation marker). Every entry is redacted and capped
-  at 160 bytes, and the whole block including the separator `requestBlocks`
+  at 160 bytes, and the whole block including the separator `trailingTexts`
   prepends stays within 4096 bytes; a truncated block still closes with
   `</session_state>`. Tool identity in the tracker is the wire tool name the
   model called (`call.Name`), the one identity the transcript carries back
@@ -507,11 +531,11 @@ calls.
   cache, so a rewind to before a compaction starts uncompacted again. The
   git state is read at most once per `Run` under one shared 2s timeout with
   a 64 KiB read cap, CRLF normalized, skipped silently outside a repository,
-  never per request. The block sits among the system blocks because the wire
-  layout has no slot after the rolling cache breakpoint; it is deterministic
-  with no timestamps, so unchanged state renders byte-identical text and the
-  static cache breakpoint before it still hits - only a change of state
-  changes the block.
+  never per request. The block rides in the trailing per-call block at the
+  end of the request, so a state change rewrites only that tail and the
+  cached prefix before it stays warm; it is deterministic with no
+  timestamps, so unchanged state renders byte-identical text - only a
+  change of state changes the block.
 - Resume limitation and subagent limitation: the tracker behind the state
   block is rebuilt from the messages of the restored session (tool calls and
   results), so it knows the files, checks and failures recorded after the

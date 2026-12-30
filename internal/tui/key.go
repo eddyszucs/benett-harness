@@ -370,8 +370,17 @@ func (m *model) send() (tea.Model, tea.Cmd) {
 		return next, cmd
 	}
 	if m.running {
-		// One request at a time: the loop keeps a single conversation.
-		// The prompt stays in the input so the user can send it after.
+		// One request at a time, but a prompt typed now need not be
+		// refused: the loop's steer queue delivers it as a user
+		// message before its next call. Without a steer seam the
+		// prompt stays in the input so the user can send it after.
+		if m.steerFn != nil && m.steerFn(text) {
+			m.input.pushHistory(text)
+			m.input.reset()
+			m.conv.addUser(text)
+			m.scroll = 0
+			return m, nil
+		}
 		m.conv.addNote("the prompt was not sent: a request is running")
 		m.scroll = 0
 		return m, nil

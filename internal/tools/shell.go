@@ -10,14 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/eddyszucs/benett-harness/internal/env"
-	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/sandbox"
 	"github.com/eddyszucs/benett-harness/internal/shell"
 )
@@ -25,9 +24,10 @@ import (
 var _ Tool = (*Shell)(nil)
 
 const (
-	// maxShellOutput is the number of bytes of command output returned to
-	// the model before the rest is dropped.
-	maxShellOutput = 100000
+	// maxShellOutput is the budget of command output returned to the
+	// model: a head and a tail with the middle dropped (and spilled
+	// to a temp file) once the output passes it.
+	maxShellOutput = 64 * 1024
 
 	// defaultShellTimeout is used when the tool is built without a timeout.
 	defaultShellTimeout = 120 * time.Second
@@ -50,6 +50,9 @@ type Shell struct {
 	seq int
 	// closed refuses new background work after the session ends.
 	closed bool
+	// spills are the temp files holding full truncated output,
+	// removed when the shell closes.
+	spills []string
 }
 
 // NewShell returns a shell tool with the given default timeout. A timeout of
@@ -164,16 +167,18 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 		cmd.Dir = t.workDir
 	}
 	cmd.Env = env.Safe(t.envAllow, t.envValues)
-	out := limit.NewWriter(maxShellOutput)
-	cmd.Stdout = out
-	cmd.Stderr = out
+	capture := newShellCapture()
+	cmd.Stdout = capture
+	cmd.Stderr = capture
 	if t.sandbox != nil {
 		if err := t.sandbox.Wrap(cmd); err != nil {
+			capture.discard()
 			return "", fmt.Errorf("sandbox: %w", err)
 		}
 	}
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
+		capture.discard()
 		if t.sandbox != nil {
 			t.sandbox.Release(cmd)
 		}
@@ -191,14 +196,32 @@ func (t *Shell) Run(ctx context.Context, args map[string]any) (string, error) {
 
 	select {
 	case err := <-done:
-		return shellResult(out.String(), out.Dropped(), err), nil
+		out := capture.result(err)
+		if capture.truncated() {
+			if path := capture.keep(); path != "" {
+				t.mu.Lock()
+				if t.closed {
+					// Close already drained the spill list:
+					// remove this file instead of leaking it.
+					_ = os.Remove(path)
+				} else {
+					t.spills = append(t.spills, path)
+				}
+				t.mu.Unlock()
+			}
+		} else {
+			capture.discard()
+		}
+		return out, nil
 	case <-ctx.Done():
 		shell.Kill(cmd)
 		waitForKill(done)
+		capture.discard()
 		return "", fmt.Errorf("command canceled after %dms: %w", time.Since(start).Milliseconds(), ctx.Err())
 	case <-timer.C:
 		shell.Kill(cmd)
 		waitForKill(done)
+		capture.discard()
 		return "", fmt.Errorf("command timed out after %dms", timeout.Milliseconds())
 	}
 }
@@ -220,29 +243,6 @@ func (t *Shell) runBackground(command string) (string, error) {
 	}
 	return fmt.Sprintf("started %s in the background (pid %d)\nread its output with shell_output",
 		job.handle, job.cmd.Process.Pid), nil
-}
-
-// shellResult renders the command output and its exit status.
-func shellResult(output string, dropped int, err error) string {
-	status := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			status = exitErr.ExitCode()
-		} else {
-			status = -1
-		}
-	}
-	var b strings.Builder
-	b.WriteString(output)
-	if dropped > 0 {
-		fmt.Fprintf(&b, "\n%s [truncated %d bytes]\n", ellipsis, dropped)
-	}
-	if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
-		b.WriteByte('\n')
-	}
-	fmt.Fprintf(&b, "exit status %d", status)
-	return b.String()
 }
 
 // waitForKill waits for the killed process to be reaped, but not forever: a

@@ -30,7 +30,10 @@ import (
 // turns the read-before-write check off, which keeps tools built without
 // options — the unit tests of the tools — behaving as before.
 type ReadRegistry struct {
-	mu     sync.Mutex
+	// mu is an RWMutex because lookups dominate: every guarded
+	// write re-hashes and compares against the recorded hash, often
+	// from several tools of a concurrency-safe batch at once.
+	mu     sync.RWMutex
 	hashes map[string]string
 }
 
@@ -57,8 +60,8 @@ func (r *ReadRegistry) lookup(key string) (string, bool) {
 	if r == nil || key == "" {
 		return "", false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	hash, ok := r.hashes[key]
 	return hash, ok
 }

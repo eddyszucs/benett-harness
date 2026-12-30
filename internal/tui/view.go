@@ -190,17 +190,23 @@ func (m *model) View() string {
 		blankAfterHeader = true
 	}
 
+	// The rendered lines are cached across frames, running or not:
+	// conversation.render itself now rebuilds only the entries that
+	// changed, so a frame whose revision and spinner frame are
+	// unchanged reuses the whole cache, and a changed frame pays
+	// only for the active entry.
+	spinFrame := m.spin.View()
 	var lines []string
-	if !m.running && m.cacheReady && m.cacheWidth == width && m.cacheRevision == m.conv.revision {
+	if m.cacheReady && m.cacheWidth == width && m.cacheRevision == m.conv.revision &&
+		(!m.running || m.cacheSpinner == spinFrame) {
 		lines = m.cache
 	} else {
-		lines = m.conv.render(width, m.spin.View())
-		if !m.running {
-			m.cache = lines
-			m.cacheWidth = width
-			m.cacheRevision = m.conv.revision
-			m.cacheReady = true
-		}
+		lines = m.conv.render(width, spinFrame)
+		m.cache = lines
+		m.cacheWidth = width
+		m.cacheRevision = m.conv.revision
+		m.cacheSpinner = spinFrame
+		m.cacheReady = true
 	}
 	m.lines = len(lines)
 

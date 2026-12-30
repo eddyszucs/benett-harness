@@ -130,7 +130,7 @@ func (m *model) applyTheme(th theme) {
 	m.spin.Style = th.dim
 	for _, t := range m.tabs {
 		t.conv.theme = th
-		t.conv.touch()
+		t.conv.invalidateRenderCache()
 		t.input.setTheme(th)
 	}
 }

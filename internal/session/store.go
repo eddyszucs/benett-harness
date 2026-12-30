@@ -52,6 +52,11 @@ const lastSessionFile = "last-session"
 // it.
 type Store struct {
 	dir string
+
+	// summaryMu guards summaryCache, the ListSummaries scan cache
+	// (see library.go).
+	summaryMu    sync.Mutex
+	summaryCache map[string]summaryCacheEntry
 }
 
 // NewStore returns a store over a directory.
@@ -399,6 +404,22 @@ func (s *Store) Prune(keep int, protect string) (int, error) {
 		return 0, fmt.Errorf("session: list the sessions in %s: %w", s.dir, err)
 	}
 
+	// Count before scanning: the pruning candidates are a subset of
+	// the transcripts, so when there are no more transcripts than
+	// the keep count nothing can be removed — and no transcript
+	// needs reading to learn that. This runs at every session
+	// start; a full scan of every transcript to discover an
+	// under-limit library was most of startup's file reading.
+	transcripts := 0
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), transcriptSuffix) {
+			transcripts++
+		}
+	}
+	if transcripts <= keep {
+		return 0, nil
+	}
+
 	type transcript struct {
 		id      string
 		modTime time.Time
@@ -579,9 +600,14 @@ func readEvents(path string, file *os.File) (events []Event, truncated bool, dro
 
 // Writer appends events to a transcript.
 //
-// The file is synced after every event: a session that is killed has to
-// keep the events that came before the kill, because those events are the
-// work that was done.
+// Every event is written to the file as it happens, so a session
+// that is killed keeps the events that came before the kill. The
+// file is synced at most once per writerSyncInterval while events
+// keep arriving (and always on Close or an explicit flush): a sync
+// per event put a disk flush in the middle of every step of the
+// agent loop, while the writes themselves already survive a process
+// death — the bounded sync only governs power loss, where the
+// events of the current interval may be lost.
 type Writer struct {
 	mu       sync.Mutex
 	file     *os.File
@@ -589,7 +615,13 @@ type Writer struct {
 	seq      int
 	closed   bool
 	lockPath string
+	lastSync time.Time
+	dirty    bool
 }
+
+// writerSyncInterval is the longest a written-but-unsynced stretch
+// of transcript may grow before Record syncs it.
+const writerSyncInterval = 100 * time.Millisecond
 
 // Record appends an event to the transcript.
 //
@@ -613,9 +645,31 @@ func (w *Writer) Record(ev Event) error {
 	if err := w.encoder.Encode(&ev); err != nil {
 		return fmt.Errorf("session: write the transcript: %w", err)
 	}
+	w.dirty = true
+	if w.lastSync.IsZero() || time.Since(w.lastSync) >= writerSyncInterval {
+		if err := w.file.Sync(); err != nil {
+			return fmt.Errorf("session: flush the transcript: %w", err)
+		}
+		w.lastSync = time.Now()
+		w.dirty = false
+	}
+	return nil
+}
+
+// flush syncs the transcript if events were written since the
+// last sync. The fork/import copy path writes through a Writer
+// without a Close of its own and flushes before closing the file.
+func (w *Writer) flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || !w.dirty {
+		return nil
+	}
 	if err := w.file.Sync(); err != nil {
 		return fmt.Errorf("session: flush the transcript: %w", err)
 	}
+	w.lastSync = time.Now()
+	w.dirty = false
 	return nil
 }
 

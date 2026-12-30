@@ -548,6 +548,7 @@ func tuiOptionsFor(sess *Session, ctx context.Context, opener *sessionOpener, ru
 		ApproveLast:      sess.ApproveLast,
 		Agents:           agentsFn,
 		SteerAgent:       steerAgentFn,
+		Steer:            sess.Steer,
 		CloseAgent:       closeAgentFn,
 		SpawnAgent:       spawnAgentFn,
 		Loops:            loopsFn,
@@ -1000,6 +1001,9 @@ type Session struct {
 
 	writer *session.Writer
 
+	// files is the cached @-completion list (see files.go).
+	files fileListCache
+
 	// checkpointer is the snapshot store of the session, bound to its id
 	// and working directory.
 	checkpointer *session.Checkpointer
@@ -1087,6 +1091,15 @@ func (s *Session) Close(reason string) error {
 			s.worktreeReport = report
 		}
 		errs = append(errs, err)
+	}
+	if s.Loop != nil {
+		// A steer accepted in the last moment of a run may still
+		// sit in the queue: deliver it before the transcript
+		// closes, or the interface showed a message the record
+		// never carried.
+		if _, err := s.Loop.FlushSteer(); err != nil {
+			errs = append(errs, fmt.Errorf("deliver queued steers: %w", err))
+		}
 	}
 	if s.writer != nil {
 		errs = append(errs, s.writer.Close(reason))

@@ -316,6 +316,12 @@ type Options struct {
 	// the session. It may be nil.
 	SteerAgent func(handle, message string) error
 
+	// Steer queues a prompt typed while a run is in flight for the
+	// loop's next turn instead of refusing it. It reports whether
+	// the text was queued. It may be nil, and then a prompt sent
+	// during a run is noted and stays in the input.
+	Steer func(text string) bool
+
 	// CloseAgent cancels a running background agent or discards a
 	// finished one. It may be nil.
 	CloseAgent func(handle string) error
@@ -544,6 +550,10 @@ type OpenedSession struct {
 
 	// SteerAgent sends an instruction to a running background agent.
 	SteerAgent func(handle, message string) error
+
+	// Steer queues a prompt typed while a run is in flight for the
+	// loop's next turn. It may be nil.
+	Steer func(text string) bool
 
 	// CloseAgent cancels a running background agent or discards a
 	// finished one.

@@ -131,6 +131,26 @@ func TestResolveWriteTargetRefusesAFinalSymlinkAfterAMissingPrefix(t *testing.T)
 	}
 }
 
+func TestRelativeTo(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "sub", "file.txt")
+	rel, ok := RelativeTo(root, inside)
+	if !ok || rel != filepath.Join("sub", "file.txt") {
+		t.Errorf("RelativeTo(root, inside) = %q, %v", rel, ok)
+	}
+	outside := filepath.Join(filepath.Dir(root), "elsewhere.txt")
+	if rel, ok := RelativeTo(root, outside); ok {
+		t.Errorf("RelativeTo(root, outside) = %q, true; want false", rel)
+	}
+	sibling := root + "-sibling"
+	if err := os.Mkdir(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := RelativeTo(root, filepath.Join(sibling, "f.txt")); ok {
+		t.Error("RelativeTo accepted a prefix sibling")
+	}
+}
+
 func TestWithinDoesNotMatchPrefixSiblings(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "work")
 	if err := os.Mkdir(root, 0o755); err != nil {

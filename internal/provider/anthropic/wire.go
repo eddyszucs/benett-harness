@@ -76,6 +76,11 @@ type wireTextBlock struct {
 	Type         string            `json:"type"`
 	Text         string            `json:"text"`
 	CacheControl *wireCacheControl `json:"cache_control,omitempty"`
+
+	// ephemeral marks a request-local trailing block (see
+	// provider.Content.Ephemeral): the rolling breakpoint walk
+	// steps over it. Unexported, so it never serializes.
+	ephemeral bool
 }
 
 // wireImageBlock is an image attached to a user message.

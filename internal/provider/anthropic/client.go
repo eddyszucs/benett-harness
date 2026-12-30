@@ -685,7 +685,7 @@ func buildMessagesWithCache(messages []provider.Message, cache cacheSettings) []
 			for _, c := range msg.Content {
 				switch c.Type {
 				case provider.BlockText:
-					blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c)})
+					blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c), ephemeral: c.Ephemeral})
 				case provider.BlockToolUse:
 					input := c.Input
 					if input == nil {
@@ -721,7 +721,7 @@ func buildMessagesWithCache(messages []provider.Message, cache cacheSettings) []
 				switch c.Type {
 				case provider.BlockText:
 					if c.Text != "" {
-						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c)})
+						blocks = append(blocks, wireTextBlock{Type: "text", Text: c.Text, CacheControl: contentControl(c), ephemeral: c.Ephemeral})
 					}
 				case provider.BlockImage:
 					if len(c.Data) == 0 || c.MediaType == "" {
@@ -764,8 +764,11 @@ func buildMessagesWithCache(messages []provider.Message, cache cacheSettings) []
 // cache control (an explicit Content.Cacheable suppresses it) and the
 // request stays within the API limit of maxCacheBreakpoints including the
 // marked system blocks. Opaque and server-tool blocks are sent back as they
-// came and are never rewritten, so the walk steps over them; a conversation
-// with no markable block is left untouched.
+// came and are never rewritten, so the walk steps over them; ephemeral
+// blocks (request-local trailing context, see provider.Content.Ephemeral)
+// are stepped over too, so the mark lands on the last stable block and a
+// volatile tail cannot cool the cached prefix. A conversation with no
+// markable stable block is left untouched.
 func addRollingBreakpoint(system any, messages []wireMessage, cache cacheSettings) {
 	if !cache.enabled {
 		return
@@ -780,6 +783,9 @@ func addRollingBreakpoint(system any, messages []wireMessage, cache cacheSetting
 	for i := len(messages) - 1; i >= 0; i-- {
 		blocks := messages[i].Content
 		for j := len(blocks) - 1; j >= 0; j-- {
+			if textBlock, ok := blocks[j].(wireTextBlock); ok && textBlock.ephemeral {
+				continue
+			}
 			control := cache.control()
 			switch block := blocks[j].(type) {
 			case wireTextBlock:

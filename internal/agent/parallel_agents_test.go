@@ -714,6 +714,138 @@ func TestLoopSteerIsDeliveredOnlyAfterTheFirstTurn(t *testing.T) {
 	}
 }
 
+// TestLoopSteerSurvivesARunWithoutToolCalls checks the leftover
+// drain: a steer queued for a run whose model answers at once (no
+// tool round ever drains it) is delivered into the conversation as
+// the run ends, so the next run's first call carries it instead of
+// the queue stranding it unseen.
+func TestLoopSteerSurvivesARunWithoutToolCalls(t *testing.T) {
+	prov := &fakeProvider{responses: []*provider.Response{
+		textResponse("first answer"),
+		textResponse("second answer"),
+	}}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(&fakeTool{name: "fake_tool"}),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+
+	loop.EnqueueSteer("steer for later")
+	if _, err := loop.Run(context.Background(), "do it"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if containsUserText(prov.requests[0], "steer for later") {
+		t.Fatal("the first request carries the steer, want it delivered only after the turn")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "steer for later" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the conversation = %+v, want the steer delivered at run end", loop.Messages())
+	}
+
+	if _, err := loop.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if !containsUserText(prov.requests[1], "steer for later") {
+		t.Error("the second request does not carry the delivered steer")
+	}
+}
+
+// steerProbeProvider enqueues a steer from inside its first
+// Complete call and records whether the queue accepted it.
+type steerProbeProvider struct {
+	loop     *Loop
+	accepted bool
+	calls    int
+}
+
+func (p *steerProbeProvider) Name() string { return "steer-probe" }
+
+func (p *steerProbeProvider) ContextWindow(string) int { return 100000 }
+
+func (p *steerProbeProvider) Complete(_ context.Context, _ provider.Request) (*provider.Response, error) {
+	p.calls++
+	if p.calls == 1 {
+		p.accepted = p.loop.EnqueueSteer("mid-run steer")
+	}
+	return textResponse("done"), nil
+}
+
+// TestLoopSteerAcceptanceClosesAtRunEnd pins the atomicity: a steer
+// offered mid-run is accepted and delivered, one offered after the
+// run's final drain is refused, and the next run accepts again.
+func TestLoopSteerAcceptanceClosesAtRunEnd(t *testing.T) {
+	prov := &steerProbeProvider{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+	prov.loop = loop
+
+	if _, err := loop.Run(context.Background(), "do it"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !prov.accepted {
+		t.Error("the mid-run steer was not accepted")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "mid-run steer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the conversation = %+v, want the mid-run steer delivered at run end", loop.Messages())
+	}
+	if loop.EnqueueSteer("too late") {
+		t.Error("a steer offered after the run ended was accepted")
+	}
+
+	prov.calls = 0
+	prov.accepted = false
+	if _, err := loop.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if !prov.accepted {
+		t.Error("the second run did not accept a mid-run steer again")
+	}
+}
+
+// TestLoopSteerGateClosesOnEarlyRunReturn checks the gate on the
+// paths that never reach the turn loop: a run that fails in
+// preparePrompt (here: no provider) still closes acceptance on the
+// way out, and a steer accepted before that run is delivered into
+// the conversation rather than stranded in the queue.
+func TestLoopSteerGateClosesOnEarlyRunReturn(t *testing.T) {
+	loop := New(Options{
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+	if !loop.EnqueueSteer("queued before the failed run") {
+		t.Fatal("the pre-run steer was not accepted on a fresh loop")
+	}
+	if _, err := loop.Run(context.Background(), "do it"); err == nil {
+		t.Fatal("Run without a provider succeeded, want the prepare error")
+	}
+	if loop.EnqueueSteer("too late") {
+		t.Error("a steer offered after the failed run was accepted")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "queued before the failed run" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the conversation = %+v, want the accepted steer delivered on the early return", loop.Messages())
+	}
+}
+
 func TestLoopSteerQueueIsBounded(t *testing.T) {
 	prov := &parallelScriptedProvider{responses: []*provider.Response{
 		toolResponse("call-1", "fake_tool"),

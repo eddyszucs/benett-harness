@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
 func TestBoundToolResultCapsAndAnnounces(t *testing.T) {
@@ -96,6 +99,82 @@ func TestBoundToolResultInvalidUTF8InMiddleDoesNotGutSegments(t *testing.T) {
 	wantTail := strings.Repeat("T", 45) + strings.Repeat("U", 45) + "TAIL-END!"
 	if !strings.HasSuffix(got, wantTail) {
 		t.Errorf("the tail lost valid text around the invalid bytes: %q", got[max(0, len(got)-40):])
+	}
+}
+
+// diffRecordingSink captures the output the loop hands the sink.
+type diffRecordingSink struct{ outputs []string }
+
+func (s *diffRecordingSink) TextDelta(string)                                 {}
+func (s *diffRecordingSink) ToolCallStarted(string, string)                   {}
+func (s *diffRecordingSink) ToolCallDelta(string, string)                     {}
+func (s *diffRecordingSink) ToolCallCompleted(string, string, map[string]any) {}
+func (s *diffRecordingSink) TokenUsage(provider.Usage)                        {}
+func (s *diffRecordingSink) ToolResult(id, name, output string, isError bool) {
+	s.outputs = append(s.outputs, output)
+}
+
+// TestTheDiffStaysOutOfTheModelResult pins the Tier 1 diet: a
+// file-changing result's diff reaches the sink (the TUI) but not the
+// message the model reads, and the marker never shows either side.
+func TestTheDiffStaysOutOfTheModelResult(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+	raw, err := tools.NewWriteFile(tools.WithWorkDir(dir)).Run(context.Background(), map[string]any{
+		"path": path, "content": "first line\nsecond line\n",
+	})
+	if err != nil {
+		t.Fatalf("write_file: %v", err)
+	}
+	if !strings.Contains(raw, "+first line") {
+		t.Fatalf("the raw tool result carries no diff to split: %q", raw)
+	}
+
+	sink := &diffRecordingSink{}
+	loop := &Loop{
+		maxResultBytes: 64 * 1024,
+		loopDeps:       loopDeps{sink: sink},
+		tools:          tools.NewRegistry(tools.NewWriteFile(tools.WithWorkDir(dir))),
+	}
+	msg := loop.result(provider.Content{ID: "1", Name: "write_file"}, raw, false)
+	if len(msg.Content) != 1 {
+		t.Fatalf("the result has %d blocks, want 1", len(msg.Content))
+	}
+	modelText := msg.Content[0].Text
+	if strings.Contains(modelText, "+first line") || strings.Contains(modelText, "benett:tui-diff") {
+		t.Errorf("the model result carries the diff: %q", modelText)
+	}
+	if !strings.HasPrefix(modelText, "wrote ") {
+		t.Errorf("the model result lost its summary line: %q", modelText)
+	}
+	if len(sink.outputs) != 1 {
+		t.Fatalf("the sink saw %d results, want 1", len(sink.outputs))
+	}
+	if !strings.Contains(sink.outputs[0], "+first line") {
+		t.Errorf("the sink (the TUI) lost the diff: %q", sink.outputs[0])
+	}
+	if strings.Contains(sink.outputs[0], "benett:tui-diff") {
+		t.Errorf("the sink shows the split marker: %q", sink.outputs[0])
+	}
+}
+
+// TestMarkerTextInArbitraryOutputIsNotSplit pins the capability
+// gate: marker-shaped text inside a non-diff-producing tool's
+// output is data and reaches the model untouched.
+func TestMarkerTextInArbitraryOutputIsNotSplit(t *testing.T) {
+	sink := &diffRecordingSink{}
+	loop := &Loop{
+		maxResultBytes: 64 * 1024,
+		loopDeps:       loopDeps{sink: sink},
+		tools:          tools.NewRegistry(&fakeTool{name: "echoer"}),
+	}
+	raw := "before\n\n<<benett:tui-diff>>\nafter"
+	msg := loop.result(provider.Content{ID: "1", Name: "echoer"}, raw, false)
+	if len(msg.Content) != 1 || msg.Content[0].Text != raw {
+		t.Errorf("model text = %+v, want the marker text untouched", msg.Content)
+	}
+	if len(sink.outputs) != 1 || sink.outputs[0] != raw {
+		t.Errorf("sink output = %v, want the raw text", sink.outputs)
 	}
 }
 

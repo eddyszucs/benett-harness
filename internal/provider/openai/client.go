@@ -130,9 +130,16 @@ func (c *Client) Stream(ctx context.Context, req provider.Request, sink provider
 	if err != nil {
 		return nil, err
 	}
-	fallbackPayload, err := c.buildRequestWithUsage(req, true, false)
-	if err != nil {
-		return nil, err
+	// The fallback (the same request without stream_options) is
+	// built lazily, only if a gateway actually refuses the option:
+	// building the whole payload twice on every streaming call
+	// doubled the encoding cost of the common path.
+	fallbackPayload := func() []byte {
+		fallback, err := c.buildRequestWithUsage(req, true, false)
+		if err != nil {
+			return nil
+		}
+		return fallback
 	}
 
 	tracker := provider.NewEmitTracker(sink)
@@ -258,7 +265,7 @@ func (c *Client) buildRequestWithUsage(req provider.Request, stream, includeUsag
 // call go straight to the fallback and pay for the refusal only once. The
 // attempt budget counts attempts, not HTTP requests: a refusal adds at most
 // one HTTP request to the budget of the call.
-func (c *Client) post(ctx context.Context, payload, fallbackPayload []byte, streaming bool, tracker *provider.EmitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error) error {
+func (c *Client) post(ctx context.Context, payload []byte, fallbackPayload func() []byte, streaming bool, tracker *provider.EmitTracker, fn func(attemptCtx context.Context, resetIdle func(), status int, header http.Header, body io.Reader, fellBack bool) error) error {
 	return provider.Post(ctx, provider.PostConfig{
 		Format:            "openai",
 		URL:               chatURL(c.BaseURL),
@@ -487,14 +494,24 @@ func buildTools(tools []provider.ToolDefinition) []wireTool {
 	return out
 }
 
+// usageOf converts a wire usage into the shared accounting: the
+// cached share of the prompt tokens is reported apart, and the
+// input count is the uncached remainder, so TotalInputTokens stays
+// the whole prompt without double-counting the cache.
+func usageOf(u wireUsage) provider.Usage {
+	cached := u.cachedTokens()
+	return provider.Usage{
+		InputTokens:     max(0, u.PromptTokens-cached),
+		OutputTokens:    u.CompletionTokens,
+		CacheReadTokens: cached,
+	}
+}
+
 // toResponse converts a decoded chat completion into the shared type.
 func toResponse(w *wireResponse) (*provider.Response, error) {
 	out := &provider.Response{
 		Model: w.Model,
-		Usage: provider.Usage{
-			InputTokens:  w.Usage.PromptTokens,
-			OutputTokens: w.Usage.CompletionTokens,
-		},
+		Usage: usageOf(w.Usage),
 	}
 	if len(w.Choices) == 0 {
 		return nil, fmt.Errorf("openai: response contains no choices for model %q", w.Model)
@@ -666,10 +683,7 @@ func (c *Client) readStream(ctx context.Context, body io.Reader, sink provider.E
 		}
 		if chunk.Usage != nil {
 			sawUsage = true
-			usage = provider.Usage{
-				InputTokens:  chunk.Usage.PromptTokens,
-				OutputTokens: chunk.Usage.CompletionTokens,
-			}
+			usage = usageOf(*chunk.Usage)
 		}
 
 		for _, choice := range chunk.Choices {

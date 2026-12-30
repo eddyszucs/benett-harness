@@ -91,7 +91,18 @@ func newFactoryEngine(t *testing.T, workDir, id, text string) *factories.Engine 
 	return engine
 }
 
+// lastBlock returns the last per-call text of a request: the
+// trailing block when the request carries one (the factory playbook
+// rides there, last), else the last system block.
 func lastBlock(req provider.Request) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		for j := len(req.Messages[i].Content) - 1; j >= 0; j-- {
+			text := req.Messages[i].Content[j].Text
+			if strings.Contains(text, "<factory") || strings.Contains(text, "skill") {
+				return text
+			}
+		}
+	}
 	if len(req.SystemBlocks) == 0 {
 		return ""
 	}

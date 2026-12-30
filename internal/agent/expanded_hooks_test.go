@@ -185,14 +185,16 @@ func TestUserPromptSubmitContextIsAppendedWithItsLabel(t *testing.T) {
 	if len(prov.requests) != 1 {
 		t.Fatalf("the provider was called %d times, want 1", len(prov.requests))
 	}
-	blocks := prov.requests[0].SystemBlocks
+	// The hook context rides in the trailing per-call block.
 	var userBlock, pluginBlock string
-	for _, block := range blocks {
-		if strings.Contains(block.Text, "USER RULE") {
-			userBlock = block.Text
-		}
-		if strings.Contains(block.Text, "PLUGIN RULE") {
-			pluginBlock = block.Text
+	for _, msg := range prov.requests[0].Messages {
+		for _, block := range msg.Content {
+			if strings.Contains(block.Text, "USER RULE") {
+				userBlock = block.Text
+			}
+			if strings.Contains(block.Text, "PLUGIN RULE") {
+				pluginBlock = block.Text
+			}
 		}
 	}
 	for _, want := range []string{"UserPromptSubmit", "user", "USER RULE"} {

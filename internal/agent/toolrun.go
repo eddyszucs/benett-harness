@@ -75,10 +75,23 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 	// model: a shell command, a fetched page or a file read can carry one.
 	// Redact and bound it before the sink, the conversation and the
 	// transcript see it.
-	output = boundToolResult(session.Redact(output), l.maxResultBytes)
-	if l.sink != nil {
-		l.sink.ToolResult(call.ID, call.Name, output, isError)
+	//
+	// A file-changing result carries its diff behind a marker for the
+	// user interface: the sink (and with it the TUI) receives the
+	// display text with the diff, while the model and the transcript
+	// receive the summary alone — the model just produced the content
+	// the diff repeats.
+	redacted := session.Redact(output)
+	modelText, displayText := redacted, redacted
+	if !isError {
+		// A diff section is produced only by a successful change;
+		// an error text is never split.
+		modelText, displayText = l.splitDiff(call, redacted)
 	}
+	if l.sink != nil {
+		l.sink.ToolResult(call.ID, call.Name, boundToolResult(displayText, l.maxResultBytes), isError)
+	}
+	output = boundToolResult(modelText, l.maxResultBytes)
 
 	return provider.Message{
 		Role: provider.RoleTool,
@@ -89,6 +102,21 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 			IsError:   isError,
 		}},
 	}
+}
+
+// splitDiff splits a result's user-facing diff off for the model
+// text, but only for a tool that declares it produces one
+// (tools.DiffProducer): marker-shaped text in any other tool's
+// output is data and reaches the model untouched.
+func (l *Loop) splitDiff(call provider.Content, output string) (modelText, displayText string) {
+	if l.tools == nil {
+		return output, output
+	}
+	tool, ok := l.tools.Get(call.Name)
+	if !ok || !tools.IsDiffProducer(tool) {
+		return output, output
+	}
+	return tools.SplitDiffPayload(output)
 }
 
 // boundToolResult caps a tool result, keeping the head and the tail and

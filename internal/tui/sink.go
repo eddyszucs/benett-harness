@@ -4,7 +4,9 @@
 package tui
 
 import (
+	"strings"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/eddyszucs/benett-harness/internal/provider"
@@ -114,14 +116,34 @@ type (
 	tabClosedMsg struct{ tab *tab }
 )
 
+// textCoalesceWindow is how long text deltas may gather before they
+// become one message. A streaming answer arrives token by token;
+// without coalescing every token is its own Bubble Tea message and
+// its own full redraw.
+const textCoalesceWindow = 16 * time.Millisecond
+
 // eventSink carries the events of a run into the Bubble Tea event loop.
 //
 // The loop calls the sink from its own goroutine, so every event is
-// pushed onto a channel and picked up by the program.
+// pushed onto a channel and picked up by the program. Text deltas are
+// the exception: they gather in a buffer for up to
+// textCoalesceWindow and flush as one message — immediately before
+// any other event, so the order of events never changes.
 type eventSink struct {
 	ch        chan tea.Msg
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// mu guards pending and timer only and is never held across a
+	// channel send. sendMu serializes sends so event order is
+	// preserved without holding mu: a sender blocked on a full
+	// channel therefore never blocks close (which signals done
+	// first, lock-free) — holding mu across the send deadlocked
+	// exactly there.
+	mu      sync.Mutex
+	sendMu  sync.Mutex
+	pending strings.Builder
+	timer   *time.Timer
 }
 
 // newEventSink returns a sink with a buffered channel.
@@ -133,24 +155,92 @@ func newEventSink() *eventSink {
 }
 
 // close ends the reader of the sink. It is safe to call more than once.
+//
+// Done closes first, without any lock: a sender blocked on a full
+// channel wakes on done and releases sendMu, so close can never
+// deadlock against it. Pending text then flushes best-effort —
+// delivered when the channel has room at shutdown, dropped when it
+// does not (the session is ending either way).
 func (s *eventSink) close() {
 	s.closeOnce.Do(func() { close(s.done) })
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	text := s.pending.String()
+	s.pending.Reset()
+	s.mu.Unlock()
+	if text == "" {
+		return
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	select {
+	case s.ch <- textDeltaMsg{text: text}:
+	default:
+	}
 }
 
 // push hands an event to the program.
 //
 // The push gives up when the session ends, so a late event cannot block
-// the loop that produced it.
+// the loop that produced it. Pending text flushes first, under
+// sendMu, so events keep their order.
 func (s *eventSink) push(msg tea.Msg) {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if !s.sendPendingText() {
+		return
+	}
 	select {
 	case s.ch <- msg:
 	case <-s.done:
 	}
 }
 
+// sendPendingText sends the gathered text deltas as one message.
+// The caller holds sendMu; mu is held only to drain the buffer,
+// never across the send. It reports false when the sink is closing
+// (done fired mid-send), in which case the caller drops its event.
+func (s *eventSink) sendPendingText() bool {
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	text := s.pending.String()
+	s.pending.Reset()
+	s.mu.Unlock()
+	if text == "" {
+		return true
+	}
+	select {
+	case s.ch <- textDeltaMsg{text: text}:
+		return true
+	case <-s.done:
+		return false
+	}
+}
+
+// flushText sends the gathered deltas now (the coalesce timer).
+func (s *eventSink) flushText() {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	s.sendPendingText()
+}
+
 // TextDelta implements provider.EventSink.
 func (s *eventSink) TextDelta(text string) {
-	s.push(textDeltaMsg{text: text})
+	if text == "" {
+		return
+	}
+	s.mu.Lock()
+	s.pending.WriteString(text)
+	if s.timer == nil {
+		s.timer = time.AfterFunc(textCoalesceWindow, s.flushText)
+	}
+	s.mu.Unlock()
 }
 
 // ThinkingBlock implements agent.ThinkingSink.

@@ -39,12 +39,14 @@ func (t *stateScriptTool) Run(context.Context, map[string]any) (string, error) {
 	return t.output, t.err
 }
 
-// stateBlockOf returns the state block of a request, or "" when it carries
-// none.
+// stateBlockOf returns the state block of a request (it rides in the
+// trailing per-call block), or "" when it carries none.
 func stateBlockOf(req provider.Request) string {
-	for _, block := range req.SystemBlocks {
-		if strings.Contains(block.Text, "<session_state>") {
-			return block.Text
+	for _, msg := range req.Messages {
+		for _, block := range msg.Content {
+			if strings.Contains(block.Text, "<session_state>") {
+				return block.Text
+			}
 		}
 	}
 	return ""
@@ -174,14 +176,20 @@ func TestTheStateBlockSitsBetweenDeferredToolsAndSkills(t *testing.T) {
 	loop.usage.lastCompaction = 1
 	loop.state.compacted = true
 
-	blocks := loop.requestBlocks("skill body")
-	if len(blocks) != 4 {
-		t.Fatalf("the request carries %d blocks, want 4: %+v", len(blocks), blocks)
+	// The static rules are the only system block; the state block
+	// sits between the deferred catalog and the skill in the
+	// trailing per-call block.
+	if len(loop.systemBlocks) != 1 || loop.systemBlocks[0].Text != "static rules" {
+		t.Fatalf("system blocks = %+v, want the static rules alone", loop.systemBlocks)
 	}
-	wantPrefix := []string{"static rules", "\ndeferred catalog", "\n<session_state>", "skill body"}
+	texts := loop.trailingTexts("skill body")
+	if len(texts) != 3 {
+		t.Fatalf("the trailing block carries %d texts, want 3: %q", len(texts), texts)
+	}
+	wantPrefix := []string{"\ndeferred catalog", "\n<session_state>", "skill body"}
 	for i, want := range wantPrefix {
-		if !strings.HasPrefix(blocks[i].Text, want) {
-			t.Errorf("block %d = %q, want it to start with %q", i, blocks[i].Text, want)
+		if !strings.HasPrefix(texts[i], want) {
+			t.Errorf("trailing %d = %q, want it to start with %q", i, texts[i], want)
 		}
 	}
 
@@ -194,9 +202,9 @@ func TestTheStateBlockSitsBetweenDeferredToolsAndSkills(t *testing.T) {
 	})
 	delegated.usage.lastCompaction = 1
 	delegated.state.compacted = true
-	for _, block := range delegated.requestBlocks("skill body") {
-		if strings.Contains(block.Text, "<session_state>") {
-			t.Errorf("a delegated loop carries the state block:\n%s", block.Text)
+	for _, text := range delegated.trailingTexts("skill body") {
+		if strings.Contains(text, "<session_state>") {
+			t.Errorf("a delegated loop carries the state block:\n%s", text)
 		}
 	}
 }
@@ -548,9 +556,10 @@ func TestSystemPromptOnlyLoopKeepsBasePromptWithStateBlock(t *testing.T) {
 	if !strings.HasPrefix(text, "BASE SYSTEM RULES") {
 		t.Errorf("the base system prompt is not the first block:\n%s", text)
 	}
-	for _, want := range []string{"BASE SYSTEM RULES", "<session_state>", "ship the prompt"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the request system text does not carry %q:\n%s", want, text)
+	state := stateBlockOf(req)
+	for _, want := range []string{"<session_state>", "ship the prompt"} {
+		if !strings.Contains(state, want) {
+			t.Errorf("the trailing state block does not carry %q:\n%s", want, state)
 		}
 	}
 }

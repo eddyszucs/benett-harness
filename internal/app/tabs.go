@@ -175,6 +175,7 @@ func (o *sessionOpener) wire(sess *Session) (*tui.OpenedSession, error) {
 		ApproveLast:      sess.ApproveLast,
 		Agents:           agentsFn,
 		SteerAgent:       steerAgentFn,
+		Steer:            sess.Steer,
 		CloseAgent:       closeAgentFn,
 		SpawnAgent:       spawnAgentFn,
 		Loops:            loopsFn,

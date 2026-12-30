@@ -795,12 +795,12 @@ func TestSkillPromptExpandsReferences(t *testing.T) {
 	}
 
 	req := prov.requests[0]
-	if !strings.Contains(req.SystemText(), "<arguments>@a.txt#1-2</arguments>") {
-		t.Errorf("the system prompt = %q, want the arguments with the @token", req.SystemText())
+	if !strings.Contains(trailingTextOf(req), "<arguments>@a.txt#1-2</arguments>") {
+		t.Errorf("the trailing block = %q, want the arguments with the @token", trailingTextOf(req))
 	}
 	content := req.Messages[0].Content
-	if len(content) != 2 {
-		t.Fatalf("the user message has %d blocks, want 2: %+v", len(content), content)
+	if len(content) != 3 {
+		t.Fatalf("the user message has %d blocks, want prompt, attachment and the trailing skill block: %+v", len(content), content)
 	}
 	if content[0].Text != "/review @a.txt#1-2" {
 		t.Errorf("the user text = %q, want the prompt as typed", content[0].Text)

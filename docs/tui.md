@@ -10,7 +10,13 @@ Views:
 - **Conversation** — the message stream: user messages, assistant text with
   live streaming, tool calls with a live status line, tool results collapsible.
 - **Input** — multi-line editor with history and slash-command completion.
-  `@file` mention completion is not implemented.
+  `@file` completion lists from a per-session cached file list that
+  refreshes in the background: the first `@` token of a session lists
+  synchronously once, after that asking never spawns git on the typing
+  path. Sending a prompt while a run is in flight queues it as a steer
+  for the loop's next call (shown in the conversation at once) instead
+  of refusing it; without a steer seam the prompt stays in the input
+  with a note, as before.
 - **Approval** — a modal over the conversation: tool, arguments, the diff if
   the tool writes, and the four choices.
 - **Plan** — a modal over the conversation: the plan, wrapped and scrollable,

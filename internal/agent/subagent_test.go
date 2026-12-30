@@ -526,8 +526,8 @@ func TestAChildsDeferredCatalogFollowsSearchToolsPermission(t *testing.T) {
 			}
 
 			hasCatalog := false
-			for _, block := range child.requestBlocks("") {
-				if strings.Contains(block.Text, "srv/tool") {
+			for _, text := range child.trailingTexts("") {
+				if strings.Contains(text, "srv/tool") {
 					hasCatalog = true
 				}
 			}

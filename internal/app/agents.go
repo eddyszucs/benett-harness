@@ -30,6 +30,20 @@ func agentViews(handles []agent.HandleView) []tui.AgentView {
 	return views
 }
 
+// Steer queues a prompt the user typed while a run is in flight for
+// the loop's next model call, instead of the interface refusing it.
+// The loop decides acceptance atomically with its final drain
+// (EnqueueSteer reports it): a prompt offered after that drain —
+// the interface's running flag lags the loop's, since the finished
+// event is delivered asynchronously — is refused here rather than
+// displayed as a message the transcript may never carry.
+func (s *Session) Steer(text string) bool {
+	if s.Loop == nil {
+		return false
+	}
+	return s.Loop.EnqueueSteer(text)
+}
+
 // sessionAgentWiring returns the functions that let the interface of a
 // session open the agent dashboard, steer and close its agents, and spawn
 // one from the /agent command.
