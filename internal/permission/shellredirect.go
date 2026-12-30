@@ -68,6 +68,13 @@ func (p *Policy) shellRedirectClass(call ToolCall) redirectClass {
 			}
 		}
 	}
+	// An unclassifiable command prompts at the substitution guard in
+	// the modes that ask whatever its redirections do, so an outside
+	// target there keeps that reason; only a protected target still
+	// preempts it (denied above, in every mode).
+	if scan.Unclassified && worst == redirectOutside {
+		return redirectInside
+	}
 	return worst
 }
 
@@ -81,11 +88,17 @@ func (p *Policy) redirectTargetClass(raw string, cmdStyle bool) redirectClass {
 	}
 
 	lexical := p.lexicalAbsolute(raw)
-	// canonicalPath, not a bare resolver walk: it expands Windows
-	// 8.3 short names (RUNNER~1) the same way the sensitive entries
-	// were canonicalized when the policy was built, so a short
-	// spelling of a protected directory still compares inside it.
-	resolved := p.canonicalPath(raw)
+	resolved := lexical
+	if p.workspace != nil {
+		resolvedPath, err := p.workspace.Resolve(raw)
+		if err != nil {
+			return redirectOutside
+		}
+		resolved = resolvedPath
+	} else if lexical == "" {
+		resolved = workspace.LexicalAbsolute("", raw)
+		lexical = resolved
+	}
 	if resolved == "" {
 		return redirectOutside
 	}
@@ -117,13 +130,19 @@ func (p *Policy) isProtectedRedirectTarget(resolved, lexical string) bool {
 			return true
 		}
 	}
+	// The sensitive entries were canonicalized with short names
+	// expanded when the policy was built; expand the target the same
+	// way for this comparison only (RUNNER~1 on a CI runner), while
+	// containment above keeps the resolver's own spelling.
+	expandedResolved := workspace.ExpandShortPath(resolved)
+	expandedLexical := workspace.ExpandShortPath(lexical)
 	for _, allowed := range p.sensitiveAllowCanon {
-		if workspace.Within(allowed, resolved) || workspace.Within(allowed, lexical) {
+		if workspace.Within(allowed, expandedResolved) || workspace.Within(allowed, expandedLexical) {
 			return false
 		}
 	}
 	for _, sensitive := range p.sensitiveCanon {
-		if workspace.Within(sensitive, resolved) || workspace.Within(sensitive, lexical) {
+		if workspace.Within(sensitive, expandedResolved) || workspace.Within(sensitive, expandedLexical) {
 			return true
 		}
 	}
