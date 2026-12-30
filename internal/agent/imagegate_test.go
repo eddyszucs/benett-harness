@@ -36,6 +36,20 @@ func TestImageRejectedForKnownTextOnlyModel(t *testing.T) {
 	}
 }
 
+func TestImageGateUsesTheTurnModelNotTheSessionModel(t *testing.T) {
+	// The session model sees images, the turn model (a skill or command
+	// override) does not: the turn model decides.
+	prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}
+	loop := imageGateLoop(t, prov, "claude-sonnet-4-5")
+
+	if _, err := loop.userContent(context.Background(), "look at @shot.png", "user", "deepseek-chat"); err == nil || !strings.Contains(err.Error(), "does not accept images") {
+		t.Fatalf("userContent with a text-only turn model error = %v, want the refusal", err)
+	}
+	if _, err := loop.userContent(context.Background(), "look at @shot.png", "user", "claude-sonnet-4-5"); err != nil {
+		t.Fatalf("userContent with a vision turn model: %v", err)
+	}
+}
+
 func TestImagePassesForVisionAndUnknownModels(t *testing.T) {
 	for _, model := range []string{"claude-sonnet-4-5", "MiniMax-M3"} {
 		prov := &fakeProvider{responses: []*provider.Response{textResponse("done")}}

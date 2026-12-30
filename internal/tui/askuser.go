@@ -70,6 +70,9 @@ func (a *Asker) AskUser(ctx context.Context, question string, options []string, 
 	if send == nil {
 		return "", fmt.Errorf("tui: no program running to ask the question")
 	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("tui: the question was canceled: %w", err)
+	}
 
 	respond := make(chan askResult, 1)
 	delivered := make(chan struct{})
@@ -216,6 +219,14 @@ func (m *model) askUserBoxFor(width, available int) []string {
 		body = append(body, m.theme.dim.Render(truncateEnd(stripControlSequences(line), contentWidth)))
 	}
 
+	if state.status != "" {
+		style := m.theme.dim
+		if state.statusErr {
+			style = m.theme.failure
+		}
+		body = append(body, style.Render(truncateEnd(stripControlSequences(state.status), contentWidth)))
+	}
+
 	var footerText string
 	if state.textMode {
 		footerText = "[enter] answer with this text   [esc] back to the options"
@@ -287,8 +298,13 @@ func (m *model) handleAskUserKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		default:
-			if len(msg.Runes) > 0 {
-				state.text = append(state.text, msg.Runes...)
+			// A paste can carry newlines and tabs: the free-text line
+			// is one line, so they are dropped instead of breaking
+			// the box layout.
+			for _, r := range msg.Runes {
+				if r != '\n' && r != '\r' && r != '\t' {
+					state.text = append(state.text, r)
+				}
 			}
 			return m, nil
 		}

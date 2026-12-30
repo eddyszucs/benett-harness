@@ -115,7 +115,7 @@ type History struct {
 	// order. Restore resolves each against the registry of this
 	// session and rebuilds its block; a name that no longer resolves
 	// is skipped.
-	InvokedSkills []string
+	InvokedSkills []InvokedSkill
 }
 
 // Options configures a Loop.
@@ -855,6 +855,11 @@ func (l *Loop) prepare(ctx context.Context) error {
 func (l *Loop) Reset() {
 	l.messages = nil
 	l.state.reset()
+	// The invoked skills go with the conversation they were derived
+	// from: a rewind rebuilds them (by name, with their door) in the
+	// Restore that follows, and one from before the rewind point must
+	// not linger.
+	l.invoked.reset()
 
 	l.usage.mu.Lock()
 	l.usage.contextTokens = 0

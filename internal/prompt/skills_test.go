@@ -27,6 +27,16 @@ func TestSystemListsTheSkills(t *testing.T) {
 		t.Errorf("the prompt does not list the skill deploy:\n%s", text)
 	}
 
+	// The block carries the model-side nudge for the skill tool, and
+	// opens cleanly: a stray leading "<" here would corrupt the static
+	// prompt of every session.
+	if !strings.Contains(text, "load a skill yourself with the skill tool") {
+		t.Errorf("the prompt does not nudge toward the skill tool:\n%s", text)
+	}
+	if strings.Contains(text, "<The user invokes") {
+		t.Errorf("the skills block opens with a stray '<':\n%s", text)
+	}
+
 	// The catalog belongs to the part of the prompt that does not change
 	// from session to session, so it is read once and served from the
 	// cache.

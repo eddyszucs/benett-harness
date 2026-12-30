@@ -504,7 +504,7 @@ func (m *model) activateTab(i int) tea.Cmd {
 	}
 	t := m.tab
 	t.unread = false
-	if t.approval != nil || t.plan != nil {
+	if t.approval != nil || t.plan != nil || t.askUser != nil {
 		t.needsInput = false
 		return nil
 	}

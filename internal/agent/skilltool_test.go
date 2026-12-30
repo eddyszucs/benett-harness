@@ -30,6 +30,7 @@ func guardedSkillRegistry(t *testing.T) *skills.Registry {
 	}
 	write("guarded", "---\nname: guarded\ndescription: a guarded procedure\nuser-invocable: false\nallowed-tools: [fake_tool]\n---\n\nGUARDED BODY MARKER: do the guarded thing\n")
 	write("open", "---\nname: open\ndescription: an open procedure\n---\n\nOPEN BODY MARKER\n")
+	write("narrow", "---\nname: narrow\ndescription: a narrow procedure\nallowed-tools: [other_tool]\n---\n\nNARROW BODY MARKER\n")
 	reg, err := skills.Load(dir, filepath.Join(dir, "no-user-skills"))
 	if err != nil {
 		t.Fatalf("skills.Load: %v", err)
@@ -166,7 +167,7 @@ func TestSkillToolUnknownNameAndDuplicate(t *testing.T) {
 	if !strings.Contains(note, "already active") {
 		t.Errorf("second activation note = %q, want already-active", note)
 	}
-	if got := len(loop.invokedSkillTexts()); got != 1 {
+	if got := len(loop.invokedSkillTexts("")); got != 1 {
 		t.Errorf("invoked blocks = %d, want 1", got)
 	}
 	count := 0
@@ -184,7 +185,7 @@ func TestSkillToolResumeRestoresBody(t *testing.T) {
 	reg := guardedSkillRegistry(t)
 	prov := &scriptedProvider{responses: []*provider.Response{textResponse("back")}}
 	loop, _, _ := skillLoop(prov, reg, &recordingRecorder{})
-	loop.Restore(History{InvokedSkills: []string{"guarded", "vanished"}})
+	loop.Restore(History{InvokedSkills: []InvokedSkill{{Name: "guarded", Via: "tool"}, {Name: "vanished", Via: "tool"}}})
 
 	if _, err := loop.Run(context.Background(), "continue"); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -229,5 +230,65 @@ func TestSlashSkillStillRefusesNonUserInvocable(t *testing.T) {
 	}
 	if len(prov.requests) != 0 {
 		t.Errorf("the model was called %d times for a refused /name, want 0", len(prov.requests))
+	}
+}
+
+func TestSkillRestrictionRefusesSkillItselfAndIntersects(t *testing.T) {
+	loop, _, _ := skillLoop(&scriptedProvider{}, guardedSkillRegistry(t), &recordingRecorder{})
+
+	if _, err := loop.ActivateSkill("guarded", ""); err != nil {
+		t.Fatalf("ActivateSkill(guarded): %v", err)
+	}
+	// No exemption: the skill tool itself is refused while restricted,
+	// so a restricted skill cannot be widened from inside.
+	if refusal := loop.skillToolRefusal("skill"); refusal == "" {
+		t.Errorf("the skill tool was permitted under a restriction that does not list it")
+	}
+	if refusal := loop.skillToolRefusal("fake_tool"); refusal != "" {
+		t.Errorf("the allowed tool was refused: %q", refusal)
+	}
+
+	// A second restricting skill narrows to the intersection (here:
+	// empty), never widens to the union.
+	if _, err := loop.ActivateSkill("narrow", ""); err != nil {
+		t.Fatalf("ActivateSkill(narrow): %v", err)
+	}
+	if refusal := loop.skillToolRefusal("fake_tool"); !strings.Contains(refusal, "allow no tool calls") {
+		t.Errorf("intersection refusal = %q, want the empty-intersection refusal", refusal)
+	}
+}
+
+func TestSkillResumeByNameDoorImposesNoRestriction(t *testing.T) {
+	loop, _, _ := skillLoop(&scriptedProvider{}, guardedSkillRegistry(t), &recordingRecorder{})
+	loop.Restore(History{InvokedSkills: []InvokedSkill{{Name: "guarded", Via: "name"}}})
+
+	texts := loop.invokedSkillTexts("")
+	if len(texts) != 1 || !strings.Contains(texts[0], "GUARDED BODY MARKER") {
+		t.Fatalf("restored texts = %v, want the guarded body", texts)
+	}
+	if strings.Contains(texts[0], "reloaded by name") || strings.Contains(texts[0], "loaded by the skill tool") {
+		t.Errorf("a /name restore carried a tool-door provenance note: %q", texts[0])
+	}
+	if refusal := loop.skillToolRefusal("other_tool"); refusal != "" {
+		t.Errorf("a /name restore imposed a restriction it never had live: %q", refusal)
+	}
+	// Every block carries its own leading separator, so it cannot glue
+	// onto the state block that precedes it after a compaction.
+	if !strings.HasPrefix(texts[0], "\n") {
+		t.Errorf("the invoked block does not start with its separator: %q", texts[0][:20])
+	}
+}
+
+func TestInvokedSkillsClearedByReset(t *testing.T) {
+	loop, _, _ := skillLoop(&scriptedProvider{}, guardedSkillRegistry(t), &recordingRecorder{})
+	if _, err := loop.ActivateSkill("guarded", ""); err != nil {
+		t.Fatalf("ActivateSkill(guarded): %v", err)
+	}
+	loop.Reset()
+	if texts := loop.invokedSkillTexts(""); len(texts) != 0 {
+		t.Errorf("invoked skills survived Reset: %v", texts)
+	}
+	if refusal := loop.skillToolRefusal("other_tool"); refusal != "" {
+		t.Errorf("the restriction survived Reset: %q", refusal)
 	}
 }

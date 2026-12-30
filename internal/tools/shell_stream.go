@@ -51,9 +51,10 @@ func OutputSinkFrom(ctx context.Context) OutputSink {
 // Flush is called. It is safe for concurrent use because stdout and stderr
 // may write at once.
 type streamWriter struct {
-	mu   sync.Mutex
-	sink OutputSink
-	buf  []byte
+	mu      sync.Mutex
+	sink    OutputSink
+	buf     []byte
+	stopped bool
 }
 
 // newStreamWriter returns a writer forwarding lines to sink.
@@ -67,6 +68,12 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if w.stopped {
+		// Promoted to a background job: the output belongs to
+		// shell_output now, and must not keep streaming into the
+		// conversation for the life of the process.
+		return len(p), nil
+	}
 	w.buf = append(w.buf, p...)
 	for len(w.buf) > 0 {
 		if i := bytes.IndexByte(w.buf, '\n'); i >= 0 {
@@ -84,6 +91,18 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 		w.buf = w.buf[cut:]
 	}
 	return len(p), nil
+}
+
+// Stop ends the stream: buffered output is dropped and later writes are
+// accepted and discarded. Safe on a nil writer.
+func (w *streamWriter) Stop() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	w.buf = nil
 }
 
 // Flush emits whatever partial line is still buffered. It is safe to call on

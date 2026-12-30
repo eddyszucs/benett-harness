@@ -394,6 +394,18 @@ func (m *model) applyPlanRequest(t *tab, msg planRequestMsg) tea.Cmd {
 // question whose work is already over. A question counts as an
 // approval-class notification.
 func (m *model) applyAskUserRequest(t *tab, msg askUserRequestMsg) tea.Cmd {
+	if t.askRequest != nil {
+		// A question is already on screen: refuse this one at once
+		// instead of replacing it — the replaced caller would wait on
+		// its respond channel forever, the trap the approval queue
+		// exists to avoid. The model can ask again once the first
+		// question is answered.
+		select {
+		case msg.respond <- askResult{refused: true}:
+		default:
+		}
+		return nil
+	}
 	if !m.tabHasLiveWork(t) {
 		// No run and no background agent is alive, so the question is
 		// stale: refused, never answered by invention.
@@ -427,6 +439,7 @@ func drainAskUser(t *tab) {
 	}
 	t.askRequest = nil
 	t.askUser = nil
+	t.needsInput = false
 }
 
 // refuseStaleRequest answers a request that arrived for a tab that was

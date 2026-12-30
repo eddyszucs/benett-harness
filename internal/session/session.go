@@ -239,6 +239,13 @@ type RewindInfo struct {
 type SkillInfo struct {
 	// Name is the name of the skill.
 	Name string `json:"name"`
+
+	// Via records which door invoked the skill: "name" for a user-typed
+	// /name, "tool" for the model-callable skill tool. Empty in older
+	// transcripts, where only the name was kept. The doors differ in
+	// precedence and in whether allowed-tools binds, so a resume keeps
+	// the distinction.
+	Via string `json:"via,omitempty"`
 }
 
 // CommandInfo is the name of a custom command that was invoked.

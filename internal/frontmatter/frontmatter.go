@@ -49,6 +49,10 @@ import (
 // The keys are lowercased, so "User-Invocable" and "user-invocable" are
 // the same field.
 func Parse(text string) (map[string]string, string, error) {
+	// A CRLF checkout must not poison the body: every line ending is LF
+	// in the text the loaders hand on, whatever the working tree had.
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+
 	fields := map[string]string{}
 
 	lines := strings.Split(text, "\n")

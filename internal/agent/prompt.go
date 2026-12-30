@@ -54,7 +54,7 @@ func (l *Loop) expandCommand(ctx context.Context, cmd commands.Command, args str
 // command-internal prompt are plain text and never attach a file. The body of
 // a skill and its arguments go to the system block and keep their @tokens; a
 // /btw aside returns before this point and is never expanded.
-func (l *Loop) userContent(ctx context.Context, prompt, origin string) ([]provider.Content, error) {
+func (l *Loop) userContent(ctx context.Context, prompt, origin, model string) ([]provider.Content, error) {
 	if l.delegated || origin != "user" {
 		return []provider.Content{{Type: provider.BlockText, Text: prompt}}, nil
 	}
@@ -73,10 +73,10 @@ func (l *Loop) userContent(ctx context.Context, prompt, origin string) ([]provid
 	// refused loudly instead of being sent to a backend that will reject
 	// it opaquely — or worse, silently dropped. A model the table does
 	// not know goes to the provider as it always has.
-	if vision, known := provider.KnownVision(l.model); known && !vision {
+	if vision, known := provider.KnownVision(model); known && !vision {
 		for _, report := range reports {
 			if report.Image {
-				return nil, fmt.Errorf("image input: the model %q does not accept images (text-only model), so %s was not attached; switch to a vision-capable model to send it", l.model, report.Path)
+				return nil, fmt.Errorf("image input: the model %q does not accept images (text-only model), so %s was not attached; switch to a vision-capable model to send it", model, report.Path)
 			}
 		}
 	}
@@ -152,7 +152,7 @@ func (l *Loop) runCommandAgent(ctx context.Context, cmd commands.Command, expand
 	// says what the agent was asked for, even when the agent fails. The
 	// expanded body is command-internal, so its @-references are left as
 	// plain text; the brief handed to the agent keeps the tokens too.
-	userContent, err := l.userContent(ctx, expanded, "command")
+	userContent, err := l.userContent(ctx, expanded, "command", l.model)
 	if err != nil {
 		return nil, err
 	}

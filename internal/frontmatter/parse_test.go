@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+// TestParseNormalizesCRLF checks that a CRLF file yields an LF body: no
+// carriage return survives into the body a loader hands on.
+func TestParseNormalizesCRLF(t *testing.T) {
+	_, body, err := Parse("---\r\nname: x\r\n---\r\n\r\nfirst\r\nsecond\r\n")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if strings.Contains(body, "\r") {
+		t.Fatalf("the body = %q, want no carriage returns", body)
+	}
+	if body != "first\nsecond\n" {
+		t.Fatalf("the body = %q, want the LF body", body)
+	}
+}
+
 // TestTheMalformedFrontmatterIsRefused checks the files that are not a
 // frontmatter.
 //

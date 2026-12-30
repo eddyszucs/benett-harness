@@ -16,12 +16,12 @@ pull request; those need their own explicit request.
 2. Review the working tree: `git status --short` and `git diff` (staged and
    unstaged). Stage only the files that belong to this change; never stage
    ignored files, local config, environment files, or binaries.
-3. Scan the staged content before writing the message:
-   - `sh scripts/secret-scan.sh --staged` — no credential, key, or token may be
-     staged;
-   - `sh scripts/local-path-scan.sh --staged` — no machine-local path (drive
-     letter, user profile, home directory) may be staged.
-   If either scan fails, stop. Never bypass or work around a scanner; report the
+3. Scan the staged content before writing the message. If the project ships
+   secret or local-path scanners, run them against the staged content (with
+   whatever shell the project uses). Otherwise scan the staged diff yourself:
+   no credential, key, or token may be staged, and no machine-local path (drive
+   letter, user profile, home directory) may appear in it.
+   If a scan fails, stop. Never bypass or work around a scanner; report the
    finding.
 4. Read the staged diff (`git diff --cached`) and write the message from what is
    actually staged, not from memory.

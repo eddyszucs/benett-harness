@@ -78,7 +78,7 @@ benett-harness/
 │   │   ├── input.go            # prompt editor, history
 │   │   ├── approval.go         # permission dialog
 │   │   ├── plan.go             # the modal of a plan
-  │   ├── askuser.go          # the modal of a structured question (ask_user)
+│   │   ├── askuser.go          # the modal of a structured question (ask_user)
 │   │   ├── side.go             # the modal of a side question (/btw)
 │   │   ├── sessions.go         # the modal of the session picker (/sessions)
 │   │   ├── export.go           # the modal of the export dialog (/export)
@@ -144,9 +144,9 @@ benett-harness/
 │   │   ├── agent.go            # agent_spawn / agent_steer / agent_wait / agent_close / agent_list
 │   │   ├── validate.go         # argument validation against the tool schema
 │   │   ├── search_tools.go     # search_tools: the deferred catalog and the loading search
-  │   ├── skill.go            # skill: load a skill body into the next request (loop-resolved)
-  │   ├── ask_user.go         # ask_user: a structured question to the user
-  │   ├── shell_stream.go     # live shell output sink and its line writer
+│   │   ├── skill.go            # skill: load a skill body into the next request (loop-resolved)
+│   │   ├── ask_user.go         # ask_user: a structured question to the user
+│   │   ├── shell_stream.go     # live shell output sink and its line writer
 │   │   └── memory.go           # memory_read / memory_write: the long-term notes
 │   ├── todo/                   # the task list, shared by the tool and the panel
 │   │   └── todo.go

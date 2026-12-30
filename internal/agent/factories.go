@@ -221,7 +221,7 @@ func (l *Loop) trailingTexts(skillBlock string) []string {
 	// too: rendered from live loop state on every call, they reach the
 	// request after the activation and survive a compaction, while the
 	// static blocks stay byte-identical.
-	texts = append(texts, l.invokedSkillTexts()...)
+	texts = append(texts, l.invokedSkillTexts(skillBlock)...)
 
 	if l.factories != nil && !l.delegated {
 		if block, ok := l.factories.Injection(); ok {

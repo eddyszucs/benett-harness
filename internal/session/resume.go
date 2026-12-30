@@ -339,6 +339,36 @@ func (t *Transcript) InvokedSkills() []string {
 	return names
 }
 
+// InvokedSkillDetails returns the invoked skills with the door that
+// invoked them, in first-invocation order. A skill invoked through both
+// doors is named once, with the tool door winning: the restriction of a
+// model-invoked skill is the stronger statement and must survive a resume
+// that a name-only invocation would not impose.
+func (t *Transcript) InvokedSkillDetails() []SkillInfo {
+	var out []SkillInfo
+	seen := map[string]int{}
+
+	for _, ev := range t.liveEvents() {
+		if ev.Type != EventSkillInvocation || ev.Skill == nil {
+			continue
+		}
+		name := ev.Skill.Name
+		if name == "" {
+			continue
+		}
+		if idx, dup := seen[name]; dup {
+			if ev.Skill.Via == "tool" {
+				out[idx].Via = "tool"
+			}
+			continue
+		}
+		seen[name] = len(out)
+		out = append(out, SkillInfo{Name: name, Via: ev.Skill.Via})
+	}
+
+	return out
+}
+
 // TodoCalls returns the arguments of the calls of the task list tool.
 // The list of the model lives in the memory of the session, and the calls
 // of the tool are recorded in the transcript. A resumed session therefore

@@ -13,7 +13,9 @@
 //
 // The table is deliberately short and conservative. A family joins the
 // text-only side only when no member of it accepts images, and the vision
-// side only when every member does.
+// side only when every member does. A name that says vision is vision: the
+// -vision and -vl variants exist to read images, whatever family they sit
+// in, so that check runs first.
 
 package provider
 
@@ -25,19 +27,27 @@ import "strings"
 func KnownVision(model string) (vision, known bool) {
 	name := bareModelName(model)
 
+	// The vision variants of any family, first: qwen-vl, llama-3.2-vision,
+	// *-vision-instruct. Their names are the capability.
+	if strings.Contains(name, "vision") || strings.Contains(name, "-vl") || strings.HasSuffix(name, "-v") {
+		return true, true
+	}
+
 	// Families that accept images, every member of them.
 	switch {
-	case strings.HasPrefix(name, "claude-") && !strings.Contains(name, "instant"):
+	case strings.HasPrefix(name, "claude-3"), strings.HasPrefix(name, "claude-4"),
+		strings.HasPrefix(name, "claude-sonnet"), strings.HasPrefix(name, "claude-opus"),
+		strings.HasPrefix(name, "claude-haiku"), strings.HasPrefix(name, "claude-2.1"):
 		return true, true
-	case strings.HasPrefix(name, "gemini-"):
+	case strings.HasPrefix(name, "gemini-1.5"), strings.HasPrefix(name, "gemini-2"), strings.HasPrefix(name, "gemini-3"):
 		return true, true
 	case strings.HasPrefix(name, "gpt-4o"), strings.HasPrefix(name, "gpt-4.1"),
 		strings.HasPrefix(name, "gpt-4-turbo"), strings.HasPrefix(name, "gpt-5"):
 		return true, true
-	case strings.HasPrefix(name, "chatgpt-4o"), strings.HasPrefix(name, "o3"), strings.HasPrefix(name, "o4-mini"):
+	case strings.HasPrefix(name, "chatgpt-4o"), strings.HasPrefix(name, "o4-mini"):
 		return true, true
-	case strings.Contains(name, "-vl"), strings.HasSuffix(name, "-v"):
-		// The vision-language variants (qwen-vl and kin) exist to read images.
+	case name == "o3" || strings.HasPrefix(name, "o3-") && !strings.Contains(name, "mini"):
+		// o3 and its full-size siblings see images; o3-mini does not.
 		return true, true
 	}
 
@@ -45,11 +55,17 @@ func KnownVision(model string) (vision, known bool) {
 	switch {
 	case strings.HasPrefix(name, "deepseek-"):
 		return false, true
-	case strings.HasPrefix(name, "gpt-3.5"), strings.HasPrefix(name, "gpt-4-") && !strings.Contains(name, "turbo") && !strings.Contains(name, "vision"):
+	case strings.HasPrefix(name, "gpt-3.5"), strings.HasPrefix(name, "gpt-4-") && !strings.Contains(name, "turbo"):
 		return false, true
-	case strings.HasPrefix(name, "claude-instant"), strings.HasPrefix(name, "text-embedding"), strings.HasPrefix(name, "text-davinci"):
+	case strings.HasPrefix(name, "claude-instant"), strings.HasPrefix(name, "claude-1"), strings.HasPrefix(name, "claude-2.0"):
+		return false, true
+	case strings.HasPrefix(name, "gemini-1.0"):
+		return false, true
+	case strings.HasPrefix(name, "text-embedding"), strings.HasPrefix(name, "text-davinci"):
 		return false, true
 	case strings.HasPrefix(name, "llama-2"), strings.HasPrefix(name, "llama-3.1"), strings.HasPrefix(name, "llama-3.2"):
+		// The vision builds of 3.2 were claimed by the vision check
+		// above; what is left here is text.
 		return false, true
 	}
 

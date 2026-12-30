@@ -331,6 +331,7 @@ func (t *Shell) runPromotable(ctx context.Context, cmd *exec.Cmd, command string
 				continue
 			}
 			stream.Flush()
+			stream.Stop()
 			capture.discard()
 			return fmt.Sprintf("started %s in the background (pid %d)\nread its output with shell_output",
 				handle, job.cmd.Process.Pid), nil

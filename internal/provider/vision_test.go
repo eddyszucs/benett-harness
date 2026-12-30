@@ -20,6 +20,12 @@ func TestKnownVision(t *testing.T) {
 		{"deepseek/deepseek-reasoner", false, true},
 		{"qwen2.5-vl-7b", true, true},
 		{"llama-3.1-8b", false, true},
+		{"meta-llama/llama-3.2-11b-vision-instruct", true, true},
+		{"llama-3.2-3b", false, true},
+		{"o3-mini", false, false},
+		{"o3-deep-research", true, true},
+		{"gemini-1.0-pro", false, true},
+		{"claude-2.1", true, true},
 		{"MiniMax-M3", false, false},
 		{"some-unknown-model", false, false},
 	}

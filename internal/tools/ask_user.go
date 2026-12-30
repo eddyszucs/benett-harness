@@ -90,7 +90,7 @@ func (a *AskUser) Description() string {
 		"decision of the user is needed before continuing: present the question with two to " +
 		"six options in plain words. The answer comes back as the result of this call. If " +
 		"nobody answers (an unattended run), the call fails instead of inventing an answer: " +
-		"then continue with the most reasonable assumption and say which one you took."
+		"then say plainly that no answer arrived, and which assumption you took instead."
 }
 
 // Schema returns the JSON Schema of the arguments.

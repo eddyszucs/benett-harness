@@ -10,6 +10,7 @@ import (
 
 	"github.com/eddyszucs/benett-harness/internal/agent"
 	"github.com/eddyszucs/benett-harness/internal/cli"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/todo"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
@@ -144,6 +145,19 @@ func (b *sessionBuilder) buildLoop() error {
 	return nil
 }
 
+// invokedSkillsHistory converts the transcript's skill invocations to
+// the loop's restore input, keeping the door each skill came through.
+func invokedSkillsHistory(details []session.SkillInfo) []agent.InvokedSkill {
+	if len(details) == 0 {
+		return nil
+	}
+	out := make([]agent.InvokedSkill, 0, len(details))
+	for _, detail := range details {
+		out = append(out, agent.InvokedSkill{Name: detail.Name, Via: detail.Via})
+	}
+	return out
+}
+
 // finish restores the resumed conversation state and assembles
 // the Session the composition root built.
 func (b *sessionBuilder) finish() (*Session, error) {
@@ -161,7 +175,7 @@ func (b *sessionBuilder) finish() (*Session, error) {
 			Usage:         b.transcript.Usage(),
 			UsageByModel:  b.transcript.UsageByModel(),
 			ContextTokens: b.transcript.ContextTokens(),
-			InvokedSkills: b.transcript.InvokedSkills(),
+			InvokedSkills: invokedSkillsHistory(b.transcript.InvokedSkillDetails()),
 		})
 
 		// The task list of the model is rebuilt from the transcript: the
