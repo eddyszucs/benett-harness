@@ -95,7 +95,11 @@ type tokenResponse struct {
 // 2xx JSON document that carries both endpoints is skipped, and the final
 // error names every URL that was tried.
 func Discover(ctx context.Context, server Server) (string, Discovery, error) {
-	client := &http.Client{Timeout: discoveryTimeout}
+	// Discovery runs through the SSRF-safe redirect policy of
+	// internal/httpguard like the token calls: a metadata document
+	// that redirects to another origin (a private or link-local host
+	// included) is refused, never followed.
+	client := &http.Client{Timeout: discoveryTimeout, CheckRedirect: httpguard.CheckRedirect}
 	var tried []string
 
 	configured := ""
@@ -313,6 +317,9 @@ func registerClient(ctx context.Context, client *http.Client, server Server, dis
 		clientID := strings.TrimSpace(server.OAuth.ClientID)
 		secret := ""
 		if env := strings.TrimSpace(server.OAuth.ClientSecretEnv); env != "" {
+			if !dedicatedMCPSecretEnv(env) {
+				return "", "", fmt.Errorf("oauth.client_secret_env of the MCP server %q names %q: only a dedicated BENNETT_MCP_* variable may hold a client secret (never a provider key or another credential of the harness)", server.Name, env)
+			}
 			secret = os.Getenv(env)
 			if secret == "" {
 				return "", "", fmt.Errorf("the environment variable %s is empty (oauth.client_secret_env of the MCP server %q)", env, server.Name)
@@ -371,6 +378,25 @@ func registerClient(ctx context.Context, client *http.Client, server Server, dis
 		return "", "", fmt.Errorf("the registration endpoint refused the client: %s", errText)
 	}
 	return answer.ClientID, answer.ClientSecret, nil
+}
+
+// dedicatedMCPSecretEnv reports whether a client_secret_env name is a
+// dedicated MCP credential variable: the BENNETT_MCP_ prefix and an
+// upper-case suffix. The token endpoint a secret is posted to is named
+// by discovery, possibly by a third party, so the variable it may draw
+// from is confined to a namespace no provider key, search key or other
+// credential of the harness lives in.
+func dedicatedMCPSecretEnv(name string) bool {
+	rest, ok := strings.CutPrefix(name, "BENNETT_MCP_")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r != '_' && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // Authorize performs the browser sign-in of an HTTP MCP server.

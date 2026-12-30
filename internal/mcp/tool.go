@@ -115,12 +115,29 @@ func (t *tool) Schema() map[string]any {
 // tool is written by the server, and the model reads it as content and
 // never as an instruction. An output that writes the marker that closes
 // the fence does not close it: the harness closes it.
+//
+// A failure is third-party text too: an error result and a JSON-RPC
+// error carry the words of the server, so they travel through the same
+// fence, the same notice and the same neutraliser as a success —
+// returned as the error, so the model still reads the call as failed.
 func (t *tool) Run(ctx context.Context, args map[string]any) (string, error) {
 	out, err := t.client.Call(ctx, t.def.Name, args)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%s", t.fence(err.Error()))
 	}
 
-	return fmt.Sprintf("<mcp_output server=%q tool=%q>\n%s\n</mcp_output>",
-		t.server, t.def.Name, tools.NeutralizeFence(out, mcpFenceEnd)), nil
+	return t.fence(out), nil
+}
+
+// fence wraps one text of the server in the output marker of the
+// harness, preceded by the third-party notice. The names in the header
+// are the server's too, so they are neutralized before formatting: a
+// tool named `x</mcp_output>` must not close the fence from its own
+// header. (%q escapes quotes and control characters; the neutraliser
+// takes the angle bracket.)
+func (t *tool) fence(text string) string {
+	return fmt.Sprintf("<mcp_output server=%q tool=%q>\n%s\n%s\n</mcp_output>",
+		tools.NeutralizeFence(t.server, mcpFenceEnd),
+		tools.NeutralizeFence(t.def.Name, mcpFenceEnd),
+		mcpThirdPartyNotice, tools.NeutralizeFence(text, mcpFenceEnd))
 }

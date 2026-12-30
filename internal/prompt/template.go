@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/eddyszucs/benett-harness/internal/limit"
 	"github.com/eddyszucs/benett-harness/internal/skills"
 	"github.com/eddyszucs/benett-harness/internal/subagent"
 )
@@ -127,9 +128,9 @@ func System(opts Options) (Prompt, error) {
 		Environment:      opts.Environment,
 		ProjectFiles:     ProjectFiles(opts.Files),
 		UserFiles:        UserFiles(opts.Files),
-		Skills:           opts.Skills,
-		Agents:           opts.Agents,
-		ResumedSkills:    opts.ResumedSkills,
+		Skills:           catalogSkills(opts.Skills),
+		Agents:           catalogAgents(opts.Agents),
+		ResumedSkills:    catalogResumedSkills(opts.ResumedSkills),
 		MCPServers:       opts.MCPServers,
 		ProjectUntrusted: opts.ProjectUntrusted,
 	}
@@ -205,6 +206,81 @@ func renderTemplate(text string, data Data) (string, error) {
 		return "", fmt.Errorf("render the system prompt: %w", err)
 	}
 	return b.String(), nil
+}
+
+// pluginDescriptionMaxBytes caps the description of a plugin catalog
+// entry: a third party gets a bounded, fenced mention in the catalog,
+// not a second prompt of unbounded length.
+const pluginDescriptionMaxBytes = 300
+
+// catalogTextEscaper escapes the markup characters of a text node, and
+// catalogAttrEscaper also the quote that would end an attribute. Both
+// run in one pass over the original text, so an escaped `&` is never
+// escaped again.
+var (
+	catalogTextEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	catalogAttrEscaper = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
+)
+
+// catalogSkills returns the render copies of the skills of the session.
+// A name is attribute-escaped whoever wrote it; a plugin entry is a
+// third party, so its description is additionally whitespace-collapsed,
+// capped and text-escaped before the template fences it. The copies
+// keep raw plugin metadata out of the trusted catalog.
+func catalogSkills(in []skills.Skill) []skills.Skill {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]skills.Skill, len(in))
+	for i, skill := range in {
+		skill.Name = catalogAttrEscaper.Replace(skill.Name)
+		if skill.Plugin != "" {
+			skill.Plugin = catalogAttrEscaper.Replace(skill.Plugin)
+			skill.Description = catalogPluginDescription(skill.Description)
+		}
+		out[i] = skill
+	}
+	return out
+}
+
+// catalogAgents is catalogSkills for the subagents of the session.
+func catalogAgents(in []subagent.Agent) []subagent.Agent {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]subagent.Agent, len(in))
+	for i, agent := range in {
+		agent.Name = catalogAttrEscaper.Replace(agent.Name)
+		if agent.Plugin != "" {
+			agent.Plugin = catalogAttrEscaper.Replace(agent.Plugin)
+			agent.Description = catalogPluginDescription(agent.Description)
+		}
+		out[i] = agent
+	}
+	return out
+}
+
+// catalogResumedSkills returns the render copies of the resumed skill
+// names: whitespace-collapsed onto one line and text-escaped, so a
+// name from a transcript cannot close its section.
+func catalogResumedSkills(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]string, len(in))
+	for i, name := range in {
+		out[i] = catalogTextEscaper.Replace(strings.Join(strings.Fields(name), " "))
+	}
+	return out
+}
+
+// catalogPluginDescription bounds and escapes one plugin description:
+// one line, at most pluginDescriptionMaxBytes of the collapsed text,
+// and no markup character left to close the fence or the block.
+func catalogPluginDescription(description string) string {
+	collapsed := strings.Join(strings.Fields(description), " ")
+	capped := limit.Truncated(collapsed, pluginDescriptionMaxBytes, "…")
+	return catalogTextEscaper.Replace(capped)
 }
 
 // templateFuncs are the functions a system prompt template may use.

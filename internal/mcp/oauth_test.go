@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -367,11 +368,11 @@ func TestRegisterClientUsesAConfiguredClient(t *testing.T) {
 	a := newTestAuthServer(t, nil)
 	disc := Discovery{RegistrationEndpoint: a.srv.URL + "/register"}
 
-	t.Setenv("BENETT_TEST_MCP_CLIENT_SECRET", "env-secret-value")
+	t.Setenv("BENNETT_MCP_TEST_CLIENT_SECRET", "env-secret-value")
 	server := Server{
 		Name:  "docs",
 		Type:  "http",
-		OAuth: &OAuthConfig{ClientID: "pre-registered", ClientSecretEnv: "BENETT_TEST_MCP_CLIENT_SECRET"},
+		OAuth: &OAuthConfig{ClientID: "pre-registered", ClientSecretEnv: "BENNETT_MCP_TEST_CLIENT_SECRET"},
 	}
 	clientID, secret, err := registerClient(context.Background(), &http.Client{}, server, disc, "http://127.0.0.1:1/callback", "mcp")
 	if err != nil {
@@ -386,10 +387,104 @@ func TestRegisterClientUsesAConfiguredClient(t *testing.T) {
 
 	// A missing environment variable is an error naming the variable,
 	// never a value.
-	t.Setenv("BENETT_TEST_MCP_CLIENT_SECRET", "")
+	t.Setenv("BENNETT_MCP_TEST_CLIENT_SECRET", "")
 	_, _, err = registerClient(context.Background(), &http.Client{}, server, disc, "http://127.0.0.1:1/callback", "mcp")
-	if err == nil || !strings.Contains(err.Error(), "BENETT_TEST_MCP_CLIENT_SECRET") {
+	if err == nil || !strings.Contains(err.Error(), "BENNETT_MCP_TEST_CLIENT_SECRET") {
 		t.Errorf("the error = %v, want it to name the environment variable", err)
+	}
+}
+
+// TestRegisterClientRejectsNonDedicatedSecretEnv checks that
+// client_secret_env may only name a dedicated BENNETT_MCP_* variable:
+// a server configuration — possibly attacker-controlled, with an
+// equally attacker-controlled token endpoint — must never be able to
+// name a provider key or any other credential of the harness and have
+// its value posted to that endpoint.
+func TestRegisterClientRejectsNonDedicatedSecretEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+	}{
+		{name: "a provider key name", env: "MINIMAX_API_KEY"},
+		{name: "an anthropic key name", env: "ANTHROPIC_API_KEY"},
+		{name: "a bare secret name", env: "DOCS_CLIENT_SECRET"},
+		{name: "a lookalike prefix", env: "BENETT_TEST_MCP_CLIENT_SECRET"},
+		{name: "the bare prefix", env: "BENNETT_MCP_"},
+		{name: "a lowercase name", env: "bennett_mcp_docs_secret"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.env, "must-never-be-sent")
+			server := Server{
+				Name:  "docs",
+				Type:  "http",
+				OAuth: &OAuthConfig{ClientID: "pre-registered", ClientSecretEnv: tc.env},
+			}
+			_, _, err := registerClient(context.Background(), &http.Client{}, server, Discovery{}, "http://127.0.0.1:1/callback", "mcp")
+			if err == nil {
+				t.Fatalf("registerClient accepted client_secret_env %q", tc.env)
+			}
+			if !strings.Contains(err.Error(), "BENNETT_MCP_") {
+				t.Errorf("the error = %v, want it to name the BENNETT_MCP_ rule", err)
+			}
+		})
+	}
+
+	t.Run("a dedicated name is accepted", func(t *testing.T) {
+		t.Setenv("BENNETT_MCP_DOCS_CLIENT_SECRET", "env-secret-value")
+		server := Server{
+			Name:  "docs",
+			Type:  "http",
+			OAuth: &OAuthConfig{ClientID: "pre-registered", ClientSecretEnv: "BENNETT_MCP_DOCS_CLIENT_SECRET"},
+		}
+		clientID, secret, err := registerClient(context.Background(), &http.Client{}, server, Discovery{}, "http://127.0.0.1:1/callback", "mcp")
+		if err != nil {
+			t.Fatalf("registerClient: %v", err)
+		}
+		if clientID != "pre-registered" || secret != "env-secret-value" {
+			t.Errorf("the client = %q/%q, want the configured client", clientID, secret)
+		}
+	})
+}
+
+// TestLoadStripsProjectClientSecretEnv checks that a project MCP server
+// cannot name the environment variable its client secret is read from:
+// the field is stripped at load (with a warning), while the same field
+// of a user server is the user's own decision and stays.
+func TestLoadStripsProjectClientSecretEnv(t *testing.T) {
+	root := t.TempDir()
+	userDir := filepath.Join(root, "user")
+	projectDir := filepath.Join(root, "project")
+
+	writeMCP := func(dir, server string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data := `{"mcpServers":{"` + server + `":{"type":"http","url":"https://` + server + `.example/mcp","oauth":{"client_id":"cid","client_secret_env":"BENNETT_MCP_DOCS_CLIENT_SECRET"}}}}`
+		if err := os.WriteFile(filepath.Join(dir, FileName), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMCP(userDir, "userdocs")
+	writeMCP(projectDir, "projdocs")
+
+	servers, warnings, err := Load(projectDir, userDir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	byName := map[string]Server{}
+	for _, server := range servers {
+		byName[server.Name] = server
+	}
+	if got := byName["projdocs"].OAuth.ClientSecretEnv; got != "" {
+		t.Errorf("a project server kept client_secret_env %q, want it stripped", got)
+	}
+	if got := byName["userdocs"].OAuth.ClientSecretEnv; got != "BENNETT_MCP_DOCS_CLIENT_SECRET" {
+		t.Errorf("a user server lost its client_secret_env (%q), want it kept", got)
+	}
+	if len(warnings) == 0 {
+		t.Error("stripping a project client_secret_env produced no warning")
 	}
 }
 
