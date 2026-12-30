@@ -245,6 +245,10 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "mixed-quote IFS splitting", platform: "posix", rel: "scripts/run.sh", command: "''sh${IFS}scripts/run.sh"},
 		{name: "custom IFS splitting", platform: "posix", rel: "scripts/run.sh", command: "IFS=:; X=sh:scripts/run.sh; $X"},
 		{name: "printf newline substitution in cd", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf 'scripts\n')"; ./run.sh`},
+		{name: "cd operand splits into too many fields", platform: "posix", rel: "run.sh", command: "DIR='scripts extra'; cd $DIR; ./run.sh"},
+		{name: "literal colon is not an IFS split", platform: "posix", rel: "run.sh", command: "IFS=:; cd:scripts${NO_SUCH_VAR}\n./run.sh"},
+		{name: "quoted IFS does not split a command word", platform: "posix", rel: "run.sh", command: "\"cd${IFS}scripts\"\n./run.sh"},
+		{name: "evaluated substitution in script path is pinned", platform: "posix", rel: "scripts/run.sh", command: "./$(echo scripts)/run.sh"},
 	}
 
 	for _, tc := range tests {

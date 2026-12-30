@@ -473,7 +473,7 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 					j++
 				}
 				if j < len(tokens) && !isSeparatorToken(tokens[j]) {
-					dir, resolved := expandScriptToken(tokens[j], workDir, merged(), mode)
+					operandSegs, resolved := expandTokenSegments(tokens[j], workDir, merged(), mode)
 					if !resolved {
 						// The shell may still cd there (through
 						// a substitution this pin cannot evaluate):
@@ -481,17 +481,38 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 						// silently pinned at the wrong base.
 						unpinnable = true
 					} else {
-						prevCwd, cwd = cwd, func() string {
-							if dir == "-" {
-								if prevCwd != "" {
-									return prevCwd
-								}
-								return cwd
+						// The operand field-splits like any word:
+						// zero fields go home, more than one fails
+						// the cd and leaves cwd where it was.
+						fields := []string{joinExpanded(operandSegs)}
+						if mode != shellCmd {
+							ifs := merged()["IFS"]
+							if ifs == "" {
+								ifs = " \t\n"
 							}
-							return resolveScriptDir(dir, cwd)
-						}()
-						vars["PWD"] = cwd
-						vars["OLDPWD"] = prevCwd
+							fields = splitExpandedSegments(operandSegs, ifs)
+						}
+						switch {
+						case len(fields) == 0:
+							if home, err := os.UserHomeDir(); err == nil && home != "" {
+								prevCwd, cwd = cwd, home
+								vars["PWD"] = cwd
+								vars["OLDPWD"] = prevCwd
+							}
+						case len(fields) == 1:
+							dir := fields[0]
+							prevCwd, cwd = cwd, func() string {
+								if dir == "-" {
+									if prevCwd != "" {
+										return prevCwd
+									}
+									return cwd
+								}
+								return resolveScriptDir(dir, cwd)
+							}()
+							vars["PWD"] = cwd
+							vars["OLDPWD"] = prevCwd
+						}
 					}
 					idx = j
 				}
@@ -561,8 +582,14 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 				sawCommand = true
 				continue
 			}
+			wasCommandPosition := !sawCommand
 			sawCommand = true
-			if expandedResolved && !strings.Contains(expanded, "\x00") {
+			if wasCommandPosition && strings.Contains(expanded, "\x00") {
+				// The command word itself is a substitution this
+				// pin cannot evaluate: whatever it runs is
+				// unpinnable, whatever its shape.
+				unpinnable = true
+			} else if expandedResolved && !strings.Contains(expanded, "\x00") {
 				addScriptCandidate(raw, expanded, cwd, false, addResolved)
 			} else if strings.Contains(expanded, "\x00") && isScriptReference(expanded) {
 				unpinnable = true
@@ -858,9 +885,9 @@ func expandTokenSegments(token scriptToken, workDir string, vars map[string]stri
 			out = append(out, expandedSegment{text: segment.text})
 			continue
 		}
-		text, segResolved := expandScriptSegment(segment.text, mode, workDir, vars, i == 0 && segment.kind == segUnquoted)
+		pieces, segResolved := expandScriptSegment(segment.text, segment.kind, mode, workDir, vars, i == 0 && segment.kind == segUnquoted)
 		resolved = resolved && segResolved
-		out = append(out, expandedSegment{text: text, splittable: segment.kind == segUnquoted})
+		out = append(out, pieces...)
 	}
 	return out, resolved
 }
@@ -907,53 +934,188 @@ func splitExpandedSegments(segments []expandedSegment, ifs string) []string {
 	return fields
 }
 
-// expandScriptSegment expands one unquoted or double-quoted segment.
-func expandScriptSegment(s string, mode scriptShellMode, workDir string, vars map[string]string, allowTilde bool) (string, bool) {
-	s = evalEchoSubstitutions(s, workDir, vars, mode)
-	s, hasSub := replaceSubstitutions(s)
-	resolved := !hasSub
-	switch mode {
-	case shellPosix:
-		s = strings.ReplaceAll(s, "${CLAUDE_PROJECT_DIR}", workDir)
-		s = strings.ReplaceAll(s, "$CLAUDE_PROJECT_DIR", workDir)
-	case shellCmd:
-		s = replaceFoldLiteral(s, "%CLAUDE_PROJECT_DIR%", workDir)
-	case shellPowershell:
-		s = replaceFoldLiteral(s, "$env:CLAUDE_PROJECT_DIR", workDir)
+// expandScriptSegment expands one unquoted or double-quoted segment
+// into pieces that remember which output a shell would field-split:
+// only expansion output in an unquoted segment splits; literal text
+// and double-quoted output never does. Substitution spans that do
+// not evaluate (literal echo/printf) become a NUL placeholder piece
+// and mark the segment unresolved.
+func expandScriptSegment(s string, kind segKind, mode scriptShellMode, workDir string, vars map[string]string, allowTilde bool) ([]expandedSegment, bool) {
+	splittable := kind == segUnquoted
+	var pieces []expandedSegment
+	resolved := true
+	spans, inners := substitutionSpans(s)
+	last := 0
+	emitPlain := func(text string, first bool) {
+		sub, res := expandPlainText(text, mode, workDir, vars, allowTilde && first, splittable)
+		resolved = resolved && res
+		pieces = append(pieces, sub...)
 	}
-	if allowTilde && (s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`)) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			s = filepath.Join(home, s[1:])
+	for idx, span := range spans {
+		if span[0] > last {
+			emitPlain(s[last:span[0]], last == 0)
 		}
+		if value, ok := evalEchoCommand(inners[idx], workDir, vars, mode); ok {
+			pieces = append(pieces, expandedSegment{text: strings.TrimRight(value, "\n"), splittable: splittable})
+		} else {
+			pieces = append(pieces, expandedSegment{text: "\x00"})
+			resolved = false
+		}
+		last = span[1]
 	}
-	if mode != shellCmd {
-		// An unset variable expands empty in the hook shell too
-		// (its environment is the filtered one), so the expansion
-		// is deterministic and resolved: `cd "$UNSET"scripts`
-		// really enters scripts/.
-		s = os.Expand(s, func(name string) string {
-			if value, ok := vars[name]; ok {
-				return value
-			}
-			for _, allowed := range hookEnvNames {
-				if strings.EqualFold(allowed, name) {
-					return os.Getenv(name)
-				}
-			}
-			return ""
-		})
+	if last < len(s) {
+		emitPlain(s[last:], last == 0)
 	}
-	if mode == shellCmd {
-		s, resolved = expandPercentVars(s, vars, resolved)
+	if len(pieces) == 0 {
+		pieces = append(pieces, expandedSegment{})
 	}
-	return s, resolved
+	return pieces, resolved
 }
 
-// replaceFoldLiteral replaces every case-insensitive occurrence of
-// old in s with new, treated literally.
-func replaceFoldLiteral(s, old, new string) string {
-	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(old))
-	return re.ReplaceAllLiteralString(s, new)
+// expandPlainText expands the variable forms of one substitution-free
+// run, splitting literal text from expansion output.
+func expandPlainText(s string, mode scriptShellMode, workDir string, vars map[string]string, allowTilde bool, splittable bool) ([]expandedSegment, bool) {
+	var pieces []expandedSegment
+	resolved := true
+	litStart := 0
+	flushLit := func(end int) {
+		if end > litStart {
+			pieces = append(pieces, expandedSegment{text: s[litStart:end]})
+		}
+	}
+	i := 0
+	if allowTilde && (s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`)) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			pieces = append(pieces, expandedSegment{text: home})
+			i = 1
+			litStart = 1
+		}
+	}
+	for i < len(s) {
+		if mode == shellCmd {
+			if s[i] != '%' {
+				i++
+				continue
+			}
+			if strings.EqualFold(s[i:min(len(s), i+len("%CLAUDE_PROJECT_DIR%"))], "%CLAUDE_PROJECT_DIR%") {
+				flushLit(i)
+				pieces = append(pieces, expandedSegment{text: workDir, splittable: splittable})
+				i += len("%CLAUDE_PROJECT_DIR%")
+				litStart = i
+				continue
+			}
+			end := strings.IndexByte(s[i+1:], '%')
+			if end < 0 {
+				break
+			}
+			name := s[i+1 : i+1+end]
+			if name == "" || strings.ContainsAny(name, " \t") {
+				i++
+				continue
+			}
+			flushLit(i)
+			value, res := lookupScriptVar(name, vars)
+			resolved = resolved && res
+			pieces = append(pieces, expandedSegment{text: value, splittable: splittable})
+			i += 2 + end
+			litStart = i
+			continue
+		}
+		if s[i] != '$' {
+			i++
+			continue
+		}
+		rest := s[i:]
+		if mode == shellPowershell && hasFoldPrefix(rest, "$env:CLAUDE_PROJECT_DIR") {
+			flushLit(i)
+			pieces = append(pieces, expandedSegment{text: workDir, splittable: splittable})
+			i += len("$env:CLAUDE_PROJECT_DIR")
+			litStart = i
+			continue
+		}
+		if mode == shellPosix {
+			if strings.HasPrefix(rest, "${CLAUDE_PROJECT_DIR}") {
+				flushLit(i)
+				pieces = append(pieces, expandedSegment{text: workDir, splittable: splittable})
+				i += len("${CLAUDE_PROJECT_DIR}")
+				litStart = i
+				continue
+			}
+			if strings.HasPrefix(rest, "$CLAUDE_PROJECT_DIR") {
+				flushLit(i)
+				pieces = append(pieces, expandedSegment{text: workDir, splittable: splittable})
+				i += len("$CLAUDE_PROJECT_DIR")
+				litStart = i
+				continue
+			}
+		}
+		name, width := shellVarName(rest)
+		if width == 0 {
+			i++
+			continue
+		}
+		flushLit(i)
+		value, res := lookupScriptVar(name, vars)
+		resolved = resolved && res
+		pieces = append(pieces, expandedSegment{text: value, splittable: splittable})
+		i += width
+		litStart = i
+	}
+	flushLit(len(s))
+	return pieces, resolved
+}
+
+// hasFoldPrefix reports whether s starts with prefix, case-folded.
+func hasFoldPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// shellVarName parses a $NAME or ${NAME} expansion at the start of s
+// (s[0] is '$'), returning the name and its byte width, or 0 width
+// when no valid variable follows.
+func shellVarName(s string) (string, int) {
+	if len(s) < 2 {
+		return "", 0
+	}
+	if s[1] == '{' {
+		end := strings.IndexByte(s, '}')
+		if end < 0 {
+			return "", 0
+		}
+		name := s[2:end]
+		if name == "" {
+			return "", 0
+		}
+		return name, end + 1
+	}
+	c := s[1]
+	if c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+		j := 1
+		for j < len(s) && (s[j] == '_' || (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')) {
+			j++
+		}
+		return s[1:j], j
+	}
+	if c >= '0' && c <= '9' {
+		return s[1:2], 2
+	}
+	return "", 0
+}
+
+// lookupScriptVar resolves a variable from tracked assignments or
+// the hook environment. An unset variable expands empty, as it does
+// in the hook shell, and counts resolved; a tracked value carrying
+// the substitution placeholder taints the result unresolved.
+func lookupScriptVar(name string, vars map[string]string) (string, bool) {
+	if value, ok := vars[name]; ok {
+		return value, !strings.Contains(value, "\x00")
+	}
+	for _, allowed := range hookEnvNames {
+		if strings.EqualFold(allowed, name) {
+			return os.Getenv(name), true
+		}
+	}
+	return "", true
 }
 
 // substitutionSpans returns the spans [start,end) and inner commands
@@ -1073,23 +1235,6 @@ func substitutionSpanEnd(text string, i int) int {
 	return matchingParenEnd(text, i+1)
 }
 
-// evalEchoSubstitutions replaces every substitution in s whose inner
-// command is a literal echo/printf of resolvable words with its
-// output text, leaving the rest for the placeholder pass. Evaluating
-// an echo computes a path like $(echo scripts) without executing
-// anything.
-func evalEchoSubstitutions(s, workDir string, vars map[string]string, mode scriptShellMode) string {
-	spans, inners := substitutionSpans(s)
-	for k := len(spans) - 1; k >= 0; k-- {
-		if value, ok := evalEchoCommand(inners[k], workDir, vars, mode); ok {
-			// Command substitution strips trailing newlines.
-			value = strings.TrimRight(value, "\n")
-			s = s[:spans[k][0]] + value + s[spans[k][1]:]
-		}
-	}
-	return s
-}
-
 // evalEchoCommand evaluates an inner command that is exactly an
 // echo or printf of resolvable words.
 func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptShellMode) (string, bool) {
@@ -1179,71 +1324,6 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 		return b.String(), true
 	}
 	return strings.Join(args, " "), true
-}
-
-// replaceSubstitutions replaces every substitution span in s with a
-// NUL placeholder and reports whether any was present.
-func replaceSubstitutions(s string) (string, bool) {
-	spans, _ := substitutionSpans(s)
-	if len(spans) == 0 {
-		return s, false
-	}
-	var b strings.Builder
-	last := 0
-	for _, span := range spans {
-		b.WriteString(s[last:span[0]])
-		b.WriteByte('\x00')
-		last = span[1]
-	}
-	b.WriteString(s[last:])
-	return b.String(), true
-}
-
-// expandPercentVars expands cmd-style %NAME% pairs from the tracked
-// assignments and the hook environment, reporting whether every pair
-// resolved.
-func expandPercentVars(s string, vars map[string]string, resolved bool) (string, bool) {
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] != '%' {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		end := strings.IndexByte(s[i+1:], '%')
-		if end < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		name := s[i+1 : i+1+end]
-		if name == "" || strings.ContainsAny(name, " \t") {
-			b.WriteByte('%')
-			i++
-			continue
-		}
-		if value, ok := vars[name]; ok {
-			b.WriteString(value)
-		} else if hookCarries(name) {
-			b.WriteString(os.Getenv(name))
-		} else {
-			// cmd.exe leaves an undefined %VAR% literal, so the
-			// expansion is still the deterministic literal text.
-			b.WriteString(s[i : i+2+end])
-		}
-		i += 2 + end
-	}
-	return b.String(), resolved
-}
-
-// hookCarries reports whether the hook environment passes the named
-// variable on to hook processes.
-func hookCarries(name string) bool {
-	for _, allowed := range hookEnvNames {
-		if strings.EqualFold(allowed, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // resolveScriptDir resolves a cd target against the current base.
