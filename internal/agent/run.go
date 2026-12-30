@@ -443,7 +443,7 @@ func (l *Loop) runTurn(ctx context.Context, turn int, prepared *preparedPrompt) 
 	if resp.Usage.Unmeasured {
 		if !l.usageWarned {
 			l.usageWarned = true
-			l.notice("the provider did not report token usage; context measurement and compaction are unavailable for this session")
+			l.notice("the provider did not report token usage; the context size is estimated locally and compaction still runs")
 		}
 	}
 

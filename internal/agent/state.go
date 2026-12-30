@@ -366,6 +366,18 @@ func (l *Loop) stateBlock() string {
 		}
 	}
 
+	fmt.Fprintf(&b, "Mode: %s\n", l.mode())
+
+	if git := l.gitStatusBlock(); git != "" {
+		b.WriteString("Git:\n")
+		b.WriteString(git)
+		b.WriteString("\n")
+	}
+
+	// The restoration sections ride last, after Mode and Git: when the
+	// block has to be truncated to its byte cap, the sections a
+	// truncation cut would lose are these added ones, not the mode and
+	// git state the block carried before they existed.
 	if len(l.state.recentFiles) > 0 {
 		b.WriteString("Most recently changed:\n")
 		recent := l.state.recentFiles
@@ -380,14 +392,6 @@ func (l *Loop) stateBlock() string {
 	}
 	if block := l.backgroundStateBlock(); block != "" {
 		b.WriteString(block)
-	}
-
-	fmt.Fprintf(&b, "Mode: %s\n", l.mode())
-
-	if git := l.gitStatusBlock(); git != "" {
-		b.WriteString("Git:\n")
-		b.WriteString(git)
-		b.WriteString("\n")
 	}
 
 	b.WriteString(stateClose)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/eddyszucs/benett-harness/internal/provider"
+	"github.com/eddyszucs/benett-harness/internal/session"
 	"github.com/eddyszucs/benett-harness/internal/tools"
 )
 
@@ -704,6 +705,121 @@ func TestRenderConversationClipsToolResults(t *testing.T) {
 	}
 }
 
+// TestRapidRefillBreakerIntegration drives three rapid refill cycles
+// through Run without seeding breaker state: first compaction, then two
+// rapid ones, and the third rapid trigger trips instead of compacting.
+func TestRapidRefillBreakerIntegration(t *testing.T) {
+	prov := &scriptedProvider{responses: []*provider.Response{
+		withUsage(finalResponse("answer one"), 600, 10),
+		withUsage(finalResponse(headedSummary("SUMMARY ONE")), 100, 20),
+		withUsage(finalResponse("answer two"), 720, 10),
+		withUsage(finalResponse(headedSummary("SUMMARY TWO")), 100, 20),
+		withUsage(finalResponse("answer three"), 830, 10),
+		withUsage(finalResponse(headedSummary("SUMMARY THREE")), 100, 20),
+		withUsage(finalResponse("answer four"), 940, 10),
+		withUsage(finalResponse("answer five"), 200, 10),
+	}}
+	loop := New(Options{
+		Provider:            prov,
+		Permission:          allowAll{},
+		Model:               "test-model",
+		ContextWindow:       1000,
+		CompactionThreshold: 0.5,
+		KeepTail:            1,
+	})
+	for i := 0; i < 5; i++ {
+		if _, err := loop.Run(context.Background(), "the task"); err != nil {
+			t.Fatalf("Run %d: %v", i+1, err)
+		}
+	}
+	if got := len(summaryCalls(prov.requests)); got != 3 {
+		t.Fatalf("summary calls = %d, want 3 (first + two rapid); the third rapid trigger must trip", got)
+	}
+	loop.usage.mu.Lock()
+	tripped := loop.usage.breakerTripped
+	rapid := loop.usage.rapidRefills
+	loop.usage.mu.Unlock()
+	if !tripped {
+		t.Errorf("the breaker did not trip after three rapid refills (rapid=%d)", rapid)
+	}
+}
+
+// TestFailedSummaryUsageIsAccounted: a compaction that fails after paid
+// summary attempts still lands those attempts in the session accounting.
+func TestFailedSummaryUsageIsAccounted(t *testing.T) {
+	prov := &scriptedProvider{responses: []*provider.Response{
+		withUsage(finalResponse("no headings"), 100, 20),
+		withUsage(finalResponse("still none"), 50, 10),
+	}}
+	loop := New(Options{Provider: prov, Model: "test-model", KeepTail: 1})
+	loop.messages = compactConversation()
+	if _, _, err := loop.Compact(context.Background()); err == nil {
+		t.Fatal("Compact succeeded on two malformed summaries")
+	}
+	usage := loop.Usage()
+	if usage.InputTokens != 150 || usage.OutputTokens != 30 {
+		t.Errorf("Usage after the failed compaction = %+v, want the two paid attempts (150 in, 30 out)", usage)
+	}
+}
+
+// TestApplyShrinkRecordsTheTranscript: a ladder shrink becomes the
+// stored conversation and a compaction-shaped transcript event the
+// resume rebuild honors.
+func TestApplyShrinkRecordsTheTranscript(t *testing.T) {
+	recorder := &recordingRecorder{}
+	loop := New(Options{Provider: &fakeProvider{}, Recorder: recorder, Model: "test-model"})
+	loop.messages = []provider.Message{
+		sizedMessage(provider.RoleUser, "oldest task"),
+		sizedMessage(provider.RoleAssistant, "oldest answer"),
+		sizedMessage(provider.RoleUser, "newest task"),
+		sizedMessage(provider.RoleAssistant, "newest answer"),
+	}
+	loop.applyShrink(loop.messages[2:], 4)
+
+	messages := loop.Messages()
+	if len(messages) != 3 {
+		t.Fatalf("the stored conversation holds %d messages, want note + kept group", len(messages))
+	}
+	if !isCompactionSummary(messages[0]) {
+		t.Errorf("the head = %q, want the framed shrink note", messages[0].Text())
+	}
+	if messages[1].Text() != "newest task" || messages[2].Text() != "newest answer" {
+		t.Errorf("the kept tail = %q / %q, want the newest group", messages[1].Text(), messages[2].Text())
+	}
+	found := false
+	for _, ev := range recorder.events {
+		if ev.Type == session.EventCompaction && ev.Compaction != nil && ev.Compaction.Kept == 2 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no compaction event records the shrink: %+v", recorder.events)
+	}
+}
+
+// TestForkKeepsStringOnlySystemPrompt: a loop configured with the
+// SystemPrompt string alone (no blocks) forks with that prompt as the
+// first block instead of dropping it.
+func TestForkKeepsStringOnlySystemPrompt(t *testing.T) {
+	prov := &scriptedProvider{responses: []*provider.Response{
+		withUsage(finalResponse(headedSummary("THE SUMMARY")), 100, 20),
+	}}
+	loop := New(Options{
+		Provider:     prov,
+		Model:        "test-model",
+		SystemPrompt: "parent string rules",
+		KeepTail:     1,
+	})
+	loop.messages = compactConversation()
+	if _, _, err := loop.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	req := prov.requests[0]
+	if len(req.SystemBlocks) != 2 || req.SystemBlocks[0].Text != "parent string rules" {
+		t.Errorf("system blocks = %+v, want the parent prompt first, template last", req.SystemBlocks)
+	}
+}
+
 // TestOverflowClassification pins the error phrases that count as a
 // context overflow without matching ordinary failures.
 func TestOverflowClassification(t *testing.T) {
@@ -727,5 +843,16 @@ func TestOverflowClassification(t *testing.T) {
 		if got := isContextOverflowError(err); got != tc.want {
 			t.Errorf("isContextOverflowError(%q) = %v, want %v", tc.err, got, tc.want)
 		}
+	}
+
+	// A typed status is authoritative: a 429 whose body mentions a token
+	// count is a rate limit, not an overflow; a 413 always is.
+	rateLimited := &provider.HTTPStatusError{Provider: "x", Status: 429, Body: "413 requests, too many tokens"}
+	if isContextOverflowError(rateLimited) {
+		t.Errorf("a 429 with overflow-like body text classified as overflow")
+	}
+	tooLarge := &provider.HTTPStatusError{Provider: "x", Status: 413, Body: "request entity too large"}
+	if !isContextOverflowError(tooLarge) {
+		t.Errorf("a typed 413 did not classify as overflow")
 	}
 }

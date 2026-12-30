@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -32,6 +33,19 @@ func isContextOverflowError(err error) bool {
 	if err == nil {
 		return false
 	}
+	// A typed HTTP status is authoritative where it speaks: 413 is an
+	// overflow, and a body-phrase match is only trusted for the statuses
+	// overflow actually arrives with (400, 413, 422) — a 429 or 5xx body
+	// that happens to contain a token count must not compact history.
+	var httpErr *provider.HTTPStatusError
+	if errors.As(err, &httpErr) {
+		if httpErr.Status == 413 {
+			return true
+		}
+		if httpErr.Status != 400 && httpErr.Status != 422 {
+			return false
+		}
+	}
 	msg := strings.ToLower(err.Error())
 	for _, phrase := range []string{
 		"context_length_exceeded",
@@ -45,7 +59,6 @@ func isContextOverflowError(err error) bool {
 		"request entity too large",
 		"payload too large",
 		"exceeds the maximum",
-		"413",
 	} {
 		if strings.Contains(msg, phrase) {
 			return true
@@ -74,14 +87,17 @@ func (l *Loop) recordCompactionFailure() {
 	}
 }
 
-// recordCompactionSuccess resets the circuit breaker after a compaction
-// that landed: failures, rapid refills and the response counter all start
-// over.
+// recordCompactionSuccess resets the failure streak and the response
+// counter after a compaction that landed. The rapid-refill count is
+// deliberately not reset here: it is the memory of how many times the
+// ceiling was reached again within three responses, and resetting it on
+// every success would make the trip unreachable. It is cleared only by a
+// slow refill, a manual compaction, or a reset (see compactIfNeeded,
+// compactNow and Loop.Reset).
 func (l *Loop) recordCompactionSuccess() {
 	l.usage.mu.Lock()
 	defer l.usage.mu.Unlock()
 	l.usage.consecCompactionFailures = 0
-	l.usage.rapidRefills = 0
 	l.usage.responsesSinceCompaction = 0
 	l.usage.breakerTripped = false
 	l.usage.breakerNoticed = false
@@ -111,10 +127,29 @@ func (l *Loop) compactAndRetryOverflow(ctx context.Context, req provider.Request
 	}
 
 	// One compact-and-retry first: a real summary keeps the record the
-	// shrink ladder can only drop.
-	if replaced, _, err := l.compactNow(ctx, model, "auto", ""); err == nil && replaced > 0 {
+	// shrink ladder can only drop. A failed compactNow has already
+	// counted this recovery attempt toward the breaker, so the ladder
+	// failure below must not count it again.
+	failureCounted := false
+	replaced, _, compactErr := l.compactNow(ctx, model, "auto", "")
+	if compactErr != nil && !errors.Is(compactErr, errCompactionSkipped) {
+		failureCounted = true
+	}
+	if compactErr == nil && replaced > 0 {
 		retry := req
-		retry.Messages = withTrailing(l.messages, ephemeralTrailingText(req.Messages))
+		// Rebuild the trailing block rather than reusing the one from
+		// before the compaction: this compaction may have just turned
+		// the state block on, and the retry is exactly the call that
+		// needs the restoration.
+		trailing := ephemeralTrailingText(req.Messages)
+		if block := l.stateBlock(); block != "" && !strings.Contains(trailing, "<session_state>") {
+			trailing = strings.TrimRight(trailing, "\n")
+			if trailing != "" {
+				trailing += "\n"
+			}
+			trailing += block
+		}
+		retry.Messages = withTrailing(l.messages, trailing)
 		resp, err := l.callWithSink(ctx, retry, sink)
 		if err == nil {
 			l.notice("the provider rejected the request as too large; compacted and retried")
@@ -123,21 +158,26 @@ func (l *Loop) compactAndRetryOverflow(ctx context.Context, req provider.Request
 		if !isContextOverflowError(err) {
 			return nil, err
 		}
+		cause = err
 		req = retry
 	}
 
+	before := len(l.messages)
 	size := provider.EstimateRequestTokens(req)
 	for _, fraction := range overflowLadder {
 		target := int(float64(size) * fraction)
 		retry := req
 		retry.Messages = shrinkMessagesToFit(req.Messages, size, target)
+		if provider.EstimateRequestTokens(retry) >= size {
+			// Nothing could be dropped or clipped (a single round
+			// group, or only short blocks left): resending the same
+			// request at a smaller target changes nothing.
+			break
+		}
 		resp, err := l.callWithSink(ctx, retry, sink)
 		if err == nil {
 			l.notice("the provider rejected the request as too large; shrank the oldest history and retried")
-			l.messages = stripTrailing(retry.Messages)
-			l.usage.mu.Lock()
-			l.usage.anchor = len(l.messages)
-			l.usage.mu.Unlock()
+			l.applyShrink(retry.Messages, before)
 			return resp, nil
 		}
 		if !isContextOverflowError(err) {
@@ -147,8 +187,64 @@ func (l *Loop) compactAndRetryOverflow(ctx context.Context, req provider.Request
 		size = provider.EstimateRequestTokens(retry)
 	}
 
-	l.recordCompactionFailure()
+	if !failureCounted {
+		l.recordCompactionFailure()
+	}
 	return nil, l.overflowError(req, window, "the request does not fit even after compaction and shrinking", cause)
+}
+
+// applyShrink makes a successful ladder shrink the stored
+// conversation and records it in the transcript as a compaction-shaped
+// event, so a resumed session rebuilds the shrunk history instead of the
+// pre-shrink one. When the kept head already is a compaction summary it
+// is reused as the event's summary; otherwise a framed shrink note
+// becomes the head, so the model can see that the oldest history was
+// dropped without a summary. Clipped texts in kept messages are not
+// rewritten in the older transcript events — on resume they come back
+// whole, and the reactive path handles a renewed overflow then.
+func (l *Loop) applyShrink(shrunk []provider.Message, before int) {
+	kept := stripTrailing(shrunk)
+	var summaryText string
+	var tail []provider.Message
+	if len(kept) > 0 && isCompactionSummary(kept[0]) {
+		summaryText = kept[0].Text()
+		tail = kept[1:]
+	} else {
+		summaryText = fmt.Sprintf(compactionFraming,
+			"The oldest history was dropped without a summary because the provider rejected the request for size.")
+		tail = kept
+	}
+	head := provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{{Type: provider.BlockText, Text: summaryText}},
+	}
+	l.messages = append([]provider.Message{head}, tail...)
+	l.state.compacted = true
+
+	l.usage.mu.Lock()
+	l.usage.anchor = len(l.messages)
+	baseline := l.usage.contextTokens
+	if baseline == 0 {
+		l.usage.lastCompaction = -1
+	} else {
+		l.usage.lastCompaction = baseline
+	}
+	l.usage.mu.Unlock()
+
+	replaced := before - len(tail)
+	if replaced < 0 {
+		replaced = 0
+	}
+	if err := l.record(session.Event{
+		Type: session.EventCompaction,
+		Compaction: &session.CompactionInfo{
+			Summary:  summaryText,
+			Replaced: replaced,
+			Kept:     len(tail),
+		},
+	}); err != nil {
+		l.notice(fmt.Sprintf("the shrink was not recorded in the transcript: %v", err))
+	}
 }
 
 // overflowError is the classified failure of an unrecoverable overflow:

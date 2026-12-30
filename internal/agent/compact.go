@@ -253,10 +253,14 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (b
 	// A refill to the ceiling within three model responses of the last
 	// compaction counts toward the death-spiral guard; a slow refill
 	// resets the count.
+	rapidBefore := 0
+	countedRapid := false
 	if lastCompaction > 0 {
 		l.usage.mu.Lock()
+		rapidBefore = l.usage.rapidRefills
 		if since > 0 && since <= 3 {
 			l.usage.rapidRefills++
+			countedRapid = true
 			rapid := l.usage.rapidRefills
 			l.usage.mu.Unlock()
 			if rapid >= 3 {
@@ -272,6 +276,13 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (b
 
 	replaced, _, err := l.compactNow(ctx, model, "auto", "")
 	if errors.Is(err, errCompactionSkipped) {
+		// A hook refusal is not a refill: no compaction happened, so
+		// the rapid count this trigger charged is handed back.
+		if countedRapid {
+			l.usage.mu.Lock()
+			l.usage.rapidRefills = rapidBefore
+			l.usage.mu.Unlock()
+		}
 		l.notice(err.Error())
 		return false, nil
 	}
@@ -282,9 +293,9 @@ func (l *Loop) compactIfNeeded(ctx context.Context, model string, window int) (b
 }
 
 // growthSinceAnchorLocked estimates the messages appended since the last
-// anchor (measurement, restore or compaction). The caller holds usage.mu;
-// l.messages is only read here, and the lock keeps the pairing with the
-// anchor honest.
+// anchor (measurement, restore or compaction). The caller holds usage.mu
+// for the anchor; l.messages itself is guarded by the loop's running
+// slot, which every caller here holds.
 func (l *Loop) growthSinceAnchorLocked() int {
 	if l.usage.anchor < 0 || l.usage.anchor >= len(l.messages) {
 		return 0
@@ -369,6 +380,13 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger, focus string) (re
 
 	summary, usage, err := l.summarize(ctx, l.messages[:split], model, focus)
 	if err != nil {
+		// The summary attempts were paid for even though they failed:
+		// retries can burn several calls, and the spend of the session
+		// is the sum of every call, the summarization call included.
+		l.usage.mu.Lock()
+		l.addUsageLocked(usage)
+		l.addModelUsageLocked(l.qualifiedModel(model), usage)
+		l.usage.mu.Unlock()
 		// A skipped compaction is a refusal, not a failure; every
 		// other failure counts toward the circuit breaker.
 		if !errors.Is(err, errCompactionSkipped) {
@@ -408,6 +426,14 @@ func (l *Loop) compactNow(ctx context.Context, model, trigger, focus string) (re
 	l.usage.anchor = len(l.messages)
 	l.usage.mu.Unlock()
 	l.recordCompactionSuccess()
+	if trigger == "manual" {
+		// A compaction the user asked for by hand is a deliberate
+		// intervention: it clears the rapid-refill memory the breaker
+		// trips on, which a successful automatic compaction must not.
+		l.usage.mu.Lock()
+		l.usage.rapidRefills = 0
+		l.usage.mu.Unlock()
+	}
 	l.state.compacted = true
 
 	if err := l.record(session.Event{
@@ -506,8 +532,8 @@ func (l *Loop) tokenTailStart() int {
 	// in an 8,000-token (overridden) window would keep everything and
 	// compaction could never fire. A quarter of the ceiling is the
 	// largest tail the window can afford to keep verbatim.
-	if l.contextWindow > 0 {
-		if scaled := compactionCeiling(l.contextWindow, l.threshold) / 4; scaled > 0 && scaled < budget {
+	if window := l.compactionWindowFor(l.model, l.contextWindow); window > 0 {
+		if scaled := compactionCeiling(window, l.threshold) / 4; scaled > 0 && scaled < budget {
 			budget = scaled
 		}
 	}
@@ -636,15 +662,33 @@ func (l *Loop) summarize(ctx context.Context, messages []provider.Message, model
 	var total provider.Usage
 	conv := cloneMessages(messages)
 	toolDefs := l.toolDefinitions(false)
-	blocks := append(append([]provider.SystemBlock(nil), l.systemBlocks...),
-		provider.SystemBlock{Text: system})
+	// Mirror buildRequest for a string-only loop: with no system blocks
+	// the parent's prompt would otherwise vanish from the fork (the
+	// blocks shadow System), breaking the same-prefix contract.
+	parentBlocks := append([]provider.SystemBlock(nil), l.systemBlocks...)
+	if len(parentBlocks) == 0 && l.systemPrompt != "" {
+		parentBlocks = append(parentBlocks, provider.SystemBlock{Text: l.systemPrompt})
+	}
+	parentBlocks = append(parentBlocks, provider.SystemBlock{Text: system})
+	blocks := parentBlocks
 
+	prevReply := ""
 	build := func(extra string) provider.Request {
 		instruction := summaryInstruction(conv, focus)
 		if extra != "" {
 			instruction += "\n\n" + extra
 		}
-		msgs := append(cloneMessages(conv), provider.Message{
+		msgs := cloneMessages(conv)
+		// On the nudge retry the malformed reply itself rides along as
+		// an assistant message, so "your previous summary" names
+		// something the model can see.
+		if extra != "" && prevReply != "" {
+			msgs = append(msgs, provider.Message{
+				Role:    provider.RoleAssistant,
+				Content: []provider.Content{{Type: provider.BlockText, Text: prevReply}},
+			})
+		}
+		msgs = append(msgs, provider.Message{
 			Role:    provider.RoleUser,
 			Content: []provider.Content{{Type: provider.BlockText, Text: instruction}},
 		})
@@ -717,6 +761,7 @@ func (l *Loop) summarize(ctx context.Context, messages []provider.Message, model
 			reason = fmt.Sprintf("Your previous summary was missing required headings: %s. Do not call tools.", strings.Join(missing, ", "))
 		}
 		extra = reason + " Rewrite the complete summary now, only the summary, under every required heading."
+		prevReply = summary
 	}
 }
 

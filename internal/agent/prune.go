@@ -50,7 +50,7 @@ const (
 //
 // It prunes only when the context is measured (contextTokens > 0) and the
 // model has a compaction window, and the measurement has reached
-// prunePressureRatio of the compaction threshold. A provider that reports
+// prunePressureRatio of the compaction ceiling. A provider that reports
 // no usage leaves the context unmeasured and never prunes: without a
 // measurement there is no way to tell pressure from a small conversation.
 func (l *Loop) shouldPrune(window int) bool {
