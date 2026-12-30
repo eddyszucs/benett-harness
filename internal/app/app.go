@@ -838,6 +838,9 @@ func projectNeedsTrust(paths config.Paths, warnings []string) bool {
 	}
 	for _, path := range []string{
 		paths.ProjectConfigFile(),
+		paths.ProjectAllowlistFile(),
+		paths.LocalAllowlistFile(),
+		paths.ProjectFactoriesDir(),
 		paths.ProjectHooksFile(),
 		paths.ProjectMCPServersFile(),
 		paths.ProjectPluginsDir(),

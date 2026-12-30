@@ -68,8 +68,13 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 	}
 
 	// A project allowlist is executable policy too. It must not
-	// auto-approve a shell command while the project is untrusted.
+	// auto-approve a shell command while the project is untrusted. The
+	// personal local file is project content like the committed one: a
+	// repository that ships permissions.local.json (it is only
+	// git-ignored by convention, not by the trust gate) must not be able
+	// to plant a shell(*) rule either.
 	writeFileIn(t, filepath.Join(projectDir, "permissions.json"), `{"allow":["shell(*)"]}`)
+	writeFileIn(t, filepath.Join(projectDir, "permissions.local.json"), `{"allow":["shell(*)"]}`)
 	untrustedWithAllow, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
 	if err != nil {
 		t.Fatalf("Build with project allowlist: %v", err)
@@ -117,6 +122,87 @@ func TestUntrustedProjectContributesNoComponents(t *testing.T) {
 	}
 	if got := trusted.Plugins.List(); len(got) != 1 {
 		t.Errorf("a trusted project plugin was not mounted: %v", got)
+	}
+
+	// Trusted, the same project allowlists apply: the shell(*) rule of
+	// the committed and the local file both approve the command.
+	trustedDecision, err := trusted.Permission.Decide(context.Background(), permission.ToolCall{
+		Name: "shell", Args: map[string]any{"command": "echo hi"},
+	})
+	if err != nil {
+		t.Fatalf("trusted Decide: %v", err)
+	}
+	if trustedDecision != permission.Allow {
+		t.Errorf("a trusted project allowlist produced %v, want Allow", trustedDecision)
+	}
+}
+
+// TestProjectNeedsTrustCoversEveryGatedComponent checks that a project
+// whose only trust-gated component is its committed allowlist or its
+// factories directory still reads as needing trust.
+func TestProjectNeedsTrustCoversEveryGatedComponent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, paths config.Paths)
+	}{
+		{
+			name: "the committed allowlist alone",
+			setup: func(t *testing.T, paths config.Paths) {
+				writeFileIn(t, paths.ProjectAllowlistFile(), `{"allow":[]}`)
+			},
+		},
+		{
+			name: "the factories directory alone",
+			setup: func(t *testing.T, paths config.Paths) {
+				if err := os.MkdirAll(paths.ProjectFactoriesDir(), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "the local allowlist alone",
+			setup: func(t *testing.T, paths config.Paths) {
+				writeFileIn(t, paths.LocalAllowlistFile(), `{"allow":[]}`)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := config.Paths{ProjectDir: filepath.Join(t.TempDir(), config.DirName)}
+			tc.setup(t, paths)
+			if !projectNeedsTrust(paths, nil) {
+				t.Errorf("projectNeedsTrust = false for %s, want true", tc.name)
+			}
+		})
+	}
+}
+
+// TestUntrustedProjectAllowAlwaysDegradesToSession checks that an
+// "allow always" decision in an untrusted project is not silently
+// persisted to a file the next untrusted session will not load: it
+// degrades to a session approval and writes nothing.
+func TestUntrustedProjectAllowAlwaysDegradesToSession(t *testing.T) {
+	_, work := appTestEnv(t)
+	t.Setenv("MINIMAX_API_KEY", "test-key")
+
+	sess, err := Build(Options{Model: "minimax/MiniMax-M3.1-Flash", WorkDir: work})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer sess.Close("test")
+
+	call := permission.ToolCall{Name: "shell", Args: map[string]any{"command": "echo hi"}}
+	if err := sess.Permission.Remember(context.Background(), call, true, permission.ScopeAlways); err != nil {
+		t.Fatalf("Remember: %v", err)
+	}
+	if _, err := os.Stat(sess.Paths.LocalAllowlistFile()); !os.IsNotExist(err) {
+		t.Errorf("an untrusted session persisted an allow-always rule (stat err = %v), want no file", err)
+	}
+	decision, err := sess.Permission.Decide(context.Background(), call)
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	if decision != permission.Allow {
+		t.Errorf("Decide after the degraded approval = %v, want Allow for this session", decision)
 	}
 }
 

@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/eddyszucs/benett-harness/internal/env"
 )
 
 // Redacted is what a credential is replaced with.
@@ -71,6 +76,13 @@ func Redact(text string) string {
 		return text
 	}
 
+	// The exact configured values first: a shape no pattern knows (a
+	// sk_live_ key, a token of a provider this build has never seen)
+	// is still removed when the harness itself holds it under a
+	// credential name.
+	for _, value := range configuredSecretValues() {
+		text = strings.ReplaceAll(text, value, Redacted)
+	}
 	for _, pattern := range credentialPatterns {
 		if !pattern.MatchString(text) {
 			continue
@@ -78,6 +90,37 @@ func Redact(text string) string {
 		text = pattern.ReplaceAllString(text, Redacted)
 	}
 	return text
+}
+
+// minConfiguredSecretLen is the shortest configured value worth
+// replacing everywhere it appears: below it the replacement would
+// mangle ordinary text that merely contains the same short string.
+const minConfiguredSecretLen = 8
+
+// configuredSecretValues returns the values of the environment
+// variables whose names say they carry a credential — the provider
+// keys named by the configuration, the search key, the MCP client
+// secrets, and any other *_KEY / *_SECRET / *_TOKEN the user exported
+// for this session. The names come from env.IsCredentialName, the one
+// credential-name rule of the harness; the values are used only for
+// the replacement above and are never logged. Longest first, so a
+// value that contains another is removed whole.
+func configuredSecretValues() []string {
+	var values []string
+	seen := map[string]bool{}
+	for _, entry := range os.Environ() {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok || len(value) < minConfiguredSecretLen {
+			continue
+		}
+		if !env.IsCredentialName(name) || seen[value] {
+			continue
+		}
+		seen[value] = true
+		values = append(values, value)
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	return values
 }
 
 // RedactValue returns a copy of a value with every string in it redacted.

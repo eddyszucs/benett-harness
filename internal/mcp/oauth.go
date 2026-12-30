@@ -95,7 +95,11 @@ type tokenResponse struct {
 // 2xx JSON document that carries both endpoints is skipped, and the final
 // error names every URL that was tried.
 func Discover(ctx context.Context, server Server) (string, Discovery, error) {
-	client := &http.Client{Timeout: discoveryTimeout}
+	// Discovery runs through the SSRF-safe redirect policy of
+	// internal/httpguard like the token calls: a metadata document
+	// that redirects to another origin (a private or link-local host
+	// included) is refused, never followed.
+	client := &http.Client{Timeout: discoveryTimeout, CheckRedirect: httpguard.CheckRedirect}
 	var tried []string
 
 	configured := ""
@@ -311,12 +315,9 @@ type registrationResponse struct {
 func registerClient(ctx context.Context, client *http.Client, server Server, disc Discovery, redirectURI, scope string) (string, string, error) {
 	if server.OAuth != nil && strings.TrimSpace(server.OAuth.ClientID) != "" {
 		clientID := strings.TrimSpace(server.OAuth.ClientID)
-		secret := ""
-		if env := strings.TrimSpace(server.OAuth.ClientSecretEnv); env != "" {
-			secret = os.Getenv(env)
-			if secret == "" {
-				return "", "", fmt.Errorf("the environment variable %s is empty (oauth.client_secret_env of the MCP server %q)", env, server.Name)
-			}
+		secret, _, err := envClientSecret(server)
+		if err != nil {
+			return "", "", err
 		}
 		return clientID, secret, nil
 	}
@@ -371,6 +372,48 @@ func registerClient(ctx context.Context, client *http.Client, server Server, dis
 		return "", "", fmt.Errorf("the registration endpoint refused the client: %s", errText)
 	}
 	return answer.ClientID, answer.ClientSecret, nil
+}
+
+// envClientSecret reads the client secret named by
+// oauth.client_secret_env, validating the dedicated BENNETT_MCP_*
+// namespace. The bool reports whether a variable named a secret at
+// all: an env-sourced secret is used for the exchange and re-read on
+// refresh, but never persisted to the token file.
+func envClientSecret(server Server) (string, bool, error) {
+	if server.OAuth == nil {
+		return "", false, nil
+	}
+	env := strings.TrimSpace(server.OAuth.ClientSecretEnv)
+	if env == "" {
+		return "", false, nil
+	}
+	if !dedicatedMCPSecretEnv(env) {
+		return "", true, fmt.Errorf("oauth.client_secret_env of the MCP server %q names %q: only a dedicated BENNETT_MCP_* variable may hold a client secret (never a provider key or another credential of the harness)", server.Name, env)
+	}
+	secret := os.Getenv(env)
+	if secret == "" {
+		return "", true, fmt.Errorf("the environment variable %s is empty (oauth.client_secret_env of the MCP server %q)", env, server.Name)
+	}
+	return secret, true, nil
+}
+
+// dedicatedMCPSecretEnv reports whether a client_secret_env name is a
+// dedicated MCP credential variable: the BENNETT_MCP_ prefix and an
+// upper-case suffix. The token endpoint a secret is posted to is named
+// by discovery, possibly by a third party, so the variable it may draw
+// from is confined to a namespace no provider key, search key or other
+// credential of the harness lives in.
+func dedicatedMCPSecretEnv(name string) bool {
+	rest, ok := strings.CutPrefix(name, "BENNETT_MCP_")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r != '_' && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // Authorize performs the browser sign-in of an HTTP MCP server.
@@ -533,9 +576,17 @@ func Authorize(ctx context.Context, store *TokenStore, server Server, opts Autho
 			oauthErrorDetail("", answer.Error, answer.ErrorDescription))
 	}
 
+	// An env-sourced secret is never persisted: Refresh re-reads the
+	// variable. Only the configured-client branch sources it from the
+	// environment — a dynamically registered secret (no client_id
+	// configured) is stored beside the token (docs/mcp.md, Storage).
+	storedSecret := clientSecret
+	if server.OAuth != nil && strings.TrimSpace(server.OAuth.ClientID) != "" && strings.TrimSpace(server.OAuth.ClientSecretEnv) != "" {
+		storedSecret = ""
+	}
 	base := TokenSet{
 		ClientID:      clientID,
-		ClientSecret:  clientSecret,
+		ClientSecret:  storedSecret,
 		TokenEndpoint: disc.TokenEndpoint,
 		Scope:         scope,
 		ServerURL:     server.URL,
@@ -669,14 +720,32 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 		endpoint = disc.TokenEndpoint
 	}
 
+	// An env-sourced secret was never stored with the token: re-read
+	// it from its BENNETT_MCP_* variable for this exchange. Only a
+	// configured client (client_id and client_secret_env both set)
+	// sources its secret that way; a dynamically registered client's
+	// stored secret is used as-is. A legacy stored value from before
+	// the no-persist guarantee is superseded by the variable when it
+	// is set and cleared below when saved again.
+	clientSecret := ts.ClientSecret
+	clearStoredSecret := false
+	if server.OAuth != nil && strings.TrimSpace(server.OAuth.ClientID) != "" && strings.TrimSpace(server.OAuth.ClientSecretEnv) != "" {
+		clearStoredSecret = true
+		if secret, _, err := envClientSecret(server); err == nil && secret != "" {
+			clientSecret = secret
+		} else if clientSecret == "" && err != nil {
+			return TokenSet{}, err
+		}
+	}
+
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", ts.RefreshToken)
 	if ts.ClientID != "" {
 		form.Set("client_id", ts.ClientID)
 	}
-	if ts.ClientSecret != "" {
-		form.Set("client_secret", ts.ClientSecret)
+	if clientSecret != "" {
+		form.Set("client_secret", clientSecret)
 	}
 
 	client := &http.Client{Timeout: discoveryTimeout, CheckRedirect: httpguard.CheckRedirect}
@@ -690,6 +759,9 @@ func Refresh(ctx context.Context, store *TokenStore, server Server, ts TokenSet)
 	}
 
 	next := tokenSetFromResponse(answer, time.Now(), ts)
+	if clearStoredSecret {
+		next.ClientSecret = ""
+	}
 	next.TokenEndpoint = endpoint
 	next.ServerURL = server.URL
 	if store != nil {

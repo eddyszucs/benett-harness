@@ -123,8 +123,8 @@ func (l *Loop) decide(ctx context.Context, call provider.Content, request ask) (
 	// the user, or a project hook whose entry is hash-approved) is the
 	// user's explicit configuration answering the prompt, not a default:
 	// the fail-closed rule stays for every call no hook decided. A plugin
-	// may not answer it, and an approval never overrides the git guard or
-	// the shell substitution guard.
+	// may not answer it, and an approval never overrides the git guard,
+	// the shell substitution guard or the shell redirection guard.
 	if result, handled := l.permissionRequest(ctx, call, toolCall, reason); handled {
 		if result.Decision == permission.Deny {
 			l.firePermissionDenied(ctx, call, toolCall, result.Reason)
@@ -244,13 +244,17 @@ func (l *Loop) permissionRequest(ctx context.Context, call provider.Content, too
 	if approve == nil {
 		return verdict{}, false
 	}
-	if permissionReason == gitGuardReason || permissionReason == permission.ReasonShellSubstitution {
-		// A hook may not approve a git write or a shell command the
-		// scanner could not classify: the hard rules of the permission
-		// layer beat a JSON decision. The hook may still deny one, above.
-		if permissionReason == gitGuardReason {
+	if permissionReason == gitGuardReason || permissionReason == permission.ReasonShellSubstitution || permissionReason == permission.ReasonShellRedirect {
+		// A hook may not approve a git write, a shell command the
+		// scanner could not classify, or a redirection outside the
+		// allowed area: the hard rules of the permission layer beat a
+		// JSON decision. The hook may still deny one, above.
+		switch permissionReason {
+		case gitGuardReason:
 			l.notice("the PermissionRequest hook approved a git write, but a git write always prompts: the user decides")
-		} else {
+		case permission.ReasonShellRedirect:
+			l.notice("the PermissionRequest hook approved a shell redirection outside the workspace, but the redirection guard always prompts: the user decides")
+		default:
 			l.notice("the PermissionRequest hook approved an unclassifiable shell command, but the shell substitution guard always prompts: the user decides")
 		}
 		return verdict{}, false

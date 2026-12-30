@@ -62,7 +62,11 @@ chain from the search root down.
 The three factory tools are offered only while a factory is active: a tool
 that says "no factory is active" is a call the model wastes. They change
 the state of the session and nothing else, so they are in the class of
-`todo` and `plan` — no approval of their own, and the plan mode allows them.
+`todo` and `plan` — no approval of their own. In plan mode the readers
+(`factory_show`, `factory_brief`) stay allowed and `factory_step` is
+refused: recording a step attests state, a mutation plan mode must not
+make. The schedule tools follow the same split (`loop_list` allowed;
+`loop_create`, `loop_delete`, `loop_mark_done` refused in plan mode).
 
 `search_tools` loads the schemas of deferred tools — every tool of an MCP
 server unless the server sets `"always_load": true` — into the tool
@@ -255,7 +259,10 @@ ask about each of the searches, and it cannot know what the pages say before
 they are read. The session therefore asks once, before the first request
 that can search, and the answer lasts for the session. The question goes
 through the permission manager like every other decision, so a rule of the
-allowlist that names `web_search` is honored.
+allowlist that names `web_search` is honored. Plan mode is the exception:
+the request built there forces the search off whatever was answered in
+another mode, and a mode change forgets the cached answer so the next
+request asks again.
 
 ### The task list and the plan
 
@@ -353,21 +360,29 @@ Per-platform mechanism, all behind the same `Wrap` seam:
 
 - **Linux (Landlock).** `Wrap` rewrites the prepared command to
   `cmd.Path = <self executable>`, `cmd.Args = [self, "__sandbox", "--",
-  <original argv...>]`, and puts the rules JSON
-  (`{level, network, writable}`) in `BENNETT_SANDBOX_RULES`. `cmd/benett`
-  dispatches `sandbox.Main(os.Args)` before flag parsing. The launcher reads
-  the rules, probes the Landlock ABI with
-  `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`, creates
-  a ruleset handling the filesystem access bits the ABI knows (read/execute
-  allowed on `/`, all handled rights allowed beneath each writable directory),
-  sets the TCP bind/connect bits when the network is off, calls
-  `prctl(PR_SET_NO_NEW_PRIVS)`, restricts itself with
-  `landlock_restrict_self`, drops the rules variable from the environment and
-  `exec`s the original argv in place. Same PID, process group, stdio and
-  environment; a timeout kill still reaches the children. Any failure exits
-  `127` with a message on stderr and never runs the payload. A non-full level
-  needs Landlock ABI 1; network-off needs ABI 4 (Linux 6.7+) because the TCP
-  rules arrived there, and a kernel below either requirement fails the build.
+  <original argv...>]`, and hands the rules JSON
+  (`{level, network, writable}`) to the launcher over an inherited pipe,
+  signed with the ephemeral session keypair: the environment carries only
+  the session public key and the pipe descriptor number, never the rules.
+  `cmd/benett` dispatches `sandbox.Main(os.Args)` before flag parsing. The
+  launcher first refuses re-invocation from an already-sandboxed payload
+  (the inherited, unclearable `no_new_privs` bit proves the caller is
+  inside a fence, so no channel it controls can raise its own rules),
+  then reads and verifies the signed envelope, probes the Landlock ABI
+  with `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`,
+  creates a ruleset handling the filesystem access bits the ABI knows
+  (read/execute allowed on `/`, all handled rights allowed beneath each
+  writable directory), sets the TCP bind/connect bits when the network is
+  off, calls `prctl(PR_SET_NO_NEW_PRIVS)`, restricts itself with
+  `landlock_restrict_self`, drops the launcher variables from the
+  environment and `exec`s the original argv in place. Same PID, process
+  group, stdio and environment; a timeout kill still reaches the children.
+  Any failure exits `127` with a message on stderr and never runs the
+  payload. A non-full level needs Landlock ABI 1; network-off needs ABI 4
+  (Linux 6.7+) because the TCP rules arrived there, and a kernel below
+  either requirement fails the build. A benett started inside a sandboxed
+  shell therefore cannot wrap its own shell commands (the launcher
+  refuses): it fails loudly instead of running unfenced.
 - **macOS (Seatbelt).** `Wrap` prefixes the command with `sandbox-exec -p
   <profile> -- <original argv...>`. The profile is `(version 1) (allow
   default) (deny file-write*)` followed by `(allow file-write* (subpath

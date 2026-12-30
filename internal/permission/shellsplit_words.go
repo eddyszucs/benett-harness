@@ -30,8 +30,13 @@ type shellSegmentBuilder struct {
 
 	words []shellWord
 
-	curRaw           strings.Builder
-	curSource        strings.Builder
+	curRaw    strings.Builder
+	curSource strings.Builder
+	// pendingSource buffers escape bytes seen before a word starts
+	// (a leading `\` or `^`): they belong to the word that follows,
+	// and WordSources must stay byte-faithful to the input so a
+	// redirect scan sees `\\>` and `^^>` as written.
+	pendingSource    strings.Builder
 	curSub           bool
 	curDollar        bool
 	curDollarName    bool
@@ -106,11 +111,15 @@ func (b *shellSegmentBuilder) noteWordByte(c byte) {
 
 // rawByte appends a byte to the segment text only (quoting and escaping
 // punctuation that is not part of the word's value). It is kept in the raw
-// source of an open word for the executor argument scan.
+// source of an open word for the executor argument scan; before a word
+// starts it is buffered and flushed into that word's source when the
+// word opens, so a leading escape is never lost.
 func (b *shellSegmentBuilder) rawByte(c byte) {
 	b.text.WriteByte(c)
 	if b.curOpen {
 		b.curSource.WriteByte(c)
+	} else {
+		b.pendingSource.WriteByte(c)
 	}
 }
 
@@ -169,6 +178,10 @@ func (b *shellSegmentBuilder) arithmetic(raw string) {
 }
 
 func (b *shellSegmentBuilder) startWord() {
+	if b.pendingSource.Len() > 0 {
+		b.curSource.WriteString(b.pendingSource.String())
+		b.pendingSource.Reset()
+	}
 	b.curOpen = true
 }
 
@@ -188,6 +201,7 @@ func (b *shellSegmentBuilder) endWord() {
 	})
 	b.curRaw.Reset()
 	b.curSource.Reset()
+	b.pendingSource.Reset()
 	b.curSub = false
 	b.curDollar = false
 	b.curDollarName = false

@@ -45,10 +45,13 @@ type Executor struct {
 	// handler. When it is nil an MCP handler is an error outcome.
 	MCPFunc func(ctx context.Context, serverTool string, args map[string]any) (text string, isError bool, err error)
 
-	// Trust reports whether a project hook is approved to run. When it is
-	// nil the pinning of project hooks is disabled, which is for tests
-	// and embedders only: the composition root always supplies one.
-	Trust func(hook Hook) bool
+	// Trust reports whether a project hook is approved to run in the
+	// directory the hook fires for: the caller's workdir travels with
+	// it, so a worktree child pins the scripts of its own checkout.
+	// When it is nil the pinning of project hooks is disabled, which
+	// is for tests and embedders only: the composition root always
+	// supplies one.
+	Trust func(hook Hook, workDir string) bool
 
 	// AsyncNotice receives the failures of asynchronous hooks. When it
 	// is nil the report function receives them.
@@ -142,8 +145,8 @@ func (e *Executor) Fire(ctx context.Context, req Request) []Outcome {
 		if !e.matches(entry.matcher, req) {
 			continue
 		}
-		if e.Trust != nil && entry.hook.Source == SourceProject && !e.Trust(entry.hook) {
-			e.reportSkipped(entry.hook)
+		if e.Trust != nil && entry.hook.Source == SourceProject && !e.Trust(entry.hook, req.WorkDir) {
+			e.reportSkipped(entry.hook, req.WorkDir)
 			continue
 		}
 		if entry.hook.Async && !BlockingCapable(req.Event) {
@@ -192,8 +195,8 @@ func (e *Executor) matches(matcher *regexp.Regexp, req Request) bool {
 }
 
 // reportSkipped reports a project hook that is not approved, once.
-func (e *Executor) reportSkipped(hook Hook) {
-	key := hook.Hash()
+func (e *Executor) reportSkipped(hook Hook, workDir string) {
+	key := hook.HashForWorkDir(workDir)
 	if key == "" {
 		key = string(hook.Event) + "\x00" + hook.Command + hook.MCP
 	}

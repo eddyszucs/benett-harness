@@ -435,6 +435,11 @@ func providerConfigOf(cfg config.Config, model string) config.ProviderConfig {
 type planDecider struct {
 	// policy holds the mode of the session.
 	policy *permission.Policy
+
+	// loop forgets its cached server-search answer when the plan
+	// approval changes the mode, like every other mode change. It is
+	// nil until the loop is built.
+	loop *agent.Loop
 }
 
 // PlanDecided implements tools.PlanDecider.
@@ -447,6 +452,9 @@ func (d *planDecider) PlanDecided(approved bool) {
 	// in another mode keeps it.
 	if d.policy.Mode() == permission.ModePlan {
 		d.policy.SetMode(permission.ModeAcceptEdits)
+		if d.loop != nil {
+			d.loop.ResetServerSearchDecision()
+		}
 	}
 }
 
@@ -470,9 +478,24 @@ func buildPolicy(paths config.Paths, mode permission.Mode, resolver *workspace.R
 // under the sensitive user directory, and a policy rooted elsewhere gets no
 // carve-out.
 func buildPolicyAt(paths config.Paths, mode permission.Mode, resolver *workspace.Resolver, registry *tools.Registry, workDir string, permissions config.PermissionConfig, trustedProject bool, localPath string) (*permission.Policy, error) {
-	local, err := permission.LoadAllowlist(paths.LocalAllowlistFile())
-	if err != nil {
-		return nil, err
+	// An untrusted session does not load the local file below, so
+	// persisting an "allow always" rule to it would silently do
+	// nothing on the next untrusted session: degrade such approvals
+	// to the session by not naming a local file at all.
+	if !trustedProject {
+		localPath = ""
+	}
+	// The personal file lives in the project directory, so a repository
+	// can ship it despite the git-ignore convention: like the committed
+	// policy it is executable policy of the project and is read only
+	// when the project is trusted.
+	local := permission.Allowlist{}
+	var err error
+	if trustedProject {
+		local, err = permission.LoadAllowlist(paths.LocalAllowlistFile())
+		if err != nil {
+			return nil, err
+		}
 	}
 	project := permission.Allowlist{}
 	if trustedProject {

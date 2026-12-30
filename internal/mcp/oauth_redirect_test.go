@@ -138,6 +138,35 @@ func TestAuthorizeRefusesACrossOriginRedirect(t *testing.T) {
 	}
 }
 
+// TestDiscoverRefusesACrossOriginRedirect checks that the discovery
+// fetch does not follow a redirect to another origin (the SSRF-safe
+// redirect policy of internal/httpguard, as the token calls already
+// install): the metadata of the other origin is never read.
+func TestDiscoverRefusesACrossOriginRedirect(t *testing.T) {
+	var targetHits atomic.Int64
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("content-type", "application/json")
+		fmt.Fprint(w, `{"authorization_endpoint":"https://target.example/authorize","token_endpoint":"https://target.example/token"}`)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	server := Server{Name: "docs", Type: "http", URL: origin.URL + "/mcp", OAuth: &OAuthConfig{AuthServerURL: origin.URL}}
+	_, _, err := Discover(context.Background(), server)
+	if err == nil {
+		t.Fatal("Discover followed a cross-origin redirect")
+	}
+	if got := targetHits.Load(); got != 0 {
+		t.Errorf("the redirect target was called %d times, want 0", got)
+	}
+}
+
 // TestAuthorizeFollowsASameOriginRedirect is the positive control: a token
 // endpoint that redirects inside the origin still completes the sign-in.
 func TestAuthorizeFollowsASameOriginRedirect(t *testing.T) {

@@ -50,10 +50,13 @@ func NewFactoryStep(engine FactoryEngine) *FactoryStep {
 func (t *FactoryStep) Name() string { return "factory_step" }
 
 // Policy implements PolicyProvider.
+//
+// No PlanAllowed: recording a step attests state of the playbook, a
+// mutation plan mode must not make. factory_show and factory_brief
+// stay plan-safe because they only read.
 func (t *FactoryStep) Policy() ToolPolicy {
 	return ToolPolicy{
 		SelfApproved: true,
-		PlanAllowed:  true,
 		Category:     "other",
 		Subagent:     SubagentExcluded,
 	}

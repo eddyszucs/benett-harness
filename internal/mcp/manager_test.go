@@ -161,6 +161,58 @@ func TestManagerCallToolResolvesANamespacedServerName(t *testing.T) {
 	}
 }
 
+// TestManagerCallReadOnlyToolRefusesUnannotatedTools checks that the
+// entry point wired for hook MCP handlers only calls tools the server
+// annotated read-only: a hook handler has no approval boundary of its
+// own, so a write tool must never run through it, annotated or not
+// attempted silently — the call is refused before the server is asked.
+func TestManagerCallReadOnlyToolRefusesUnannotatedTools(t *testing.T) {
+	registry := newTestRegistry()
+	transport := modernServer()
+	transport.setTools(
+		Tool{Name: "reader", Annotations: ToolAnnotations{ReadOnlyHint: true}},
+		Tool{Name: "writer"},
+	)
+	manager, _, _ := fakeManager(t, registry, transport)
+	defer manager.Close()
+
+	out, failed, err := manager.CallReadOnlyTool(context.Background(), "fake/reader", map[string]any{})
+	if err != nil {
+		t.Fatalf("CallReadOnlyTool(reader): %v", err)
+	}
+	if failed {
+		t.Errorf("CallReadOnlyTool(reader) reported an error result: %s", out)
+	}
+
+	calls := 0
+	for _, req := range transport.requests {
+		if req.Method == methodToolsCall {
+			calls++
+		}
+	}
+
+	if _, _, err := manager.CallReadOnlyTool(context.Background(), "fake/writer", map[string]any{}); err == nil {
+		t.Fatal("CallReadOnlyTool(writer) succeeded, want a refusal for a tool without the read-only annotation")
+	} else if !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("the refusal = %v, want it to name the read-only restriction", err)
+	}
+	after := 0
+	for _, req := range transport.requests {
+		if req.Method == methodToolsCall {
+			after++
+		}
+	}
+	if after != calls {
+		t.Errorf("the refused writer call reached the server (%d calls, want %d)", after, calls)
+	}
+
+	// The ordinary entry point keeps its behavior for its remaining
+	// callers: the restriction is on the hook path, not on the manager.
+	if _, _, err := manager.CallTool(context.Background(), "fake/writer", map[string]any{}); err != nil {
+		t.Errorf("CallTool(writer): %v", err)
+	}
+}
+
 func TestResolveToolPrefersTheLongestServerName(t *testing.T) {
 	short := &session{server: Server{Name: "my-plugin"}}
 	long := &session{server: Server{Name: "my-plugin/helper"}}

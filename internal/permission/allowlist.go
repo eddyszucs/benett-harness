@@ -214,13 +214,26 @@ func matchPath(pattern, path string) bool {
 }
 
 // wildcardRE converts a wildcard pattern into a regular expression, where
-// "*" matches any run of characters.
+// "*" matches any run of characters and "?" any single character. The
+// three-character sequences "[*]", "[?]" and "[\]" are literals: that
+// is the spelling escapeCommandPattern persists, so a rule an "allow
+// always" decision saved from literal command text can never widen
+// into a wildcard, and a hand-written pattern keeps its meaning —
+// in particular a Windows separator before a wildcard (`repo\*`)
+// still is one, which a backslash escape would have broken.
 func wildcardRE(pattern string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
 
 	for i := 0; i < len(pattern); i++ {
 		c := pattern[i]
+		if c == '[' && i+2 < len(pattern) && pattern[i+2] == ']' &&
+			(pattern[i+1] == '*' || pattern[i+1] == '?' || pattern[i+1] == '\\') {
+			b.WriteByte('\\')
+			b.WriteByte(pattern[i+1])
+			i += 2
+			continue
+		}
 		switch c {
 		case '*':
 			b.WriteString(".*")
@@ -236,6 +249,18 @@ func wildcardRE(pattern string) *regexp.Regexp {
 
 	b.WriteString("$")
 	return regexp.MustCompile(b.String())
+}
+
+// commandPatternEscaper escapes the wildcard characters of a literal
+// command text in one pass, so the encoding round-trips through
+// wildcardRE: a star becomes "[*]", a question mark "[?]" and a
+// backslash "[\]".
+var commandPatternEscaper = strings.NewReplacer("\\", `[\]`, "*", "[*]", "?", "[?]")
+
+// escapeCommandPattern renders literal shell command text as a rule
+// pattern that matches that text and nothing wider.
+func escapeCommandPattern(command string) string {
+	return commandPatternEscaper.Replace(command)
 }
 
 // matchWildcard reports whether the string matches the wildcard pattern.

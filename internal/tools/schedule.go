@@ -149,10 +149,13 @@ func NewLoopCreate(schedules ScheduleController, cron func(expr string) error) *
 func (t *LoopCreate) Name() string { return "loop_create" }
 
 // Policy implements PolicyProvider.
+//
+// No PlanAllowed: planting scheduled work is a persistent mutation, so
+// plan mode refuses it like every other write. loop_list stays
+// plan-safe because it only reads.
 func (t *LoopCreate) Policy() ToolPolicy {
 	return ToolPolicy{
 		SelfApproved: true,
-		PlanAllowed:  true,
 		Category:     "other",
 		Subagent:     SubagentExcluded,
 	}
@@ -421,10 +424,12 @@ func NewLoopDelete(schedules ScheduleController) *LoopDelete {
 func (t *LoopDelete) Name() string { return "loop_delete" }
 
 // Policy implements PolicyProvider.
+//
+// No PlanAllowed: canceling scheduled work mutates the persisted
+// schedule, so plan mode refuses it.
 func (t *LoopDelete) Policy() ToolPolicy {
 	return ToolPolicy{
 		SelfApproved: true,
-		PlanAllowed:  true,
 		Category:     "other",
 		Subagent:     SubagentExcluded,
 	}
@@ -484,10 +489,12 @@ func NewLoopMarkDone(schedules ScheduleController) *LoopMarkDone {
 func (t *LoopMarkDone) Name() string { return "loop_mark_done" }
 
 // Policy implements PolicyProvider.
+//
+// No PlanAllowed: ending a scheduled loop mutates the persisted
+// schedule, so plan mode refuses it.
 func (t *LoopMarkDone) Policy() ToolPolicy {
 	return ToolPolicy{
 		SelfApproved: true,
-		PlanAllowed:  true,
 		Category:     "other",
 		Subagent:     SubagentExcluded,
 	}

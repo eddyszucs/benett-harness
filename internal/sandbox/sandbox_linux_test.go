@@ -172,13 +172,13 @@ func TestLinuxWorkspaceWriteFencesTheFilesystem(t *testing.T) {
 		}
 	})
 
-	t.Run("the launcher does not leak the rules variable", func(t *testing.T) {
-		out, err := runSandboxed(t, sb, workDir, `printf "%s" "$`+EnvRules+`"`)
+	t.Run("the launcher does not leak the launcher variables", func(t *testing.T) {
+		out, err := runSandboxed(t, sb, workDir, `printf "%s|%s|%s" "$`+EnvRulesPubKey+`" "$`+EnvRulesFD+`" "$`+legacyEnvRules+`"`)
 		if err != nil {
 			t.Fatalf("command failed: %v (output %q)", err, out)
 		}
-		if out != "" {
-			t.Errorf("the command saw %s = %q, want it removed", EnvRules, out)
+		if out != "||" {
+			t.Errorf("the command saw the launcher variables (%q), want them removed", out)
 		}
 	})
 }
@@ -249,4 +249,55 @@ s.connect(("127.0.0.1", 9))
 			t.Errorf("the connect was denied although the network is on: %s", out)
 		}
 	})
+}
+
+// TestLinuxLauncherRefusesEnvironmentRules checks that the launcher no
+// longer takes its ruleset from the environment: a direct invocation
+// that presents wide rules in BENNETT_SANDBOX_RULES (the pre-hardening
+// channel) and no signed envelope runs nothing.
+func TestLinuxLauncherRefusesEnvironmentRules(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, Subcommand, "--", "/bin/sh", "-c", "printf MARKER")
+	cmd.Env = append(os.Environ(),
+		legacyEnvRules+`={"level":"full","network":true,"writable":["/"]}`)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the launcher ran the payload on environment rules; output: %s", out)
+	}
+	if strings.Contains(string(out), "MARKER") {
+		t.Errorf("the payload ran on environment rules: %s", out)
+	}
+}
+
+// TestLinuxLauncherRefusesReinvocationFromSandboxedPayload checks the
+// hardening constraint end to end: a command the launcher itself fenced
+// re-invokes the launcher with forged wide rules, and the inner
+// launcher refuses before reading anything — the inherited
+// no_new_privs bit proves the caller is already inside a sandbox, so
+// no channel the payload controls (environment included) can raise its
+// level, widen its writable roots or turn its network on.
+func TestLinuxLauncherRefusesReinvocationFromSandboxedPayload(t *testing.T) {
+	t.Setenv("GOCACHE", "")
+	workDir := t.TempDir()
+	sb := resolveLinux(t, Config{Level: LevelWorkspaceWrite}, workDir)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	inner := legacyEnvRules + `='{"level":"full","network":true,"writable":["/"]}' ` +
+		shellQuote(exe) + " " + Subcommand + " -- /bin/sh -c 'printf INNERMARKER'"
+	out, err := runSandboxed(t, sb, workDir, inner)
+	if err == nil {
+		t.Fatalf("the re-invoked launcher ran its payload; output: %s", out)
+	}
+	if strings.Contains(out, "INNERMARKER") {
+		t.Errorf("a sandboxed payload obtained a wide ruleset for itself: %s", out)
+	}
+	if !strings.Contains(out, "already-sandboxed") {
+		t.Errorf("output = %q, want the already-sandboxed refusal", out)
+	}
 }

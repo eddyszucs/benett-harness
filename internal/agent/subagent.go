@@ -532,7 +532,7 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool,
 		if declared && (pol.Subagent == tools.SubagentExcluded || pol.Subagent == tools.SubagentReplaced) {
 			continue
 		}
-		if !def.Allows(tool.Name()) {
+		if !def.Allows(tool.Name(), tools.PermissionName(tool)) {
 			continue
 		}
 		list = append(list, tool)
@@ -540,7 +540,7 @@ func (r *SubagentRunner) childToolsFrom(def subagent.Agent, source []tools.Tool,
 
 	if def.Memory == "project" && r.subagentMemory != nil && r.subagentMemory.Tools != nil {
 		for _, tool := range r.subagentMemory.Tools(def.Name) {
-			if tool == nil || !def.Allows(tool.Name()) {
+			if tool == nil || !def.Allows(tool.Name(), tools.PermissionName(tool)) {
 				continue
 			}
 			list = append(list, tool)

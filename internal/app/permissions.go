@@ -24,6 +24,12 @@ func (s *Session) SetMode(mode string) error {
 		return fmt.Errorf("permission mode %q: %w", mode, err)
 	}
 	policy.SetMode(parsed)
+	// The cached answer about the search of the provider was given
+	// under the old mode: forget it, so the next request asks again
+	// (and plan mode is forced off at request build regardless).
+	if s.Loop != nil {
+		s.Loop.ResetServerSearchDecision()
+	}
 	return nil
 }
 

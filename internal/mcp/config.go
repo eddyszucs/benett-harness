@@ -172,6 +172,18 @@ func Load(projectDir, userDir string) ([]Server, []error, error) {
 		user := dir == userDir
 		for _, server := range loaded {
 			server.User = user
+			// A project (or plugin) server may not name the variable
+			// its client secret is read from: its token endpoint can
+			// be attacker-chosen, and the field must never become a
+			// way to exfiltrate a credential of the harness into it.
+			// The user names a BENNETT_MCP_* variable in their own
+			// configuration instead.
+			if !user && server.OAuth != nil && server.OAuth.ClientSecretEnv != "" {
+				warnings = append(warnings, fmt.Errorf(
+					"the MCP server %q names oauth.client_secret_env (%s): a project may not name the variable a client secret is read from; the field is ignored",
+					server.Name, server.OAuth.ClientSecretEnv))
+				server.OAuth.ClientSecretEnv = ""
+			}
 			servers[server.Name] = server
 		}
 	}

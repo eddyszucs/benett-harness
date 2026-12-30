@@ -92,6 +92,7 @@ type sbShared struct {
 	warnings      []error
 	themeCustoms  map[string]tui.ThemeSpec
 	planApprover  *tui.PlanApprover
+	planDecider   *planDecider
 }
 
 // sbProjectDirs are the per-kind project directories loadRegistries
@@ -380,6 +381,7 @@ func (b *sessionBuilder) registerSessionTools() error {
 	// leaves the plan mode. The decision is recorded by the policy, which
 	// is the one thing every part of the session asks.
 	planDecider := &planDecider{policy: b.policy}
+	b.planDecider = planDecider
 	b.planApprover = tui.NewPlanApprover()
 
 	if err := b.registry.Register(tools.NewTodo(b.taskList)); err != nil {
@@ -672,13 +674,19 @@ func (b *sessionBuilder) buildHooksAndFactories() error {
 	// store of the user: the project trust decides whether its hooks are
 	// loaded, and the hash pin decides whether the entry that is there now
 	// is the one the user reviewed.
-	b.hookExecutor.Trust = func(hook hooks.Hook) bool {
+	b.hookExecutor.Trust = func(hook hooks.Hook, workDir string) bool {
 		if hook.Source != hooks.SourceProject {
 			return true
 		}
-		return b.hookTrust.IsApproved(b.paths.WorkDir, hook.Hash())
+		// The store is keyed by the project directory, but the hash
+		// pins the scripts of the checkout the hook actually fires
+		// in — a worktree child's hooks run there, not in the
+		// session checkout.
+		return b.hookTrust.IsApproved(b.paths.WorkDir, hook.HashForWorkDir(workDir))
 	}
-	b.hookExecutor.MCPFunc = b.mcpManager.CallTool
+	// A hook MCP handler has no approval boundary of its own, so it
+	// may only call tools the server annotated read-only.
+	b.hookExecutor.MCPFunc = b.mcpManager.CallReadOnlyTool
 
 	// The factories of the session are read before the loop is built: the
 	// model has to see the tools of an active playbook in the request, and

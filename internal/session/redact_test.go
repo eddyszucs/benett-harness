@@ -150,6 +150,48 @@ func TestRedactRemovesAssignmentsAndAuthHeaders(t *testing.T) {
 	}
 }
 
+// TestRedactRemovesConfiguredSecretValues checks that the exact value
+// of a credential-named environment variable is redacted wherever it
+// appears, even when its shape matches no credential pattern: the
+// configured names are the source of the values, never the values
+// themselves printed anywhere.
+func TestRedactRemovesConfiguredSecretValues(t *testing.T) {
+	// Assembled at runtime so no credential-shaped literal sits in the
+	// tracked test source.
+	value := "sk_l" + "ive_" + strings.Repeat("a", 24)
+	t.Setenv("STRIPE_SECRET_KEY", value)
+
+	got := Redact("the env shows STRIPE_SECRET_KEY=" + value + " and that is all")
+	if strings.Contains(got, value) {
+		t.Errorf("Redact kept the configured secret value: %q", got)
+	}
+	if !strings.Contains(got, Redacted) {
+		t.Errorf("Redact = %q, want the redaction marker", got)
+	}
+	if !strings.Contains(got, "the env shows") || !strings.Contains(got, "and that is all") {
+		t.Errorf("Redact = %q, want the text around the value to survive", got)
+	}
+
+	walked, ok := RedactValue(map[string]any{"k": "prefix " + value}).(map[string]any)
+	if !ok {
+		t.Fatal("RedactValue did not return a map")
+	}
+	if strings.Contains(walked["k"].(string), value) {
+		t.Errorf("RedactValue kept the configured secret value: %v", walked["k"])
+	}
+}
+
+func TestRedactLeavesShortAndOrdinaryEnvValuesAlone(t *testing.T) {
+	t.Setenv("SHORT_SECRET", "abc123")
+	if got := Redact("the code abc123 stays"); got != "the code abc123 stays" {
+		t.Errorf("Redact of a short credential value = %q, want it left alone", got)
+	}
+	t.Setenv("GREETING", "hello-world-value")
+	if got := Redact("say hello-world-value"); got != "say hello-world-value" {
+		t.Errorf("Redact of an ordinary env value = %q, want it left alone", got)
+	}
+}
+
 func TestRedactLeavesOrdinaryTextAlone(t *testing.T) {
 	tests := []string{
 		"the key of the map is the value",

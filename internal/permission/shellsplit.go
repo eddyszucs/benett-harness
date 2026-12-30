@@ -19,6 +19,11 @@ type shellSegment struct {
 	// quote character (so a quoted redirection target stays attached to
 	// its operator token).
 	WordHasQuote []bool
+	// WordSources is aligned with Words: the word as written, quote
+	// characters and escapes included. A redirection operator inside
+	// quotes is text, so a reader that hunts for operators needs the
+	// source spelling, not only the resolved word.
+	WordSources []string
 }
 
 // shellScan is the result of scanning a shell command line.
@@ -212,6 +217,17 @@ func (s *shellScanner) scanLevel(text string) []string {
 		pending = pending[:0]
 	}
 
+	// heredocs queued by `<<` on the current line: their bodies are
+	// consumed when the newline ending the line flushes.
+	var heredocs []heredocSpec
+	consumeBodies := func(at int) int {
+		for _, h := range heredocs {
+			at = consumeHeredocBody(text, at, h.delim, h.stripTabs)
+		}
+		heredocs = nil
+		return at
+	}
+
 	quote := byte(0)
 	// singleQuoted is the cmd.exe model of a single-quoted literal span: it
 	// does not protect separators (cmd.exe has no such quoting) but it keeps
@@ -351,9 +367,17 @@ func (s *shellScanner) scanLevel(text string) []string {
 		}
 
 		if c == '<' && i+1 < len(text) && text[i+1] == '<' {
-			// A here-document: the body is on the lines that follow, not
-			// in the command line the scanner sees.
+			// A here-document: the body is on the lines that follow
+			// and is consumed at the newline (see consumeBodies), so
+			// a quote in the body cannot desync the scan. The command
+			// stays unclassified: a heredoc body is never scanned
+			// for commands here.
 			s.unclass = true
+			if !s.cmdStyle {
+				if delim, stripTabs, ok := parseHeredocDelimiter(text, i); ok {
+					heredocs = append(heredocs, heredocSpec{delim: delim, stripTabs: stripTabs})
+				}
+			}
 			seg.char(c)
 			atWordStart = true
 			prevUnescapedRedir = true
@@ -410,6 +434,9 @@ func (s *shellScanner) scanLevel(text string) []string {
 			if i+1 < len(text) && text[i+1] == '\n' {
 				i++
 				flush()
+				if len(heredocs) > 0 {
+					i = consumeBodies(i) - 1
+				}
 				atWordStart = true
 			} else {
 				seg.char(c)
@@ -418,6 +445,9 @@ func (s *shellScanner) scanLevel(text string) []string {
 			prevUnescapedRedir = false
 		case '\n':
 			flush()
+			if len(heredocs) > 0 {
+				i = consumeBodies(i) - 1
+			}
 			atWordStart = true
 			prevUnescapedRedir = false
 		case '&':
@@ -489,6 +519,112 @@ func (s *shellScanner) scanLevel(text string) []string {
 	return out
 }
 
+// heredocSpec is one queued here-document: its delimiter word and
+// whether `<<-` strips leading tabs from body lines and the delimiter.
+type heredocSpec struct {
+	delim     string
+	stripTabs bool
+}
+
+// parseHeredocDelimiter reads the delimiter word after a `<<` at i
+// (i+1 is the second '<'), honoring an optional '-' and quoting:
+// <<EOF, <<-EOF, <<'EOF' and << EOF all name EOF. A here-string
+// (`<<<`) or an operator where the word belongs yields ok=false.
+func parseHeredocDelimiter(text string, i int) (string, bool, bool) {
+	j := i + 2
+	stripTabs := false
+	if j < len(text) && text[j] == '-' {
+		stripTabs = true
+		j++
+	}
+	for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+		j++
+	}
+	continuationLen := func(at int) int {
+		if at+1 >= len(text) {
+			return 0
+		}
+		if text[at+1] == '\n' {
+			return 2
+		}
+		if text[at+1] == '\r' && at+2 < len(text) && text[at+2] == '\n' {
+			return 3
+		}
+		return 0
+	}
+	var b strings.Builder
+	for j < len(text) {
+		c := text[j]
+		if c == '\'' || c == '"' {
+			quote := c
+			j++
+			for j < len(text) && text[j] != quote {
+				if quote == '"' && text[j] == '\\' {
+					if n := continuationLen(j); n > 0 {
+						j += n
+						continue
+					}
+					if j+1 < len(text) && strings.IndexByte("$`\"\\", text[j+1]) >= 0 {
+						j++
+					}
+				}
+				b.WriteByte(text[j])
+				j++
+			}
+			if j < len(text) {
+				j++
+			}
+			continue
+		}
+		if c == '\\' && continuationLen(j) > 0 {
+			j += continuationLen(j)
+			continue
+		}
+		if c == '\\' && j+1 < len(text) {
+			j++
+			b.WriteByte(text[j])
+			j++
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || strings.IndexByte(";|&<>()", c) >= 0 {
+			break
+		}
+		b.WriteByte(c)
+		j++
+	}
+	if b.Len() == 0 {
+		return "", false, false
+	}
+	return b.String(), stripTabs, true
+}
+
+// consumeHeredocBody skips the body lines after the newline at i up
+// to and including the delimiter line, and returns the index just
+// past it (len(text) when the delimiter never appears).
+func consumeHeredocBody(text string, i int, delim string, stripTabs bool) int {
+	j := i + 1
+	for j < len(text) {
+		lineStart := j
+		for j < len(text) && text[j] != '\n' {
+			j++
+		}
+		line := text[lineStart:j]
+		if stripTabs {
+			line = strings.TrimLeft(line, "\t")
+		}
+		if strings.TrimSuffix(line, "\r") == delim {
+			if j < len(text) {
+				j++
+			}
+			return j
+		}
+		if j < len(text) {
+			j++
+		}
+	}
+	return j
+}
+
 // skipComment returns the index of the last byte of a POSIX comment starting
 // at i. The newline is not part of the comment. cmd.exe has no comments.
 func skipComment(text string, i int) int {
@@ -521,6 +657,7 @@ func (b *shellSegmentBuilder) finish() (shellSegment, bool, bool) {
 	for _, word := range words {
 		seg.Words = append(seg.Words, word.raw)
 		seg.WordHasQuote = append(seg.WordHasQuote, word.hasQuote)
+		seg.WordSources = append(seg.WordSources, word.source)
 	}
 
 	opaque := func(word shellWord) bool {
@@ -595,6 +732,7 @@ func (b *shellSegmentBuilder) reset() {
 	b.words = nil
 	b.curRaw.Reset()
 	b.curSource.Reset()
+	b.pendingSource.Reset()
 	b.curSub = false
 	b.curDollar = false
 	b.curDollarName = false

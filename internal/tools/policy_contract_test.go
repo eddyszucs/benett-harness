@@ -86,7 +86,7 @@ func TestEveryBuiltinDeclaresACompletePolicy(t *testing.T) {
 		"readOnly":          {"read_file", "read_files", "ls", "glob", "grep", "shell_output", "memory_read"},
 		"edit":              {"write_file", "edit_file", "apply_patch"},
 		"selfApproved":      {"task", "agent_spawn", "agent_steer", "agent_wait", "agent_close", "agent_list", "todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"},
-		"planAllowed":       {"todo", "plan", "factory_step", "factory_show", "factory_brief", "loop_create", "loop_list", "loop_delete", "loop_mark_done", "search_tools"},
+		"planAllowed":       {"todo", "plan", "factory_show", "factory_brief", "loop_list", "search_tools"},
 		"unscopedApproval":  {"web_search"},
 		"readPath":          {"read_file", "read_files", "ls", "glob", "grep"},
 		"memoryWrite":       {"memory_write"},

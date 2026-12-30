@@ -93,7 +93,7 @@ func hookInfos(exec *hooks.Executor, trust *hooks.TrustStore, workDir string) []
 			info.Source = "plugin " + hook.Plugin
 		}
 		if hook.Source == hooks.SourceProject {
-			if trust == nil || !trust.IsApproved(workDir, hook.Hash()) {
+			if trust == nil || !trust.IsApproved(workDir, hook.HashForWorkDir(workDir)) {
 				info.Approvable = true
 				if approvedAny {
 					info.Status = "changed"
@@ -131,7 +131,7 @@ func (s *Session) ApproveHook(index int) error {
 	if hook.Source != hooks.SourceProject {
 		return fmt.Errorf("hooks: only a project hook can be approved")
 	}
-	return s.hooksTrust.Approve(s.WorkDir, hook.Hash())
+	return s.hooksTrust.Approve(s.WorkDir, hook.HashForWorkDir(s.WorkDir))
 }
 
 // HookNotify fires the Notification hooks of the session for a moment of

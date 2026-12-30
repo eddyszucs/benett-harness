@@ -69,6 +69,12 @@ func (b *sessionBuilder) buildLoop() error {
 	// tools out of the catalog.
 	b.mcpManager.SetLoaded(b.loop.IsLoaded)
 
+	// An approved plan changes the mode through the decider, which now
+	// reaches the loop to forget its cached server-search answer.
+	if b.planDecider != nil {
+		b.planDecider.loop = b.loop
+	}
+
 	// The failures of asynchronous hooks are remarks of the session, and
 	// the loop is what shows them.
 	b.hookExecutor.AsyncNotice = b.loop.Notice
