@@ -97,6 +97,114 @@ func TestHookHashCoversQuotedAndCmdStyleScriptPaths(t *testing.T) {
 	}
 }
 
+// TestHookHashCoversCommonShellForms checks the script spellings a
+// naive token scan misses: a cd into the directory, an interpreter
+// argument without extension, a sh -c payload, a glob, and a $HOME
+// path. Editing the real script must change the hash in every form.
+func TestHookHashCoversCommonShellForms(t *testing.T) {
+	work := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(work, "scripts", "check.sh")
+	write(script, "echo approved\n")
+	write(filepath.Join(work, "script"), "echo approved\n")
+	write(filepath.Join(work, "runner"), "echo approved\n")
+	write(filepath.Join(home, "check.sh"), "echo approved\n")
+
+	tests := []struct {
+		name    string
+		command string
+		edit    func()
+	}{
+		{
+			name:    "cd into the scripts directory",
+			command: "cd scripts && ./check.sh",
+			edit:    func() { write(script, "echo edited\n") },
+		},
+		{
+			name:    "interpreter argument without extension",
+			command: "bash script",
+			edit:    func() { write(filepath.Join(work, "script"), "echo edited\n") },
+		},
+		{
+			name:    "source argument without extension",
+			command: "source runner",
+			edit:    func() { write(filepath.Join(work, "runner"), "echo edited\n") },
+		},
+		{
+			name:    "sh -c payload",
+			command: "sh -c 'scripts/check.sh --flag'",
+			edit:    func() { write(script, "echo edited\n") },
+		},
+		{
+			name:    "globbed scripts",
+			command: "scripts/*.sh",
+			edit:    func() { write(script, "echo edited\n") },
+		},
+		{
+			name:    "home variable path",
+			command: "$HOME/check.sh",
+			edit:    func() { write(filepath.Join(home, "check.sh"), "echo edited\n") },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Reset every fixture: an earlier subtest edited some of
+			// them, and the hash must be taken from the approved bytes.
+			write(script, "echo approved\n")
+			write(filepath.Join(work, "script"), "echo approved\n")
+			write(filepath.Join(work, "runner"), "echo approved\n")
+			write(filepath.Join(home, "check.sh"), "echo approved\n")
+			hook := Hook{Event: EventPreToolUse, Command: tc.command, Source: SourceProject}
+			first := hook.HashForWorkDir(work)
+			tc.edit()
+			if edited := hook.HashForWorkDir(work); edited == first {
+				t.Errorf("editing the script behind %q left the trust hash the same", tc.command)
+			}
+		})
+	}
+}
+
+// TestHookHashMatchesAcrossCheckouts checks that identical script
+// bytes under two checkout roots (a session checkout and a worktree)
+// pin the same hash, so a worktree child can match an approval given
+// for the project, while different bytes still differ.
+func TestHookHashMatchesAcrossCheckouts(t *testing.T) {
+	main := t.TempDir()
+	worktree := t.TempDir()
+	for _, root := range []string{main, worktree} {
+		script := filepath.Join(root, "scripts", "check.sh")
+		if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(script, []byte("echo same\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hook := Hook{Event: EventPreToolUse, Command: "$CLAUDE_PROJECT_DIR/scripts/check.sh", Source: SourceProject}
+	if hook.HashForWorkDir(main) != hook.HashForWorkDir(worktree) {
+		t.Error("identical scripts in two checkouts pinned different hashes")
+	}
+	edited := filepath.Join(worktree, "scripts", "check.sh")
+	if err := os.WriteFile(edited, []byte("echo different\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hook.HashForWorkDir(main) == hook.HashForWorkDir(worktree) {
+		t.Error("different scripts in two checkouts pinned the same hash")
+	}
+}
+
 // TestHookHashWithoutScriptsStaysTheCommandHash checks that a hook
 // whose command references no file keeps the historical hash, so
 // approvals of inline hooks do not churn.
