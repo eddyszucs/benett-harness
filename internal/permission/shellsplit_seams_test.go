@@ -89,11 +89,14 @@ func TestScanShellSeams(t *testing.T) {
 			wantWords:  [][]string{{"echo", "unterminated"}},
 		},
 		{
-			name:       "here-document is unclassified and splits lines",
+			// The body lines are consumed up to the delimiter, so
+			// they never become segments of their own; the command
+			// stays unclassified.
+			name:       "here-document is unclassified and its body is consumed",
 			command:    "cat <<EOF\nx\nEOF",
-			wantTop:    []string{"cat <<EOF", "x", "EOF"},
+			wantTop:    []string{"cat <<EOF"},
 			wantUnclas: true,
-			wantWords:  [][]string{{"cat", "<<EOF"}, {"x"}, {"EOF"}},
+			wantWords:  [][]string{{"cat", "<<EOF"}},
 		},
 		{
 			name:       "executor argument with a variable trigger is unclassified",

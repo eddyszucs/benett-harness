@@ -371,6 +371,60 @@ func TestShellRedirectCmdLiteralSubstitution(t *testing.T) {
 	}
 }
 
+// TestShellRedirectAfterHeredoc checks that a heredoc body (here a
+// lone quote on its own line) cannot desync the scan: the real
+// redirection after the delimiter is still seen. POSIX only.
+func TestShellRedirectAfterHeredoc(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX heredoc forms")
+	}
+	work := t.TempDir()
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Tables:    derivedTestTables,
+		Mode:      ModeDefault,
+		WorkDir:   work,
+		Workspace: resolver,
+		Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}, {Tool: "shell", Pattern: "cat:*"}}}},
+	})
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{"heredoc quote body then protected redirect", "cat <<EOF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
+		{"comment after closing paren in substitution", "echo $( (echo hi)# \"\n)>" + protectedGit, Deny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reason, err := p.DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": tc.command}})
+			if err != nil {
+				t.Fatalf("DecideWithReason: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide(%q) = %v (reason %q), want %v", tc.command, got, reason, tc.want)
+			}
+		})
+	}
+}
+
+// TestHeredocBodyIsConsumedByScanner checks at the scanner level
+// (POSIX style on any host) that a heredoc body is not scanned as
+// command text: its quote cannot desync the line after the delimiter.
+func TestHeredocBodyIsConsumedByScanner(t *testing.T) {
+	scan := scanShell("cat <<EOF\n\"\nEOF\necho pwned >/tmp/x", false)
+	var texts []string
+	for _, segment := range scan.Segments {
+		texts = append(texts, segment.Text)
+	}
+	if len(texts) != 2 || texts[0] != "cat <<EOF" || texts[1] != "echo pwned >/tmp/x" {
+		t.Errorf("segments = %q, want exactly the cat command and the echo command", texts)
+	}
+}
+
 // TestSinkDevicesArePlatformSpecific checks that the device sinks are
 // sinks only on the platform that has them: cmd.exe reads /dev/null
 // as a path on the current drive (outside the area), and POSIX reads

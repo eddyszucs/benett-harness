@@ -137,7 +137,7 @@ func (p *Policy) isProtectedRedirectTarget(resolved, lexical string) bool {
 	expandedResolved := workspace.ExpandShortPath(resolved)
 	expandedLexical := workspace.ExpandShortPath(lexical)
 	for _, root := range append(append([]string{}, canonicalRoots...), lexicalRoots...) {
-		configDir := filepath.Join(root, ".benett")
+		configDir := workspace.ExpandShortPath(filepath.Join(root, ".benett"))
 		if workspace.Within(configDir, expandedResolved) || workspace.Within(configDir, expandedLexical) {
 			return true
 		}
@@ -397,7 +397,7 @@ func skipExpansion(source string, i int, cmdStyle bool) int {
 		}
 		// A POSIX comment runs to the newline: a quote inside it
 		// opens nothing, and the closing paren after it still closes.
-		if c == '#' && !cmdStyle && (j == 0 || strings.ContainsRune(" \t\r\n;|&(", rune(source[j-1]))) {
+		if c == '#' && !cmdStyle && (j == 0 || strings.ContainsRune(" \t\r\n;|&()<>", rune(source[j-1]))) {
 			for j < len(source) && source[j] != '\n' {
 				j++
 			}
