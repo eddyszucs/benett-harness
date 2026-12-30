@@ -21,9 +21,10 @@ type Manager interface {
 - `allowlist.json` is read at startup, written on "allow always".
 - The allowlist is keyed by tool name and, for path-scoped tools, by path
   pattern.
-- A project's committed allowlist is trusted only after the project is
-  trusted; the personal `permissions.local.json` and the user allowlist are
-  always read.
+- A project's allowlists — the committed `permissions.json` and the personal
+  `permissions.local.json`, which lives in the project directory and can be
+  shipped by a repository despite the git-ignore convention — are trusted
+  only after the project is trusted; the user allowlist is always read.
 - Git write operations are checked by a textual `gitGuard` that returns
   `Prompt`. Direct git calls, quoted executable names, common shell wrappers
   and command substitution are detected (the scanner descends into `$(...)`,
@@ -213,11 +214,19 @@ the model wrote are checked, so a symlink or junction named `.git` cannot
 hide behind its target's name. The tools share the same predicate in
 `workspace.ResolveForWrite`, so a direct call cannot bypass the policy.
 
-This covers the file tools (`write_file`, `edit_file`, `apply_patch`) and
-nothing else: the shell is not a file tool and a shell redirection such as
-`echo x > .git/config` is not covered by the protected-path check. The shell
-is its own prompt and sandbox decision, and the documentation does not claim
-the protected-path rule is a sandbox.
+This covers the file tools (`write_file`, `edit_file`, `apply_patch`) and,
+for shell output redirections, the shell as well: `echo x > .git/config`
+is denied like a file write into `.git`, and a redirection into a benett
+configuration directory or a sensitive credential store is denied too. A
+redirection to a target outside the allowed area (or one the policy cannot
+resolve there: an expansion, a tilde, a glob) is a write of that target:
+it prompts in the modes that ask and no allowlist prefix, ordered rule or
+agent rule can pre-approve it; a session approval of the exact command and
+bypass mode stand. A redirection inside the allowed area keeps the prefix
+rule's decision. This is a textual guard like the git guard, not a
+sandbox: paths a command merely names as arguments (`cp x /outside`,
+`rm /outside/file`) are still the shell's own prompt and sandbox
+decision, and the documentation does not claim more than it enforces.
 
 ### Sensitive reads
 
@@ -272,13 +281,15 @@ worktree files as part of `~/.benett`.
 2. A write through a symbolic link or reparse point, or an unresolved write
    target. `Deny`.
 3. A write under a protected version-control directory (`.git`, `.hg` or
-   `.svn`). `Deny` in every mode, including `bypass`; no rule, session
-   approval or allowlist entry can pre-approve it. The path is checked in
-   its canonical form and in the lexical absolute spelling the model wrote,
-   so a symlink or junction named `.git` that points at a directory without
-   that name is refused too. `apply_patch` resolves every operation before
-   writing, so a patch that touches a protected path and an ordinary file
-   is refused as a whole.
+   `.svn`), and a shell output redirection into a protected tree (a
+   version-control directory, a benett configuration directory or a
+   sensitive credential store). `Deny` in every mode, including `bypass`;
+   no rule, session approval or allowlist entry can pre-approve it. The
+   path is checked in its canonical form and in the lexical absolute
+   spelling the model wrote, so a symlink or junction named `.git` that
+   points at a directory without that name is refused too. `apply_patch`
+   resolves every operation before writing, so a patch that touches a
+   protected path and an ordinary file is refused as a whole.
 4. A sensitive read that the user has not allowed. `Deny`.
 5. A write outside the allowed area. `Deny`.
 6. Plan mode. Read-only, whatever the allowlist or an ordered rule says,
@@ -286,17 +297,22 @@ worktree files as part of `~/.benett`.
 7. The git write guard. `Prompt`, even in bypass mode, and no rule can
    pre-approve it.
 8. A refusal of the session (a live human answer). `Deny`.
-9. The ordered rules of the active agent, last match wins. A matching rule
-   decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`. In bypass mode
-   ask rules are skipped and only deny and allow rules decide.
-10. An approval of the session.
-11. The global ordered rules of the configuration, last match wins. In
+9. The shell redirection guard. A shell command whose output redirection
+   targets outside the allowed area (or a target the policy cannot resolve
+   there) `Prompt`s in the modes that ask, and no rule can pre-approve it;
+   a session approval of the exact command stands, and bypass mode
+   auto-approves the command.
+10. The ordered rules of the active agent, last match wins. A matching rule
+    decides: deny → `Deny`, ask → `Prompt`, allow → `Allow`. In bypass mode
+    ask rules are skipped and only deny and allow rules decide.
+11. An approval of the session.
+12. The global ordered rules of the configuration, last match wins. In
     bypass mode ask rules are skipped here too.
-12. An allow rule of the allowlists.
-13. The shell substitution guard. `Prompt` in the modes that ask, and
+13. An allow rule of the allowlists.
+14. The shell substitution guard. `Prompt` in the modes that ask, and
     nothing a rule says can pre-approve it. Bypass mode auto-approves the
     command.
-14. The mode default.
+15. The mode default.
 
 A per-agent rule is appended after the global rules, so it decides when it
 matches and the global rules decide when the agent has no opinion. A

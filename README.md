@@ -1545,7 +1545,7 @@ it already has. An entry may add an optional `oauth` object:
       "url": "https://docs.example.com/mcp",
       "oauth": {
         "client_id": "my-client-id",
-        "client_secret_env": "DOCS_CLIENT_SECRET",
+        "client_secret_env": "BENNETT_MCP_DOCS_CLIENT_SECRET",
         "scopes": ["mcp", "read"],
         "auth_server_url": "https://auth.example.com",
         "resource": "https://docs.example.com/mcp"
@@ -1571,8 +1571,10 @@ Every field of `oauth` is optional. Without `client_id`, the harness
 registers itself dynamically at the `registration_endpoint` of the
 authorization server; when the server offers no registration endpoint,
 `mcp auth` fails and asks for `oauth.client_id`. A configured client secret
-is read from the environment variable named by `client_secret_env` and is
-never written to a file. Scopes default to the configured list, else the
+is read from the environment variable named by `client_secret_env`, which
+must be a dedicated `BENNETT_MCP_*` variable (never a provider key), and
+is never written to a file; a project server may not name one at all — the
+field is stripped at load. Scopes default to the configured list, else the
 `scopes_supported` of the server, else `mcp`. Discovery reads the
 protected-resource metadata of the MCP server first and uses the first
 authorization server it names; when none is found, the origin of the MCP

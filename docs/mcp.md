@@ -149,6 +149,9 @@ and the output it returns were written by the server, and the server is a
 third party: they may carry text that tries to steer the model. The
 description of the tool says so before the description of the server, and
 the output arrives inside the `<mcp_output>` fence of the harness — see §5.
+A failure is fenced the same way: an error result and a JSON-RPC error
+carry the words of the server, so they reach the model inside the same
+fence, with the same notice, returned as the error of the call.
 
 **Remote servers sign in with OAuth.** An HTTP server that requires
 sign-in uses the authorization code flow with PKCE (S256), managed from the
@@ -161,9 +164,14 @@ in the interface:
   there is none, and `oauth.auth_server_url` overrides the issuer. For an
   issuer the harness tries `/.well-known/oauth-authorization-server` and
   then `/.well-known/openid-configuration`; the error of a failed discovery
-  names every URL tried. With `oauth.client_id` the client is
+  names every URL tried. Discovery runs through the redirect policy of
+  `internal/httpguard`: a redirect to another origin is refused, never
+  followed. With `oauth.client_id` the client is
   pre-registered and its secret comes from the environment variable named
-  by `client_secret_env`; otherwise the `registration_endpoint` is used for
+  by `client_secret_env`, which must be a dedicated `BENNETT_MCP_*`
+  variable — never a provider key or another credential of the harness —
+  and a project server may not name one at all: the field is stripped at
+  load with a warning. Otherwise the `registration_endpoint` is used for
   dynamic registration, and a server with neither fails asking for
   `oauth.client_id`.
 - **The flow.** `Authorize` listens on a loopback port

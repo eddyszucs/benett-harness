@@ -95,8 +95,11 @@ refuses a blocking event like a non-zero shell exit, with the same trust
 rule: a plugin's MCP refusal does not block. A server that is not running,
 does not exist or does not expose the tool is an error outcome, which
 refuses a blocking event and is reported on a non-blocking one. The executor
-calls the tool through the manager of the MCP servers (`CallTool`), which
-starts the servers on demand the way the loop prepares its tools. Setting
+calls the tool through the manager of the MCP servers, which
+starts the servers on demand the way the loop prepares its tools. A hook
+call has no approval boundary of its own, so only a tool the server
+annotated read-only (`readOnlyHint`) may run as a handler; any other tool
+is refused before the server is asked. Setting
 both `command` and `mcp` is a load warning and the entry is skipped.
 
 **Asynchronous hooks.** An entry with `"async": true` runs on a goroutine on
@@ -196,7 +199,11 @@ that runs on the user's machine, not a formality.
 **Hash-pinned project hooks.** Project trust is the gate to load the hooks
 at all; the hash pin is the change detector on top. At load, each project
 hook has a SHA-256 hash over its canonical entry (event, matcher, command or
-`mcp`, timeout in seconds, async flag — not its source or path). The trust
+`mcp`, timeout in seconds, async flag — not its source or path) plus, for
+the hash the trust store pins, the digest of every script file the command
+references (`$CLAUDE_PROJECT_DIR/...` expansions and relative or absolute
+script paths): editing the script behind an approved command changes the
+hash, so what was approved is what runs. The trust
 store lives under the user directory at `~/.benett/hooks/trust.json`:
 
 ```json

@@ -343,11 +343,17 @@ a path outside the working directory is not a shell.
 What the layer does instead: the shell is not in the read-only set, so
 every command asks in the default mode and in the acceptEdits mode, and
 the user reads the command — with its paths — before it runs. A rule of
-the allowlist may refuse a command, and a rule may approve one.
+the allowlist may refuse a command, and a rule may approve one. Output
+redirections are the one place the layer looks inside the command: a
+redirection is a write of its target, so a target outside the allowed
+area prompts with no rule able to pre-approve it, and a target in a
+protected tree (`.git`, a benett configuration directory, a sensitive
+credential store) is denied — see §6.
 
 The gap this leaves: a command that writes outside the working directory
-runs as soon as the user approves it, and the layer does not look inside
-the command for a path. A rule that refuses a path cannot be written for
+through its arguments (`cp`, `rm`, a script that opens a path) runs as
+soon as the user approves it, and the layer does not look inside the
+command for such a path. A rule that refuses a path cannot be written for
 the shell; the rule refuses the text of the command.
 
 ### The blocks of a server tool are not in the transcript
