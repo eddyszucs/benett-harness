@@ -30,11 +30,14 @@ func (p *Policy) Remember(_ context.Context, call ToolCall, allow bool, scope Sc
 			p.rememberSessionAllow(key)
 			return nil
 		}
-		if p.shellHasSubstitution(call) || p.shellUnclassified(call) {
+		if p.shellHasSubstitution(call) || p.shellUnclassified(call) || p.shellRedirectClass(call) != redirectInside {
 			// A rule persisted for a command with a substitution or an
 			// unclassifiable shell construct would be matched against
 			// the outer and the inner segments and would never approve
-			// the command again (or could not be evaluated at all).
+			// the command again (or could not be evaluated at all),
+			// and a command whose redirection leaves the allowed area
+			// prompts at the redirection guard before any rule runs,
+			// so a persisted rule could never approve it either.
 			// "Allow always" degrades to this session, like a memory
 			// write.
 			p.rememberSessionAllow(key)

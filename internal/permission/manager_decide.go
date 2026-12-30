@@ -103,6 +103,16 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 		return Deny, "protected path"
 	}
 
+	// A shell redirection is a write of its target: into a protected
+	// tree it is denied in every mode like a file write there, and
+	// outside the allowed area it prompts below, where no rule can
+	// pre-approve it. The OS sandbox is not the enforcement here: it
+	// is degraded on Windows.
+	redirectClass := p.shellRedirectClass(call)
+	if redirectClass == redirectProtected {
+		return Deny, ReasonShellRedirectProtected
+	}
+
 	// Read tools must not hand the model a credential store merely because
 	// reads are otherwise unrestricted. The user can allow a specific path
 	// in the user configuration; a project cannot.
@@ -134,6 +144,15 @@ func (p *Policy) decide(ctx context.Context, call ToolCall) (Decision, string) {
 	key := p.callKey(call)
 	if p.sessionDenied(key) {
 		return Deny, "session denial"
+	}
+
+	// A redirection outside the allowed area is a write the prefix
+	// rules cannot see: it prompts before every rule, so neither an
+	// allowlist prefix, an ordered allow nor an agent rule pre-approves
+	// it. A session approval of this exact command stands, and bypass
+	// mode approves it like the substitution guard below.
+	if redirectClass == redirectOutside && mode != ModeBypass && !p.sessionAllowed(key) {
+		return Prompt, ReasonShellRedirect
 	}
 
 	// The ordered rules of the active agent come first: a subagent

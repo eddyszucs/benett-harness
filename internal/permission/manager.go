@@ -25,27 +25,47 @@ const ReasonModeDefault = "mode default"
 // ReasonModeDefault so auto-review never replaces the prompt.
 const ReasonShellSubstitution = "shell substitution guard"
 
+// ReasonShellRedirect is the reason DecideWithReason reports when a shell
+// command redirects its output to a target outside the allowed area (or to
+// a target the policy cannot resolve there: an expansion, a tilde or a
+// glob). The command is a write of that target, so no allowlist, ordered
+// rule or session approval of its prefix may pre-approve it: it prompts,
+// in the modes that ask, and auto-review never sees it. Bypass mode
+// approves it, like the substitution guard.
+const ReasonShellRedirect = "shell redirection guard"
+
+// ReasonShellRedirectProtected is the reason DecideWithReason reports when
+// a shell command redirects its output into a protected tree (a
+// version-control directory, a benett configuration directory or a
+// sensitive credential store). Like a file write into such a tree it is
+// denied in every mode, bypass included, and nothing can pre-approve it.
+const ReasonShellRedirectProtected = "protected redirect target"
+
 // Policy is the standard Manager implementation.
 //
 // It decides a call in this order:
 //
 //  1. deny rules from the allowlists — a deny always wins
 //  2. an unresolved write target
-//  3. a write under a protected version-control directory (.git, .hg, .svn)
-//     — denied in every mode, and nothing can pre-approve it
+//  3. a write under a protected version-control directory (.git, .hg, .svn),
+//     and a shell redirection into a protected tree — denied in every
+//     mode, and nothing can pre-approve it
 //  4. a sensitive read the user has not allowed
 //  5. a write outside the allowed area
 //  6. plan mode — read-only, whatever the rules say
 //  7. the git write guard — always prompts, even in bypass mode, and
 //     nothing can pre-approve it
 //  8. a refusal of the session
-//  9. the ordered rules of the active agent
-//  10. an approval of the session
-//  11. the global ordered rules of the configuration
-//  12. allow rules from the allowlists
-//  13. the shell substitution guard — prompts in the modes that ask; bypass
+//  9. the shell redirection guard — a redirection outside the allowed
+//     area prompts in the modes that ask, and no rule can pre-approve it;
+//     bypass mode auto-approves the command
+//  10. the ordered rules of the active agent
+//  11. an approval of the session
+//  12. the global ordered rules of the configuration
+//  13. allow rules from the allowlists
+//  14. the shell substitution guard — prompts in the modes that ask; bypass
 //     mode auto-approves the command
-//  14. the mode default
+//  15. the mode default
 //
 // The ordered rules of a list are last-match-wins. The per-agent rules and
 // the global rules are two lists: the per-agent list is appended after the
@@ -264,7 +284,10 @@ func (p *Policy) rulesFor(call ToolCall) []Rule {
 	}
 
 	if spec.Kind == scopeCommand {
-		return []Rule{{Tool: call.Name, Pattern: scope.targets[0].raw}}
+		// The approved text is literal: its "*", "?" and "\" bytes are
+		// escaped so the persisted pattern cannot widen into a
+		// wildcard over commands the user never approved.
+		return []Rule{{Tool: call.Name, Pattern: escapeCommandPattern(scope.targets[0].raw)}}
 	}
 
 	rules := make([]Rule, 0, len(scope.targets))

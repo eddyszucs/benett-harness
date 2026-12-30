@@ -19,6 +19,11 @@ type shellSegment struct {
 	// quote character (so a quoted redirection target stays attached to
 	// its operator token).
 	WordHasQuote []bool
+	// WordSources is aligned with Words: the word as written, quote
+	// characters and escapes included. A redirection operator inside
+	// quotes is text, so a reader that hunts for operators needs the
+	// source spelling, not only the resolved word.
+	WordSources []string
 }
 
 // shellScan is the result of scanning a shell command line.
@@ -521,6 +526,7 @@ func (b *shellSegmentBuilder) finish() (shellSegment, bool, bool) {
 	for _, word := range words {
 		seg.Words = append(seg.Words, word.raw)
 		seg.WordHasQuote = append(seg.WordHasQuote, word.hasQuote)
+		seg.WordSources = append(seg.WordSources, word.source)
 	}
 
 	opaque := func(word shellWord) bool {
@@ -595,6 +601,7 @@ func (b *shellSegmentBuilder) reset() {
 	b.words = nil
 	b.curRaw.Reset()
 	b.curSource.Reset()
+	b.pendingSource.Reset()
 	b.curSub = false
 	b.curDollar = false
 	b.curDollarName = false

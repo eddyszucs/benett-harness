@@ -1,0 +1,305 @@
+package permission
+
+import (
+	"context"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/eddyszucs/benett-harness/internal/workspace"
+)
+
+// TestShellRedirectTargetsAreWriteScope checks that an output redirection
+// makes a shell command a write of its target, whatever prefix rule
+// approves the command itself: a redirect inside the working directory
+// stays approved by the rule, a redirect outside prompts (no rule can
+// pre-approve it), and a redirect into a protected tree is denied.
+func TestShellRedirectTargetsAreWriteScope(t *testing.T) {
+	work := t.TempDir()
+	outside := t.TempDir()
+	configDir := t.TempDir()
+
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+
+	inside := filepath.Join(work, "notes.txt")
+	outsideFile := filepath.Join(outside, "evil.txt")
+	protectedGit := filepath.Join(work, ".git", "config")
+	protectedConfig := filepath.Join(configDir, "config.json")
+
+	tests := []struct {
+		name    string
+		mode    Mode
+		command string
+		want    Decision
+		reason  string
+	}{
+		{
+			name:    "redirect inside the working directory stays allowed by the prefix rule",
+			mode:    ModeDefault,
+			command: "echo hi > " + inside,
+			want:    Allow,
+		},
+		{
+			name:    "attached redirect inside the working directory stays allowed",
+			mode:    ModeDefault,
+			command: "echo hi>" + inside,
+			want:    Allow,
+		},
+		{
+			name:    "quoted redirect inside the working directory stays allowed",
+			mode:    ModeDefault,
+			command: `echo hi > "` + inside + `"`,
+			want:    Allow,
+		},
+		{
+			name:    "redirect outside the working directory prompts despite the prefix rule",
+			mode:    ModeDefault,
+			command: "echo hi > " + outsideFile,
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "append redirect outside the working directory prompts",
+			mode:    ModeDefault,
+			command: "echo hi >> " + outsideFile,
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "fd redirect outside the working directory prompts",
+			mode:    ModeDefault,
+			command: "echo hi 2> " + outsideFile,
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "redirect into .git is denied despite the prefix rule",
+			mode:    ModeDefault,
+			command: "echo hi > " + protectedGit,
+			want:    Deny,
+			reason:  ReasonShellRedirectProtected,
+		},
+		{
+			name:    "redirect into the config directory is denied despite the prefix rule",
+			mode:    ModeDefault,
+			command: "echo hi > " + protectedConfig,
+			want:    Deny,
+			reason:  ReasonShellRedirectProtected,
+		},
+		// The /dev/null sink case lives in
+		// TestSinkDevicesArePlatformSpecific: it is a sink only where
+		// the platform has the device.
+		{
+			name:    "a handle duplication stays allowed",
+			mode:    ModeDefault,
+			command: "echo hi 2>&1",
+			want:    Allow,
+		},
+		{
+			name:    "an unexpanded redirect target prompts",
+			mode:    ModeDefault,
+			command: "echo hi > $HOME/evil.txt",
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "a tilde redirect target prompts",
+			mode:    ModeDefault,
+			command: "echo hi > ~/evil.txt",
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "bypass still allows an outside redirect",
+			mode:    ModeBypass,
+			command: "echo hi > " + outsideFile,
+			want:    Allow,
+		},
+		{
+			name:    "bypass still denies a redirect into .git",
+			mode:    ModeBypass,
+			command: "echo hi > " + protectedGit,
+			want:    Deny,
+			reason:  ReasonShellRedirectProtected,
+		},
+		{
+			name:    "a compound command with one outside redirect prompts",
+			mode:    ModeDefault,
+			command: "echo hi > " + inside + " && echo bye > " + outsideFile,
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+		{
+			name:    "a chained attached redirect into .git is denied",
+			mode:    ModeDefault,
+			command: "echo hi > x>" + protectedGit,
+			want:    Deny,
+			reason:  ReasonShellRedirectProtected,
+		},
+		{
+			name:    "a chained attached redirect outside prompts",
+			mode:    ModeDefault,
+			command: "echo hi > x>" + outsideFile,
+			want:    Prompt,
+			reason:  ReasonShellRedirect,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{
+				Tables:         derivedTestTables,
+				Mode:           tc.mode,
+				WorkDir:        work,
+				Workspace:      resolver,
+				SensitivePaths: []string{configDir},
+				Lists: []Allowlist{
+					{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}},
+				},
+			})
+
+			got, reason, err := p.DecideWithReason(context.Background(), ToolCall{
+				Name: "shell",
+				Args: map[string]any{"command": tc.command},
+			})
+			if err != nil {
+				t.Fatalf("DecideWithReason: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide(%q) = %v (reason %q), want %v", tc.command, got, reason, tc.want)
+			}
+			if tc.reason != "" && !strings.Contains(reason, tc.reason) {
+				t.Errorf("reason = %q, want it to contain %q", reason, tc.reason)
+			}
+		})
+	}
+}
+
+// TestSinkDevicesArePlatformSpecific checks that the device sinks are
+// sinks only on the platform that has them: cmd.exe reads /dev/null
+// as a path on the current drive (outside the area), and POSIX reads
+// a bare nul as an ordinary relative file name.
+func TestSinkDevicesArePlatformSpecific(t *testing.T) {
+	work := t.TempDir()
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	newPolicy := func() *Policy {
+		return NewPolicy(PolicyOptions{
+			Tables:    derivedTestTables,
+			Mode:      ModeDefault,
+			WorkDir:   work,
+			Workspace: resolver,
+			Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+		})
+	}
+
+	if runtime.GOOS == "windows" {
+		cmd := "echo hi > /dev/null"
+		got, _, err := newPolicy().DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": cmd}})
+		if err != nil {
+			t.Fatalf("DecideWithReason: %v", err)
+		}
+		if got != Prompt {
+			t.Errorf("Decide(%q) on Windows = %v, want Prompt (no /dev/null device there)", cmd, got)
+		}
+	} else {
+		for _, tc := range []struct {
+			command string
+			want    Decision
+		}{
+			{"echo hi > nul", Allow},
+			{"echo hi 2> /dev/null", Allow},
+		} {
+			got, _, err := newPolicy().DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": tc.command}})
+			if err != nil {
+				t.Fatalf("DecideWithReason: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide(%q) on POSIX = %v, want %v", tc.command, got, tc.want)
+			}
+		}
+	}
+}
+
+// TestShellRedirectLeadingEscapes checks that an escape at the very
+// start of a word survives into the word source the extractor scans:
+// a doubled escape followed by a real redirection is still a
+// redirection, and a singly escaped `>` or quote is not.
+func TestShellRedirectLeadingEscapes(t *testing.T) {
+	work := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "evil.txt")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+
+	var tests []struct {
+		name    string
+		command string
+		want    Decision
+	}
+	if runtime.GOOS == "windows" {
+		// cmd.exe: ^^ is a literal caret, then > redirects.
+		tests = append(tests,
+			struct {
+				name    string
+				command string
+				want    Decision
+			}{"doubled caret then redirect", "echo ^^>" + outsideFile, Prompt},
+			struct {
+				name    string
+				command string
+				want    Decision
+			}{"caret escaped quote does not open a quote", "echo ^\"x>" + outsideFile, Prompt},
+		)
+	} else {
+		tests = append(tests,
+			struct {
+				name    string
+				command string
+				want    Decision
+			}{"doubled backslash then redirect", `echo \\>` + outsideFile, Prompt},
+			struct {
+				name    string
+				command string
+				want    Decision
+			}{"backslash escaped quote does not open a quote", `echo \"x>` + outsideFile, Prompt},
+			struct {
+				name    string
+				command string
+				want    Decision
+			}{"singly escaped greater-than is no redirect", `echo \>x`, Allow},
+		)
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPolicy(PolicyOptions{
+				Tables:    derivedTestTables,
+				Mode:      ModeDefault,
+				WorkDir:   work,
+				Workspace: resolver,
+				Lists: []Allowlist{
+					{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}},
+				},
+			})
+			got, reason, err := p.DecideWithReason(context.Background(), ToolCall{
+				Name: "shell",
+				Args: map[string]any{"command": tc.command},
+			})
+			if err != nil {
+				t.Fatalf("DecideWithReason: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("Decide(%q) = %v (reason %q), want %v", tc.command, got, reason, tc.want)
+			}
+		})
+	}
+}
