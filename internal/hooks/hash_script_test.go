@@ -221,6 +221,13 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "bash -O option value before -c", platform: "posix", rel: "scripts/check.sh", command: "bash -O extglob -c 'scripts/check.sh --flag'"},
 		{name: "node extensionless script", platform: "posix", rel: "runner", command: "node runner"},
 		{name: "powershell -c alias payload", platform: "windows", rel: `scripts\run.ps1`, command: `powershell -c "cd scripts; ./run.ps1"`},
+		{name: "subshell cd does not leak", platform: "posix", rel: "run.sh", command: "(cd scripts); ./run.sh"},
+		{name: "pipeline cd does not leak", platform: "posix", rel: "run.sh", command: "cd scripts | cat; ./run.sh"},
+		{name: "background cd does not leak", platform: "posix", rel: "run.sh", command: "cd scripts & ./run.sh"},
+		{name: "unquoted substitution cd does not leak", platform: "posix", rel: "run.sh", command: "echo $(cd scripts); ./run.sh"},
+		{name: "unset variable in cd expands empty", platform: "posix", rel: "scripts/run.sh", command: `cd "$NO_SUCH_VAR"scripts; ./run.sh`},
+		{name: "escaped dollar is a literal directory", platform: "posix", rel: "$DIR/run.sh", command: `\$DIR/run.sh`},
+		{name: "escaped dollar in double quotes is literal", platform: "posix", rel: "$DIR/run.sh", command: `"\$DIR/run.sh"`},
 	}
 
 	for _, tc := range tests {

@@ -379,7 +379,7 @@ func skipExpansion(source string, i int, cmdStyle bool) int {
 		}
 		if quote == '"' {
 			if isExpansionStart(source, j, quote, cmdStyle) {
-				j = skipExpansion(source, j, cmdStyle)
+				j = skipExpansion(source, j, cmdStyle) - 1
 				continue
 			}
 			if !cmdStyle && c == '\\' {
@@ -392,7 +392,7 @@ func skipExpansion(source string, i int, cmdStyle bool) int {
 			continue
 		}
 		if isExpansionStart(source, j, quote, cmdStyle) {
-			j = skipExpansion(source, j, cmdStyle)
+			j = skipExpansion(source, j, cmdStyle) - 1
 			continue
 		}
 		// A POSIX comment runs to the newline: a quote inside it

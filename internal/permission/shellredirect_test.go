@@ -397,6 +397,7 @@ func TestShellRedirectAfterHeredoc(t *testing.T) {
 		want    Decision
 	}{
 		{"heredoc quote body then protected redirect", "cat <<EOF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
+		{"continued heredoc delimiter then protected redirect", "cat <<EO\\\nF\n\"\nEOF\necho pwned >" + protectedGit, Deny},
 		{"comment after closing paren in substitution", "echo $( (echo hi)# \"\n)>" + protectedGit, Deny},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -422,6 +423,44 @@ func TestHeredocBodyIsConsumedByScanner(t *testing.T) {
 	}
 	if len(texts) != 2 || texts[0] != "cat <<EOF" || texts[1] != "echo pwned >/tmp/x" {
 		t.Errorf("segments = %q, want exactly the cat command and the echo command", texts)
+	}
+
+	// A line continuation inside the delimiter word joins it (EO\F is
+	// EOF) before tokenization.
+	continued := scanShell("cat <<EO\\\nF\n\"\nEOF\necho pwned >/tmp/x", false)
+	var continuedTexts []string
+	for _, segment := range continued.Segments {
+		continuedTexts = append(continuedTexts, segment.Text)
+	}
+	if len(continuedTexts) != 2 || continuedTexts[1] != "echo pwned >/tmp/x" {
+		t.Errorf("continued-delimiter segments = %q, want the cat command and the echo command", continuedTexts)
+	}
+}
+
+// TestShellRedirectNestedSubstitution checks that a redirection
+// attached right after a nested substitution is still seen: skipping
+// the inner span must not consume the outer closing paren.
+func TestShellRedirectNestedSubstitution(t *testing.T) {
+	work := t.TempDir()
+	protectedGit := filepath.Join(work, ".git", "config")
+	resolver, err := workspace.New(work, nil)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	p := NewPolicy(PolicyOptions{
+		Tables:    derivedTestTables,
+		Mode:      ModeDefault,
+		WorkDir:   work,
+		Workspace: resolver,
+		Lists:     []Allowlist{{Allow: []Rule{{Tool: "shell", Pattern: "echo:*"}}}},
+	})
+	command := "echo $(echo $(true))>" + protectedGit
+	got, reason, err := p.DecideWithReason(context.Background(), ToolCall{Name: "shell", Args: map[string]any{"command": command}})
+	if err != nil {
+		t.Fatalf("DecideWithReason: %v", err)
+	}
+	if got != Deny {
+		t.Errorf("Decide(%q) = %v (reason %q), want Deny", command, got, reason)
 	}
 }
 

@@ -540,18 +540,39 @@ func parseHeredocDelimiter(text string, i int) (string, bool, bool) {
 	for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
 		j++
 	}
+	continuationLen := func(at int) int {
+		if at+1 >= len(text) {
+			return 0
+		}
+		if text[at+1] == '\n' {
+			return 2
+		}
+		if text[at+1] == '\r' && at+2 < len(text) && text[at+2] == '\n' {
+			return 3
+		}
+		return 0
+	}
 	var b strings.Builder
 	for j < len(text) {
 		c := text[j]
 		if c == '\'' || c == '"' {
+			quote := c
 			j++
-			for j < len(text) && text[j] != c {
+			for j < len(text) && text[j] != quote {
+				if quote == '"' && text[j] == '\\' && continuationLen(j) > 0 {
+					j += continuationLen(j)
+					continue
+				}
 				b.WriteByte(text[j])
 				j++
 			}
 			if j < len(text) {
 				j++
 			}
+			continue
+		}
+		if c == '\\' && continuationLen(j) > 0 {
+			j += continuationLen(j)
 			continue
 		}
 		if c == '\\' && j+1 < len(text) {

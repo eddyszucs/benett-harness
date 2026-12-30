@@ -297,9 +297,97 @@ func scriptDigests(command, workDir string) []scriptDigest {
 		expectModule := false
 		payloadMode := shellPosix
 		merged := func() map[string]string { return mergeScriptVars(vars, pendingAssign) }
+		type scriptScope struct {
+			cwd     string
+			prevCwd string
+			vars    map[string]string
+		}
+		snapshot := func() scriptScope {
+			return scriptScope{cwd: cwd, prevCwd: prevCwd, vars: cloneScriptVars(vars)}
+		}
+		restore := func(s scriptScope) {
+			cwd = s.cwd
+			prevCwd = s.prevCwd
+			vars = cloneScriptVars(s.vars)
+		}
+		var scopes []scriptScope
+		var pipelineSnap *scriptScope
+		cmdStart := snapshot()
+		resetPending := func() {
+			pendingAssign = map[string]string{}
+			prevInterpreter = ""
+			expectPayload = false
+			expectEncoded = false
+			expectValue = false
+			expectModule = false
+		}
+		endCommand := func() {
+			// A simple command ended: its prefix assignments lapse
+			// unless it named no command at all, in which case they
+			// persist in this shell.
+			if !sawCommand {
+				for name, value := range pendingAssign {
+					vars[name] = value
+				}
+			}
+			resetPending()
+			sawCommand = false
+			cmdStart = snapshot()
+		}
 		for idx := 0; idx < len(tokens); idx++ {
 			tok := tokens[idx]
 			raw := tok.Text()
+			if isSeparatorToken(tok) {
+				switch raw {
+				case "(":
+					// A subshell: cwd and variable changes inside
+					// do not leak out. cmd.exe has no subshell
+					// grouping, so there it is a plain separator.
+					if mode != shellCmd {
+						scopes = append(scopes, snapshot())
+					}
+					resetPending()
+					sawCommand = false
+					cmdStart = snapshot()
+				case ")":
+					if mode != shellCmd && len(scopes) > 0 {
+						s := scopes[len(scopes)-1]
+						scopes = scopes[:len(scopes)-1]
+						restore(s)
+					}
+					resetPending()
+					sawCommand = true
+					cmdStart = snapshot()
+				case "|":
+					if pipelineSnap == nil {
+						s := snapshot()
+						pipelineSnap = &s
+					} else {
+						restore(*pipelineSnap)
+					}
+					resetPending()
+					sawCommand = false
+					cmdStart = *pipelineSnap
+				case "&":
+					// A backgrounded command runs in a subshell:
+					// its cwd and variable changes lapse.
+					if pipelineSnap != nil {
+						restore(*pipelineSnap)
+						pipelineSnap = nil
+					}
+					if mode != shellCmd {
+						restore(cmdStart)
+					}
+					endCommand()
+				default: // ; && ||
+					if pipelineSnap != nil {
+						restore(*pipelineSnap)
+						pipelineSnap = nil
+					}
+					endCommand()
+				}
+				continue
+			}
 			if expectEncoded {
 				expectEncoded = false
 				collectEncoded(raw, cwd, merged(), collect, addResolved)
@@ -325,27 +413,6 @@ func scriptDigests(command, workDir string) []scriptDigest {
 				prevInterpreter = ""
 				continue
 			}
-			if raw == scriptSeparator {
-				// A simple command ended: its prefix assignments
-				// lapse unless it named no command at all, in
-				// which case they persist in this shell. Every
-				// pending per-command expectation lapses too, so
-				// a malformed command cannot consume the next
-				// command's first token.
-				if !sawCommand {
-					for name, value := range pendingAssign {
-						vars[name] = value
-					}
-				}
-				pendingAssign = map[string]string{}
-				sawCommand = false
-				prevInterpreter = ""
-				expectPayload = false
-				expectEncoded = false
-				expectValue = false
-				expectModule = false
-				continue
-			}
 			expanded, _ := expandScriptToken(tok, workDir, merged(), mode)
 			hasSub := collectTokenSubstitutions(tok, cwd, mode, merged(), collect)
 			if raw == "cd" || (mode == shellCmd && strings.EqualFold(raw, "cd")) {
@@ -354,7 +421,7 @@ func scriptDigests(command, workDir string) []scriptDigest {
 				for j < len(tokens) && isCdFlag(tokens[j].Text(), mode == shellCmd) {
 					j++
 				}
-				if j < len(tokens) && tokens[j].Text() != scriptSeparator {
+				if j < len(tokens) && !isSeparatorToken(tokens[j]) {
 					if dir, resolved := expandScriptToken(tokens[j], workDir, merged(), mode); resolved {
 						prevCwd, cwd = cwd, func() string {
 							if dir == "-" {
@@ -567,11 +634,11 @@ func mergeScriptVars(vars, pending map[string]string) map[string]string {
 func payloadVars(tokens []scriptToken, payloadIdx int, base map[string]string, workDir string, mode scriptShellMode) map[string]string {
 	out := cloneScriptVars(base)
 	j := payloadIdx + 1
-	if j >= len(tokens) || tokens[j].Text() == scriptSeparator {
+	if j >= len(tokens) || isSeparatorToken(tokens[j]) {
 		return out
 	}
 	j++
-	for n := 1; j < len(tokens) && tokens[j].Text() != scriptSeparator; n++ {
+	for n := 1; j < len(tokens) && !isSeparatorToken(tokens[j]); n++ {
 		value, _ := expandScriptToken(tokens[j], workDir, base, mode)
 		out[strconv.Itoa(n)] = value
 		j++
@@ -587,7 +654,7 @@ func payloadVars(tokens []scriptToken, payloadIdx int, base map[string]string, w
 func collectTokenSubstitutions(tok scriptToken, cwd string, mode scriptShellMode, vars map[string]string, collect func([]scriptToken, string, scriptShellMode, map[string]string)) bool {
 	found := false
 	for _, segment := range tok.segments {
-		if segment.kind == segSingle {
+		if segment.kind == segSingle || segment.kind == segLiteral {
 			continue
 		}
 		_, inners := substitutionSpans(segment.text)
@@ -711,7 +778,7 @@ func expandScriptToken(token scriptToken, workDir string, vars map[string]string
 	var b strings.Builder
 	resolved := true
 	for i, segment := range token.segments {
-		if segment.kind == segSingle {
+		if segment.kind == segSingle || segment.kind == segLiteral {
 			b.WriteString(segment.text)
 			continue
 		}
@@ -741,6 +808,10 @@ func expandScriptSegment(s string, mode scriptShellMode, workDir string, vars ma
 		}
 	}
 	if mode != shellCmd {
+		// An unset variable expands empty in the hook shell too
+		// (its environment is the filtered one), so the expansion
+		// is deterministic and resolved: `cd "$UNSET"scripts`
+		// really enters scripts/.
 		s = os.Expand(s, func(name string) string {
 			if value, ok := vars[name]; ok {
 				return value
@@ -750,7 +821,6 @@ func expandScriptSegment(s string, mode scriptShellMode, workDir string, vars ma
 					return os.Getenv(name)
 				}
 			}
-			resolved = false
 			return ""
 		})
 	}
@@ -893,7 +963,8 @@ func expandPercentVars(s string, vars map[string]string, resolved bool) (string,
 		} else if hookCarries(name) {
 			b.WriteString(os.Getenv(name))
 		} else {
-			resolved = false
+			// cmd.exe leaves an undefined %VAR% literal, so the
+			// expansion is still the deterministic literal text.
 			b.WriteString(s[i : i+2+end])
 		}
 		i += 2 + end
@@ -958,6 +1029,9 @@ const (
 	segUnquoted segKind = iota
 	segSingle
 	segDouble
+	// segLiteral is text an escape made literal (`\$`, `\"`): it
+	// expands nothing and starts no substitution.
+	segLiteral
 )
 
 // scriptSegment is one run of a token under one quoting.
@@ -981,11 +1055,26 @@ func (t scriptToken) Text() string {
 	return b.String()
 }
 
-// scriptSeparator is the token text emitted for a command separator
-// (`;`, `|`, `&`, a newline, a grouping byte): it ends one simple
-// command, so the collector can tell a missing cd operand from the
-// next command's first token.
+// scriptSeparator is the token text emitted for a plain command
+// separator (`;` and newlines): it ends one simple command, so the
+// collector can tell a missing cd operand from the next command's
+// first token. The grouping and list operators carry their own
+// texts ("(", ")", "|", "&", "&&", "||").
 const scriptSeparator = ";"
+
+// isSeparatorToken reports whether a token is an emitted command
+// separator (one unquoted segment), as opposed to a quoted literal
+// ";" that happens to share the text.
+func isSeparatorToken(tok scriptToken) bool {
+	if len(tok.segments) != 1 || tok.segments[0].kind != segUnquoted {
+		return false
+	}
+	switch tok.segments[0].text {
+	case scriptSeparator, "&&", "||", "|", "&", "(", ")":
+		return true
+	}
+	return false
+}
 
 // scriptTokensFor splits a hook command into tokens the way the
 // shell that runs it groups them for the paths that matter here:
@@ -1035,6 +1124,10 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 		startSegment(curKind)
 		cur.WriteByte(c)
 	}
+	writeLiteral := func(c byte) {
+		endSegment()
+		segments = append(segments, scriptSegment{text: string(c), kind: segLiteral})
+	}
 	flush := func() {
 		endSegment()
 		if len(segments) > 0 {
@@ -1053,6 +1146,8 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 				}
 				if i+1 < len(command) && strings.IndexByte("$`\"\\", command[i+1]) >= 0 {
 					i++
+					writeLiteral(command[i])
+					continue
 				}
 			}
 			if c == quote {
@@ -1070,7 +1165,7 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 				continue
 			}
 			i++
-			write(command[i])
+			writeLiteral(command[i])
 			continue
 		}
 		if cmdStyle && c == '^' && i+1 < len(command) {
@@ -1079,7 +1174,7 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 				continue
 			}
 			i++
-			write(command[i])
+			writeLiteral(command[i])
 			continue
 		}
 		switch {
@@ -1089,9 +1184,35 @@ func scriptTokensFor(command string, groupSingle bool) []scriptToken {
 		case groupSingle && c == '\'':
 			quote = c
 			startSegment(segSingle)
+		case c == '(' && segOpen && curKind == segUnquoted && strings.HasSuffix(cur.String(), "$"):
+			// A substitution opener belongs to the word it
+			// follows: keep the span in one segment so the
+			// collector can recurse into it as a subshell.
+			write(c)
 		case isScriptTokenSeparator(c):
 			flush()
-			if c != ' ' && c != '\t' && c != '\r' {
+			switch c {
+			case ' ', '\t', '\r':
+				// plain whitespace: no token
+			case '(':
+				tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: "("}}})
+			case ')':
+				tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: ")"}}})
+			case '|':
+				if i+1 < len(command) && command[i+1] == '|' {
+					i++
+					tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: "||"}}})
+				} else {
+					tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: "|"}}})
+				}
+			case '&':
+				if i+1 < len(command) && command[i+1] == '&' {
+					i++
+					tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: "&&"}}})
+				} else {
+					tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: "&"}}})
+				}
+			default:
 				tokens = append(tokens, scriptToken{segments: []scriptSegment{{text: scriptSeparator}}})
 			}
 		default:
