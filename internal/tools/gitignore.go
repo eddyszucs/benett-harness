@@ -205,7 +205,18 @@ func (r ignoreRule) matches(relSlash string, isDir bool) bool {
 		ok, err := filepath.Match(r.segments[0], segments[len(segments)-1])
 		return err == nil && ok
 	}
-	return matchSegments(r.segments, segments)
+	if !matchSegments(r.segments, segments) {
+		return false
+	}
+	// A trailing "/**" matches what is inside the directory, not the
+	// directory itself: foo/** must not match foo, or the ancestor
+	// exclusion would block git's re-inclusion of foo/keep.txt.
+	// (A lone "**" pattern still matches everything.)
+	if n := len(r.segments); n >= 2 && r.segments[n-1] == "**" &&
+		matchSegments(r.segments[:n-1], segments) {
+		return false
+	}
+	return true
 }
 
 // pathDirSlash returns the directory part of a slash path, or "." at

@@ -32,17 +32,16 @@ func agentViews(handles []agent.HandleView) []tui.AgentView {
 
 // Steer queues a prompt the user typed while a run is in flight for
 // the loop's next model call, instead of the interface refusing it.
-// It reports false when the session has no loop or no run is in
-// flight on it: the interface's own running flag lags the loop's
-// (the finished event is delivered asynchronously), and accepting
-// a steer the draining run has already passed would show the user
-// a message the transcript may never carry.
+// The loop decides acceptance atomically with its final drain
+// (EnqueueSteer reports it): a prompt offered after that drain —
+// the interface's running flag lags the loop's, since the finished
+// event is delivered asynchronously — is refused here rather than
+// displayed as a message the transcript may never carry.
 func (s *Session) Steer(text string) bool {
-	if s.Loop == nil || !s.Loop.Busy() {
+	if s.Loop == nil {
 		return false
 	}
-	s.Loop.EnqueueSteer(text)
-	return true
+	return s.Loop.EnqueueSteer(text)
 }
 
 // sessionAgentWiring returns the functions that let the interface of a

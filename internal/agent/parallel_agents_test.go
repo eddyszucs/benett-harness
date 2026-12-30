@@ -755,6 +755,67 @@ func TestLoopSteerSurvivesARunWithoutToolCalls(t *testing.T) {
 	}
 }
 
+// steerProbeProvider enqueues a steer from inside its first
+// Complete call and records whether the queue accepted it.
+type steerProbeProvider struct {
+	loop     *Loop
+	accepted bool
+	calls    int
+}
+
+func (p *steerProbeProvider) Name() string { return "steer-probe" }
+
+func (p *steerProbeProvider) ContextWindow(string) int { return 100000 }
+
+func (p *steerProbeProvider) Complete(_ context.Context, _ provider.Request) (*provider.Response, error) {
+	p.calls++
+	if p.calls == 1 {
+		p.accepted = p.loop.EnqueueSteer("mid-run steer")
+	}
+	return textResponse("done"), nil
+}
+
+// TestLoopSteerAcceptanceClosesAtRunEnd pins the atomicity: a steer
+// offered mid-run is accepted and delivered, one offered after the
+// run's final drain is refused, and the next run accepts again.
+func TestLoopSteerAcceptanceClosesAtRunEnd(t *testing.T) {
+	prov := &steerProbeProvider{}
+	loop := New(Options{
+		Provider:   prov,
+		Tools:      tools.NewRegistry(),
+		Permission: fixedManager{decision: permission.Allow},
+	})
+	prov.loop = loop
+
+	if _, err := loop.Run(context.Background(), "do it"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !prov.accepted {
+		t.Error("the mid-run steer was not accepted")
+	}
+	found := false
+	for _, message := range loop.Messages() {
+		if message.Role == provider.RoleUser && message.Text() == "mid-run steer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the conversation = %+v, want the mid-run steer delivered at run end", loop.Messages())
+	}
+	if loop.EnqueueSteer("too late") {
+		t.Error("a steer offered after the run ended was accepted")
+	}
+
+	prov.calls = 0
+	prov.accepted = false
+	if _, err := loop.Run(context.Background(), "again"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if !prov.accepted {
+		t.Error("the second run did not accept a mid-run steer again")
+	}
+}
+
 func TestLoopSteerQueueIsBounded(t *testing.T) {
 	prov := &parallelScriptedProvider{responses: []*provider.Response{
 		toolResponse("call-1", "fake_tool"),

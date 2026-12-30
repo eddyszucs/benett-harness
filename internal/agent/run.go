@@ -68,7 +68,7 @@ func (l *Loop) run(ctx context.Context, prompt, origin string) (*provider.Respon
 	// conversation as the run ends, so they stand recorded, in
 	// order, ahead of whatever the user asks next.
 	defer func() {
-		if _, err := l.drainSteer(); err != nil {
+		if _, err := l.drainSteerClosing(); err != nil {
 			l.notice(fmt.Sprintf("agent: deliver a steered prompt: %v", err))
 		}
 	}()

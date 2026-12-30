@@ -108,6 +108,21 @@ func TestGitignoreMatching(t *testing.T) {
 			files: map[string]string{".gitignore": "*.log\n!keep.log\n"},
 			path:  "logs/keep.log", isDir: false, want: false,
 		},
+		{
+			name:  "a trailing double-star does not match the directory itself",
+			files: map[string]string{".gitignore": "foo/**\n!foo/keep.txt\n"},
+			path:  "foo", isDir: true, want: false,
+		},
+		{
+			name:  "a trailing double-star excludes the contents",
+			files: map[string]string{".gitignore": "foo/**\n!foo/keep.txt\n"},
+			path:  "foo/other.txt", isDir: false, want: true,
+		},
+		{
+			name:  "a trailing double-star stays re-includable",
+			files: map[string]string{".gitignore": "foo/**\n!foo/keep.txt\n"},
+			path:  "foo/keep.txt", isDir: false, want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -467,6 +467,12 @@ func RelativeTo(dir, path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	// Within folds case on case-insensitive hosts while filepath.Rel
+	// is host-lexical: on a mismatch Rel can still escape ("../x")
+	// for a path Within accepted. Never hand back an escaping form.
+	if rel == ".." || strings.HasPrefix(filepath.ToSlash(rel), "../") {
+		return "", false
+	}
 	return rel, true
 }
 

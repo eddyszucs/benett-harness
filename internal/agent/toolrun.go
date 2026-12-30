@@ -82,7 +82,12 @@ func (l *Loop) result(call provider.Content, output string, isError bool) provid
 	// receive the summary alone — the model just produced the content
 	// the diff repeats.
 	redacted := session.Redact(output)
-	modelText, displayText := l.splitDiff(call, redacted)
+	modelText, displayText := redacted, redacted
+	if !isError {
+		// A diff section is produced only by a successful change;
+		// an error text is never split.
+		modelText, displayText = l.splitDiff(call, redacted)
+	}
 	if l.sink != nil {
 		l.sink.ToolResult(call.ID, call.Name, boundToolResult(displayText, l.maxResultBytes), isError)
 	}
