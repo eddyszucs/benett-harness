@@ -263,6 +263,8 @@ func TestHookHashCoversShellSpellingsRoundTwo(t *testing.T) {
 		{name: "printf octal escape in cd substitution", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf 'script\163')"; ./run.sh`},
 		{name: "empty quoted prefix before leading IFS expansion", platform: "posix", rel: "scripts/run.sh", command: "X=' scripts'; cd ''$X; ./run.sh"},
 		{name: "empty quoted cd operand stays", platform: "posix", rel: "run.sh", command: `cd ""; ./run.sh`},
+		{name: "failed empty cd leaves OLDPWD intact", platform: "posix", rel: "run.sh", command: `cd scripts; cd ""; cd -; ./run.sh`},
+		{name: "printf octal escape at format start", platform: "posix", rel: "scripts/run.sh", command: `cd "$(printf '\163cripts')"; ./run.sh`},
 	}
 
 	for _, tc := range tests {
@@ -325,6 +327,36 @@ func TestHookHashMatchesAcrossCheckouts(t *testing.T) {
 	}
 	if hook.HashForWorkDir(main) == hook.HashForWorkDir(worktree) {
 		t.Error("different scripts in two checkouts pinned the same hash")
+	}
+}
+
+// TestEvalEchoPrintfOctalEscapes checks the printf evaluator
+// directly: octal escapes in the middle of the format keep the
+// following character, and unknown escapes fail closed.
+func TestEvalEchoPrintfOctalEscapes(t *testing.T) {
+	tests := []struct {
+		name  string
+		inner string
+		want  string
+		ok    bool
+	}{
+		{name: "octal at start keeps following text", inner: `printf '\163cripts'`, want: "scripts", ok: true},
+		{name: "octal at end", inner: `printf 'script\163'`, want: "scripts", ok: true},
+		{name: "leading zero octal", inner: `printf '\0163cripts'`, want: "scripts", ok: true},
+		{name: "simple escapes", inner: `printf 'a\tb\nc'`, want: "a\tb\nc", ok: true},
+		{name: "unknown escape fails closed", inner: `printf 'a\qb'`, ok: false},
+		{name: "backslash-c stops output", inner: `printf 'ab\cd'`, want: "ab", ok: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := evalEchoCommand(tc.inner, t.TempDir(), map[string]string{}, shellPosix)
+			if ok != tc.ok {
+				t.Fatalf("evalEchoCommand(%q) ok = %v, want %v (value %q)", tc.inner, ok, tc.ok, got)
+			}
+			if ok && got != tc.want {
+				t.Errorf("evalEchoCommand(%q) = %q, want %q", tc.inner, got, tc.want)
+			}
+		})
 	}
 }
 

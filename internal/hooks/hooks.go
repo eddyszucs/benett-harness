@@ -515,7 +515,7 @@ func scriptDigests(command, workDir string) ([]scriptDigest, bool) {
 								vars["PWD"] = cwd
 								vars["OLDPWD"] = prevCwd
 							}
-						case len(fields) == 1:
+						case len(fields) == 1 && fields[0] != "":
 							dir := fields[0]
 							prevCwd, cwd = cwd, func() string {
 								if dir == "-" {
@@ -1385,7 +1385,10 @@ func evalEchoCommand(inner, workDir string, vars map[string]string, mode scriptS
 							return "", false
 						}
 						b.WriteByte(byte(value))
-						i = j - 1
+						// The common i++ below and the loop
+						// post-increment both advance, so land
+						// two before the first unconsumed byte.
+						i = j - 2
 					default:
 						// An escape this evaluator does not model:
 						// fail closed instead of fabricating output.
