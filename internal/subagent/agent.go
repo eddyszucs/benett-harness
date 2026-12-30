@@ -158,18 +158,29 @@ func Parse(path string, data []byte) (Agent, error) {
 //
 // The denylist wins over the allowlist: a deny is the stronger statement.
 // Without an allowlist every tool of the session is allowed.
-func (a Agent) Allows(tool string) bool {
-	for _, denied := range a.DisallowedTools {
-		if denied == tool {
-			return false
+//
+// A tool of an MCP server has two spellings: the provider-safe wire
+// alias the model calls and the "server/tool" permission name the user
+// writes in a definition. Callers pass both; a match under either
+// spelling counts, for the allowlist and for the denylist alike, so a
+// definition that names the tool the way the user wrote it works.
+func (a Agent) Allows(tool string, aliases ...string) bool {
+	names := append([]string{tool}, aliases...)
+	for _, name := range names {
+		for _, denied := range a.DisallowedTools {
+			if denied == name {
+				return false
+			}
 		}
 	}
 	if len(a.Tools) == 0 {
 		return true
 	}
-	for _, allowed := range a.Tools {
-		if allowed == tool {
-			return true
+	for _, name := range names {
+		for _, allowed := range a.Tools {
+			if allowed == name {
+				return true
+			}
 		}
 	}
 	return false

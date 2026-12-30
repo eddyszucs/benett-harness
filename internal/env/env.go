@@ -79,8 +79,24 @@ var credentialNames = map[string]bool{
 	"AWS_SESSION_TOKEN":     true,
 }
 
+// credentialLastSegments are the final name segments that say the
+// variable itself is a credential: STRIPE_SECRET_KEY ends in KEY,
+// APP_PRIVATE_KEY likewise, and neither ends in a suffix above.
+var credentialLastSegments = map[string]bool{
+	"KEY":         true,
+	"SECRET":      true,
+	"TOKEN":       true,
+	"PASSWORD":    true,
+	"PASSWD":      true,
+	"CREDENTIAL":  true,
+	"CREDENTIALS": true,
+}
+
 // IsCredentialName reports whether the name of a variable says that it
-// carries a credential. The rule is on the name, not the value.
+// carries a credential. The rule is on the name, not the value: the
+// suffixes above, an exact name, or a credential word as the final
+// underscore-separated segment. A word that merely contains one
+// ("monkey", "secretary", "API_KEYSTORE") is not a credential name.
 func IsCredentialName(name string) bool {
 	upper := strings.ToUpper(name)
 	if credentialNames[upper] {
@@ -91,7 +107,11 @@ func IsCredentialName(name string) bool {
 			return true
 		}
 	}
-	return false
+	last := upper
+	if cut := strings.LastIndexByte(upper, '_'); cut >= 0 {
+		last = upper[cut+1:]
+	}
+	return credentialLastSegments[last]
 }
 
 // Safe returns the process environment filtered to the default names and the

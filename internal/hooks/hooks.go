@@ -34,7 +34,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -180,20 +184,57 @@ type Hook struct {
 // project approves those bytes, and an edit to any of them changes the hash
 // and needs approval again.
 type canonicalEntry struct {
-	Event   string `json:"event"`
-	Matcher string `json:"matcher,omitempty"`
-	Command string `json:"command,omitempty"`
-	MCP     string `json:"mcp,omitempty"`
-	Timeout int64  `json:"timeout,omitempty"`
-	Async   bool   `json:"async,omitempty"`
+	Event   string         `json:"event"`
+	Matcher string         `json:"matcher,omitempty"`
+	Command string         `json:"command,omitempty"`
+	MCP     string         `json:"mcp,omitempty"`
+	Timeout int64          `json:"timeout,omitempty"`
+	Async   bool           `json:"async,omitempty"`
+	Scripts []scriptDigest `json:"scripts,omitempty"`
 }
+
+// scriptDigest is the pinned state of one file a hook command
+// references: its size and content hash, or that it was missing (or not
+// a regular file) when the hash was taken.
+type scriptDigest struct {
+	Path    string `json:"path"`
+	Size    int64  `json:"size,omitempty"`
+	SHA256  string `json:"sha256,omitempty"`
+	Missing bool   `json:"missing,omitempty"`
+	NotFile bool   `json:"notFile,omitempty"`
+}
+
+// maxScriptHashBytes bounds how much of a referenced script is hashed
+// into the trust hash. A larger file still contributes its size, so
+// growing it changes the hash even where the hashed prefix does not.
+const maxScriptHashBytes = 16 << 20
 
 // Hash returns the SHA-256 hex digest of the canonical entry of the hook.
 //
 // A project hook is pinned by this hash: trust of the project decides
 // whether its hooks are read at all, and the hash decides whether the entry
-// that is there now is the one the user approved.
+// that is there now is the one the user approved. Hash covers the command
+// text only; HashForWorkDir additionally pins the bytes of the scripts
+// the command runs, and is the hash the trust store uses.
 func (h Hook) Hash() string {
+	return h.hashWithScripts(nil)
+}
+
+// HashForWorkDir returns the trust hash of the hook in a working
+// directory: the canonical entry plus the digest of every script file
+// the command references ($CLAUDE_PROJECT_DIR/... expansions and
+// relative or absolute script paths), so editing a referenced script
+// behind an approved command changes the hash and the hook is skipped
+// until approved again. A command that references no file hashes
+// exactly as Hash does.
+func (h Hook) HashForWorkDir(workDir string) string {
+	if workDir == "" {
+		return h.Hash()
+	}
+	return h.hashWithScripts(scriptDigests(h.Command, workDir))
+}
+
+func (h Hook) hashWithScripts(scripts []scriptDigest) string {
 	entry := canonicalEntry{
 		Event:   string(h.Event),
 		Matcher: h.Matcher,
@@ -201,6 +242,7 @@ func (h Hook) Hash() string {
 		MCP:     h.MCP,
 		Timeout: int64(h.Timeout / time.Second),
 		Async:   h.Async,
+		Scripts: scripts,
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
@@ -210,6 +252,146 @@ func (h Hook) Hash() string {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// scriptExtensions are the file suffixes that make a bare command token
+// a script reference even without a path separator.
+var scriptExtensions = []string{".sh", ".bash", ".zsh", ".ps1", ".py", ".pl", ".rb", ".js", ".bat", ".cmd", ".exe"}
+
+// scriptDigests digests the script files a hook command references,
+// in order of first mention and without duplicates. A token counts as
+// a reference when, after expanding the project-dir spellings
+// ($CLAUDE_PROJECT_DIR, ${CLAUDE_PROJECT_DIR}, %CLAUDE_PROJECT_DIR%
+// and $env:CLAUDE_PROJECT_DIR), it carries a path separator or a
+// script suffix; globs are skipped because they name no one file.
+// This is a trust pin, not a shell parse: an eager extra pin only
+// asks for approval again sooner, but a missed pin would run edited
+// code under the old approval, so the tokenizer is quote-aware.
+func scriptDigests(command, workDir string) []scriptDigest {
+	var digests []scriptDigest
+	seen := map[string]bool{}
+	for _, token := range scriptTokens(command) {
+		expanded := strings.ReplaceAll(token, "${CLAUDE_PROJECT_DIR}", workDir)
+		expanded = strings.ReplaceAll(expanded, "$env:CLAUDE_PROJECT_DIR", workDir)
+		expanded = strings.ReplaceAll(expanded, "$CLAUDE_PROJECT_DIR", workDir)
+		expanded = strings.ReplaceAll(expanded, "%CLAUDE_PROJECT_DIR%", workDir)
+		if strings.ContainsAny(expanded, "*?[") {
+			continue
+		}
+		if !isScriptReference(expanded) {
+			continue
+		}
+		path := expanded
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(workDir, path)
+		}
+		path = filepath.Clean(path)
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		digests = append(digests, digestScript(path))
+	}
+	return digests
+}
+
+// scriptTokens splits a hook command into tokens the way the platform
+// shell groups them for the paths that matter here: quoted spans
+// (double quotes everywhere, single quotes on POSIX) stay one token
+// with the quotes removed, an escaped separator joins its token, and
+// whitespace and grouping characters outside quotes separate. A
+// backslash is an ordinary byte under cmd.exe, a caret escape there.
+func scriptTokens(command string) []string {
+	cmdStyle := runtime.GOOS == "windows"
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	var quote byte
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if !cmdStyle && c == '\\' && i+1 < len(command) {
+			i++
+			cur.WriteByte(command[i])
+			continue
+		}
+		if cmdStyle && c == '^' && i+1 < len(command) {
+			i++
+			cur.WriteByte(command[i])
+			continue
+		}
+		switch {
+		case c == '"' || (!cmdStyle && c == '\''):
+			quote = c
+		case isScriptTokenSeparator(c):
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return tokens
+}
+
+// isScriptTokenSeparator reports whether c separates command tokens
+// for the script scan outside quotes: shell whitespace and grouping
+// characters.
+func isScriptTokenSeparator(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>', '`':
+		return true
+	default:
+		return false
+	}
+}
+
+// isScriptReference reports whether a token names a file worth
+// pinning: it carries a path separator or a script suffix.
+func isScriptReference(token string) bool {
+	if strings.ContainsAny(token, `/\`) {
+		return true
+	}
+	lower := strings.ToLower(token)
+	for _, ext := range scriptExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// digestScript hashes one referenced file. A missing or unreadable
+// file is pinned as missing, so its later appearance changes the hash.
+func digestScript(path string) scriptDigest {
+	info, err := os.Stat(path)
+	if err != nil {
+		return scriptDigest{Path: path, Missing: true}
+	}
+	if !info.Mode().IsRegular() {
+		return scriptDigest{Path: path, NotFile: true, Size: info.Size()}
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return scriptDigest{Path: path, Missing: true}
+	}
+	defer func() { _ = file.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(file, maxScriptHashBytes)); err != nil {
+		return scriptDigest{Path: path, Missing: true}
+	}
+	return scriptDigest{Path: path, Size: info.Size(), SHA256: hex.EncodeToString(hash.Sum(nil))}
 }
 
 // Describe names the origin of the hook in a sentence a model reads.

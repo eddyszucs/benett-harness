@@ -32,7 +32,7 @@ func TestExplicitValuesAreKept(t *testing.T) {
 }
 
 func TestIsCredentialName(t *testing.T) {
-	for _, name := range []string{"MINIMAX_API_KEY", "AWS_SECRET_ACCESS_KEY", "GH_TOKEN", "DB_PASSWORD"} {
+	for _, name := range []string{"MINIMAX_API_KEY", "AWS_SECRET_ACCESS_KEY", "GH_TOKEN", "DB_PASSWORD", "STRIPE_SECRET_KEY", "APP_PRIVATE_KEY", "MY_ENCRYPTION_KEY"} {
 		if !IsCredentialName(name) {
 			t.Errorf("IsCredentialName(%q) = false", name)
 		}

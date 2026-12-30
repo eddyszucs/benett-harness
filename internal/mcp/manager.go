@@ -429,16 +429,55 @@ func (m *Manager) refreshTools(server Server, client *Client) {
 // reported the tool result as an error; an error says that the call could
 // not be made.
 func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+	target, toolName, _, err := m.callTarget(ctx, name)
+	if err != nil {
+		return "", false, err
+	}
+	return target.client.callTool(ctx, toolName, args)
+}
+
+// CallReadOnlyTool is CallTool for the hook handlers: a hook MCP call
+// has no approval boundary of its own — nothing asks the user about it
+// — so only a tool the server annotated read-only (readOnlyHint) may
+// run through it. Any other tool is refused before the server is asked.
+// The hint gates this path only; it never classifies a tool for the
+// permission layer (internal/permission keeps MCP tools fail-closed).
+func (m *Manager) CallReadOnlyTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+	target, toolName, exposed, err := m.callTarget(ctx, name)
+	if err != nil {
+		return "", false, err
+	}
+	readOnly := false
+	for _, candidate := range exposed {
+		if named, ok := candidate.(*tool); ok && named.def.Name == toolName && named.def.Annotations.ReadOnlyHint {
+			readOnly = true
+			break
+		}
+	}
+	if !readOnly {
+		return "", false, fmt.Errorf("the MCP tool %q is not annotated read-only: a hook handler may only call read-only tools", name)
+	}
+	return target.client.callTool(ctx, toolName, args)
+}
+
+// callTarget resolves a "server/tool" name to its running session and
+// tool, starting the servers first, and returns the exposed tools of
+// the session under the same lock hold.
+func (m *Manager) callTarget(ctx context.Context, name string) (*session, string, []tools.Tool, error) {
 	if !strings.Contains(name, "/") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
-		return "", false, fmt.Errorf("the MCP tool %q is not named server/tool", name)
+		return nil, "", nil, fmt.Errorf("the MCP tool %q is not named server/tool", name)
 	}
 	if err := m.Start(ctx); err != nil {
-		return "", false, err
+		return nil, "", nil, err
 	}
 
 	m.mu.Lock()
 	target, toolName := resolveTool(m.sessions, name)
 	hasTool := target != nil && target.toolNames[toolName]
+	var exposed []tools.Tool
+	if target != nil {
+		exposed = target.tools
+	}
 	m.mu.Unlock()
 
 	if target == nil {
@@ -448,12 +487,12 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 				serverName = configured.Name
 			}
 		}
-		return "", false, fmt.Errorf("the MCP server %q is not running", serverName)
+		return nil, "", nil, fmt.Errorf("the MCP server %q is not running", serverName)
 	}
 	if !hasTool {
-		return "", false, fmt.Errorf("the MCP server %q has no tool %q", target.server.Name, toolName)
+		return nil, "", nil, fmt.Errorf("the MCP server %q has no tool %q", target.server.Name, toolName)
 	}
-	return target.client.callTool(ctx, toolName, args)
+	return target, toolName, exposed, nil
 }
 
 // resolveTool finds the running server and the tool of a "server/tool" name.

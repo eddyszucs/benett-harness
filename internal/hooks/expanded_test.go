@@ -438,7 +438,7 @@ func TestAProjectHookIsSkippedUntilItsHashIsApproved(t *testing.T) {
 
 	var reports []string
 	executor := NewExecutor([]Hook{hook}, func(err error) { reports = append(reports, err.Error()) })
-	executor.Trust = func(h Hook) bool { return store.IsApproved(projectDir, h.Hash()) }
+	executor.Trust = func(h Hook, _ string) bool { return store.IsApproved(projectDir, h.Hash()) }
 
 	outcomes := executor.Fire(context.Background(), Request{Event: EventStop})
 	if len(outcomes) != 0 {
@@ -478,7 +478,7 @@ func TestAProjectHookIsSkippedUntilItsHashIsApproved(t *testing.T) {
 	changed := hook
 	changed.Command = fileCommand("changed", marker)
 	executor = NewExecutor([]Hook{changed}, func(err error) { reports = append(reports, err.Error()) })
-	executor.Trust = func(h Hook) bool { return store.IsApproved(projectDir, h.Hash()) }
+	executor.Trust = func(h Hook, _ string) bool { return store.IsApproved(projectDir, h.Hash()) }
 	outcomes = executor.Fire(context.Background(), Request{Event: EventStop})
 	if len(outcomes) != 0 {
 		t.Fatalf("a changed project hook ran: %d outcomes", len(outcomes))
@@ -496,7 +496,7 @@ func TestHashPinningLeavesUserAndPluginHooksAlone(t *testing.T) {
 		{Event: EventStop, Command: fileCommand("user", userMarker), Source: SourceUser},
 		{Event: EventStop, Command: fileCommand("plugin", pluginMarker), Source: SourcePlugin, Plugin: "audit"},
 	}, nil)
-	executor.Trust = func(h Hook) bool { return store.IsApproved(t.TempDir(), h.Hash()) }
+	executor.Trust = func(h Hook, _ string) bool { return store.IsApproved(t.TempDir(), h.Hash()) }
 
 	outcomes := executor.Fire(context.Background(), Request{Event: EventStop})
 	if len(outcomes) != 2 {

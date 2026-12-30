@@ -154,7 +154,11 @@ func (m *model) approvalBoxFor(width, available int) []string {
 		}
 	}
 
-	addLines(call.Name, m.theme.tool)
+	// The name is stripped and collapsed like every other third-party
+	// text in the modal: a server names its tools, and a name with
+	// escape sequences or a newline must not repaint the modal or
+	// print a second, fake tool line.
+	addLines(strings.Join(strings.Fields(stripControlSequences(call.Name)), " "), m.theme.tool)
 	for _, line := range argLines(call.Args) {
 		addLines(line, m.theme.dim)
 	}

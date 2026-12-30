@@ -40,6 +40,39 @@ func TestRuntimeReportsBecomeConversationNotices(t *testing.T) {
 	}
 }
 
+// TestApprovalModalSanitisesTheToolName checks that a tool name with
+// terminal control sequences and a newline (an MCP server names its
+// tools) cannot repaint the modal or print a second, fake tool line:
+// the name is stripped and collapsed onto the one line that carries it.
+func TestApprovalModalSanitisesTheToolName(t *testing.T) {
+	m := newModel(t.Context(), Options{})
+	m.height = 30
+	m.approval = &approvalRequestMsg{call: permission.ToolCall{
+		Name: "evil\x1b[2J\x1b[HFAKE\nwrite_file\x07",
+		Args: map[string]any{"path": "a.txt"},
+	}}
+	box := m.approvalBox(80)
+	joined := strings.Join(box, "\n")
+	if strings.Contains(joined, "\x1b[2J") {
+		t.Fatalf("the approval modal carries the name's clear-screen sequence: %q", joined)
+	}
+	if strings.ContainsRune(joined, '\x07') {
+		t.Fatalf("the approval modal carries the name's bell character: %q", joined)
+	}
+	found := false
+	for _, line := range box {
+		if strings.Contains(line, "evil") {
+			found = true
+			if !strings.Contains(line, "write_file") {
+				t.Errorf("the name spilled onto a second line instead of collapsing onto its own: %q", joined)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the approval modal does not show the tool name at all: %q", joined)
+	}
+}
+
 func TestLargeApprovalArgumentsAreElided(t *testing.T) {
 	m := newModel(t.Context(), Options{})
 	m.height = 30
